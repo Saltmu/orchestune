@@ -484,7 +484,7 @@ A nonzero run can still save a complete failure report. Argument/configuration e
 
 ### Major Options
 
-Routine dispatch execution uses strictly the following 7 options. Detailed parameters (rate limits, token budgets, timeouts, paths, etc.) are configured via configuration files (`orchestune.toml`) or environment variables.
+Routine dispatch execution uses the following major CLI options. Detailed parameters (rate limits, token budgets, timeouts, paths, etc.) are configured via configuration files (`orchestune.toml`) or environment variables.
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
@@ -498,6 +498,54 @@ Routine dispatch execution uses strictly the following 7 options. Detailed param
 | `--semantic-review-mode {required,advisory,off}` | - | Layer-2 integration-PR semantic review mode (`required`, `advisory`, or `off`). When omitted, falls back to config file (`semantic-review-mode`), env var (`ORCHESTUNE_SEMANTIC_REVIEW_MODE`), or default `required`. `off` skips verification. See [§4.5](#45-child-review-evidence-gate-and-layer-2-semantic-review-gate). |
 | `--force-integration-review` | - | Forces layer-2 integration-PR review even when a single child task qualifies for the Fast-Path. |
 | `--allow-unsafe-agent-execution` | `False` | Explicitly permits bypassing approvals and sandboxing (full-permission execution) for local CLIs (`claude-cli`, `agy-cli`, `codex-cli`, `grok-cli`, and when `auto` detects an installed CLI). Required when launching with `--apply`. Preview succeeds without this flag and does not launch an agent. A preview without the flag warns that apply needs it. Preview success does not authorize or guarantee a later apply. For safety, this flag is accepted only via CLI (prohibited in configuration files). `--apply` without this flag fails closed with an error explaining why the target was selected. |
+
+### Local Continuous Loop (`--loop`)
+
+A mode that automatically continues dispatch cycles in a single command until the parent Issue completes, a limit is reached, or human intervention is required.
+
+```bash
+orchestune dispatch --apply -p <N> --loop
+```
+
+#### CLI-Only Options (Not Configurable in `orchestune.toml`)
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `--loop` | `False` | Continuously run dispatch cycles until parent completion, limit reached, or human intervention required. |
+| `--interval <int>` | - | Seconds to wait between cycles (integer >= 1; default `60`). |
+| `--max-cycles <int>` | - | Maximum number of cycles to run (integer >= 1; default unlimited / `None`). |
+| `--max-duration-seconds <int>` | - | Maximum runtime in seconds (integer >= 1; default `28800` = 8 hours). |
+| `--max-consecutive-errors <int>` | - | Maximum consecutive cycle errors allowed (integer >= 1; default `3`). |
+| `--bell` | `False` | Ring the terminal bell (`\a`) on exit. |
+
+#### Fail-Closed Constraints
+
+- `--loop` requires `--apply` (dry-run is not allowed). For read-only monitoring, use `orchestune status -p <N> --watch` or `orchestune status -p <N> --dispatch-report <path>`.
+- `--interval`, `--max-cycles`, `--max-duration-seconds`, `--max-consecutive-errors`, and `--bell` cannot be used without `--loop`.
+- The `ORCHESTUNE_DISPATCH_REPORT_PATH` environment variable cannot be used with `--loop`.
+
+#### Monitoring & Status Commands
+
+- Real-time parent Issue / worktree monitoring: `orchestune status -p <N> --watch` (or `orchestune status --watch` for all worktrees)
+- Saved-report parent integration status: `orchestune status -p <N> --dispatch-report <result.json>` (`--dispatch-report` and `--watch` cannot be used together)
+- Detailed blocked tasks: `orchestune blocked -p <N> --detail`
+
+#### Exit Codes
+
+| Exit Code | Meaning |
+| :--- | :--- |
+| `0` | Parent Issue completed (`final_pr_ready` / `parent_closed` / `already_closed`) |
+| `1` | Authentication error (stops immediately on `ForgeAuthError`) or consecutive error limit reached (`--max-consecutive-errors`) |
+| `2` | Invalid configuration/arguments, or `.dispatch-loop.lock` contention (another `--loop` is running in the same repository) |
+| `3` | Human intervention required (`final_pr_conflict` / `unsafe_final_pr` / 0 child Issues / 0 runnable or active tasks with only blocked/human-intervention tasks remaining) |
+| `4` | Limit reached (`--max-cycles` or `--max-duration-seconds`, including when a cooldown expiry exceeds the duration limit) |
+| `130` | Safe stop on 1st `SIGINT` / `SIGTERM` (`SIGBREAK` on Windows); 2nd signal raises `KeyboardInterrupt` for forced stop |
+
+#### Operational Behavior
+
+- **`usage_limit_cooldowns` integration**: Wait time is automatically extended until cooldown expiry only when `active_worktrees` is 0; while tasks are still running, `--interval` is kept so completion collection is not delayed.
+- **`Ctrl+C` safe stop**: The 1st signal stops safely without interrupting an in-progress cycle (exits immediately if waiting between cycles); the 2nd signal forces termination.
+- **Notifications**: External notification command hooks are not provided. Compose with shell exit codes (e.g., `orchestune dispatch --apply -p <N> --loop; code=$?; ...`) and `--bell`.
 
 ### Configuration File (`orchestune.toml`) for Detailed Settings
 

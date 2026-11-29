@@ -24,6 +24,7 @@ def _business_paths(config: DispatcherConfig) -> set[Path]:
         Path(config.not_needed_review_state_path),
         state.with_suffix(".status-intents.json"),
         state.with_suffix(".lock"),
+        state.with_suffix(".dispatch-loop.lock"),
     }
     return {p.resolve() for p in paths | {p.with_suffix(".lock") for p in paths}}
 

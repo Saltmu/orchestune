@@ -331,6 +331,9 @@ task-timeout-seconds = 0
 - 定期実行する `orchestune gc --apply`は、dispatchと同じ直列化スコープ（Actionsでは同じgroup）へ入れます。`orchestune recover --apply` などの一回限りの操作は、制御実行者の停止を確認してから行います。
 - 契約外の構成（独立した状態からの同時実行）では、起動予約の上書きや同一タスクの重複選出が起こり得ます。
 - run-stateロックは `execute_cycle` のサイクル部分だけを覆い、その後のnot-needed reviewのポーリング・Integrator（Semantic Reviewを含む）・親Issue完了・報告は覆いません。CLI全体の直列化は、単一所有者またはActionsのgroupという運用で担保します。ローカルロックがCLI全体を保護しているわけではありません。
+- ローカル継続運転（`orchestune dispatch --apply --loop`）時は、既存のサイクル内ロック `run_state.lock` に加えて、ループ全期間を保持する排他ロック `.dispatch-loop.lock`（`run_state_path` から導出され、linked worktree からも primary checkout の同一ファイルへ解決）が取得されます。
+  - **保護範囲**: 同一ローカル clone（linked worktree を含む）内での二重 `orchestune dispatch --apply --loop` 起動を終了コード `2` で即座に拒否します。サイクル間の待機中は `run_state.lock` を保持しないため、`orchestune claim` / `orchestune complete` / `orchestune status` を阻害しません。
+  - **非保護範囲**: GitHub Actions ランナー、別 clone、別マシン、外部 cron との同時実行は `.dispatch-loop.lock` では防げません。**ローカル `--loop` 運用時は GitHub Actions の定期 dispatch workflow を無効化してください**（同時併用禁止）。
 
 ### 6.2 所有者の単位と移管
 
@@ -454,6 +457,15 @@ Actions の target は、引数、設定、Actions 既定値の順で決まり�
 not-needed の新規完了・旧 journal から補填した世代は `not-needed-review:pending` と固定 Outcome により台帳消失後も依存を保留します。所有権復元やレビュー再起動は行いません。移行前に区別を残さず台帳を失った旧履歴は棚卸しが必要です。[移行・復旧手順](status-labels.md)を参照してください。
 
 ---
+
+### 6.6 ローカル継続運転（`--loop`）と GitHub Actions 定期実行の使い分け
+
+| 観点 | ローカル継続運転（`orchestune dispatch --apply -p <N> --loop`） | GitHub Actions 定期実行（§6.3） |
+| --- | --- | --- |
+| 向いている用途 | 個人開発・離席中の集中実行、ローカル CLI（`claude-cli` / `codex-cli` / `agy-cli` / `grok-cli`）利用 | チーム共有の常時運用、Cloud ターゲット（`cloud-routine` / `codex-cloud`）利用 |
+| 直列化・排他範囲 | 同一ローカル clone 内の二重 `--loop` を `.dispatch-loop.lock` で防止（サイクル内は `run_state.lock`） | `concurrency.group`（`orchestune-control-${{ github.repository }}`）で Actions 内の run を直列化 |
+| 同時併用 | **不可**（Actions 定期実行と同時稼働させない） | **不可**（ローカル `--loop` と同時稼働させない） |
+| 移管時の確認（§6.2） | Actions workflow を停止し実行中 run 完了を確認してから `--loop` 開始 | `--loop` を `Ctrl+C` で安全停止し完了確認してから Actions を有効化 |
 
 ## ローカル初回体験のセットアップ
 

@@ -103,7 +103,8 @@ def test_cli_delegates_to_dag():
         assert sys.argv == ["orchestune", "--plan", "plan.md"]
 
 
-def test_cli_delegates_to_dispatch():
+@pytest.mark.parametrize("code", [0, 1, 2, 3, 4, 130])
+def test_cli_delegates_to_dispatch(code):
     from orchestune.cli import main
 
     test_args = ["orchestune", "dispatch", "--apply"]
@@ -113,7 +114,10 @@ def test_cli_delegates_to_dispatch():
             "orchestune.dispatch.dispatcher.main", autospec=True
         ) as mock_dispatch_main,
     ):
-        main()
+        mock_dispatch_main.return_value = code
+        with pytest.raises(SystemExit) as exited:
+            main()
+        assert exited.value.code == code
         mock_dispatch_main.assert_called_once()
         assert sys.argv == ["orchestune", "--apply"]
 
