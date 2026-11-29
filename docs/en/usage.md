@@ -903,7 +903,7 @@ When GitHub App review is unavailable or `review-backend` is set to `"local-cli"
     --local-review-evidence .orchestune/tmp/task-123/local-review-evidence.json
   ```
 
-Both `orchestune review local` and `orchestune review record-subagent` bind `reviewed_head_sha` and `diff_digest` to the PR HEAD and post an audit comment on the PR. If a fix commit advances HEAD, re-run the review and regenerate the evidence before calling `orchestune complete`.
+Both `orchestune review local` and `orchestune review record-subagent` bind `reviewed_head_sha` and `diff_digest` to the PR HEAD in the local JSON artifact. If a fix commit advances HEAD, re-run the review and regenerate the evidence before calling `orchestune complete`.
 
 After a rebase or push changes the HEAD, do not rebind old evidence: review the new HEAD and regenerate evidence for it. When the gate reports `unknown`, inspect the checkpoint, Issue Outcome, snapshot, and corresponding Git objects. Before enabling `required` on an existing parent, verify that snapshots can be rebuilt from receipts and Outcomes for integrated children. Keep the mode at `advisory` while history is incomplete; never treat `unknown` as no reads.
 

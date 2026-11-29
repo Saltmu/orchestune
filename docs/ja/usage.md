@@ -885,7 +885,7 @@ GitHub App が未導入の環境や、`review-backend` に `"local-cli"`・`"sub
     --local-review-evidence .orchestune/tmp/task-123/local-review-evidence.json
   ```
 
-`orchestune review local` と `orchestune review record-subagent` はいずれも `reviewed_head_sha` と `diff_digest` を PR の HEAD に拘束し、PR へ監査コメントを投稿します。修正コミットで HEAD が進んだ場合は、再度レビューを実行して証跡を再生成してから `orchestune complete` を実行してください。
+`orchestune review local` と `orchestune review record-subagent` はいずれも `reviewed_head_sha` と `diff_digest` を PR の HEAD に拘束してローカル JSON 証跡に記録します。修正コミットで HEAD が進んだ場合は、再度レビューを実行して証跡を再生成してから `orchestune complete` を実行してください。
 
 rebaseやpushでHEADが変わった後は、古い証跡を付け替えず、新しいHEADをレビューし、そのHEADに対応するread証跡を再生成してください。`unknown` になった場合は、checkpoint、Issue Outcome、snapshotとGit objectの対応を調べます。既存parentへrequiredを導入する際は統合済み子のreceipt・Outcomeからsnapshotを復元できることを先に確認します。不足が残る場合は不足を解消するまで `advisory` のままにし、`unknown` をreadなしとみなしてはいけません。
 
