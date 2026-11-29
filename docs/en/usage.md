@@ -303,7 +303,7 @@ Each subtask item supports the following fields:
     * `dependency-manifest`: `pyproject.toml` / `package.json` / `poetry.lock` / `uv.lock` / `package-lock.json` / `yarn.lock` / `pnpm-lock.yaml` / `Cargo.toml` / `go.mod`
 
     Auto-detection does not apply to custom filenames outside those categories (e.g. `src/db/connection.py`, `src/custom_hook.py`), so for those you **must set `writes_shared_contract: true`**. Omitting it makes both subtasks count as consumers even when they share the same `shared_contract` tag, and no warning is emitted at all.
-* **`execution_profile`** (string or `null`, optional, defaults to `null`): An abstract execution profile name for the agent executing this subtask (e.g. `fast-code`, `deep-reasoning`). Must be up to 32 characters consisting of lowercase alphanumeric characters, hyphens, and underscores.
+* **`execution_profile`** (string or `null`, optional, defaults to `null`): An abstract execution profile name for the agent executing this subtask (e.g. `fast-code`, `complex-code`, `deep-reasoning`). Must be up to 32 characters consisting of lowercase alphanumeric characters, hyphens, and underscores.
 * **`issue_number`** (integer or `null`, optional, defaults to `null`): This subtask's issue number. **Do not set this by hand** — `orchestune provision` writes it back after creating (or reusing) this subtask's issue. If it is already set, `orchestune provision` reuses that issue instead of creating a new one.
 
 `model_tier` is retired and is not a supported plan field. Remove it from existing plans and migrate its model choices to target-specific execution profiles; see [Migrating retired model tiers](#migrating-retired-model-tiers).
@@ -492,7 +492,7 @@ Routine dispatch execution uses strictly the following 7 options. Detailed param
 | `--apply` | `False` | Choose whether to actually execute actions (worktree setup, API calls) or preview them (dry-run). |
 | `--dispatch-target {local,cloud-routine,codex-cloud,claude-cli,agy-cli,codex-cli,grok-cli,auto}` | auto-selected (non-CI: `auto` / GitHub Actions: `cloud-routine`) | Target environment to launch agents. When unspecified, resolved from configuration file or auto-selected from runtime environment (`GITHUB_ACTIONS`). `auto` detects a local CLI on `PATH`. `local` gives the backward-compatible no-op dummy (for tests/dry-runs). |
 | `--max-concurrent <int>` | `2` (when unset in config) | Maximum number of subtask agents running concurrently. CLI argument overrides configuration file setting. |
-| `--profile <name>` | - | Override the task execution profile (e.g. `balanced`, `fast-code`, `deep-reasoning`) for this entire run, taking precedence over the profile in task metadata. |
+| `--profile <name>` | - | Override the task execution profile (e.g. `balanced`, `fast-code`, `complex-code`, `deep-reasoning`) for this entire run, taking precedence over the profile in task metadata. |
 | `--child-review-gate {required,off}` | - | Child sub-issue review gate mode (`required` or `off`). When omitted, falls back to config file (`child-review-gate`), env var (`ORCHESTUNE_CHILD_REVIEW_GATE`), or default `required`. `off` skips verification with a warning. See [§4.5](#45-child-review-evidence-gate-and-layer-2-semantic-review-gate). |
 | `--final-acceptance-review {advisory,off}` | - | Advisory final-PR acceptance request (default `advisory`); independent of Layer 1/2. See §4.5. |
 | `--semantic-review-mode {required,advisory,off}` | - | Layer-2 integration-PR semantic review mode (`required`, `advisory`, or `off`). When omitted, falls back to config file (`semantic-review-mode`), env var (`ORCHESTUNE_SEMANTIC_REVIEW_MODE`), or default `required`. `off` skips verification. See [§4.5](#45-child-review-evidence-gate-and-layer-2-semantic-review-gate). |
@@ -665,6 +665,10 @@ model = "haiku"
 [execution_profiles.fast-code.codex-cli]
 model = "gpt-5.6-luna"
 reasoning_effort = "medium"
+
+[execution_profiles.complex-code.codex-cli]
+model = "gpt-6.2-sol"
+reasoning_effort = "high"
 ```
 
 #### Example Config (`pyproject.toml`)
@@ -701,7 +705,9 @@ reasoning_effort = "high"
 > If an option is explicitly specified as a command-line argument, it overrides the value in the configuration file.
 > Unknown keys and invalid values stop startup with an error rather than falling back to defaults. Parent issue (`parent_issue`), unsafe execution bypass (`allow_unsafe_agent_execution`), routine tokens (`routine_token`), and top-level `model`/`reasoning_effort` are prohibited in configuration files. Boolean settings must be TOML booleans, paths and string settings must be strings, and integer settings must be TOML integers. `consistency-repair-code` must be a list of non-empty strings. `max-concurrent`, `max-launches-per-window`, `deviation-buffer-lines`, `max-recompute-retries`, `task-timeout-seconds`, `max-task-reclaims`, `early-death-window-seconds`, `max-early-death-retries`, `early-death-backoff-seconds`, `not-needed-review-timeout-seconds`, and `max-integration-timeout-retries` must be at least `0`; `window-seconds` and the five `integration-*-seconds` settings (plus `integration-timeout-backoff-seconds`) must be at least `1`, and `consistency-max-repair-passes` must be between `1` and `5`.
 >
-> In `[execution_profiles]` (or `[tool.orchestune.execution_profiles]`), define target-specific tables (`claude-cli`, `agy-cli`, `codex-cli`, `grok-cli`, `cloud-routine`, `codex-cloud`) under each profile name (e.g. `balanced`, `deep-reasoning`, `fast-code`). Each target configuration accepts `model` (string) and `reasoning_effort` (`"low"` / `"medium"` / `"high"`). When defining the `execution_profiles` table, the entry corresponding to `default_execution_profile` (defaults to `"balanced"`) must be included.
+> In `[execution_profiles]` (or `[tool.orchestune.execution_profiles]`), define target-specific tables (`claude-cli`, `agy-cli`, `codex-cli`, `grok-cli`, `cloud-routine`, `codex-cloud`) under each profile name (e.g. `balanced`, `fast-code`, `complex-code`, `deep-reasoning`). Each target configuration accepts `model` (string) and `reasoning_effort` (`"low"` / `"medium"` / `"high"`). When defining the `execution_profiles` table, the entry corresponding to `default_execution_profile` (defaults to `"balanced"`) must be included.
+>
+> Recommended profile progression is `fast-code` → `balanced` (default) → `complex-code` → `deep-reasoning`. Use `complex-code` for Codex CLI tasks where the implementation approach is already decided but changes span multiple modules or require careful regression verification; use `deep-reasoning` when comparing design options or clarifying requirements. On existing installations, add the same `[execution_profiles.complex-code.codex-cli]` table (`model = "gpt-6.2-sol"`, `reasoning_effort = "high"`) to your local `orchestune.toml`. Select it by setting `execution_profile: complex-code` in the task metadata or passing `--profile complex-code` when dispatching to Codex CLI (for example, `orchestune-dispatch -p <N> --dispatch-target codex-cli --profile complex-code`). Because this example defines only `codex-cli`, add a corresponding `[execution_profiles.complex-code.<target>]` mapping before using it with other targets.
 
 #### Reviewer per target (`[reviewer_by_target]`)
 
