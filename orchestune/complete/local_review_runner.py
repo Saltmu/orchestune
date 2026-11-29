@@ -391,10 +391,17 @@ def _merged_meta(
 def _require_matching_head(
     head_sha: str, expected_head_sha: str | None, payload: Mapping[str, Any]
 ) -> None:
-    declared = [expected_head_sha, payload.get("reviewed_head_sha")]
+    declared = [
+        candidate
+        for candidate in (expected_head_sha, payload.get("reviewed_head_sha"))
+        if candidate is not None
+    ]
+    if not declared:
+        raise LocalReviewRunnerError(
+            "Subagent review is missing reviewed_head_sha",
+            reason_code="review_head_mismatch",
+        )
     for candidate in declared:
-        if candidate is None:
-            continue
         if not isinstance(candidate, str) or candidate != head_sha:
             raise LocalReviewRunnerError(
                 "Subagent reviewed_head_sha does not match local HEAD",

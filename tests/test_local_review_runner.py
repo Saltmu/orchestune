@@ -194,11 +194,13 @@ def test_record_subagent_review_writes_bound_evidence(tmp_path: Path) -> None:
     from orchestune.complete.local_review_runner import record_subagent_review
 
     repo, base = _repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
     source = tmp_path / "in.json"
     source.write_text(
         json.dumps(
             {
                 "findings": [{"location": "a.txt:2", "body": "note"}],
+                "reviewed_head_sha": head,
                 "reviewer_meta": {"agent_type": "reviewer"},
             }
         ),
@@ -256,6 +258,18 @@ def test_record_subagent_review_fail_closed(tmp_path: Path) -> None:
         )
     assert raised.value.reason_code == "review_head_mismatch"
     assert not output.exists()
+    unbound = tmp_path / "unbound.json"
+    unbound.write_text(FINDINGS, encoding="utf-8")
+    with pytest.raises(LocalReviewRunnerError, match="missing reviewed_head_sha"):
+        record_subagent_review(
+            repository=REPO,
+            pr_number=PR,
+            base_ref=base,
+            input_path=unbound,
+            output_path=output,
+            repo_root=repo,
+        )
+    assert not output.exists()
 
 
 def test_review_cli_local_skips_parent_lookup(
@@ -307,8 +321,12 @@ def test_review_cli_record_subagent_and_preserves_status_parser(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo, base = _repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
     source = tmp_path / "in.json"
-    source.write_text(FINDINGS, encoding="utf-8")
+    source.write_text(
+        json.dumps(json.loads(FINDINGS) | {"reviewed_head_sha": head}),
+        encoding="utf-8",
+    )
     output = tmp_path / "out.json"
 
     def boom(*_args: object, **_kwargs: object) -> None:
