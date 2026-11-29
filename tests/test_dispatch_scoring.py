@@ -737,3 +737,235 @@ class TestScheduleRequestParameterObject:
 
         with pytest.raises(TypeError, match="unexpected keyword"):
             select_next_tasks(request, unexpected=1)
+
+
+class TestConflictDecisionDetails:
+    """#1962: REASON_CONFLICT 時に競合先のタスク情報を決定的な順序で記録する。"""
+
+    def test_records_active_conflict_target_with_issue_number(self):
+        from orchestune.dispatch.scoring import (
+            REASON_CONFLICT,
+            select_tasks_with_decisions,
+        )
+
+        active = Task(
+            issue_number=1947,
+            subtask_id="local-review-evidence-contract",
+            footprint=("orchestune/complete/review.py",),
+            symbols=(),
+            risk=False,
+            priority="medium",
+            progress_partial=False,
+            status_labels=("status:in-progress",),
+            created_at="2026-01-01T00:00:00+00:00",
+            depends_on=(),
+        )
+        candidate = Task(
+            issue_number=1948,
+            subtask_id="complete-local-review-gate",
+            footprint=("orchestune/complete/review.py",),
+            symbols=(),
+            risk=False,
+            priority="medium",
+            progress_partial=False,
+            status_labels=("status:queued",),
+            created_at="2026-01-01T00:00:00+00:00",
+            depends_on=(),
+        )
+        state = RunState(
+            active_worktrees={
+                "1947": make_test_active_worktree(
+                    1947,
+                    branch="b",
+                    worktree_path="w",
+                    pid=4_200_001,
+                    started_at=1_699_999_000.0,
+                )
+            },
+            launch_history=[],
+        )
+        conflicts = ConflictGraph(
+            (
+                ConflictEdge(
+                    "local-review-evidence-contract",
+                    "complete-local-review-gate",
+                    reason="similarity",
+                ),
+            )
+        )
+
+        result = select_tasks_with_decisions(
+            [candidate],
+            state,
+            now=1_700_000_000.0,
+            max_concurrent=3,
+            max_launches_per_window=3,
+            window_seconds=3600,
+            conflict_graph=conflicts,
+            active_subtask_ids={"local-review-evidence-contract"},
+            known_tasks=[active, candidate],
+        )
+
+        assert result.selected == []
+        assert len(result.decisions) == 1
+        assert result.decisions[0].reason == REASON_CONFLICT
+        assert (
+            result.decisions[0].detail
+            == "conflict: #1947 (local-review-evidence-contract)"
+        )
+
+    def test_records_active_conflict_target_subtask_id_without_issue_number(self):
+        from orchestune.dispatch.scoring import (
+            REASON_CONFLICT,
+            select_tasks_with_decisions,
+        )
+
+        state = RunState(active_worktrees={}, launch_history=[])
+        candidate = _task(2)
+        conflicts = ConflictGraph(
+            (ConflictEdge("task-1", "task-2", reason="similarity"),)
+        )
+
+        result = select_tasks_with_decisions(
+            [candidate],
+            state,
+            now=1_700_000_000.0,
+            max_concurrent=3,
+            max_launches_per_window=3,
+            window_seconds=3600,
+            conflict_graph=conflicts,
+            active_subtask_ids={"task-1"},
+        )
+
+        assert result.decisions[0].reason == REASON_CONFLICT
+        assert result.decisions[0].detail == "conflict: task-1"
+
+    def test_records_same_batch_selected_conflict_target(self):
+        from orchestune.dispatch.scoring import (
+            REASON_CONFLICT,
+            REASON_SELECTED,
+            select_tasks_with_decisions,
+        )
+
+        state = RunState(active_worktrees={}, launch_history=[])
+        high = _task(1, priority="high")
+        conflicting = _task(2, priority="medium")
+        conflicts = ConflictGraph(
+            (ConflictEdge("task-1", "task-2", reason="similarity"),)
+        )
+
+        result = select_tasks_with_decisions(
+            [conflicting, high],
+            state,
+            now=1_700_000_000.0,
+            max_concurrent=3,
+            max_launches_per_window=3,
+            window_seconds=3600,
+            conflict_graph=conflicts,
+        )
+
+        by_issue = {d.issue_number: d for d in result.decisions}
+        assert by_issue[1].reason == REASON_SELECTED
+        assert by_issue[1].detail == ""
+        assert by_issue[2].reason == REASON_CONFLICT
+        assert by_issue[2].detail == "conflict: #1 (task-1)"
+
+    def test_records_multiple_conflict_targets_in_deterministic_sorted_order(self):
+        from orchestune.dispatch.scoring import (
+            REASON_CONFLICT,
+            select_tasks_with_decisions,
+        )
+
+        state = RunState(active_worktrees={}, launch_history=[])
+        candidate = _task(2)
+        conflicts = ConflictGraph(
+            (
+                ConflictEdge("task-z", "task-2", reason="similarity"),
+                ConflictEdge("task-a", "task-2", reason="similarity"),
+                ConflictEdge("task-m", "task-2", reason="similarity"),
+            )
+        )
+
+        result = select_tasks_with_decisions(
+            [candidate],
+            state,
+            now=1_700_000_000.0,
+            max_concurrent=3,
+            max_launches_per_window=3,
+            window_seconds=3600,
+            conflict_graph=conflicts,
+            active_subtask_ids={"task-z", "task-a", "task-m"},
+        )
+
+        assert result.decisions[0].reason == REASON_CONFLICT
+        assert result.decisions[0].detail == "conflict: task-a, task-m, task-z"
+
+    def test_records_conflict_resources_when_present(self):
+        from orchestune.dispatch.scoring import (
+            REASON_CONFLICT,
+            select_tasks_with_decisions,
+        )
+
+        state = RunState(active_worktrees={}, launch_history=[])
+        candidate = _task(2)
+        conflicts = ConflictGraph(
+            (
+                ConflictEdge(
+                    "task-1",
+                    "task-2",
+                    reason="shared-document",
+                    resources=("docs/c.md", "docs/a.md", "docs/b.md"),
+                ),
+            )
+        )
+
+        result = select_tasks_with_decisions(
+            [candidate],
+            state,
+            now=1_700_000_000.0,
+            max_concurrent=3,
+            max_launches_per_window=3,
+            window_seconds=3600,
+            conflict_graph=conflicts,
+            active_subtask_ids={"task-1"},
+        )
+
+        assert result.decisions[0].reason == REASON_CONFLICT
+        assert (
+            result.decisions[0].detail == "conflict: task-1 [docs/a.md, docs/b.md, +1]"
+        )
+
+    def test_decision_to_dict_includes_detail_only_when_non_empty(self):
+        from orchestune.dispatch.scoring import (
+            REASON_CONFLICT,
+            REASON_SELECTED,
+            SchedulingDecision,
+            ScoreComponents,
+            decision_to_dict,
+        )
+
+        selected_payload = decision_to_dict(
+            SchedulingDecision(
+                issue_number=1,
+                subtask_id="task-1",
+                mode="critical-path",
+                score=1.0,
+                components=ScoreComponents(),
+                selected=True,
+                reason=REASON_SELECTED,
+            )
+        )
+        conflict_payload = decision_to_dict(
+            SchedulingDecision(
+                issue_number=2,
+                subtask_id="task-2",
+                mode="critical-path",
+                score=0.5,
+                components=ScoreComponents(),
+                selected=False,
+                reason=REASON_CONFLICT,
+                detail="conflict: #1 (task-1)",
+            )
+        )
+        assert "detail" not in selected_payload
+        assert conflict_payload["detail"] == "conflict: #1 (task-1)"

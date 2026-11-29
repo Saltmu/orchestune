@@ -215,3 +215,96 @@ class TestAsciiSafety:
         """Markdown経路はUTF-8で書かれるため、原文を保つ。"""
         record = _skip(1, REASON_EXTERNAL_LOCK, "feat/日本語 [tests/テスト.py]")
         assert "feat/日本語" in "\n".join(render_skipped_markdown([record]))
+
+
+class TestConflictDetailSummary:
+    """#1962: REASON_CONFLICT の競合先詳細を SkipRecord と Markdown/Text へ出力する。"""
+
+    def test_merge_skips_propagates_decision_detail(self):
+        from orchestune.dispatch.scoring import REASON_CONFLICT
+
+        decision = SchedulingDecision(
+            issue_number=1948,
+            subtask_id="complete-local-review-gate",
+            mode="critical-path",
+            score=0.0,
+            components=ScoreComponents(),
+            selected=False,
+            reason=REASON_CONFLICT,
+            detail="conflict: #1947 (local-review-evidence-contract)",
+        )
+        merged = merge_skips([], [decision])
+        assert merged == [
+            SkipRecord(
+                issue_number=1948,
+                subtask_id="complete-local-review-gate",
+                reason=REASON_CONFLICT,
+                detail="conflict: #1947 (local-review-evidence-contract)",
+            )
+        ]
+
+    def test_renders_conflict_detail_in_markdown_table(self):
+        from orchestune.dispatch.scoring import REASON_CONFLICT
+
+        decision = SchedulingDecision(
+            issue_number=1948,
+            subtask_id="complete-local-review-gate",
+            mode="critical-path",
+            score=0.0,
+            components=ScoreComponents(),
+            selected=False,
+            reason=REASON_CONFLICT,
+            detail="conflict: #1947 (local-review-evidence-contract)",
+        )
+        body = "\n".join(render_skipped_markdown(merge_skips([], [decision])))
+        assert (
+            "| #1948 | `complete-local-review-gate` | 競合するタスクが実行中 |" in body
+        )
+        assert "conflict: #1947 (local-review-evidence-contract)" in body
+        assert "| 競合するタスクが実行中 | - |" not in body
+
+    def test_truncates_many_conflict_targets_in_markdown(self):
+        from orchestune.dispatch.scoring import REASON_CONFLICT
+
+        record = _skip(
+            1948,
+            REASON_CONFLICT,
+            "conflict: task-1, task-2, task-3, task-4, task-5",
+        )
+        body = "\n".join(render_skipped_markdown([record]))
+        assert "conflict: task-1, task-2, task-3, +2" in body
+        assert "task-4" not in body
+        assert "task-5" not in body
+
+    def test_truncates_conflict_targets_without_splitting_bracketed_resources(self):
+        from orchestune.dispatch.scoring import REASON_CONFLICT
+
+        record = _skip(
+            1948,
+            REASON_CONFLICT,
+            "conflict: t1 [a.py, b.py], t2 [c.py], t3 [d.py], t4 [e.py]",
+        )
+        body = "\n".join(render_skipped_markdown([record]))
+        assert "conflict: t1 [a.py, b.py], t2 [c.py], t3 [d.py], +1" in body
+        assert "t4" not in body
+
+    def test_truncates_overly_long_detail_with_ellipsis(self):
+        from orchestune.dispatch.scoring import REASON_CONFLICT
+
+        long_detail = "conflict: " + "very-long-subtask-identifier-" * 6
+        record = _skip(1948, REASON_CONFLICT, long_detail)
+        body = "\n".join(render_skipped_markdown([record]))
+        assert "..." in body
+        assert long_detail not in body
+
+    def test_renders_conflict_detail_in_text_summary_ascii_safe(self):
+        from orchestune.dispatch.scoring import REASON_CONFLICT
+
+        record = _skip(
+            1948,
+            REASON_CONFLICT,
+            "conflict: #1947 (local-review-evidence-contract)",
+        )
+        rendered = "\n".join(render_skipped_text([record]))
+        rendered.encode("ascii")
+        assert "conflict: #1947 (local-review-evidence-contract)" in rendered

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, cast
@@ -160,6 +160,7 @@ class SchedulingDecision:
     exact_downstream: bool = True
     selected: bool = False
     reason: str = ""
+    detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -171,7 +172,10 @@ class SchedulingResult:
 
 def decision_to_dict(decision: SchedulingDecision) -> dict:
     """イベントログ／JSONレポート用のプレーンなdictへ変換する。"""
-    return dataclasses.asdict(decision)
+    payload = dataclasses.asdict(decision)
+    if not payload.get("detail"):
+        payload.pop("detail", None)
+    return payload
 
 
 def reconcile_decisions_with_launches(
@@ -540,6 +544,65 @@ def _excluded_decision(
     )
 
 
+_MAX_CONFLICT_RESOURCES = 2
+
+
+def _subtask_issue_numbers(
+    known_tasks: Iterable[TaskMetadata] | None,
+    candidate_tasks: Sequence[TaskMetadata],
+) -> dict[str, int]:
+    return {
+        task.subtask_id: task.issue_number
+        for task in (*(known_tasks or ()), *candidate_tasks)
+        if task.subtask_id
+    }
+
+
+def _format_conflict_target(
+    subtask_id: str,
+    other: str,
+    conflict_graph: ConflictGraph,
+    issue_numbers: Mapping[str, int],
+) -> str:
+    issue_number = issue_numbers.get(other)
+    label = f"#{issue_number} ({other})" if issue_number is not None else other
+    pair = frozenset((subtask_id, other))
+    resources = sorted(
+        {
+            resource
+            for edge in conflict_graph.edges
+            if edge.pair == pair
+            for resource in edge.resources
+        }
+    )
+    if not resources:
+        return label
+    shown = resources[:_MAX_CONFLICT_RESOURCES]
+    remainder = len(resources) - len(shown)
+    suffix = f", +{remainder}" if remainder else ""
+    return f"{label} [{', '.join(shown)}{suffix}]"
+
+
+def _conflict_detail_for_task(
+    subtask_id: str,
+    unavailable: set[str],
+    conflict_graph: ConflictGraph | None,
+    issue_numbers: Mapping[str, int],
+) -> str:
+    if conflict_graph is None:
+        return ""
+    conflicts = sorted(
+        other for other in unavailable if conflict_graph.has_conflict(subtask_id, other)
+    )
+    if not conflicts:
+        return ""
+    entries = [
+        _format_conflict_target(subtask_id, other, conflict_graph, issue_numbers)
+        for other in conflicts
+    ]
+    return f"conflict: {', '.join(entries)}"
+
+
 def _apply_resource_constraints(
     ranked: list[tuple[TaskMetadata, SchedulingDecision]],
     slots: int,
@@ -547,9 +610,14 @@ def _apply_resource_constraints(
     conflict_graph: ConflictGraph | None,
     active_subtask_ids: set[str] | None,
     slot_exhausted_reason: str = REASON_QUOTA_EXHAUSTED,
+    subtask_issue_numbers: Mapping[str, int] | None = None,
 ) -> SchedulingResult:
     """クオータ・競合・トークン予算の順に制約を当てて貪欲に選ぶ。"""
     unavailable = set(active_subtask_ids or ())
+    issue_numbers = {
+        **{task.subtask_id: task.issue_number for task, _ in ranked if task.subtask_id},
+        **(subtask_issue_numbers or {}),
+    }
     selected: list[TaskMetadata] = []
     decisions: list[SchedulingDecision] = []
     projected_tokens = 0
@@ -558,10 +626,13 @@ def _apply_resource_constraints(
         if len(selected) >= slots:
             decisions.append(replace(decision, reason=slot_exhausted_reason))
             continue
-        if conflict_graph is not None and any(
-            conflict_graph.has_conflict(task.subtask_id, other) for other in unavailable
-        ):
-            decisions.append(replace(decision, reason=REASON_CONFLICT))
+        conflict_detail = _conflict_detail_for_task(
+            task.subtask_id, unavailable, conflict_graph, issue_numbers
+        )
+        if conflict_detail:
+            decisions.append(
+                replace(decision, reason=REASON_CONFLICT, detail=conflict_detail)
+            )
             continue
         cost = decision.estimated_tokens
         # 先頭1件はトークン予算で弾かない。単体で残予算を超える見積りのタスク
@@ -738,6 +809,9 @@ def _execute_schedule_request(req: ScheduleRequest) -> SchedulingResult:
         req.active_subtask_ids,
         slot_exhausted_reason=_slot_exhausted_reason(
             run_state, req.now, req.window_seconds, req.max_tokens_per_window
+        ),
+        subtask_issue_numbers=_subtask_issue_numbers(
+            req.known_tasks, req.candidate_tasks
         ),
     )
     return _append_excluded_decisions(result, excluded, inputs)
