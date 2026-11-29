@@ -31,9 +31,11 @@ from orchestune.infra.process_utils import is_process_alive
 from orchestune.ledger.completion_records import InvalidLedgerRecord
 from orchestune.ledger.completion_reservations import completion_handoff_matches_active
 from orchestune.ledger.recovery_receipts import (
+    RELEASE_OPERATION,
     GcReleaseReceipt,
     ReclaimReceipt,
     RecoveryReceiptValue,
+    ReleaseReceipt,
     invalid_recovery_receipt_identity,
 )
 from orchestune.ledger.run_state import GC_RELEASE_OPERATION, ActiveWorktree, RunState
@@ -88,7 +90,7 @@ def assess_worktree_reclaim(
             )
         )
     key, receipt = matches[0]
-    if not isinstance(receipt, GcReleaseReceipt):
+    if not isinstance(receipt, GcReleaseReceipt | ReleaseReceipt):
         detail = (
             "the GC release receipt snapshot is unreadable"
             if isinstance(receipt, InvalidLedgerRecord)
@@ -97,9 +99,9 @@ def assess_worktree_reclaim(
         )
         return ReclaimAssessment(diagnostic=manual(detail))
     try:
-        released = _released_generation(run_state, workspace, reservation, receipt)
-        if receipt.worktree_path != str(path.resolve()):
-            raise ValueError("the retained worktree path differs from the receipt")
+        released = _released_generation(
+            run_state, workspace, reservation, receipt, path
+        )
         previous = _previous_claim_ids(receipt, reservation)
     except ValueError as error:
         return ReclaimAssessment(diagnostic=manual(str(error)))
@@ -164,7 +166,7 @@ def record_reclaim_phase(
         (
             k
             for k, r in run_state.recovery_receipts.items()
-            if isinstance(r, GcReleaseReceipt)
+            if isinstance(r, GcReleaseReceipt | ReleaseReceipt)
             and r.reclaim is not None
             and r.reclaim.new_claim_id == claim_id
         ),
@@ -173,7 +175,7 @@ def record_reclaim_phase(
     if key is None or claim_id is None:
         return
     receipt = run_state.recovery_receipts[key]
-    if not isinstance(receipt, GcReleaseReceipt):
+    if not isinstance(receipt, GcReleaseReceipt | ReleaseReceipt):
         raise ValueError("reclaim phase receipt is not a gc-release record")
     previous = receipt.reclaim
     superseded = list(previous.superseded_claim_ids if previous else ())
@@ -198,6 +200,24 @@ def _manual_review(path: Path, branch: str, marker_claim: Any, problem: str) -> 
     )
 
 
+def _is_reclaimable_invalid(
+    receipt: RecoveryReceiptValue,
+    workspace: ClaimWorkspace,
+    issue_number: int,
+    claim_id: str | None = None,
+) -> bool:
+    return any(
+        invalid_recovery_receipt_identity(
+            receipt,
+            operation=op,
+            repository_id=workspace.repository_identity,
+            issue_number=issue_number,
+            claim_id=claim_id,
+        )
+        for op in (GC_RELEASE_OPERATION, RELEASE_OPERATION)
+    )
+
+
 def _matching_receipts(
     run_state: RunState,
     workspace: ClaimWorkspace,
@@ -206,50 +226,42 @@ def _matching_receipts(
 ) -> list[tuple[str, RecoveryReceiptValue]]:
     """The receipt of the marker's own generation, else of a takeover it only
     prepared (a generation that went further has a receipt of its own)."""
+    issue = reservation.core.issue_number
     receipts = [
         (key, receipt)
         for key, receipt in run_state.recovery_receipts.items()
         if (
-            isinstance(receipt, GcReleaseReceipt)
+            isinstance(receipt, GcReleaseReceipt | ReleaseReceipt)
             and receipt.repository_id == workspace.repository_identity
-            and receipt.issue_number == reservation.core.issue_number
+            and receipt.issue_number == issue
         )
-        or invalid_recovery_receipt_identity(
-            receipt,
-            operation=GC_RELEASE_OPERATION,
-            repository_id=workspace.repository_identity,
-            issue_number=reservation.core.issue_number,
-        )
+        or _is_reclaimable_invalid(receipt, workspace, issue)
     ]
     released = [
         (key, receipt)
         for key, receipt in receipts
-        if (isinstance(receipt, GcReleaseReceipt) and receipt.claim_id == marker_claim)
-        or invalid_recovery_receipt_identity(
-            receipt,
-            operation=GC_RELEASE_OPERATION,
-            repository_id=workspace.repository_identity,
-            issue_number=reservation.core.issue_number,
-            claim_id=marker_claim,
+        if (
+            isinstance(receipt, GcReleaseReceipt | ReleaseReceipt)
+            and receipt.claim_id == marker_claim
         )
+        or _is_reclaimable_invalid(receipt, workspace, issue, marker_claim)
     ]
     return released or [
         (key, receipt)
         for key, receipt in receipts
-        if isinstance(receipt, GcReleaseReceipt)
+        if isinstance(receipt, GcReleaseReceipt | ReleaseReceipt)
         and receipt.reclaim is not None
         and receipt.reclaim.new_claim_id == marker_claim
         and receipt.reclaim.phase == PHASE_PREPARED
     ]
 
 
-def _released_generation(
-    run_state: RunState,
+def _validate_gc_receipt(
     workspace: ClaimWorkspace,
     reservation: ActiveWorktree,
     receipt: GcReleaseReceipt,
+    path: Path,
 ) -> ActiveWorktree:
-    """Bind the receipt to the immutable completion evidence it released."""
     if (
         receipt.schema_version != 1
         or receipt.repository_id != workspace.repository_identity
@@ -274,6 +286,65 @@ def _released_generation(
         receipt.completion_id,
     ):
         raise ValueError("the GC release receipt snapshot differs from the receipt")
+    if receipt.worktree_path != str(path.resolve()):
+        raise ValueError("the retained worktree path differs from the receipt")
+    return released
+
+
+def _validate_operator_release_receipt(
+    workspace: ClaimWorkspace,
+    reservation: ActiveWorktree,
+    receipt: ReleaseReceipt,
+    path: Path,
+) -> ActiveWorktree:
+    if (
+        receipt.schema_version != 1
+        or receipt.repository_id != workspace.repository_identity
+        or receipt.issue_number != reservation.core.issue_number
+        or receipt.worktree_action != "retain"
+    ):
+        raise ValueError("the release receipt does not match this claim")
+    released = receipt.active.value
+    if (
+        released.core.issue_number,
+        released.core.branch,
+        released.claim.claim_id,
+    ) != (
+        reservation.core.issue_number,
+        reservation.core.branch,
+        receipt.claim_id,
+    ):
+        raise ValueError("the release receipt snapshot differs from the receipt")
+    if released.completion.completion_result != "blocked":
+        raise ValueError("operator release reclaim requires a blocked completion")
+    if released.launch.external_id or released.launch.launch_phase in {
+        "launching",
+        "unknown",
+        "prepared",
+    }:
+        raise ValueError("external or uncertain launch cannot be reclaimed")
+    if (
+        not released.core.worktree_path
+        or registered_claim_path(released, workspace.run_state_path).resolve()
+        != path.resolve()
+    ):
+        raise ValueError("the retained worktree path differs from the receipt")
+    return released
+
+
+def _released_generation(
+    run_state: RunState,
+    workspace: ClaimWorkspace,
+    reservation: ActiveWorktree,
+    receipt: GcReleaseReceipt | ReleaseReceipt,
+    path: Path,
+) -> ActiveWorktree:
+    """Bind the receipt to the immutable completion evidence it released."""
+    released = (
+        _validate_gc_receipt(workspace, reservation, receipt, path)
+        if isinstance(receipt, GcReleaseReceipt)
+        else _validate_operator_release_receipt(workspace, reservation, receipt, path)
+    )
     if not completion_handoff_matches_active(run_state, released):
         raise ValueError("the completion evidence does not match the released claim")
     if any(
@@ -290,7 +361,7 @@ def _released_generation(
 
 
 def _previous_claim_ids(
-    receipt: GcReleaseReceipt, reservation: ActiveWorktree
+    receipt: GcReleaseReceipt | ReleaseReceipt, reservation: ActiveWorktree
 ) -> frozenset[str]:
     """Generations this claim may move the marker away from.
 
@@ -318,7 +389,7 @@ def _verify_retained(
         validate_claim_worktree(released, state_path, require_marker=False)
         if registered_claim_path(released, state_path).resolve() != path.resolve():
             return "the released claim registered a different worktree"
-        outside = _changes_outside_footprint(path, released.claim.base_sha, reservation)
+        outside = changes_outside_footprint(path, released.claim.base_sha, reservation)
     except (OSError, ValueError) as error:
         return str(error)
     if is_process_alive(released.launch.pid):
@@ -330,7 +401,7 @@ def _verify_retained(
     return None
 
 
-def _changes_outside_footprint(
+def changes_outside_footprint(
     path: Path, base_sha: str | None, reservation: ActiveWorktree
 ) -> list[str]:
     """Committed, staged, unstaged and untracked files; ignored files are caches."""

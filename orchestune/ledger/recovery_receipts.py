@@ -78,6 +78,7 @@ class ReleaseReceiptStored(ReleaseReceiptJson, total=False):
     launch_attempt_id: str
     external_id: str
     execution_identity: RecoveryExecutionIdentityJson
+    reclaim: RawJson
 
 
 class RestoreMarkerJson(RecoveryReceiptBaseJson):
@@ -321,6 +322,7 @@ class ReleaseReceipt(RecoveryReceiptBase):
     launch_attempt_id: str | None = None
     external_id: str | None = None
     execution_identity: RecoveryExecutionIdentity | None = None
+    reclaim: ReclaimReceipt | None = None
 
     def to_dict(self) -> RawJson:
         current: ReleaseReceiptStored = {
@@ -342,6 +344,8 @@ class ReleaseReceipt(RecoveryReceiptBase):
             current["external_id"] = self.external_id
         if self.execution_identity is not None:
             current["execution_identity"] = self.execution_identity.to_json()
+        if self.reclaim is not None:
+            current["reclaim"] = self.reclaim.to_dict()
         return _preserved_json(
             self._codec_source_json,
             self._codec_original_fields,
@@ -628,6 +632,7 @@ def _decode_release(raw: RawJson) -> ReleaseReceipt:
         launch_attempt_id=_optional(raw, "launch_attempt_id", str),
         external_id=_optional(raw, "external_id", str),
         execution_identity=identity,
+        reclaim=_decode_reclaim(raw.get("reclaim")),
         _codec_source_json=deepcopy(raw),
         _codec_original_fields=deepcopy(raw),
     )

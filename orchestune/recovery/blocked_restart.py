@@ -17,6 +17,7 @@ from orchestune.claim.local_identity import (
 )
 from orchestune.claim.ownership import with_claim
 from orchestune.claim.workspace import ClaimWorkspace
+from orchestune.claim.worktree_reclaim import changes_outside_footprint
 from orchestune.complete.journal import with_completion
 from orchestune.forge import GitHubForge
 from orchestune.infra.json_state import write_json_atomic
@@ -25,7 +26,7 @@ from orchestune.labels import StatusLabel
 from orchestune.ledger.active_codec import (
     encode_active_worktree,
 )
-from orchestune.ledger.active_records import ActiveCompletionJournal
+from orchestune.ledger.active_records import ActiveCompletionJournal, LaunchInfo
 from orchestune.ledger.completion_reservations import completion_handoff_matches_active
 from orchestune.ledger.recovery_receipts import (
     RESTART_BLOCKED_OPERATION,
@@ -88,6 +89,31 @@ def _publish_metadata(forge: Any, active: ActiveWorktree) -> None:
         forge.update_issue_body(issue.number, body)
 
 
+def _assert_restartable_owner(active: ActiveWorktree, request: RecoveryRequest) -> None:
+    if active.launch.external_id:
+        raise ValueError("Restart supports only interactive local claims")
+    if active.claim.owner_kind == "interactive":
+        return
+    if active.claim.owner_kind == "dispatch":
+        if request.takeover_dispatch:
+            return
+        raise ValueError(
+            "Restart supports only interactive local claims; pass --takeover-dispatch to take over a stopped local dispatch claim"
+        )
+    raise ValueError("Restart supports only interactive local claims")
+
+
+def _verify_footprint(active: ActiveWorktree, target: Path) -> None:
+    if not active.core.declared_footprint:
+        return
+    outside = changes_outside_footprint(target, active.claim.base_sha, active)
+    if outside:
+        raise ValueError(
+            "retained changes are outside the reservation footprint: "
+            + ", ".join(outside)
+        )
+
+
 def _selected(
     request: RecoveryRequest, state: RunState, workspace: ClaimWorkspace, cwd: Path
 ) -> ActiveWorktree:
@@ -96,12 +122,12 @@ def _selected(
         raise ValueError(
             f"Claim generation changed or active claim is absent; for an eligible orphan PR, preview orchestune claim {request.issue_number} --adopt-pr <PR>"
         )
-    if active.claim.owner_kind != "interactive" or active.launch.external_id:
-        raise ValueError("Restart supports only interactive local claims")
+    _assert_restartable_owner(active, request)
     _, problem = inspect_claim(active, state, workspace, cwd, restore_marker=False)
     if problem:
         raise ValueError(problem)
-    validate_claim_worktree(active, workspace.run_state_path)
+    target = validate_claim_worktree(active, workspace.run_state_path)
+    _verify_footprint(active, target)
     if (
         active.completion.completion_result != "blocked"
         or not completion_handoff_matches_active(state, active)
@@ -162,11 +188,13 @@ def _resume_prepared(
     cwd: Path,
     forge: Any,
 ) -> RecoveryResult | None:
+    try:
+        _assert_restartable_owner(active, request)
+    except ValueError as error:
+        raise ValueError("Prepared restart source differs") from error
     if (
         receipt.reason != request.reason
         or active.claim.claim_id != request.claim_id
-        or active.claim.owner_kind != "interactive"
-        or active.launch.external_id
         or active.completion.completion_result != "blocked"
         or not completion_handoff_matches_active(state, active)
     ):
@@ -207,10 +235,13 @@ def _replacement(active: ActiveWorktree) -> ActiveWorktree:
         active,
         replace(
             active.claim,
+            owner_kind="interactive",
             claim_id=f"claim-{uuid4().hex}",
             claimed_at=datetime.now(UTC).timestamp(),
         ),
     )
+    if active.claim.owner_kind == "dispatch":
+        restarted = replace(restarted, launch=LaunchInfo())
     return with_completion(
         restarted,
         ActiveCompletionJournal(
@@ -325,15 +356,19 @@ def _planned_replacement(
         replacement = receipt.replacement.value
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError("Invalid prepared restart replacement") from error
-    expected = with_completion(
-        with_claim(
-            active,
-            replace(
-                active.claim,
-                claim_id=replacement.claim.claim_id,
-                claimed_at=replacement.claim.claimed_at,
-            ),
+    restarted = with_claim(
+        active,
+        replace(
+            active.claim,
+            owner_kind="interactive",
+            claim_id=replacement.claim.claim_id,
+            claimed_at=replacement.claim.claimed_at,
         ),
+    )
+    if active.claim.owner_kind == "dispatch":
+        restarted = replace(restarted, launch=LaunchInfo())
+    expected = with_completion(
+        restarted,
         ActiveCompletionJournal(
             completion_policy_config=active.completion.completion_policy_config
         ),
