@@ -64,6 +64,8 @@ class ReviewSummary:
     review_target_sha_source: str | None = None
     judgment_digest: str | None = None
     judgment_counts: dict[str, int] = field(default_factory=dict)
+    review_backend: str | None = None
+    evidence_digest: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -75,6 +77,8 @@ class ReviewSummary:
             "reviewed_head_sha",
             "review_target_sha_source",
             "judgment_digest",
+            "review_backend",
+            "evidence_digest",
         ):
             value = getattr(self, name)
             if value is not None:
@@ -200,7 +204,13 @@ def _review_from_value(value: Any) -> ReviewSummary | object:
     if verdict is not None and not isinstance(verdict, str):
         return _INVALID
     evidence = {}
-    for name in ("reviewed_head_sha", "review_target_sha_source", "judgment_digest"):
+    for name in (
+        "reviewed_head_sha",
+        "review_target_sha_source",
+        "judgment_digest",
+        "review_backend",
+        "evidence_digest",
+    ):
         raw = value.get(name)
         if raw is not None and not isinstance(raw, str):
             return _INVALID

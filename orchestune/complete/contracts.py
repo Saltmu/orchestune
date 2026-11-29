@@ -219,12 +219,17 @@ class CompletionEvidence:
     base_sha: str | None = None
     attempt: int | None = None
     read_evidence: ReadEvidenceV1 | None = None
+    local_review_evidence: Path | None = None
 
     def __post_init__(self) -> None:
         if self.read_evidence is not None and not isinstance(
             self.read_evidence, ReadEvidenceV1
         ):
             raise TypeError("read_evidence must be ReadEvidenceV1 or None")
+        if self.local_review_evidence is not None and not isinstance(
+            self.local_review_evidence, Path
+        ):
+            raise TypeError("local_review_evidence must be Path or None")
 
 
 @dataclass(frozen=True)
@@ -238,6 +243,7 @@ class DonePayload:
     reviewer: str | None = None
     review_reply: Path | None = None
     read_evidence: ReadEvidenceV1 | None = None
+    local_review_evidence: Path | None = None
 
     def __post_init__(self) -> None:
         if not is_valid_pr_number(self.pr):
@@ -253,6 +259,10 @@ class DonePayload:
             self.read_evidence, ReadEvidenceV1
         ):
             raise TypeError("read_evidence must be ReadEvidenceV1 or None")
+        if self.local_review_evidence is not None and not isinstance(
+            self.local_review_evidence, Path
+        ):
+            raise TypeError("local_review_evidence must be Path or None")
 
 
 @dataclass(frozen=True)
@@ -331,6 +341,7 @@ def _resolve_done_payload(
     ci = kwargs.pop("ci", None)
     baseline_regressions = kwargs.pop("baseline_regressions", ())
     read_evidence = kwargs.pop("read_evidence", None)
+    local_review_evidence = kwargs.pop("local_review_evidence", None)
     if evidence is not None:
         resolved_review = evidence.review if review is None else review
         resolved_reviewer = evidence.reviewer if reviewer is None else reviewer
@@ -346,6 +357,11 @@ def _resolve_done_payload(
         resolved_read_evidence = (
             evidence.read_evidence if read_evidence is None else read_evidence
         )
+        resolved_local_review_evidence = (
+            evidence.local_review_evidence
+            if local_review_evidence is None
+            else local_review_evidence
+        )
     else:
         resolved_review = review or ReviewSummary()
         resolved_reviewer = reviewer
@@ -353,6 +369,7 @@ def _resolve_done_payload(
         resolved_ci = ci
         resolved_regressions = tuple(baseline_regressions)
         resolved_read_evidence = read_evidence
+        resolved_local_review_evidence = local_review_evidence
 
     return DonePayload(
         pr=pr,
@@ -362,6 +379,7 @@ def _resolve_done_payload(
         ci=resolved_ci,
         baseline_regressions=resolved_regressions,
         read_evidence=resolved_read_evidence,
+        local_review_evidence=resolved_local_review_evidence,
     )
 
 
@@ -375,10 +393,15 @@ def _resolve_blocked_payload(
     review = kwargs.pop("review", None)
     ci = kwargs.pop("ci", None)
     read_evidence = kwargs.pop("read_evidence", None)
+    local_review_evidence = kwargs.pop("local_review_evidence", None)
     if read_evidence is not None or (
         evidence is not None and evidence.read_evidence is not None
     ):
         raise ValueError("read_evidence is only valid for done")
+    if local_review_evidence is not None or (
+        evidence is not None and evidence.local_review_evidence is not None
+    ):
+        raise ValueError("local_review_evidence is only valid for done")
     if evidence is not None:
         resolved_base_sha = evidence.base_sha if base_sha is None else base_sha
         resolved_attempt = evidence.attempt if attempt is None else attempt
@@ -544,6 +567,10 @@ class CompleteRequest:
                 self.payload.read_evidence, ReadEvidenceV1
             ):
                 raise ValueError("Done request read_evidence must be ReadEvidenceV1")
+            if self.payload.local_review_evidence is not None and not isinstance(
+                self.payload.local_review_evidence, Path
+            ):
+                raise ValueError("local_review_evidence must be Path or None")
         elif self.result == RESULT_NOT_NEEDED:
             if self.payload is not None and not isinstance(
                 self.payload, NotNeededPayload
@@ -621,6 +648,10 @@ def completion_request_fingerprint(request: CompleteRequest) -> str:
         if request.payload.read_evidence is not None:
             payload["read_evidence"] = read_evidence_to_dict(
                 request.payload.read_evidence
+            )
+        if request.payload.local_review_evidence is not None:
+            payload["local_review_evidence"] = str(
+                request.payload.local_review_evidence
             )
     elif isinstance(request.payload, BlockedPayload):
         payload.update(
