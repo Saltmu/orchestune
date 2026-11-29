@@ -893,11 +893,12 @@ When GitHub App review is unavailable or `review-backend` is set to `"local-cli"
 - **Subagent (`subagent`)**:
   ```bash
   orchestune review record-subagent --pr 456 --input .orchestune/tmp/task-123/subagent-review-input.json \
-    --output .orchestune/tmp/task-123/local-review-evidence.json --reviewer subagent
+    --output .orchestune/tmp/task-123/local-review-evidence.json --reviewer subagent --expected-head <head_sha>
   ```
-- **Completion with local review evidence**:
+  (The input JSON must include `reviewed_head_sha`, or `--expected-head <head_sha>` must be supplied.)
+- **Completion with local review evidence** (`--reviewer` must match the reviewer recorded in the evidence, e.g. `codex` for `local-cli` or `subagent` for `subagent`):
   ```bash
-  orchestune complete --apply --issue 123 --pr 456 --result done --reviewer codex \
+  orchestune complete --apply --issue 123 --pr 456 --result done --reviewer <codex|subagent> \
     --review-reply .orchestune/tmp/task-123/review-reply.md \
     --local-review-evidence .orchestune/tmp/task-123/local-review-evidence.json
   ```

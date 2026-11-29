@@ -875,11 +875,12 @@ GitHub App が未導入の環境や、`review-backend` に `"local-cli"`・`"sub
 - **サブエージェント（`subagent`）**:
   ```bash
   orchestune review record-subagent --pr 456 --input .orchestune/tmp/task-123/subagent-review-input.json \
-    --output .orchestune/tmp/task-123/local-review-evidence.json --reviewer subagent
+    --output .orchestune/tmp/task-123/local-review-evidence.json --reviewer subagent --expected-head <head_sha>
   ```
-- **ローカルレビュー証跡を用いた完了申告**:
+  （入力 JSON に `reviewed_head_sha` を含めるか、`--expected-head <head_sha>` の指定が必須です。）
+- **ローカルレビュー証跡を用いた完了申告**（`--reviewer` は証跡に記録されたレビュアーと一致させる必要があります。例: `local-cli` なら `codex`、`subagent` なら `subagent`）:
   ```bash
-  orchestune complete --apply --issue 123 --pr 456 --result done --reviewer codex \
+  orchestune complete --apply --issue 123 --pr 456 --result done --reviewer <codex|subagent> \
     --review-reply .orchestune/tmp/task-123/review-reply.md \
     --local-review-evidence .orchestune/tmp/task-123/local-review-evidence.json
   ```
