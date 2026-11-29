@@ -882,6 +882,29 @@ orchestune complete --apply --issue 123 --pr 456 --result done --reviewer codex 
   --read-evidence .orchestune/tmp/task-123/read-evidence.json
 ```
 
+**Local CLI and Subagent Review Backends (`review-backend`)**
+
+When GitHub App review is unavailable or `review-backend` is set to `"local-cli"`, `"subagent"`, or `"auto"` (falling back on `wait_for_review.py` Exit 20 or Exit 21; fallback is prohibited on Exit 2, 11, 12, or 30), run the review locally and pass `--local-review-evidence` to `orchestune complete`:
+
+- **Local CLI (`local-cli`)**:
+  ```bash
+  orchestune review local --pr 456 --reviewer codex --output .orchestune/tmp/task-123/local-review-evidence.json
+  ```
+- **Subagent (`subagent`)**:
+  ```bash
+  orchestune review record-subagent --pr 456 --input .orchestune/tmp/task-123/subagent-review-input.json \
+    --output .orchestune/tmp/task-123/local-review-evidence.json --reviewer subagent --expected-head <head_sha>
+  ```
+  (The input JSON must include `reviewed_head_sha`, or `--expected-head <head_sha>` must be supplied.)
+- **Completion with local review evidence** (`--reviewer` must match the reviewer recorded in the evidence, e.g. `codex` for `local-cli` or `subagent` for `subagent`):
+  ```bash
+  orchestune complete --apply --issue 123 --pr 456 --result done --reviewer <codex|subagent> \
+    --review-reply .orchestune/tmp/task-123/review-reply.md \
+    --local-review-evidence .orchestune/tmp/task-123/local-review-evidence.json
+  ```
+
+Both `orchestune review local` and `orchestune review record-subagent` bind `reviewed_head_sha` and `diff_digest` to the PR HEAD in the local JSON artifact. If a fix commit advances HEAD, re-run the review and regenerate the evidence before calling `orchestune complete`.
+
 After a rebase or push changes the HEAD, do not rebind old evidence: review the new HEAD and regenerate evidence for it. When the gate reports `unknown`, inspect the checkpoint, Issue Outcome, snapshot, and corresponding Git objects. Before enabling `required` on an existing parent, verify that snapshots can be rebuilt from receipts and Outcomes for integrated children. Keep the mode at `advisory` while history is incomplete; never treat `unknown` as no reads.
 
 **Two levels of explicit human skip**

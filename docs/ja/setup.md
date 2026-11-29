@@ -273,6 +273,15 @@ PATH 上の `claude` と `codex` が片方だけの場合、上書きのない `
 
 レビュー用CLIが両方ある場合と両方ない場合は、解決済みの実行ターゲットからクロスベンダーレビューの担当を決定します。`claude-cli`と`cloud-routine`はCodex、`codex-cli`・`codex-cloud`・`agy-cli`・`grok-cli`はClaudeへレビューを依頼します。この選択は`--dispatch-target auto`が具体的なターゲットへ解決された後に行われます。設定ファイル（`orchestune.toml`）の `reviewer-bot = "claude"` または `reviewer-bot = "codex"` で、全ターゲットのレビュアーを固定できます。ターゲットごとに変えたい場合は `reviewer-bot = "auto"` のまま `[reviewer_by_target]` に `grok-cli = "codex"` のように書きます。書いたターゲットだけが既定から変わり、書かなかったターゲットは既定のままです。`local` もここで指定できます。キーは実行ターゲット名（`auto` 以外）、値は `"claude"` か `"codex"` です。カスタム `local-cmd` では `{reviewer_bot}` プレースホルダーを利用でき、それ以外の任意コマンドにはレビュー指示を自動追記しません。
 
+#### レビューバックエンド（`review-backend`）
+
+`orchestune.toml`（または `pyproject.toml` の `[tool.orchestune]`）の `review-backend` で、子 PR レビューの実行方式を設定できます。
+
+- `"github-app"`: `scripts/wait_for_review.py` を用いて GitHub App（`@claude review` / `@codex review`）でレビューします。
+- `"local-cli"`: GitHub App を使わず、`orchestune review local` でローカル CLI レビューを実行します。
+- `"subagent"`: `orchestune review record-subagent` で独立したサブエージェントによるレビューを記録します。
+- `"auto"`: まず `"github-app"` を試行し、`wait_for_review.py` が Exit 20（タイムアウト）または Exit 21（トラッカー停滞）で終了した場合に、累積ラウンド数とレビュアーを引き継いで `"local-cli"`（`orchestune review local`）へフォールバックします。Exit 2・11・12・30 でのフォールバックは禁止されています。
+
 > [!IMPORTANT]
 > **信頼モデルとセキュリティ上の危険性について**
 > 

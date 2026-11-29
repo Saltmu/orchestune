@@ -273,6 +273,15 @@ When exactly one of `claude` and `codex` is on PATH, unoverridden `auto` uses th
 
 When both or neither review CLI is on PATH, the resolved execution target determines a cross-vendor PR reviewer: `claude-cli` and `cloud-routine` request Codex, while `codex-cli`, `codex-cloud`, `agy-cli`, and `grok-cli` request Claude. This selection happens after `--dispatch-target auto` resolves to a concrete target. Use `reviewer-bot = "claude"` or `reviewer-bot = "codex"` in your configuration file (`orchestune.toml`) to fix the reviewer for every target. To vary it per target, keep `reviewer-bot = "auto"` and add entries such as `grok-cli = "codex"` under `[reviewer_by_target]`; only the listed targets change and the rest keep the defaults. `local` can be listed too. Keys are execution target names (except `auto`); values are `"claude"` or `"codex"`. A custom `local-cmd` may use the `{reviewer_bot}` placeholder; arbitrary custom commands are otherwise left unchanged.
 
+#### Review Backend (`review-backend`)
+
+You can configure how child PR reviews are executed using `review-backend` in `orchestune.toml` (or `[tool.orchestune]` in `pyproject.toml`):
+
+- `"github-app"`: Use the GitHub App (`@claude review` / `@codex review`) via `scripts/wait_for_review.py`.
+- `"local-cli"`: Run a local CLI review via `orchestune review local` without requiring a GitHub App.
+- `"subagent"`: Record an independent subagent review via `orchestune review record-subagent`.
+- `"auto"`: Try `"github-app"` first; if `wait_for_review.py` fails with Exit 20 (timeout) or Exit 21 (stalled tracker), fall back to `"local-cli"` (`orchestune review local`) while preserving the cumulative round count and reviewer. Fallback is prohibited on Exit 2, 11, 12, or 30.
+
 > [!IMPORTANT]
 > **Trust Model and Security Risks**
 > 
