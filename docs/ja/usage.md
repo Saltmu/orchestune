@@ -502,14 +502,14 @@ orchestune dispatch --apply -p <N> --loop
 
 #### Fail-Closed 制約
 
-- `--loop` は `--apply` 必須です（dry-run 不可）。読み取り専用で監視したい場合は `orchestune status --watch` または `orchestune status -p <N> --dispatch-report <path>` を使用してください。
+- `--loop` は `--apply` 必須です（dry-run 不可）。読み取り専用で監視したい場合は `orchestune status -p <N> --watch` または `orchestune status -p <N> --dispatch-report <path>` を使用してください。
 - `--interval` / `--max-cycles` / `--max-duration-seconds` / `--max-consecutive-errors` / `--bell` は `--loop` なしでは指定できません。
 - 環境変数 `ORCHESTUNE_DISPATCH_REPORT_PATH` は `--loop` と併用できません。
 
 #### 監視・状態確認コマンドとの使い分け
 
-- worktree のリアルタイム監視: `orchestune status --watch`（`-p` と `--watch` は併用不可）
-- 最新サイクルの親統合状態確認: `orchestune status -p <N> --dispatch-report <result.json>`
+- 親 Issue・worktree のリアルタイム監視: `orchestune status -p <N> --watch`（全体の worktree のみなら `orchestune status --watch`）
+- 保存済みレポートによる親統合状態確認: `orchestune status -p <N> --dispatch-report <result.json>`（`--dispatch-report` と `--watch` は併用不可）
 - 人手介入待ちタスクの詳細確認: `orchestune blocked -p <N> --detail`
 
 #### 終了コード一覧

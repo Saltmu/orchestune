@@ -520,14 +520,14 @@ orchestune dispatch --apply -p <N> --loop
 
 #### Fail-Closed Constraints
 
-- `--loop` requires `--apply` (dry-run is not allowed). For read-only monitoring, use `orchestune status --watch` or `orchestune status -p <N> --dispatch-report <path>`.
+- `--loop` requires `--apply` (dry-run is not allowed). For read-only monitoring, use `orchestune status -p <N> --watch` or `orchestune status -p <N> --dispatch-report <path>`.
 - `--interval`, `--max-cycles`, `--max-duration-seconds`, `--max-consecutive-errors`, and `--bell` cannot be used without `--loop`.
 - The `ORCHESTUNE_DISPATCH_REPORT_PATH` environment variable cannot be used with `--loop`.
 
 #### Monitoring & Status Commands
 
-- Real-time worktree monitoring: `orchestune status --watch` (`-p` and `--watch` cannot be used together)
-- Latest cycle parent integration status: `orchestune status -p <N> --dispatch-report <result.json>`
+- Real-time parent Issue / worktree monitoring: `orchestune status -p <N> --watch` (or `orchestune status --watch` for all worktrees)
+- Saved-report parent integration status: `orchestune status -p <N> --dispatch-report <result.json>` (`--dispatch-report` and `--watch` cannot be used together)
 - Detailed blocked tasks: `orchestune blocked -p <N> --detail`
 
 #### Exit Codes
