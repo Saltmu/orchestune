@@ -186,10 +186,15 @@ def _parent_stop(result: Any) -> LoopStopReason | None:
         if phase.phase_name != "process_parent_completion" or not phase.report:
             continue
         status = phase.report.get("status")
-        if phase.status == PhaseStatus.SUCCESS and status in (
-            "final_pr_ready",
-            "parent_closed",
-            "already_closed",
+        pr_number = phase.report.get("pr_number")
+        final_pr_confirmed = (
+            status == "final_pr_ready"
+            and isinstance(pr_number, int)
+            and not isinstance(pr_number, bool)
+            and pr_number > 0
+        )
+        if phase.status == PhaseStatus.SUCCESS and (
+            status in ("parent_closed", "already_closed") or final_pr_confirmed
         ):
             return LoopStopReason.PARENT_COMPLETED
         review = phase.report.get("final_acceptance_review") or {}

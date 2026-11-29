@@ -154,14 +154,17 @@ def _post_cycle_steps(
 
 def _run_post_cycle_step(
     config: DispatcherConfig, name: str, call: Callable[[], PhaseResult]
-) -> tuple[PhaseResult, bool]:
+) -> tuple[PhaseResult, bool, bool]:
     config.progress.emit(name, "started")
     fatal_exception = False
+    auth_failure = False
     try:
         result = call()
+        auth_failure = result.status == PhaseStatus.FATAL_FAILURE
     except Exception as exc:  # noqa: BLE001 - boundary: normalize phase, execution, and report callback failures into existing status/exit results
         result = PhaseResult(name, PhaseStatus.FATAL_FAILURE, error_message=str(exc))
         fatal_exception = True
+        auth_failure = isinstance(exc, ForgeAuthError)
     event = {
         PhaseStatus.SUCCESS: "completed",
         PhaseStatus.WARNING: "warning",
@@ -171,7 +174,7 @@ def _run_post_cycle_step(
     config.progress.emit(name, event)
     if result.error_message:
         safe_stderr(f"{name}: {result.status.value}: {result.error_message}")
-    return result, fatal_exception
+    return result, fatal_exception, auth_failure
 
 
 def _prepare_integration_boundary(
@@ -199,7 +202,7 @@ def _prepare_integration_boundary(
 
 def _run_integration_boundary(
     config: DispatcherConfig, decide_review_fn: Callable[[], bool]
-) -> tuple[list[PhaseResult], Any | None, bool, ForgeAuthError | None, bool]:
+) -> tuple[list[PhaseResult], Any | None, bool, ForgeAuthError | None, bool, bool]:
     semantic_review_enabled, auth_error, prep_failure = _prepare_integration_boundary(
         config, decide_review_fn
     )
@@ -208,6 +211,7 @@ def _run_integration_boundary(
     )
     integrator_report = None
     stopped = prep_failure is not None
+    phase_auth_error = False
 
     for (
         name,
@@ -220,10 +224,12 @@ def _run_integration_boundary(
             reason = "prior_failure" if stopped else "semantic_review_disabled"
             config.progress.emit(name, "skipped", reason=reason)
             continue
-        result, fatal = _run_post_cycle_step(config, name, call)
+        result, fatal, step_auth_error = _run_post_cycle_step(config, name, call)
         integration_results.append(result)
         if fatal:
             stopped = True
+        if step_auth_error:
+            phase_auth_error = True
         if name == "run_semantic_integrator":
             integrator_report = result.report
 
@@ -233,6 +239,7 @@ def _run_integration_boundary(
         semantic_review_enabled,
         auth_error,
         stopped,
+        phase_auth_error,
     )
 
 
@@ -263,8 +270,9 @@ def _run_post_cycle_phases(
     auth_error: ForgeAuthError | None,
     pre_integration_report: Any,
     post_stopped: bool,
-) -> list[PhaseResult]:
+) -> tuple[list[PhaseResult], bool]:
     post_results: list[PhaseResult] = []
+    phase_auth_error = False
     for name, call, enabled in _post_cycle_steps(
         config,
         scheduling_report,
@@ -276,11 +284,13 @@ def _run_post_cycle_phases(
             reason = "prior_failure" if post_stopped else "disabled"
             config.progress.emit(name, "skipped", reason=reason)
             continue
-        result, fatal = _run_post_cycle_step(config, name, call)
+        result, fatal, step_auth_error = _run_post_cycle_step(config, name, call)
         post_results.append(result)
         if fatal:
             post_stopped = True
-    return post_results
+        if step_auth_error:
+            phase_auth_error = True
+    return post_results, phase_auth_error
 
 
 def _run_dispatcher(config: DispatcherConfig) -> _DispatcherRunResult:
@@ -302,13 +312,14 @@ def _run_dispatcher(config: DispatcherConfig) -> _DispatcherRunResult:
         semantic_review_enabled,
         auth_error,
         stopped,
+        integration_auth_error,
     ) = _run_integration_boundary(config, _decide_semantic_review_enabled)
 
     scheduling_report, deferred_reason, lock_contended = _run_scheduling_cycle_stage(
         config, run_dispatch_cycle, pre_integration_report, stopped, auth_error
     )
 
-    post_results = _run_post_cycle_phases(
+    post_results, post_auth_error = _run_post_cycle_phases(
         config,
         scheduling_report,
         semantic_review_enabled,
@@ -325,7 +336,7 @@ def _run_dispatcher(config: DispatcherConfig) -> _DispatcherRunResult:
         integration_results=integration_results,
         scheduling_deferred_reason=deferred_reason,
         lock_contended=lock_contended,
-        auth_error=auth_error is not None,
+        auth_error=auth_error is not None or integration_auth_error or post_auth_error,
     )
 
 

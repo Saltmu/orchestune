@@ -146,10 +146,22 @@ def test_loop_owner_and_report_use_distinct_paths(config, runtime):
 @pytest.mark.parametrize(
     "report,phase_status,code",
     [
-        ({"status": "final_pr_ready"}, PhaseStatus.SUCCESS, 0),
+        ({"status": "final_pr_ready", "pr_number": 99}, PhaseStatus.SUCCESS, 0),
+        (
+            {
+                "status": "final_pr_ready",
+                "pr_number": None,
+                "final_acceptance_review": {
+                    "status": "not_applicable",
+                    "reason": "pr_unavailable",
+                },
+            },
+            PhaseStatus.SUCCESS,
+            4,
+        ),
         ({"status": "already_closed"}, PhaseStatus.SUCCESS, 0),
         ({"status": "parent_closed"}, PhaseStatus.SUCCESS, 0),
-        ({"status": "final_pr_ready"}, PhaseStatus.WARNING, 4),
+        ({"status": "final_pr_ready", "pr_number": 99}, PhaseStatus.WARNING, 4),
         ({"status": "final_pr_conflict"}, PhaseStatus.WARNING, 3),
         ({"status": "unsafe_final_pr"}, PhaseStatus.SUCCESS, 3),
         (
@@ -484,3 +496,56 @@ def test_deadline_after_cycle_and_after_sleep(config, runtime, clock):
     )
     assert clock.waits == [1]
     assert run.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "stage,step_fn,expected_auth_error",
+    [
+        (
+            "integration",
+            lambda: PhaseResult(
+                "run_semantic_integrator",
+                PhaseStatus.FATAL_FAILURE,
+                error_message="token expired",
+            ),
+            True,
+        ),
+        (
+            "post_cycle",
+            lambda: PhaseResult(
+                "process_parent_completion",
+                PhaseStatus.FATAL_FAILURE,
+                error_message="token expired",
+            ),
+            True,
+        ),
+        (
+            "post_cycle",
+            lambda: (_ for _ in ()).throw(RuntimeError("unexpected callback crash")),
+            False,
+        ),
+    ],
+)
+def test_phase_auth_failure_propagates_to_run_result(
+    config, monkeypatch, stage, step_fn, expected_auth_error
+):
+    empty = outcome().run_result.report
+    monkeypatch.setattr(dispatcher, "run_pre_integration_cycle", lambda _cfg: empty)
+    monkeypatch.setattr(dispatcher, "run_dispatch_cycle", lambda _cfg: empty)
+    monkeypatch.setattr(dispatcher, "_decide_semantic_review_enabled", lambda: False)
+    int_steps = (
+        [("run_semantic_integrator", step_fn, True)] if stage == "integration" else []
+    )
+    post_steps = (
+        [("process_parent_completion", step_fn, True)] if stage == "post_cycle" else []
+    )
+    monkeypatch.setattr(
+        dispatcher.pre_scheduling_integration,
+        "_pre_scheduling_integration_steps",
+        lambda *_args, **_kwargs: int_steps,
+    )
+    monkeypatch.setattr(
+        dispatcher, "_post_cycle_steps", lambda *_args, **_kwargs: post_steps
+    )
+    result = dispatcher._run_dispatcher(config)
+    assert result.auth_error is expected_auth_error
