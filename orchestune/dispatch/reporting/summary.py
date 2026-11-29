@@ -52,6 +52,8 @@ WARN_PREFIX = "[orchestune:warn]"
 #: 大きい親Issueでは数十件になり、全件並べるとサマリーが本題を埋めてしまう。
 _AGGREGATED_REASONS = (REASON_DEPENDENCY,)
 MAX_AGGREGATED_ISSUES = 3
+MAX_CONFLICT_DETAIL_TARGETS = 3
+MAX_DETAIL_LENGTH = 120
 
 _REASON_LABELS = {
     REASON_EXTERNAL_LOCK: "外部ロック中",
@@ -126,6 +128,7 @@ def merge_skips(
             issue_number=decision.issue_number,
             subtask_id=decision.subtask_id,
             reason=decision.reason,
+            detail=decision.detail,
         )
     return [merged[number] for number in sorted(merged)]
 
@@ -148,6 +151,42 @@ def _aggregate_issue_list(records: list[SkipRecord]) -> str:
     return f"{numbers}, +{remainder}" if remainder else numbers
 
 
+def _split_conflict_targets(body: str) -> list[str]:
+    items: list[str] = []
+    start = 0
+    depth = 0
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char == "[":
+            depth += 1
+        elif char == "]" and depth > 0:
+            depth -= 1
+        elif depth == 0 and body[index : index + 2] == ", ":
+            items.append(body[start:index])
+            start = index + 2
+            index += 2
+            continue
+        index += 1
+    items.append(body[start:])
+    return [item for item in items if item]
+
+
+def _format_skip_detail(detail: str) -> str:
+    if not detail:
+        return ""
+    formatted = detail
+    if formatted.startswith("conflict: "):
+        targets = _split_conflict_targets(formatted[len("conflict: ") :])
+        if len(targets) > MAX_CONFLICT_DETAIL_TARGETS:
+            shown = ", ".join(targets[:MAX_CONFLICT_DETAIL_TARGETS])
+            remainder = len(targets) - MAX_CONFLICT_DETAIL_TARGETS
+            formatted = f"conflict: {shown}, +{remainder}"
+    if len(formatted) > MAX_DETAIL_LENGTH:
+        formatted = formatted[: MAX_DETAIL_LENGTH - 3].rstrip() + "..."
+    return formatted
+
+
 def render_skipped_text(records: list[SkipRecord]) -> list[str]:
     """stderr向けの要約。ASCIIのみで組む。"""
     if not records:
@@ -155,7 +194,8 @@ def render_skipped_text(records: list[SkipRecord]) -> list[str]:
     listed, aggregated = _partition_aggregated(records)
     lines = [f"{SUMMARY_PREFIX} skipped tasks ({len(records)})"]
     for record in listed:
-        detail = f"  {record.detail}" if record.detail else ""
+        formatted = _format_skip_detail(record.detail)
+        detail = f"  {formatted}" if formatted else ""
         lines.append(
             ascii_safe(
                 f"{SUMMARY_PREFIX}   #{record.issue_number} "
@@ -184,7 +224,7 @@ def render_skipped_markdown(records: list[SkipRecord]) -> list[str]:
         lines.extend(
             f"| #{record.issue_number} | `{record.subtask_id or '-'}` | "
             f"{_REASON_LABELS.get(record.reason, record.reason)} | "
-            f"{record.detail or '-'} |"
+            f"{_format_skip_detail(record.detail) or '-'} |"
             for record in listed
         )
         lines.append("")
