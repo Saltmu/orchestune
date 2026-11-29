@@ -466,7 +466,7 @@ else { Write-Warning 'report not created' }
 
 ### 主要なオプション
 
-日常のディスパッチ実行で使用するCLIオプションは以下の7つに集約されています。詳細な動作パラメータ（レート制限、トークン予算、タイムアウト、パス等）は設定ファイル（`orchestune.toml`）または環境変数で設定します。
+日常のディスパッチ実行で使用する主要なCLIオプションは以下のとおりです。詳細な動作パラメータ（レート制限、トークン予算、タイムアウト、パス等）は設定ファイル（`orchestune.toml`）または環境変数で設定します。
 
 | オプション | デフォルト値 | 説明 |
 | :--- | :--- | :--- |
@@ -480,6 +480,54 @@ else { Write-Warning 'report not created' }
 | `--semantic-review-mode {required,advisory,off}` | - | 統合PRの第2層セマンティックレビューモード（`required`、`advisory`、または `off`）。未指定時は設定ファイル（`semantic-review-mode`）または環境変数（`ORCHESTUNE_SEMANTIC_REVIEW_MODE`）、既定値は `required`。`off` でスキップ。[§4.5](#45-子レビュー証跡ゲートと第2層セマンティックレビューゲート)を参照。 |
 | `--force-integration-review` | - | 単一タスクFast-Pathをバイパスし、子タスク1件の場合でも統合PRセマンティックレビュー（第2層）を強制実行するフラグ。 |
 | `--allow-unsafe-agent-execution` | `False` | ローカルCLI（`claude-cli`、`agy-cli`、`codex-cli`、`grok-cli`、および `auto` がローカルCLIを検出した場合を含む）に対する承認・サンドボックスのバイパス（完全権限実行）を明示的に許可するフラグ。`--apply` で起動するときに必要です。プレビューはフラグなしでも成功し、エージェントは起動しません。フラグ未指定のプレビューは、apply にはこのフラグが必要だと警告します。プレビューの成功は、その後の apply の許可や成功を保証しません。安全のためCLI引数でのみ指定可能（設定ファイルでの指定は禁止）です。`--apply` で未指定の場合は設定エラーで拒否され（Fail-Closed）、選択理由と代替ターゲットが通知されます。 |
+
+### ローカル継続運転（`--loop`）
+
+1コマンドで親 Issue 完了・上限到達・人間介入待ちまでサイクルを自動継続するモードです。
+
+```bash
+orchestune dispatch --apply -p <N> --loop
+```
+
+#### CLI 専用オプション（`orchestune.toml` 設定不可）
+
+| オプション | デフォルト値 | 説明 |
+| :--- | :--- | :--- |
+| `--loop` | `False` | 親 Issue 完了・上限到達・人間介入待ちまでサイクルを継続実行します。 |
+| `--interval <int>` | - | サイクル間の待機秒数（1以上の整数。既定値 `60`）。 |
+| `--max-cycles <int>` | - | 最大実行サイクル数（1以上の整数。既定値 無制限 / `None`）。 |
+| `--max-duration-seconds <int>` | - | 最大実行時間（秒、1以上の整数。既定値 `28800` = 8時間）。 |
+| `--max-consecutive-errors <int>` | - | 連続エラー許容回数（1以上の整数。既定値 `3`）。 |
+| `--bell` | `False` | 終了時にターミナルベル（`\a`）を鳴らします。 |
+
+#### Fail-Closed 制約
+
+- `--loop` は `--apply` 必須です（dry-run 不可）。読み取り専用で監視したい場合は `orchestune status --watch` または `orchestune status -p <N> --dispatch-report <path>` を使用してください。
+- `--interval` / `--max-cycles` / `--max-duration-seconds` / `--max-consecutive-errors` / `--bell` は `--loop` なしでは指定できません。
+- 環境変数 `ORCHESTUNE_DISPATCH_REPORT_PATH` は `--loop` と併用できません。
+
+#### 監視・状態確認コマンドとの使い分け
+
+- worktree のリアルタイム監視: `orchestune status --watch`（`-p` と `--watch` は併用不可）
+- 最新サイクルの親統合状態確認: `orchestune status -p <N> --dispatch-report <result.json>`
+- 人手介入待ちタスクの詳細確認: `orchestune blocked -p <N> --detail`
+
+#### 終了コード一覧
+
+| 終了コード | 意味 |
+| :--- | :--- |
+| `0` | 親 Issue 完了（`final_pr_ready` / `parent_closed` / `already_closed`） |
+| `1` | 認証エラー（`ForgeAuthError` で即停止）または連続エラー上限到達（`--max-consecutive-errors`） |
+| `2` | 設定・引数不正、または `.dispatch-loop.lock` 競合（同一リポジトリで別 `--loop` が稼働中） |
+| `3` | 人間介入待ち（`final_pr_conflict` / `unsafe_final_pr` / 子 Issue 0 件 / 進行可能・稼働中タスク 0 件で介入待ちのみ） |
+| `4` | 上限到達（`--max-cycles` または `--max-duration-seconds`、クールダウン解除時刻が期限超過する場合を含む） |
+| `130` | `SIGINT` / `SIGTERM`（Windows は `SIGBREAK`）1 回目による安全停止（2 回目で `KeyboardInterrupt` 強制停止） |
+
+#### 運用上の挙動
+
+- **`usage_limit_cooldowns` 連携**: 実行中 `active_worktrees` が 0 件のときのみクールダウン解除時刻まで待機を自動延長し、実行中タスクがある間は完了回収を遅らせないよう `--interval` を維持します。
+- **`Ctrl+C` 安全停止**: 1 回目で進行中サイクルを破壊せず安全停止（待機中なら即時終了）、2 回目で強制停止します。
+- **通知連携**: 外部通知コマンドフックは提供していません。上記終了コードを用いたシェル側合成（例: `orchestune dispatch --apply -p <N> --loop; code=$?; ...`）と `--bell` で対応してください。
 
 ### 設定ファイル (`orchestune.toml`) による詳細設定
 
