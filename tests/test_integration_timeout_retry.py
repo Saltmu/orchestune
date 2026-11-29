@@ -628,3 +628,25 @@ def test_reset_event_uses_the_canonical_marker_and_reason() -> None:
     assert parsed is not None
     assert parsed.event == EVENT_RESET
     assert parsed.reason == "processes gone, refs checked"
+
+
+def test_finish_records_reason_in_canonical_event() -> None:
+    forge = _CommentForge()
+    store = _store(forge)
+    reserved = store.reserve(store.load(), [TARGET], "ci")
+
+    finished = store.finish(
+        reserved,
+        OUTCOME_FAILED,
+        targets=[TARGET],
+        stage=None,
+        stop_confirmed=True,
+        rollback_confirmed=True,
+        side_effect_state=SIDE_EFFECT_NONE,
+        reason="review_gate_blocked: #1947 (skipped)",
+    )
+
+    assert finished.reason == "review_gate_blocked: #1947 (skipped)"
+    events = store.read_events()
+    assert events[-1].event == EVENT_FINISHED
+    assert events[-1].reason == "review_gate_blocked: #1947 (skipped)"

@@ -31,7 +31,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Protocol, TypedDict, Unpack
 
 from orchestune.bounded_limit import exceeds_limit
 from orchestune.infra.execution_deadline import (
@@ -496,6 +496,11 @@ def planned_retry(
     return True, _iso(now + delay)
 
 
+class FinishOptions(TypedDict, total=False):
+    next_retry_at: str | None
+    reason: str | None
+
+
 class ExecutionBudgetStore:
     """Reads and writes the parent Issue's execution events for one parent."""
 
@@ -666,7 +671,7 @@ class ExecutionBudgetStore:
         stop_confirmed: bool | None,
         rollback_confirmed: bool | None,
         side_effect_state: str,
-        next_retry_at: str | None = None,
+        **options: Unpack[FinishOptions],
     ) -> ExecutionEvent:
         event = self._event(
             EVENT_FINISHED,
@@ -675,10 +680,11 @@ class ExecutionBudgetStore:
             targets=tuple(targets),
             outcome=outcome,
             stage=stage,
-            next_retry_at=next_retry_at,
+            next_retry_at=options.get("next_retry_at"),
             stop_confirmed=stop_confirmed,
             rollback_confirmed=rollback_confirmed,
             side_effect_state=side_effect_state,
+            reason=options.get("reason"),
         )
         self.write_event(event)
         return event

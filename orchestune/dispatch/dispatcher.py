@@ -122,6 +122,7 @@ def _post_cycle_steps(
     semantic_review_enabled: bool,
     auth_error: ForgeAuthError | None,
     pre_integration_report: Any | None = None,
+    integrator_report: Any | None = None,
 ) -> list[tuple[str, Callable[[], PhaseResult], bool]]:
     return [
         (
@@ -136,6 +137,7 @@ def _post_cycle_steps(
                 report,
                 auth_error=auth_error,
                 pre_integration_report=pre_integration_report,
+                integrator_report=integrator_report,
             ),
             True,
         ),
@@ -270,6 +272,7 @@ def _run_post_cycle_phases(
     auth_error: ForgeAuthError | None,
     pre_integration_report: Any,
     post_stopped: bool,
+    integrator_report: Any | None = None,
 ) -> tuple[list[PhaseResult], bool]:
     post_results: list[PhaseResult] = []
     phase_auth_error = False
@@ -279,6 +282,7 @@ def _run_post_cycle_phases(
         semantic_review_enabled,
         auth_error,
         pre_integration_report=pre_integration_report,
+        integrator_report=integrator_report,
     ):
         if post_stopped or not enabled:
             reason = "prior_failure" if post_stopped else "disabled"
@@ -326,6 +330,7 @@ def _run_dispatcher(config: DispatcherConfig) -> _DispatcherRunResult:
         auth_error,
         pre_integration_report,
         post_stopped=stopped,
+        integrator_report=integrator_report,
     )
 
     return _DispatcherRunResult(

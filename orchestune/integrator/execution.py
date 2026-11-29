@@ -501,7 +501,9 @@ class ExecutionState:
 
     # --------------------------------------------------------------- finalize
 
-    def finalize(self, *, normal_success: bool) -> FinalOutcome:
+    def finalize(
+        self, *, normal_success: bool, reason: str | None = None
+    ) -> FinalOutcome:
         """Record the attempt's result; the last accounting step of the cycle.
 
         Saving runs on the cleanup budget once the deadline has passed. A result that
@@ -521,9 +523,9 @@ class ExecutionState:
         try:
             if in_cleanup:
                 with self.scope.cleanup_phase():
-                    self._record_result(abort, normal_success, outcome)
+                    self._record_result(abort, normal_success, outcome, reason=reason)
             else:
-                self._record_result(abort, normal_success, outcome)
+                self._record_result(abort, normal_success, outcome, reason=reason)
         except (EventWriteUnconfirmed, ExecutionDeadlineExceeded) as error:
             failure = self.make_failure(
                 ExecutionFailureCause.SIDE_EFFECT_INDETERMINATE,
@@ -569,6 +571,8 @@ class ExecutionState:
         abort: IntegrationExecutionAbort | None,
         normal_success: bool,
         outcome: FinalOutcome,
+        *,
+        reason: str | None = None,
     ) -> None:
         reserved = self.reserved
         assert reserved is not None
@@ -581,6 +585,7 @@ class ExecutionState:
                 stop_confirmed=True,
                 rollback_confirmed=True,
                 side_effect_state=SIDE_EFFECT_NONE,
+                reason=reason,
             )
             return
         outcome.failures.append(abort.failure)
@@ -610,6 +615,7 @@ class ExecutionState:
             rollback_confirmed=failure.rollback_confirmed,
             side_effect_state=failure.side_effect_state,
             next_retry_at=next_at,
+            reason=failure.detail or failure.cause.value,
         )
         if counted and retry_allowed:
             outcome.status = STATUS_EXECUTION_TIMED_OUT

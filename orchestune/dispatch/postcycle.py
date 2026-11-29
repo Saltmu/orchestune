@@ -12,7 +12,7 @@ import json
 import sys
 from collections.abc import Callable
 from dataclasses import replace
-from typing import cast
+from typing import Any, cast
 
 from orchestune.consistency.models import (
     ConsistencyFinding,
@@ -59,6 +59,7 @@ from orchestune.dispatch.reviewer import (
 )
 from orchestune.forge import Forge, ForgeAuthError
 from orchestune.integrator.parent_completion import process_parent_completion
+from orchestune.integrator.types import IntegrationStatus
 from orchestune.issue_notice import NoticeOutcome, post_notice_if_changed
 from orchestune.models import Usage
 
@@ -190,10 +191,117 @@ def _format_completion_item(event: CompletionEvent) -> str:
     return f"{prefix}: `{action}` [Model: `不明`, Tokens: **不明**]"
 
 
+_NORMAL_INTEGRATION_STATUSES = frozenset(
+    {
+        IntegrationStatus.SUCCESS.value,
+        IntegrationStatus.NO_DONE_TASKS.value,
+        IntegrationStatus.SEMANTIC_REVIEW_PENDING.value,
+    }
+)
+_COMPOSITE_INTEGRATION_STATUSES = frozenset(
+    {
+        IntegrationStatus.COMPOSITE_SUCCESS.value,
+        IntegrationStatus.COMPOSITE_PARTIAL_SUCCESS.value,
+        IntegrationStatus.COMPOSITE_FAILURE.value,
+    }
+)
+
+
+def _select_parent_integration_report(
+    integrator_report: Any, parent_issue_number: int | None
+) -> dict[str, Any] | None:
+    if not isinstance(integrator_report, dict):
+        return None
+    raw_status = integrator_report.get("status")
+    status_val = getattr(raw_status, "value", raw_status)
+    if status_val not in _COMPOSITE_INTEGRATION_STATUSES:
+        return integrator_report
+    details = integrator_report.get("details")
+    if (
+        not isinstance(parent_issue_number, int)
+        or isinstance(parent_issue_number, bool)
+        or not isinstance(details, dict)
+    ):
+        return None
+    chosen = details.get(f"issue_{parent_issue_number}")
+    return chosen if isinstance(chosen, dict) else None
+
+
+def _format_child_review_gate_failure_line(raw: dict[str, Any]) -> str:
+    issue = raw.get("issue_number")
+    reason = raw.get("reason") or "unknown"
+    sha = raw.get("expected_sha")
+    target = f"Issue #{issue}" if isinstance(issue, int) else "対象子 Issue 不明"
+    sha_suffix = f" (SHA: `{sha[:8]}`)" if isinstance(sha, str) and sha else ""
+    return f"- 対象子 Issue: {target} — 理由: `{reason}`{sha_suffix}"
+
+
+def _integration_detail_lines(parent_report: dict[str, Any]) -> list[str]:
+    lines: list[str] = []
+    gate_failures = parent_report.get("child_review_gate_failures")
+    if isinstance(gate_failures, list):
+        for item in gate_failures:
+            if isinstance(item, dict):
+                lines.append(_format_child_review_gate_failure_line(item))
+    error = parent_report.get("error")
+    if isinstance(error, str) and error.strip():
+        lines.append(f"- 詳細: {error.strip().splitlines()[0]}")
+    failed_reasons = parent_report.get("failed_reasons")
+    if isinstance(failed_reasons, dict):
+        for task_id, msg in failed_reasons.items():
+            summary = str(msg).strip().splitlines()[0] if str(msg).strip() else "不明"
+            lines.append(f"- 失敗タスク: `{task_id}` — {summary}")
+    exec_failures = parent_report.get("execution_failures")
+    if isinstance(exec_failures, list):
+        for item in exec_failures:
+            if isinstance(item, dict):
+                cause = item.get("cause") or "unknown"
+                stage = item.get("stage") or "unknown"
+                lines.append(f"- 実行エラー: `{cause}` (`{stage}`)")
+    return lines
+
+
+def _render_integration_status_markdown(
+    integrator_report: Any, parent_issue_number: int | None = None
+) -> list[str]:
+    parent_report = _select_parent_integration_report(
+        integrator_report, parent_issue_number
+    )
+    if parent_report is None:
+        return []
+    raw_status = parent_report.get("status")
+    status = getattr(raw_status, "value", raw_status)
+    if (
+        not isinstance(status, str)
+        or not status
+        or status in _NORMAL_INTEGRATION_STATUSES
+    ):
+        return []
+
+    lines = ["### 🛑 統合状態（Integration）", f"- ステータス: `{status}`"]
+    lines.extend(_integration_detail_lines(parent_report))
+    status_cmd = (
+        f"orchestune status -p {parent_issue_number}"
+        if isinstance(parent_issue_number, int) and parent_issue_number > 0
+        else "orchestune status"
+    )
+    if status == IntegrationStatus.REVIEW_GATE_BLOCKED.value:
+        lines.append(
+            "- 次の対応: 対象子 Issue のレビュー証跡を確認するか手動マージ後に"
+            f"状態を確認してください（`{status_cmd}`）"
+        )
+    else:
+        lines.append(f"- 次の対応: 統合状態の詳細を確認してください（`{status_cmd}`）")
+    lines.append("")
+    return lines
+
+
 def _format_event_log_comment(
     report: CycleReport,
     deviation_events: list[DeviationEvent],
     child_review_gate: str = "required",
+    integrator_report: Any | None = None,
+    parent_issue_number: int | None = None,
 ) -> str:
     lines = ["## 🤖 Orchestune Dispatch Cycle Report\n"]
     if child_review_gate == "off":
@@ -227,6 +335,12 @@ def _format_event_log_comment(
         lines.append(f"### {header}")
         lines.extend(f"- {item}" for item in items)
         lines.append("")
+
+    lines.extend(
+        _render_integration_status_markdown(
+            integrator_report, parent_issue_number=parent_issue_number
+        )
+    )
 
     # #787: 未選定タスクの有無は`_post_event_log_comment`の投稿要否
     # (`has_events`)には算入しない。未選定は毎サイクル起こりうるため、算入すると
@@ -278,6 +392,7 @@ def _post_event_log_comment(
     report: CycleReport,
     auth_error: ForgeAuthError | None = None,
     pre_integration_report: CycleReport | None = None,
+    integrator_report: Any | None = None,
 ) -> PhaseResult:
     """#396: ディスパッチサイクルの意思決定ログを親Issueへコメント投稿する。
 
@@ -308,7 +423,11 @@ def _post_event_log_comment(
             return {"posted": False, "reason": "no events in this cycle"}
 
         body = _format_event_log_comment(
-            eff_report, deviation_events, child_review_gate=config.child_review_gate
+            eff_report,
+            deviation_events,
+            child_review_gate=config.child_review_gate,
+            integrator_report=integrator_report,
+            parent_issue_number=config.parent_issue_number,
         )
         config.resolved_forge.add_comment(config.parent_issue_number, body)
         return {"posted": True, "issue_number": config.parent_issue_number}
