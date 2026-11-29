@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from orchestune.forge import ForgeError
-from orchestune.outcome_record import OutcomeRecord, parse_from_comments
+from orchestune.outcome_record import OutcomeRecord, ReviewSummary, parse_from_comments
+from orchestune.review.local_evidence import LocalReviewEvidence
 
 
 class OutcomeIssueForge(Protocol):
@@ -151,10 +152,115 @@ def post_issue_outcome(
         ) from post_error
 
 
+LOCAL_REVIEW_AUDIT_MARKER_PREFIX = "<!-- orchestune:local-review-audit"
+
+
+def render_local_review_audit_comment(
+    evidence: LocalReviewEvidence,
+    summary: ReviewSummary,
+    *,
+    review_reply_body: str | None = None,
+) -> str:
+    """Render the PR audit comment for a passing local or subagent review."""
+    lines = [
+        f"{LOCAL_REVIEW_AUDIT_MARKER_PREFIX} digest={evidence.evidence_digest} -->",
+        f"backend: {evidence.backend}",
+        f"reviewer: {evidence.reviewer}",
+        f"reviewed_head_sha: {evidence.reviewed_head_sha}",
+        f"round: {evidence.round}",
+        f"findings: {len(evidence.findings)}",
+        f"evidence_digest: {evidence.evidence_digest}",
+        f"judgment_digest: {summary.judgment_digest}",
+    ]
+    if review_reply_body is not None:
+        lines.extend(["", review_reply_body])
+    return "\n".join(lines) + "\n"
+
+
+def _audit_marker(evidence: LocalReviewEvidence) -> str:
+    return f"{LOCAL_REVIEW_AUDIT_MARKER_PREFIX} digest={evidence.evidence_digest} -->"
+
+
+def _find_local_review_audit(
+    pr_number: int, evidence: LocalReviewEvidence, forge: OutcomeIssueForge
+) -> PostingResult | None:
+    try:
+        comments = forge.list_all_issue_comments(pr_number)
+    except (
+        ForgeError,
+        OSError,
+        subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
+        ValueError,
+    ) as exc:
+        raise OutcomeLookupUnknownError(
+            "Unable to retrieve every Issue comment page"
+        ) from exc
+    marker = _audit_marker(evidence)
+    for comment in comments:
+        body = comment.get("body")
+        if not isinstance(body, str) or marker not in body:
+            continue
+        found = _comment_evidence(comment)
+        if found is None:
+            raise OutcomeLookupUnknownError(
+                "Matching local review audit comment has no durable id and HTML URL"
+            )
+        return PostingResult(*found, reused=True)
+    return None
+
+
+def post_local_review_audit_comment(
+    pr_number: int,
+    evidence: LocalReviewEvidence,
+    summary: ReviewSummary,
+    *,
+    forge: OutcomeIssueForge,
+    review_reply_body: str | None = None,
+) -> PostingResult:
+    """Post one audit comment per evidence digest, reusing an existing marker."""
+    existing = _find_local_review_audit(pr_number, evidence, forge)
+    if existing is not None:
+        return existing
+    body = render_local_review_audit_comment(
+        evidence, summary, review_reply_body=review_reply_body
+    )
+    try:
+        response = forge.create_issue_comment(pr_number, body)
+    except (
+        ForgeError,
+        OSError,
+        subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
+        ValueError,
+        OutcomePostingError,
+    ) as post_error:
+        try:
+            recovered = _find_local_review_audit(pr_number, evidence, forge)
+        except OutcomeLookupUnknownError as lookup_error:
+            raise OutcomeLookupUnknownError(
+                "POST result is unknown and Issue comments could not be rechecked"
+            ) from lookup_error
+        if recovered is not None:
+            return recovered
+        raise OutcomePostingError(
+            "POST failed and no matching local review audit comment was found"
+        ) from post_error
+    if not isinstance(response, dict):
+        raise OutcomePostingError("GitHub did not return a comment object")
+    found = _comment_evidence(response)
+    if found is None:
+        raise OutcomePostingError("GitHub did not return a comment id and HTML URL")
+    return PostingResult(*found, reused=False)
+
+
 __all__ = [
+    "LOCAL_REVIEW_AUDIT_MARKER_PREFIX",
     "OutcomeLookupUnknownError",
     "OutcomePostingError",
     "PostingRequest",
     "PostingResult",
     "post_issue_outcome",
+    "post_local_review_audit_comment",
+    "render_local_review_audit_comment",
 ]

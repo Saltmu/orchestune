@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
@@ -15,6 +17,7 @@ from orchestune.complete.contracts import (
 )
 from orchestune.complete.journal import CompletionJournalError
 from orchestune.forge import ForgeError
+from orchestune.infra.git_cli import run_git
 from orchestune.outcome_record import ReviewSummary
 from orchestune.review.acquisition import collect_review_state, normalize_review_state
 from orchestune.review.judgment import (
@@ -22,6 +25,12 @@ from orchestune.review.judgment import (
     parse_judgments,
     stable_digest,
     validate_coverage,
+)
+from orchestune.review.local_evidence import (
+    LocalReviewEvidence,
+    compute_diff_digest,
+    parse_local_review_evidence,
+    to_review_acquisition_result,
 )
 from orchestune.review.markers import derive_review_target, parse_selection_marker
 from orchestune.review.rounds import (
@@ -326,6 +335,122 @@ def _verify_skip_reviewer(
     return summary, binding
 
 
+def _load_local_evidence(path: Path) -> LocalReviewEvidence:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return parse_local_review_evidence(raw)
+    except FileNotFoundError as error:
+        raise _missing("Local review evidence file is missing") from error
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as error:
+        raise _invalid(f"Local review evidence is invalid: {error}") from error
+
+
+def _repository_slug(forge: ReviewEvidenceForge) -> str:
+    try:
+        return forge.get_repository_slug()
+    except (
+        ForgeError,
+        OSError,
+        ValueError,
+        subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
+    ) as error:
+        raise _missing("Repository identity is unavailable") from error
+
+
+def _require_matching_diff(
+    request: CompleteRequest, evidence: LocalReviewEvidence, head_sha: str
+) -> None:
+    worktree = request.worktree_root or Path.cwd()
+    try:
+        git_result = run_git(
+            ["diff", "--binary", f"{evidence.base_sha}..{head_sha}"],
+            cwd=worktree,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise _invalid(f"Local review evidence is invalid: {error}") from error
+    if compute_diff_digest(git_result.stdout) != evidence.diff_digest:
+        raise _invalid(
+            "Local review evidence diff_digest does not match local git diff"
+        )
+
+
+def _local_pass_summary(
+    evidence: LocalReviewEvidence,
+    head_sha: str,
+    digest: str,
+    counts: dict[str, int],
+) -> tuple[ReviewSummary, dict[str, Any]]:
+    summary = ReviewSummary(
+        bot=evidence.reviewer,
+        rounds=evidence.round,
+        verdict="pass",
+        reviewed_head_sha=head_sha,
+        review_target_sha_source=(
+            "local_cli_diff" if evidence.backend == "local-cli" else "subagent_diff"
+        ),
+        judgment_digest=digest,
+        judgment_counts=counts,
+        review_backend=evidence.backend,
+        evidence_digest=evidence.evidence_digest,
+    )
+    binding = {
+        "backend": evidence.backend,
+        "round": evidence.round,
+        "reviewed_head_sha": head_sha,
+        "diff_digest": evidence.diff_digest,
+        "evidence_digest": evidence.evidence_digest,
+    }
+    return summary, binding
+
+
+def _verify_local_review_evidence(
+    request: CompleteRequest,
+    forge: ReviewEvidenceForge,
+    pr: Any,
+    head_sha: str,
+) -> tuple[ReviewSummary, dict[str, Any]]:
+    payload = request.payload
+    assert isinstance(payload, DonePayload)
+    if payload.reviewer == "skip":
+        raise _invalid("--local-review-evidence cannot be used with --reviewer skip")
+    path = payload.local_review_evidence
+    assert path is not None
+    evidence = _load_local_evidence(path)
+    if evidence.pr_number != payload.pr:
+        raise _invalid("Local review evidence pr_number does not match --pr")
+    if evidence.repository.lower() != _repository_slug(forge).lower():
+        raise _invalid("Local review evidence repository does not match")
+    if payload.reviewer is not None and payload.reviewer != evidence.reviewer:
+        raise _invalid("Local review evidence reviewer does not match --reviewer")
+    if evidence.reviewed_head_sha != head_sha or pr.head_sha != head_sha:
+        raise _head_mismatch()
+    _require_matching_diff(request, evidence, head_sha)
+    digest, counts = _judgments(request, forge, to_review_acquisition_result(evidence))
+    return _local_pass_summary(evidence, head_sha, digest, counts)
+
+
+def _require_review_head(head_sha: str | None, pr_head: str | None) -> str:
+    if (
+        not head_sha
+        or not re.fullmatch(r"[0-9a-f]{40}", head_sha)
+        or pr_head != head_sha
+    ):
+        raise _head_mismatch()
+    return head_sha
+
+
+def _store_review_snapshot(
+    snapshot: dict[str, Any] | None, summary: ReviewSummary, binding: dict[str, Any]
+) -> ReviewSummary:
+    if snapshot is not None:
+        snapshot.update(
+            summary=summary.to_dict(), snapshot_digest=stable_digest(binding)
+        )
+    return summary
+
+
 def verify_review_evidence(
     request: CompleteRequest,
     forge: ReviewEvidenceForge,
@@ -337,18 +462,17 @@ def verify_review_evidence(
     """Only fresh acquisition plus a complete judgment table can produce pass."""
     payload = request.payload
     assert isinstance(payload, DonePayload)
+    if payload.local_review_evidence is not None:
+        bound = _require_review_head(head_sha, pr.head_sha)
+        summary, binding = _verify_local_review_evidence(request, forge, pr, bound)
+        return _store_review_snapshot(snapshot, summary, binding)
     reviewer = payload.reviewer
     if reviewer not in {"claude", "codex", "skip"}:
         raise _invalid("--reviewer is required for done")
-    if (
-        not head_sha
-        or not re.fullmatch(r"[0-9a-f]{40}", head_sha)
-        or pr.head_sha != head_sha
-    ):
-        raise _head_mismatch()
+    bound = _require_review_head(head_sha, pr.head_sha)
     state = _fetch(forge, payload.pr, reviewer)
     if reviewer == "skip":
-        summary, binding = _verify_skip_reviewer(state, head_sha)
+        summary, binding = _verify_skip_reviewer(state, bound)
     else:
         result = _acquire(state, reviewer, pr.head_sha)
         digest, counts = _judgments(request, forge, result)
@@ -356,14 +480,10 @@ def verify_review_evidence(
             bot=reviewer,
             rounds=result["round"],
             verdict="pass",
-            reviewed_head_sha=head_sha,
+            reviewed_head_sha=bound,
             review_target_sha_source=result["review_target_sha_source"],
             judgment_digest=digest,
             judgment_counts=counts,
         )
         binding = _review_binding(result)
-    if snapshot is not None:
-        snapshot.update(
-            summary=summary.to_dict(), snapshot_digest=stable_digest(binding)
-        )
-    return summary
+    return _store_review_snapshot(snapshot, summary, binding)

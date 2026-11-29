@@ -32,8 +32,16 @@ def _parser() -> argparse.ArgumentParser:
         "--result", required=True, choices=("done", "not-needed", "blocked")
     )
     parser.add_argument("--reason")
-    parser.add_argument("--reviewer", choices=("claude", "codex", "skip"))
+    parser.add_argument(
+        "--reviewer",
+        choices=("claude", "codex", "agy", "grok", "subagent", "skip"),
+    )
     parser.add_argument("--review-reply", type=Path)
+    parser.add_argument(
+        "--local-review-evidence",
+        type=Path,
+        help="LocalReviewEvidence JSON artifact for local-cli or subagent review",
+    )
     parser.add_argument(
         "--read-evidence", type=Path, help="read-evidence-v1 JSON artifact"
     )
@@ -56,9 +64,32 @@ def _credentials(
     return None, caller_claim_id(), workspace.run_state_path
 
 
+def _validate_done_reviewer(args: argparse.Namespace) -> None:
+    if args.local_review_evidence is not None:
+        if args.reviewer == "skip":
+            raise ValueError(
+                "--local-review-evidence cannot be combined with --reviewer skip"
+            )
+        if args.review_reply is None:
+            raise ValueError(
+                "--review-reply is required when --local-review-evidence is specified"
+            )
+        if args.reviewer is None:
+            raise ValueError("--reviewer is required when --result=done")
+        return
+    if args.reviewer not in {"claude", "codex", "skip"}:
+        raise ValueError(
+            "--reviewer must be claude, codex, or skip unless --local-review-evidence is provided"
+        )
+    if args.reviewer != "skip" and args.review_reply is None:
+        raise ValueError("--review-reply is required for claude/codex")
+
+
 def _request_from_args(args: argparse.Namespace) -> CompleteRequest:
     if args.read_evidence is not None and args.result != "done":
         raise ValueError("--read-evidence is only valid when --result=done")
+    if args.local_review_evidence is not None and args.result != "done":
+        raise ValueError("--local-review-evidence is only valid when --result=done")
     token, claim_id, state_path = _credentials(args.issue, args.state)
     common = {
         "completion_id": args.completion_id,
@@ -73,16 +104,14 @@ def _request_from_args(args: argparse.Namespace) -> CompleteRequest:
             raise ValueError("--pr is required when --result=done")
         if args.reason is not None:
             raise ValueError("--reason is only valid when --result=blocked")
-        if args.reviewer is None:
-            raise ValueError("--reviewer is required when --result=done")
-        if args.reviewer != "skip" and args.review_reply is None:
-            raise ValueError("--review-reply is required for claude/codex")
+        _validate_done_reviewer(args)
         evidence = CompletionEvidence(
             reviewer=args.reviewer,
             review_reply=args.review_reply,
             read_evidence=load_read_evidence(args.read_evidence)
             if args.read_evidence
             else None,
+            local_review_evidence=args.local_review_evidence,
         )
         return CompleteRequest.done(
             args.issue,
