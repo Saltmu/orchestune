@@ -31,6 +31,11 @@ def _parser() -> argparse.ArgumentParser:
         help="restart a handed-off blocked local claim with a new generation",
     )
     parser.add_argument(
+        "--takeover-dispatch",
+        action="store_true",
+        help="allow --restart-blocked to take over a stopped local dispatch claim as interactive",
+    )
+    parser.add_argument(
         "--release-to-review",
         action="store_true",
         help="release an abandoned interactive claim to human review and update status label",
@@ -63,11 +68,13 @@ def main(argv: Sequence[str] | None = None, *, forge: Forge | None = None) -> in
         launch_attempt_id=args.launch_attempt_id,
         confirm_external_stopped=args.confirm_external_stopped,
         restart_blocked=args.restart_blocked,
+        takeover_dispatch=args.takeover_dispatch,
         release_to_review=args.release_to_review,
     )
     if (
         args.confirm_external_stopped
         or args.restart_blocked
+        or args.takeover_dispatch
         or args.release_to_review
         or args.external_id is not None
         or args.launch_attempt_id is not None

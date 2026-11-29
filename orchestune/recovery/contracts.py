@@ -20,14 +20,18 @@ class RecoveryRequest:
     launch_attempt_id: str | None = None
     confirm_external_stopped: bool = False
     restart_blocked: bool = False
+    takeover_dispatch: bool = False
     release_to_review: bool = False
 
     def _validate_modes(self) -> None:
+        if self.takeover_dispatch and not self.restart_blocked:
+            raise ValueError("--takeover-dispatch requires --restart-blocked")
         if self.release_to_review:
             if (
                 self.restore_marker
                 or self.confirm_external_stopped
                 or self.restart_blocked
+                or self.takeover_dispatch
                 or self.external_id is not None
                 or self.launch_attempt_id is not None
                 or not self.claim_id

@@ -32,7 +32,9 @@ are separate exclusion domains. Legacy `handed_off_to_gc` stays held until verif
 migration; recover publication with the original completion ID and matching claim marker.
 
 A retained worktree keeps its claim marker, and GC saves a `gc-release` recovery
-receipt in the same write that removes the active entry. The next claim of that
+receipt in the same write that removes the active entry (an operator `release`
+receipt from `orchestune recover --apply` for a stopped, handed-off local `blocked`
+generation follows the same takeover verification). The next claim of that
 Issue reuses the same worktree, branch, HEAD, index and uncommitted files only after
 it matches the receipt with the completion journal and replay evidence, confirms the
 released execution has stopped, and finds every retained change inside its own
