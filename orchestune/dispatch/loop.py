@@ -1,0 +1,420 @@
+"""Run bounded, sequential apply cycles while holding a repository-wide loop lock."""
+
+from __future__ import annotations
+
+import math
+import shlex
+import signal
+import sys
+import time
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import IntEnum, StrEnum
+from pathlib import Path
+from threading import Event
+from types import FrameType
+from typing import Any, TextIO
+
+from orchestune.config_contracts import ConfigError
+from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.result import PhaseStatus
+from orchestune.execution_profiles import extract_target_name
+from orchestune.forge import Forge
+from orchestune.infra.cli_output import CliOutput, make_output
+from orchestune.infra.cli_progress import progress
+from orchestune.infra.process_utils import FileLock, FileLockContentionError
+from orchestune.integrator.types import IntegrationStatus
+from orchestune.issue_parsing import ChildDiscoveryResult, find_children_by_parent
+from orchestune.labels import STATUS_LABEL_PREFIX, StatusLabel
+from orchestune.ledger.run_state import RunState, load_run_state_readonly
+from orchestune.models import IssueRecord
+
+
+class DispatchLoopExitCode(IntEnum):
+    COMPLETED = 0
+    ERROR = 1
+    CONFIG_OR_LOCK_ERROR = 2
+    HUMAN_INTERVENTION_REQUIRED = 3
+    LIMIT_REACHED = 4
+    INTERRUPTED = 130
+
+
+class LoopStopReason(StrEnum):
+    PARENT_COMPLETED = "parent_completed"
+    AUTH_ERROR = "auth_error"
+    CONSECUTIVE_ERRORS = "consecutive_errors"
+    LOCK_CONTENDED = "lock_contended"
+    HUMAN_INTERVENTION_REQUIRED = "human_intervention_required"
+    LIMIT_REACHED = "limit_reached"
+    INTERRUPTED = "interrupted"
+
+
+_EXIT_CODES = {
+    LoopStopReason.PARENT_COMPLETED: DispatchLoopExitCode.COMPLETED,
+    LoopStopReason.AUTH_ERROR: DispatchLoopExitCode.ERROR,
+    LoopStopReason.CONSECUTIVE_ERRORS: DispatchLoopExitCode.ERROR,
+    LoopStopReason.LOCK_CONTENDED: DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR,
+    LoopStopReason.HUMAN_INTERVENTION_REQUIRED: DispatchLoopExitCode.HUMAN_INTERVENTION_REQUIRED,
+    LoopStopReason.LIMIT_REACHED: DispatchLoopExitCode.LIMIT_REACHED,
+    LoopStopReason.INTERRUPTED: DispatchLoopExitCode.INTERRUPTED,
+}
+
+
+@dataclass(frozen=True)
+class DispatchLoopOptions:
+    interval: int = 60
+    max_cycles: int | None = None
+    max_duration_seconds: int = 28800
+    max_consecutive_errors: int = 3
+    bell: bool = False
+
+
+@dataclass(frozen=True)
+class CycleExecutionOutcome:
+    exit_code: int
+    run_result: Any | None = None
+    auth_error: bool = False
+    report_path: Path | None = None
+    error_message: str | None = None
+
+
+@dataclass(frozen=True)
+class _LoopRuntime:
+    monotonic: Callable[[], float] = time.monotonic
+    wall_clock: Callable[[], float] = time.time
+    event_factory: Callable[[], Event] = Event
+    stderr: TextIO = field(default_factory=lambda: sys.stderr)
+    make_output: Callable[[TextIO], CliOutput] = make_output
+    load_run_state_readonly: Callable[[Path], RunState] = load_run_state_readonly
+    find_children_by_parent: Callable[[Forge, int], ChildDiscoveryResult] = (
+        find_children_by_parent
+    )
+
+
+def resolve_loop_options(
+    parsed: Any,
+    *,
+    apply: bool,
+    report_path: Path | None,
+) -> DispatchLoopOptions | None:
+    values = {
+        name: value
+        for name in (
+            "interval",
+            "max_cycles",
+            "max_duration_seconds",
+            "max_consecutive_errors",
+        )
+        if (value := getattr(parsed, name, None)) is not None
+    }
+    bell = getattr(parsed, "bell", False)
+    if not getattr(parsed, "loop", False):
+        if values or bell:
+            raise ConfigError("Loop options require --loop")
+        return None
+    if not apply:
+        raise ConfigError(
+            "--loop requires --apply. For read-only monitoring use orchestune status --watch or orchestune status -p <N> --dispatch-report <path>."
+        )
+    if report_path is not None:
+        raise ConfigError("ORCHESTUNE_DISPATCH_REPORT_PATH cannot be used with --loop")
+    return DispatchLoopOptions(**values, bell=bell)
+
+
+@contextmanager
+def _interrupt_handlers(event: Event, stderr: TextIO) -> Iterator[None]:
+    def interrupt(signum: int, frame: FrameType | None) -> None:
+        if event.is_set():
+            handlers.close()
+            raise KeyboardInterrupt
+        event.set()
+        print(
+            "[orchestune:loop] Interrupt received; stopping safely after current cycle (press Ctrl+C again to force stop)",
+            file=stderr,
+            flush=True,
+        )
+
+    with ExitStack() as handlers:
+        for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+            signum = getattr(signal, name, None)
+            if signum is not None:
+                previous = signal.signal(signum, interrupt)
+                handlers.callback(signal.signal, signum, previous)
+        yield
+
+
+def select_parent_report(
+    report: Any, parent_issue: int | None
+) -> tuple[dict[str, Any] | None, bool]:
+    """Select the current parent's integration report, including composite runs."""
+    if not isinstance(report, dict):
+        return None, False
+    status = report.get("status")
+    if getattr(status, "value", status) not in (
+        IntegrationStatus.COMPOSITE_SUCCESS,
+        IntegrationStatus.COMPOSITE_PARTIAL_SUCCESS,
+        IntegrationStatus.COMPOSITE_FAILURE,
+    ):
+        return report, True
+    details = report.get("details")
+    if (
+        not isinstance(parent_issue, int)
+        or isinstance(parent_issue, bool)
+        or not isinstance(details, dict)
+    ):
+        return None, False
+    chosen = details.get(f"issue_{parent_issue}")
+    return (chosen, True) if isinstance(chosen, dict) else (None, False)
+
+
+def _integration_pending(result: Any, parent: int) -> bool:
+    if result is None:
+        return False
+    report, _ = select_parent_report(result.integrator_run_report, parent)
+    return report is not None and report.get("status") in (
+        IntegrationStatus.SEMANTIC_REVIEW_PENDING,
+        IntegrationStatus.EXECUTION_TIMED_OUT,
+    )
+
+
+def _parent_stop(result: Any) -> LoopStopReason | None:
+    if result is None:
+        return None
+    for phase in result.post_cycle_results:
+        if phase.phase_name != "process_parent_completion" or not phase.report:
+            continue
+        status = phase.report.get("status")
+        if phase.status == PhaseStatus.SUCCESS and status in (
+            "final_pr_ready",
+            "parent_closed",
+            "already_closed",
+        ):
+            return LoopStopReason.PARENT_COMPLETED
+        review = phase.report.get("final_acceptance_review") or {}
+        if (
+            status in ("final_pr_conflict", "unsafe_final_pr")
+            or review.get("reason") == "no_children"
+        ):
+            return LoopStopReason.HUMAN_INTERVENTION_REQUIRED
+    return None
+
+
+def _discover_children(
+    config: DispatcherConfig, runtime: _LoopRuntime
+) -> list[IssueRecord]:
+    try:
+        return runtime.find_children_by_parent(
+            config.resolved_forge, config.parent_issue_number
+        ).issues
+    except Exception:  # noqa: BLE001 - incomplete discovery cannot establish a human-only stop
+        return []
+
+
+def _all_children_blocked(children: list[IssueRecord], state: RunState) -> bool:
+    numbers = {issue.number for issue in children}
+    if any(wt.core.issue_number in numbers for wt in state.active_worktrees.values()):
+        return False
+    open_children = [issue for issue in children if issue.state.upper() == "OPEN"]
+    human = {
+        StatusLabel.BLOCKED,
+        StatusLabel.BLOCKED_HUMAN_REVIEW,
+        StatusLabel.MANUAL_MERGE_REQUIRED,
+    }
+    return bool(open_children) and all(
+        label in human
+        for issue in open_children
+        for label in issue.labels
+        if label.startswith(STATUS_LABEL_PREFIX)
+    )
+
+
+def _idle_cycle(outcome: CycleExecutionOutcome) -> bool:
+    result = outcome.run_result
+    if (
+        outcome.exit_code
+        or result is None
+        or result.scheduling_deferred_reason is not None
+    ):
+        return False
+    # Completion and recovery can make progress in the pre-integration stage.
+    return not any(
+        report.selected
+        or report.completion_events
+        or report.promotion_events
+        or report.forge_warnings
+        for report in (result.report, result.pre_integration_report)
+        if report is not None
+    )
+
+
+@dataclass
+class _LoopSession:
+    started: float
+    interrupt: Event
+    output: CliOutput
+    cycles: int = 0
+    errors: int = 0
+    latest_report: Path | None = None
+
+    def record(self, outcome: CycleExecutionOutcome) -> None:
+        self.cycles += 1
+        self.errors = self.errors + 1 if outcome.exit_code else 0
+        if outcome.report_path is not None:
+            self.latest_report = outcome.report_path
+
+
+def _wait(
+    session: _LoopSession,
+    runtime: _LoopRuntime,
+    outcome: CycleExecutionOutcome,
+    seconds: int,
+    cooldown: float | None,
+) -> None:
+    result = outcome.run_result
+    counts = "selected=? completed=? promoted=?"
+    if result is not None:
+        report = result.report
+        counts = (
+            f"selected={len(report.selected)} completed={len(report.completion_events)} "
+            f"promoted={len(report.promotion_events)}"
+        )
+    prefix = f"[orchestune:loop] cycle={session.cycles} {counts}"
+    if cooldown is not None:
+        prefix += f" cooldown_until={datetime.fromtimestamp(cooldown, UTC).isoformat()}"
+    if not session.output.policy.rich:
+        session.output.emit(session.output.text_block(f"{prefix} wait={seconds}s"))
+        session.interrupt.wait(seconds)
+        return
+    end = runtime.monotonic() + seconds
+    with progress(session.output) as display:
+        while (remaining := end - runtime.monotonic()) > 0:
+            display.update(f"{prefix} wait={math.ceil(remaining)}s")
+            if session.interrupt.wait(min(1, remaining)):
+                break
+
+
+def _after_cycle(
+    config: DispatcherConfig,
+    options: DispatchLoopOptions,
+    runtime: _LoopRuntime,
+    session: _LoopSession,
+    outcome: CycleExecutionOutcome,
+    deadline: float,
+) -> LoopStopReason | None:
+    if outcome.auth_error:
+        return LoopStopReason.AUTH_ERROR
+    if session.errors >= options.max_consecutive_errors:
+        return LoopStopReason.CONSECUTIVE_ERRORS
+    if reason := _parent_stop(outcome.run_result):
+        return reason
+    pending = _integration_pending(outcome.run_result, config.parent_issue_number)
+    children = (
+        _discover_children(config, runtime)
+        if not pending and _idle_cycle(outcome)
+        else []
+    )
+    # A child can claim or complete while its Forge records are being fetched.
+    try:
+        state = runtime.load_run_state_readonly(config.run_state_path)
+    except Exception:  # noqa: BLE001 - unavailable ledger cannot justify a stop or extended wait
+        state = None
+    if children and state is not None and _all_children_blocked(children, state):
+        return LoopStopReason.HUMAN_INTERVENTION_REQUIRED
+    if options.max_cycles is not None and session.cycles >= options.max_cycles:
+        return LoopStopReason.LIMIT_REACHED
+    wait = options.interval
+    cooldown = None
+    if (
+        state is not None
+        and not state.active_worktrees
+        and not pending
+        and not outcome.exit_code
+    ):
+        until = state.usage_limit_cooldowns.get(
+            extract_target_name(config.dispatch_target), 0
+        )
+        remaining = math.ceil(until - runtime.wall_clock())
+        if remaining > wait:
+            wait, cooldown = remaining, until
+    if runtime.monotonic() + wait > deadline:
+        return LoopStopReason.LIMIT_REACHED
+    _wait(session, runtime, outcome, wait, cooldown)
+    return None
+
+
+def _run_cycles(
+    config: DispatcherConfig,
+    options: DispatchLoopOptions,
+    run_cycle: Callable[[DispatcherConfig], CycleExecutionOutcome],
+    runtime: _LoopRuntime,
+    session: _LoopSession,
+) -> LoopStopReason:
+    deadline = session.started + options.max_duration_seconds
+    while not session.interrupt.is_set():
+        if runtime.monotonic() >= deadline:
+            return LoopStopReason.LIMIT_REACHED
+        outcome = run_cycle(config)
+        session.record(outcome)
+        if session.interrupt.is_set():
+            break
+        reason = _after_cycle(config, options, runtime, session, outcome, deadline)
+        if reason and not session.interrupt.is_set():
+            return reason
+    return LoopStopReason.INTERRUPTED
+
+
+def _summary(
+    config: DispatcherConfig,
+    reason: LoopStopReason,
+    session: _LoopSession,
+    elapsed: float,
+) -> None:
+    parent = config.parent_issue_number
+    action = f"orchestune status -p {parent}"
+    if reason == LoopStopReason.HUMAN_INTERVENTION_REQUIRED:
+        if session.latest_report:
+            action += f" --dispatch-report {shlex.quote(str(session.latest_report))}"
+        action += f"; orchestune blocked -p {parent} --detail"
+    elif reason == LoopStopReason.LOCK_CONTENDED:
+        action = "Another orchestune dispatch --loop is running in this repository"
+    elif reason == LoopStopReason.AUTH_ERROR:
+        action = "Check forge credentials before restarting"
+    line = (
+        f"[orchestune:loop] {reason.value} exit_code={int(_EXIT_CODES[reason])} cycles={session.cycles} "
+        f"elapsed={int(elapsed)}s latest_report={session.latest_report or '-'}; {action}"
+    )
+    session.output.emit(session.output.text_block(line, multiline=False))
+
+
+def run_dispatch_loop(
+    config: DispatcherConfig,
+    options: DispatchLoopOptions,
+    *,
+    run_cycle: Callable[[DispatcherConfig], CycleExecutionOutcome],
+    runtime: _LoopRuntime | None = None,
+) -> int:
+    runtime = runtime or _LoopRuntime()
+    session = _LoopSession(
+        runtime.monotonic(),
+        runtime.event_factory(),
+        runtime.make_output(runtime.stderr),
+    )
+    lock = FileLock(
+        Path(config.run_state_path).with_suffix(".dispatch-loop.lock"), timeout=0.0
+    )
+    try:
+        lock.acquire()
+    except FileLockContentionError:
+        reason = LoopStopReason.LOCK_CONTENDED
+    else:
+        try:
+            with _interrupt_handlers(session.interrupt, runtime.stderr):
+                reason = _run_cycles(config, options, run_cycle, runtime, session)
+        finally:
+            lock.release()
+    _summary(config, reason, session, runtime.monotonic() - session.started)
+    if options.bell and session.output.policy.rich and runtime.stderr.isatty():
+        print("\a", file=runtime.stderr, end="", flush=True)
+    return int(_EXIT_CODES[reason])
