@@ -328,6 +328,34 @@ class MultiIssueIntegrator(IntegrationComponent):
         return {"status": overall_status, "details": details}
 
 
+def _format_report_finish_detail(report: IntegrationReport) -> str:
+    gate_failures = report.get("child_review_gate_failures")
+    if isinstance(gate_failures, list) and gate_failures:
+        parts: list[str] = []
+        for item in gate_failures:
+            if not isinstance(item, dict):
+                continue
+            issue = item.get("issue_number")
+            reason = item.get("reason")
+            if isinstance(issue, int) and reason:
+                parts.append(f"#{issue} ({reason})")
+            elif reason:
+                parts.append(str(reason))
+        if parts:
+            return ", ".join(parts)
+    error = report.get("error")
+    if isinstance(error, str) and error.strip():
+        return error.strip().splitlines()[0]
+    failed_reasons = report.get("failed_reasons")
+    if isinstance(failed_reasons, dict) and failed_reasons:
+        return ", ".join(
+            f"{task} ({str(msg).strip().splitlines()[0]})"
+            for task, msg in failed_reasons.items()
+            if str(msg).strip()
+        )
+    return ""
+
+
 class SingleIssueIntegrator(IntegrationComponent):
     def __init__(self, parent_issue: int, pipeline: IntegrationComponent):
         self.parent_issue = parent_issue
@@ -381,6 +409,20 @@ class SingleIssueIntegrator(IntegrationComponent):
                     _remove_temp_worktree(ctx)
 
     @staticmethod
+    def _summarize_finish_reason(report: IntegrationReport) -> str | None:
+        raw_status = report.get("status")
+        status = (
+            raw_status.value
+            if isinstance(raw_status, IntegrationStatus)
+            else str(raw_status or "")
+        )
+        if not status:
+            return None
+        detail = _format_report_finish_detail(report)
+        text = f"{status}: {detail}" if detail else status
+        return text if len(text) <= 500 else f"{text[:497]}..."
+
+    @staticmethod
     def _finalize(
         ctx: IntegrationContext, state: ExecutionState, report: IntegrationReport
     ) -> IntegrationReport:
@@ -393,7 +435,12 @@ class SingleIssueIntegrator(IntegrationComponent):
             and not ctx.failed_tasks
             and bool(ctx.merged_tasks)
         )
-        outcome = state.finalize(normal_success=normal_success)
+        reason = (
+            None
+            if normal_success
+            else SingleIssueIntegrator._summarize_finish_reason(report)
+        )
+        outcome = state.finalize(normal_success=normal_success, reason=reason)
         if outcome.failures:
             report["execution_failures"] = [
                 failure.to_dict() for failure in outcome.failures
