@@ -18,6 +18,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from orchestune.complete.local_review_runner import (
+    LocalReviewRunnerError,
+    record_subagent_review,
+    run_local_cli_review,
+)
 from orchestune.dispatch.config.loader import load_and_resolve_config
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.semantic_review.postcycle import SemanticReviewCycleRunner
@@ -71,6 +76,31 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument(
             "--apply", action="store_true", help="post the marker (default: preview)"
         )
+    local = commands.add_parser("local", help="run a local CLI review")
+    local.add_argument("--pr", type=int, required=True)
+    local.add_argument("--base", default="origin/main")
+    local.add_argument("--reviewer", choices=("claude", "codex", "agy", "grok"))
+    local.add_argument("--target")
+    local.add_argument("--round", type=int, default=1)
+    local.add_argument("--output", type=Path, required=True)
+    local.add_argument("--repo")
+    local.add_argument("--timeout", type=int, default=600)
+    local.add_argument("--json", action="store_true")
+    recorded = commands.add_parser(
+        "record-subagent", help="record a separated subagent review"
+    )
+    recorded.add_argument("--pr", type=int, required=True)
+    recorded.add_argument("--base", default="origin/main")
+    recorded.add_argument("--input", type=Path, required=True)
+    recorded.add_argument("--output", type=Path, required=True)
+    recorded.add_argument("--reviewer", default="subagent")
+    recorded.add_argument("--agent-type")
+    recorded.add_argument("--model")
+    recorded.add_argument("--session-id")
+    recorded.add_argument("--round", type=int, default=1)
+    recorded.add_argument("--expected-head")
+    recorded.add_argument("--repo")
+    recorded.add_argument("--json", action="store_true")
     return parser
 
 
@@ -221,6 +251,76 @@ def _act(forge: Forge, parent: int, args: argparse.Namespace, out: CliOutput) ->
     out.emit(out.text_block(f"Posted the {args.command} marker on PR #{args.pr}."))
 
 
+def _repository_name(args: argparse.Namespace, forge: Forge | None) -> str:
+    if args.repo:
+        return str(args.repo)
+    client = forge or GitHubForge()
+    slug = getattr(client, "get_repository_slug", None)
+    if not callable(slug):
+        raise ValueError("repository slug is unavailable")
+    name = slug()
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("repository slug is unavailable")
+    return name
+
+
+def _reviewer_meta(args: argparse.Namespace) -> dict[str, str]:
+    meta: dict[str, str] = {}
+    if args.agent_type:
+        meta["agent_type"] = args.agent_type
+    if args.model:
+        meta["model"] = args.model
+    if args.session_id:
+        meta["session_id"] = args.session_id
+    return meta
+
+
+def _run_local_review(
+    args: argparse.Namespace,
+    forge: Forge | None,
+    repository_root: Path | None,
+    out: CliOutput,
+) -> int:
+    """Child-PR local review. Must not call ``_parent_of``."""
+    try:
+        repository = _repository_name(args, forge)
+        root = (repository_root or Path(".")).resolve()
+        if args.command == "local":
+            evidence = run_local_cli_review(
+                repository=repository,
+                pr_number=args.pr,
+                base_ref=args.base,
+                output_path=args.output,
+                reviewer=args.reviewer,
+                target_name=args.target,
+                round_number=args.round,
+                repo_root=root,
+                timeout_seconds=args.timeout,
+            )
+        else:
+            evidence = record_subagent_review(
+                repository=repository,
+                pr_number=args.pr,
+                base_ref=args.base,
+                input_path=args.input,
+                output_path=args.output,
+                reviewer=args.reviewer,
+                reviewer_meta=_reviewer_meta(args),
+                round_number=args.round,
+                expected_head_sha=args.expected_head,
+                repo_root=root,
+            )
+    except (LocalReviewRunnerError, ValueError) as error:
+        print(f"orchestune review: {error}", file=sys.stderr)
+        return 1
+    payload = evidence.to_dict()
+    if args.json:
+        out.payload(json.dumps(payload, ensure_ascii=False))
+    else:
+        out.emit(out.text_block(f"Wrote review evidence to {args.output}"))
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -233,6 +333,8 @@ def main(
     args = _parser().parse_args(argv)
     out = output or make_output(machine=getattr(args, "json", False))
     try:
+        if args.command in {"local", "record-subagent"}:
+            return _run_local_review(args, forge, repository_root, out)
         forge = forge or GitHubForge()
         parent = _parent_of(forge, args.pr)
         if args.command != "status":
