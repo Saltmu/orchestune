@@ -969,3 +969,166 @@ class TestConflictDecisionDetails:
         )
         assert "detail" not in selected_payload
         assert conflict_payload["detail"] == "conflict: #1 (task-1)"
+
+
+class TestRemainingSkipDecisionDetails:
+    """#1966: yaml-error / invalid-footprint / launch-failed / token-budget / quota-exhausted の詳細を記録する。"""
+
+    def test_yaml_and_footprint_errors_record_detail(self):
+        from orchestune.dispatch.scoring import (
+            REASON_INVALID_FOOTPRINT,
+            REASON_YAML_ERROR,
+            select_tasks_with_decisions,
+        )
+
+        bad_yaml = Task(
+            10,
+            "",
+            (),
+            (),
+            False,
+            "medium",
+            False,
+            ("status:queued",),
+            "2026-01-01T00:00:00+00:00",
+            (),
+            yaml_error=True,
+        )
+        bad_fp = Task(
+            11,
+            "task-11",
+            (),
+            (),
+            False,
+            "medium",
+            False,
+            ("status:queued",),
+            "2026-01-01T00:00:00+00:00",
+            (),
+            footprint_error="path traversal not allowed: ../escape.py\nsecond line ignored",
+        )
+        result = select_tasks_with_decisions(
+            [bad_yaml, bad_fp],
+            RunState(),
+            now=1_700_000_000.0,
+            max_concurrent=2,
+            max_launches_per_window=5,
+            window_seconds=3600,
+        )
+        by_issue = {d.issue_number: d for d in result.decisions}
+        assert by_issue[10].reason == REASON_YAML_ERROR
+        assert by_issue[10].detail == "invalid footprint YAML block"
+        assert by_issue[11].reason == REASON_INVALID_FOOTPRINT
+        assert by_issue[11].detail == "path traversal not allowed: ../escape.py"
+
+    def test_token_budget_records_estimated_and_remaining_detail(self):
+        from orchestune.dispatch.scoring import (
+            REASON_TOKEN_BUDGET,
+            select_tasks_with_decisions,
+        )
+
+        now = 1_700_000_000.0
+        w1 = CompletedWorktree(
+            1, "task-1", "b1", now - 5000, now - 4000, usage=Usage(200, 200, 400)
+        )
+        w2 = CompletedWorktree(
+            2, "task-2", "b2", now - 5000, now - 4000, usage=Usage(300, 300, 600)
+        )
+        res = select_tasks_with_decisions(
+            [_task(1, priority="high"), _task(2, priority="low")],
+            RunState(completed_worktrees=[w1, w2]),
+            now=now,
+            max_concurrent=2,
+            max_launches_per_window=5,
+            window_seconds=3600,
+            max_tokens_per_window=700,
+        )
+        by_issue = {d.issue_number: d for d in res.decisions}
+        assert by_issue[2].reason == REASON_TOKEN_BUDGET
+        assert by_issue[2].detail == "est=600 > rem=300"
+
+        w_recent = CompletedWorktree(
+            1, "task-1", "b1", now - 100, now - 10, usage=Usage(300, 300, 600)
+        )
+        hard = select_tasks_with_decisions(
+            [_task(1)],
+            RunState(completed_worktrees=[w_recent]),
+            now=now,
+            max_concurrent=2,
+            max_launches_per_window=5,
+            window_seconds=3600,
+            max_tokens_per_window=500,
+        )
+        assert hard.decisions[0].reason == REASON_TOKEN_BUDGET
+        assert hard.decisions[0].detail == "est=600 > rem=0"
+
+    def test_quota_exhausted_records_concurrency_and_rate_limit_details(self):
+        from orchestune.dispatch.scoring import (
+            REASON_QUOTA_EXHAUSTED,
+            select_tasks_with_decisions,
+        )
+
+        now = 1_700_000_000.0
+        conc_state = RunState(
+            active_worktrees={
+                "9": make_test_active_worktree(9, branch="b9", worktree_path="w9")
+            }
+        )
+        conc = select_tasks_with_decisions(
+            [_task(1, priority="high"), _task(2, priority="low")],
+            conc_state,
+            now=now,
+            max_concurrent=2,
+            max_launches_per_window=5,
+            window_seconds=3600,
+        )
+        by_issue = {d.issue_number: d for d in conc.decisions}
+        assert by_issue[2].reason == REASON_QUOTA_EXHAUSTED
+        assert by_issue[2].detail == "concurrency limit (2/2)"
+
+        rate = select_tasks_with_decisions(
+            [_task(1)],
+            RunState(launch_history=[now - 60]),
+            now=now,
+            max_concurrent=4,
+            max_launches_per_window=1,
+            window_seconds=3600,
+        )
+        assert rate.decisions[0].reason == REASON_QUOTA_EXHAUSTED
+        assert rate.decisions[0].detail == "rate limit (1/1 per window)"
+
+    def test_reconcile_decisions_with_launches_records_optional_failure_reason(self):
+        from orchestune.dispatch.scoring import (
+            REASON_LAUNCH_FAILED,
+            REASON_SELECTED,
+            SchedulingDecision,
+            ScoreComponents,
+            reconcile_decisions_with_launches,
+        )
+
+        d1 = SchedulingDecision(
+            1,
+            "task-1",
+            "critical-path",
+            2.0,
+            ScoreComponents(),
+            selected=True,
+            reason=REASON_SELECTED,
+        )
+        d2 = SchedulingDecision(
+            2,
+            "task-2",
+            "critical-path",
+            1.0,
+            ScoreComponents(),
+            selected=True,
+            reason=REASON_SELECTED,
+        )
+        reconciled = reconcile_decisions_with_launches(
+            [d1, d2],
+            [_task(1)],
+            failure_reasons={2: "worktree creation failed\nmore details"},
+        )
+        assert reconciled[1].reason == REASON_LAUNCH_FAILED
+        assert reconciled[1].detail == "worktree creation failed"
+        assert reconcile_decisions_with_launches([d1, d2], [_task(1)])[1].detail == ""
