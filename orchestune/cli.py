@@ -133,6 +133,7 @@ _COMMAND_SPECS: tuple[_Command, ...] = (
         "Dispatcher/scheduler tool",
         "Run and monitor",
         "orchestune.dispatch.dispatcher",
+        exit_with_return=True,
     ),
     _Command(
         "status",

@@ -1,0 +1,551 @@
+import signal
+from argparse import Namespace
+from dataclasses import replace
+from io import StringIO
+from pathlib import Path
+from threading import Event
+from unittest.mock import Mock
+
+import pytest
+
+from orchestune.dispatch import dispatcher, loop
+from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.cycle.report import CycleReport
+from orchestune.dispatch.loop import (
+    CycleExecutionOutcome,
+    DispatchLoopOptions,
+    run_dispatch_loop,
+)
+from orchestune.dispatch.reporting.report_output import reserve_report
+from orchestune.dispatch.result import PhaseResult, PhaseStatus
+from orchestune.execution_profiles import extract_target_name
+from orchestune.forge import ForgeAuthError
+from orchestune.infra.cli_output import make_output
+from orchestune.infra.process_utils import FileLock
+from orchestune.integrator.types import IntegrationStatus
+from orchestune.issue_parsing import ChildDiscoveryResult
+from orchestune.labels import StatusLabel
+from orchestune.ledger.run_state import RunState
+from orchestune.models import IssueRecord
+from tests.dispatch_test_support import make_test_active_worktree
+
+
+class ClockEvent(Event):
+    def __init__(self):
+        super().__init__()
+        self.now = 0.0
+        self.waits = []
+
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        self.now += timeout
+        return self.is_set()
+
+
+class TTY(StringIO):
+    def isatty(self):
+        return True
+
+
+@pytest.fixture
+def config(tmp_path):
+    return DispatcherConfig(
+        parent_issue_number=42,
+        apply=True,
+        forge=Mock(),
+        ci_command="true",
+        run_state_path=tmp_path / "state.json",
+        events_log_path=tmp_path / "events.jsonl",
+        report_dir=tmp_path / "reports",
+    )
+
+
+@pytest.fixture
+def clock():
+    return ClockEvent()
+
+
+@pytest.fixture
+def runtime(clock):
+    return loop._LoopRuntime(
+        monotonic=lambda: clock.now,
+        wall_clock=lambda: 100 + clock.now,
+        event_factory=lambda: clock,
+        stderr=StringIO(),
+        load_run_state_readonly=Mock(return_value=RunState()),
+        find_children_by_parent=Mock(return_value=ChildDiscoveryResult([], True)),
+    )
+
+
+def outcome(*, code=0, phases=(), integration=None, **kwargs):
+    result = dispatcher._DispatcherRunResult(
+        report=CycleReport([], 0, {"to_lock": [], "to_unlock": []}, [], [], [], True),
+        post_cycle_results=list(phases),
+        integrator_run_report=integration,
+        **kwargs,
+    )
+    return CycleExecutionOutcome(code, result)
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        (["--interval", "60"], "--loop"),
+        (["--max-cycles", "1"], "--loop"),
+        (["--max-duration-seconds", "28800"], "--loop"),
+        (["--max-consecutive-errors", "3"], "--loop"),
+        (["--bell"], "--loop"),
+        (["--loop"], "orchestune status --watch"),
+        (["--interval", "0"], "--interval"),
+        (["--max-duration-seconds", "0"], "--max-duration-seconds"),
+    ],
+)
+def test_invalid_cli_combinations(config, monkeypatch, capsys, args, message):
+    config.apply = False
+    monkeypatch.setattr(dispatcher, "load_and_resolve_config", lambda **_: config)
+    with pytest.raises(SystemExit) as error:
+        dispatcher.main(["-p", "42", *args])
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_fixed_report_rejected(config, monkeypatch, capsys):
+    config.report_path = Path("fixed.json")
+    monkeypatch.setattr(dispatcher, "load_and_resolve_config", lambda **_: config)
+    with pytest.raises(SystemExit) as error:
+        dispatcher.main(["-p", "42", "--apply", "--loop"])
+    assert error.value.code == 2
+    assert "ORCHESTUNE_DISPATCH_REPORT_PATH" in capsys.readouterr().err
+
+
+def test_resolve_defaults():
+    assert loop.resolve_loop_options(Namespace(), apply=False, report_path=None) is None
+    assert (
+        loop.resolve_loop_options(Namespace(loop=True), apply=True, report_path=None)
+        == DispatchLoopOptions()
+    )
+
+
+def test_loop_owner_and_report_use_distinct_paths(config, runtime):
+    lock = config.run_state_path.with_suffix(".dispatch-loop.lock")
+    with FileLock(lock):
+        run = Mock()
+        assert (
+            run_dispatch_loop(
+                config, DispatchLoopOptions(), run_cycle=run, runtime=runtime
+            )
+            == 2
+        )
+        run.assert_not_called()
+    config.report_path = lock
+    with pytest.raises(ValueError, match="overlaps"):
+        with reserve_report(config, "one"):
+            pytest.fail("loop lock was reserved as report")
+
+
+@pytest.mark.parametrize(
+    "report,phase_status,code",
+    [
+        ({"status": "final_pr_ready", "pr_number": 99}, PhaseStatus.SUCCESS, 0),
+        (
+            {
+                "status": "final_pr_ready",
+                "pr_number": None,
+                "final_acceptance_review": {
+                    "status": "not_applicable",
+                    "reason": "pr_unavailable",
+                },
+            },
+            PhaseStatus.SUCCESS,
+            4,
+        ),
+        ({"status": "already_closed"}, PhaseStatus.SUCCESS, 0),
+        ({"status": "parent_closed"}, PhaseStatus.SUCCESS, 0),
+        ({"status": "final_pr_ready", "pr_number": 99}, PhaseStatus.WARNING, 4),
+        ({"status": "final_pr_conflict"}, PhaseStatus.WARNING, 3),
+        ({"status": "unsafe_final_pr"}, PhaseStatus.SUCCESS, 3),
+        (
+            {"final_acceptance_review": {"reason": "no_children"}},
+            PhaseStatus.SUCCESS,
+            3,
+        ),
+    ],
+)
+def test_parent_phase(config, runtime, report, phase_status, code):
+    run = Mock(
+        return_value=outcome(
+            phases=[PhaseResult("process_parent_completion", phase_status, report)]
+        )
+    )
+    assert (
+        run_dispatch_loop(
+            config, DispatchLoopOptions(max_cycles=1), run_cycle=run, runtime=runtime
+        )
+        == code
+    )
+
+
+def test_auth_ends_immediately(config, runtime):
+    run = Mock(return_value=CycleExecutionOutcome(1, auth_error=True))
+    assert (
+        run_dispatch_loop(config, DispatchLoopOptions(), run_cycle=run, runtime=runtime)
+        == 1
+    )
+    run.assert_called_once_with(config)
+
+
+@pytest.mark.parametrize("raises", [True, False])
+def test_cli_auth_failure_stops_after_one_cycle(config, monkeypatch, capsys, raises):
+    run = Mock()
+    if raises:
+        run.side_effect = ForgeAuthError("expired")
+    else:
+        run.return_value = outcome(auth_error=True).run_result
+    monkeypatch.setattr(dispatcher, "_run_dispatcher", run)
+    monkeypatch.setattr(dispatcher, "load_and_resolve_config", lambda **_: config)
+    assert dispatcher.main(["-p", "42", "--apply", "--loop", "--max-cycles", "1"]) == 1
+    assert "auth_error" in capsys.readouterr().err
+    assert len(list(config.report_dir.rglob("result.json"))) == int(not raises)
+
+
+def test_cli_allocates_independent_reports_and_sinks(
+    config, runtime, clock, monkeypatch
+):
+    sinks = []
+
+    def sink_for(run_id):
+        sink = Mock(run_id=run_id)
+        sinks.append(sink)
+        return sink
+
+    # A child can acquire the state lock between two dispatches.
+    def wait(seconds):
+        with FileLock(config.run_state_path.with_suffix(".lock")):
+            clock.now += seconds
+        return False
+
+    clock.wait = wait
+    monkeypatch.setattr(dispatcher, "select_progress_sink", sink_for)
+    monkeypatch.setattr(dispatcher, "load_and_resolve_config", lambda **_: config)
+    monkeypatch.setattr(
+        dispatcher, "_run_dispatcher", Mock(return_value=outcome().run_result)
+    )
+    monkeypatch.setattr(
+        dispatcher,
+        "run_dispatch_loop",
+        lambda *args, **kwargs: run_dispatch_loop(*args, **kwargs, runtime=runtime),
+    )
+    assert dispatcher.main(["-p", "42", "--apply", "--loop", "--max-cycles", "2"]) == 4
+    paths = list(config.report_dir.rglob("result.json"))
+    assert len(paths) == 2
+    assert {p.parent.name for p in paths} == {s.run_id for s in sinks[1:]}
+    for sink in sinks:
+        sink.close.assert_called_once()
+        assert sink.parent_issue == 42 and sink.apply is True
+
+
+def test_pre_integration_completion_keeps_loop_running(config, runtime):
+    runtime.find_children_by_parent.return_value.issues.append(
+        child(StatusLabel.BLOCKED)
+    )
+    pre = outcome().run_result.report
+    pre.completion_events.append(Mock())
+    run = Mock(return_value=outcome(pre_integration_report=pre))
+    assert (
+        run_dispatch_loop(
+            config, DispatchLoopOptions(max_cycles=1), run_cycle=run, runtime=runtime
+        )
+        == 4
+    )
+    runtime.find_children_by_parent.assert_not_called()
+
+
+def test_lock_contention_retries_and_success_resets_counter(config, runtime, clock):
+    contended = outcome(code=2, lock_contended=True)
+    run = Mock(side_effect=[contended, outcome(), contended, contended])
+    assert (
+        run_dispatch_loop(
+            config,
+            DispatchLoopOptions(max_consecutive_errors=2),
+            run_cycle=run,
+            runtime=runtime,
+        )
+        == 1
+    )
+    assert clock.waits == [60, 60, 60]
+    assert "consecutive_errors" in runtime.stderr.getvalue()
+
+
+def child(label, *, state="OPEN", number=11):
+    return IssueRecord(number, "", "", (label,), "", state=state)
+
+
+@pytest.mark.parametrize(
+    "labels,code",
+    [
+        (
+            [
+                StatusLabel.BLOCKED,
+                StatusLabel.MANUAL_MERGE_REQUIRED,
+                StatusLabel.BLOCKED_HUMAN_REVIEW,
+            ],
+            3,
+        ),
+        (["feature"], 3),
+        ([], 4),
+        (["status:future"], 4),
+        *[
+            ([StatusLabel.BLOCKED, status], 4)
+            for status in (
+                StatusLabel.QUEUED,
+                StatusLabel.IN_PROGRESS,
+                StatusLabel.DONE,
+                StatusLabel.NOT_NEEDED,
+                StatusLabel.BLOCKED_RECOMPUTE,
+                StatusLabel.EXTERNAL_LOCK,
+                StatusLabel.FORCE_SERIAL,
+            )
+        ],
+    ],
+)
+def test_idle_children(config, runtime, labels, code):
+    issues = [child(label, number=i) for i, label in enumerate(labels, 1)]
+    runtime.find_children_by_parent.return_value.issues.extend(
+        issues + [child("status:queued", state="CLOSED")]
+    )
+    run = Mock(return_value=replace(outcome(), report_path=Path("latest.json")))
+    assert (
+        run_dispatch_loop(
+            config, DispatchLoopOptions(max_cycles=1), run_cycle=run, runtime=runtime
+        )
+        == code
+    )
+    if code == 3:
+        assert "orchestune blocked -p 42 --detail" in runtime.stderr.getvalue()
+        assert (
+            "orchestune status -p 42 --dispatch-report latest.json"
+            in runtime.stderr.getvalue()
+        )
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "active",
+        "forge",
+        "state",
+        "pending",
+        "timeout",
+        "composite",
+        "deferred",
+        "selected",
+        "completion_events",
+        "promotion_events",
+        "forge_warnings",
+    ],
+)
+def test_idle_detection_guards(config, runtime, guard):
+    runtime.find_children_by_parent.return_value.issues.append(
+        child(StatusLabel.BLOCKED)
+    )
+    pending = {"status": IntegrationStatus.SEMANTIC_REVIEW_PENDING}
+    reports = {
+        "pending": pending,
+        "timeout": {"status": IntegrationStatus.EXECUTION_TIMED_OUT},
+        "composite": {"status": "composite_success", "details": {"issue_42": pending}},
+    }
+    result = outcome(
+        integration=reports.get(guard),
+        scheduling_deferred_reason="deferred" if guard == "deferred" else None,
+    )
+    if guard == "active":
+        runtime.load_run_state_readonly.return_value.active_worktrees["child"] = (
+            make_test_active_worktree(issue_number=11)
+        )
+    elif guard == "forge":
+        runtime.find_children_by_parent.side_effect = ForgeAuthError("offline")
+    elif guard == "state":
+        runtime.load_run_state_readonly.side_effect = ValueError("unreadable")
+    elif guard in {
+        "selected",
+        "completion_events",
+        "promotion_events",
+        "forge_warnings",
+    }:
+        getattr(result.run_result.report, guard).append(Mock())
+    assert (
+        run_dispatch_loop(
+            config,
+            DispatchLoopOptions(max_cycles=1),
+            run_cycle=Mock(return_value=result),
+            runtime=runtime,
+        )
+        == 4
+    )
+
+
+@pytest.mark.parametrize(
+    "active,integration,duration,waits",
+    [
+        (False, None, 50, [11]),
+        (True, None, 50, [2]),
+        (False, None, 10, []),
+        (False, {"status": "semantic_review_pending"}, 50, [2]),
+    ],
+)
+def test_cooldown(config, runtime, clock, active, integration, duration, waits):
+    state = runtime.load_run_state_readonly.return_value
+    state.usage_limit_cooldowns[extract_target_name(config.dispatch_target)] = 110.5
+    if active:
+        state.active_worktrees["other"] = make_test_active_worktree(issue_number=1)
+    run = Mock(return_value=outcome(integration=integration))
+    options = DispatchLoopOptions(
+        interval=2, max_duration_seconds=duration, max_cycles=2
+    )
+    assert run_dispatch_loop(config, options, run_cycle=run, runtime=runtime) == 4
+    assert clock.waits == waits
+    assert run.call_count == 1 + len(waits)
+
+
+@pytest.mark.parametrize("when", ["cycle", "wait", "twice"])
+def test_interrupt_restores_handler_and_releases_lock(config, clock, runtime, when):
+    previous = signal.getsignal(signal.SIGINT)
+
+    def cycle(_):
+        if when != "wait":
+            signal.raise_signal(signal.SIGINT)
+        if when == "twice":
+            signal.raise_signal(signal.SIGINT)
+        return CycleExecutionOutcome(0)
+
+    if when == "wait":
+        clock.wait = lambda _: signal.raise_signal(signal.SIGINT) or clock.is_set()
+    if when == "twice":
+        with pytest.raises(KeyboardInterrupt):
+            run_dispatch_loop(
+                config, DispatchLoopOptions(), run_cycle=cycle, runtime=runtime
+            )
+    else:
+        assert (
+            run_dispatch_loop(
+                config, DispatchLoopOptions(), run_cycle=cycle, runtime=runtime
+            )
+            == 130
+        )
+    assert signal.getsignal(signal.SIGINT) == previous
+    with FileLock(config.run_state_path.with_suffix(".dispatch-loop.lock")):
+        pass
+
+
+@pytest.mark.parametrize(
+    "tty,env,rich",
+    [
+        (True, {}, True),
+        (False, {}, False),
+        (True, {"CI": "true"}, False),
+        (True, {"ORCHESTUNE_CLI_PLAIN": "1"}, False),
+    ],
+)
+def test_display_and_bell(config, runtime, clock, tty, env, rich):
+    stream = TTY() if tty else StringIO()
+    runtime = replace(
+        runtime,
+        stderr=stream,
+        make_output=lambda stream: make_output(stream, env=env, width=150),
+    )
+    options = DispatchLoopOptions(interval=2, max_cycles=2, bell=True)
+    assert (
+        run_dispatch_loop(
+            config, options, run_cycle=Mock(return_value=outcome()), runtime=runtime
+        )
+        == 4
+    )
+    log = stream.getvalue()
+    assert log.count("limit_reached") == 1
+    assert log.endswith("\a") == rich
+    assert clock.waits == ([1, 1] if rich else [2])
+    if not rich:
+        assert log.count("selected=0") == 1
+
+
+def test_deadline_after_cycle_and_after_sleep(config, runtime, clock):
+    def slow_cycle(_):
+        clock.now += 4
+        return CycleExecutionOutcome(0)
+
+    run = Mock(side_effect=slow_cycle)
+    assert (
+        run_dispatch_loop(
+            config,
+            DispatchLoopOptions(interval=1, max_duration_seconds=4),
+            run_cycle=run,
+            runtime=runtime,
+        )
+        == 4
+    )
+    assert clock.waits == []
+    clock.now = 0
+    assert (
+        run_dispatch_loop(
+            config,
+            DispatchLoopOptions(interval=1, max_duration_seconds=5),
+            run_cycle=run,
+            runtime=runtime,
+        )
+        == 4
+    )
+    assert clock.waits == [1]
+    assert run.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "stage,step_fn,expected_auth_error",
+    [
+        (
+            "integration",
+            lambda: PhaseResult(
+                "run_semantic_integrator",
+                PhaseStatus.FATAL_FAILURE,
+                error_message="token expired",
+            ),
+            True,
+        ),
+        (
+            "post_cycle",
+            lambda: PhaseResult(
+                "process_parent_completion",
+                PhaseStatus.FATAL_FAILURE,
+                error_message="token expired",
+            ),
+            True,
+        ),
+        (
+            "post_cycle",
+            lambda: (_ for _ in ()).throw(RuntimeError("unexpected callback crash")),
+            False,
+        ),
+    ],
+)
+def test_phase_auth_failure_propagates_to_run_result(
+    config, monkeypatch, stage, step_fn, expected_auth_error
+):
+    empty = outcome().run_result.report
+    monkeypatch.setattr(dispatcher, "run_pre_integration_cycle", lambda _cfg: empty)
+    monkeypatch.setattr(dispatcher, "run_dispatch_cycle", lambda _cfg: empty)
+    monkeypatch.setattr(dispatcher, "_decide_semantic_review_enabled", lambda: False)
+    int_steps = (
+        [("run_semantic_integrator", step_fn, True)] if stage == "integration" else []
+    )
+    post_steps = (
+        [("process_parent_completion", step_fn, True)] if stage == "post_cycle" else []
+    )
+    monkeypatch.setattr(
+        dispatcher.pre_scheduling_integration,
+        "_pre_scheduling_integration_steps",
+        lambda *_args, **_kwargs: int_steps,
+    )
+    monkeypatch.setattr(
+        dispatcher, "_post_cycle_steps", lambda *_args, **_kwargs: post_steps
+    )
+    result = dispatcher._run_dispatcher(config)
+    assert result.auth_error is expected_auth_error

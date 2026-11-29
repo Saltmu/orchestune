@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import argparse
 import os
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +24,12 @@ from orchestune.dispatch.cycle.report import CycleReport
 from orchestune.dispatch.cycle.run import (
     run_dispatch_cycle,
     run_pre_integration_cycle,
+)
+from orchestune.dispatch.loop import (
+    CycleExecutionOutcome,
+    resolve_loop_options,
+    run_dispatch_loop,
+    select_parent_report,
 )
 from orchestune.dispatch.postcycle import (
     _post_event_log_comment,
@@ -94,6 +100,7 @@ class _DispatcherRunResult:
     integration_results: list[PhaseResult] = field(default_factory=list)
     scheduling_deferred_reason: str | None = None
     lock_contended: bool = False
+    auth_error: bool = False
 
 
 def _resolve_dispatch_shared_paths(
@@ -147,14 +154,17 @@ def _post_cycle_steps(
 
 def _run_post_cycle_step(
     config: DispatcherConfig, name: str, call: Callable[[], PhaseResult]
-) -> tuple[PhaseResult, bool]:
+) -> tuple[PhaseResult, bool, bool]:
     config.progress.emit(name, "started")
     fatal_exception = False
+    auth_failure = False
     try:
         result = call()
+        auth_failure = result.status == PhaseStatus.FATAL_FAILURE
     except Exception as exc:  # noqa: BLE001 - boundary: normalize phase, execution, and report callback failures into existing status/exit results
         result = PhaseResult(name, PhaseStatus.FATAL_FAILURE, error_message=str(exc))
         fatal_exception = True
+        auth_failure = isinstance(exc, ForgeAuthError)
     event = {
         PhaseStatus.SUCCESS: "completed",
         PhaseStatus.WARNING: "warning",
@@ -164,7 +174,7 @@ def _run_post_cycle_step(
     config.progress.emit(name, event)
     if result.error_message:
         safe_stderr(f"{name}: {result.status.value}: {result.error_message}")
-    return result, fatal_exception
+    return result, fatal_exception, auth_failure
 
 
 def _prepare_integration_boundary(
@@ -192,7 +202,7 @@ def _prepare_integration_boundary(
 
 def _run_integration_boundary(
     config: DispatcherConfig, decide_review_fn: Callable[[], bool]
-) -> tuple[list[PhaseResult], Any | None, bool, ForgeAuthError | None, bool]:
+) -> tuple[list[PhaseResult], Any | None, bool, ForgeAuthError | None, bool, bool]:
     semantic_review_enabled, auth_error, prep_failure = _prepare_integration_boundary(
         config, decide_review_fn
     )
@@ -201,6 +211,7 @@ def _run_integration_boundary(
     )
     integrator_report = None
     stopped = prep_failure is not None
+    phase_auth_error = False
 
     for (
         name,
@@ -213,10 +224,12 @@ def _run_integration_boundary(
             reason = "prior_failure" if stopped else "semantic_review_disabled"
             config.progress.emit(name, "skipped", reason=reason)
             continue
-        result, fatal = _run_post_cycle_step(config, name, call)
+        result, fatal, step_auth_error = _run_post_cycle_step(config, name, call)
         integration_results.append(result)
         if fatal:
             stopped = True
+        if step_auth_error:
+            phase_auth_error = True
         if name == "run_semantic_integrator":
             integrator_report = result.report
 
@@ -226,6 +239,7 @@ def _run_integration_boundary(
         semantic_review_enabled,
         auth_error,
         stopped,
+        phase_auth_error,
     )
 
 
@@ -256,8 +270,9 @@ def _run_post_cycle_phases(
     auth_error: ForgeAuthError | None,
     pre_integration_report: Any,
     post_stopped: bool,
-) -> list[PhaseResult]:
+) -> tuple[list[PhaseResult], bool]:
     post_results: list[PhaseResult] = []
+    phase_auth_error = False
     for name, call, enabled in _post_cycle_steps(
         config,
         scheduling_report,
@@ -269,11 +284,13 @@ def _run_post_cycle_phases(
             reason = "prior_failure" if post_stopped else "disabled"
             config.progress.emit(name, "skipped", reason=reason)
             continue
-        result, fatal = _run_post_cycle_step(config, name, call)
+        result, fatal, step_auth_error = _run_post_cycle_step(config, name, call)
         post_results.append(result)
         if fatal:
             post_stopped = True
-    return post_results
+        if step_auth_error:
+            phase_auth_error = True
+    return post_results, phase_auth_error
 
 
 def _run_dispatcher(config: DispatcherConfig) -> _DispatcherRunResult:
@@ -295,13 +312,14 @@ def _run_dispatcher(config: DispatcherConfig) -> _DispatcherRunResult:
         semantic_review_enabled,
         auth_error,
         stopped,
+        integration_auth_error,
     ) = _run_integration_boundary(config, _decide_semantic_review_enabled)
 
     scheduling_report, deferred_reason, lock_contended = _run_scheduling_cycle_stage(
         config, run_dispatch_cycle, pre_integration_report, stopped, auth_error
     )
 
-    post_results = _run_post_cycle_phases(
+    post_results, post_auth_error = _run_post_cycle_phases(
         config,
         scheduling_report,
         semantic_review_enabled,
@@ -318,6 +336,7 @@ def _run_dispatcher(config: DispatcherConfig) -> _DispatcherRunResult:
         integration_results=integration_results,
         scheduling_deferred_reason=deferred_reason,
         lock_contended=lock_contended,
+        auth_error=auth_error is not None or integration_auth_error or post_auth_error,
     )
 
 
@@ -413,14 +432,20 @@ def _main_with_sink(
                 parser,
                 'Set ci-command = "pytest" in orchestune.toml or [tool.orchestune] in pyproject.toml; the default CI script is missing. There is no --ci-command CLI option.',
             )
+    try:
+        loop_options = resolve_loop_options(
+            parsed, apply=config.apply, report_path=config.report_path
+        )
+    except ConfigError as exc:
+        sink.emit("configuration", "failed")
+        _config_error(parser, str(exc))
     sink.apply = config.apply
     sink.emit("configuration", "completed")
     config.progress = sink
     try:
-        with ExitStack() as stack:
-            with progress_phase(sink, "report_reservation"):
-                output = stack.enter_context(reserve_report(config, sink.run_id))
-            sink.emit("report", "planned", reason=f"report target: {output.path}")
+        if loop_options is not None:
+            return run_dispatch_loop(config, loop_options, run_cycle=_run_loop_cycle)
+        with _cycle_output(config, sink) as output:
             return _execute_and_save(config, output)
     except KeyboardInterrupt:
         sink.emit("execution", "failed", reason="interrupted; report not created")
@@ -430,9 +455,32 @@ def _main_with_sink(
         return 1
 
 
-_COMPOSITE_STATUSES = frozenset(
-    {"composite_success", "composite_partial_success", "composite_failure"}
-)
+@contextmanager
+def _cycle_output(
+    config: DispatcherConfig, sink: DispatchProgressSink
+) -> Iterator[ReportOutput]:
+    with ExitStack() as stack:
+        with progress_phase(sink, "report_reservation"):
+            output = stack.enter_context(reserve_report(config, sink.run_id))
+        sink.emit("report", "planned", reason=f"report target: {output.path}")
+        yield output
+
+
+def _run_loop_cycle(config: DispatcherConfig) -> CycleExecutionOutcome:
+    sink = select_progress_sink(new_run_id())
+    try:
+        sink.parent_issue = config.parent_issue_number
+        sink.apply = config.apply
+        config.progress = sink
+        with _cycle_output(config, sink) as output:
+            return _execute_and_save_with_outcome(config, output)
+    except Exception as exc:  # noqa: BLE001 - report reservation failures count as cycle errors
+        safe_stderr(f"Error: {exc}")
+        return CycleExecutionOutcome(1, error_message=str(exc))
+    finally:
+        sink.close()
+
+
 _EXECUTION_FIELDS = (
     "cause",
     "stage",
@@ -459,7 +507,7 @@ def build_parent_integration(
     integrator_report: Any,
 ) -> dict[str, Any]:
     """One parent observation. Missing integration is not stored as success."""
-    selected, executed = _select_parent_report(integrator_report, parent_issue)
+    selected, executed = select_parent_report(integrator_report, parent_issue)
     status = _integration_status(selected) if executed else None
     failures = _project_saved_failures(selected) if executed and selected else []
     return {
@@ -472,25 +520,6 @@ def build_parent_integration(
         "status": status,
         "failures": failures,
     }
-
-
-def _select_parent_report(
-    report: Any, parent_issue: int | None
-) -> tuple[dict[str, Any] | None, bool]:
-    if not isinstance(report, dict):
-        return None, False
-    status = _status_text(report.get("status"))
-    details = report.get("details")
-    if status not in _COMPOSITE_STATUSES:
-        return report, True
-    if not isinstance(parent_issue, int) or isinstance(parent_issue, bool):
-        return None, False
-    if not isinstance(details, dict):
-        return None, False
-    chosen = details.get(f"issue_{parent_issue}")
-    if not isinstance(chosen, dict):
-        return None, False
-    return chosen, True
 
 
 def _integration_status(report: dict[str, Any] | None) -> str | None:
@@ -591,44 +620,66 @@ def _plain_token(value: Any) -> str | None:
 
 
 def _execute_and_save(config: DispatcherConfig, output: ReportOutput) -> int:
+    return _execute_and_save_with_outcome(config, output).exit_code
+
+
+def _save_cycle_report(
+    config: DispatcherConfig, result: _DispatcherRunResult, output: ReportOutput
+) -> None:
+    final_dict = _report_to_dict(result.report)
+    if result.pre_integration_report is not None:
+        final_dict["pre_integration_cycle"] = _report_to_dict(
+            result.pre_integration_report
+        )
+    if result.scheduling_deferred_reason is not None:
+        final_dict["scheduling_deferred_reason"] = result.scheduling_deferred_reason
+    final_dict["post_cycle_results"] = [
+        phase.to_dict() for phase in result.post_cycle_results
+    ]
+    final_dict["parent_integration"] = build_parent_integration(
+        repository_id=observe_repository_id(Path.cwd(), config.resolved_forge),
+        parent_issue=config.parent_issue_number,
+        observed_at=_utc_now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+        apply=config.apply,
+        integrator_report=result.integrator_run_report,
+    )
+    output.save(final_dict)
+
+
+def _failed_cycle(
+    config: DispatcherConfig, output: ReportOutput, exc: Exception
+) -> CycleExecutionOutcome:
+    config.progress.emit(
+        "report", "skipped", reason=f"report not created: {output.path}"
+    )
+    safe_stderr(f"Error: {exc}; report not created: {output.path}")
+    return CycleExecutionOutcome(
+        1, auth_error=isinstance(exc, ForgeAuthError), error_message=str(exc)
+    )
+
+
+def _execute_and_save_with_outcome(
+    config: DispatcherConfig, output: ReportOutput
+) -> CycleExecutionOutcome:
     try:
         result = _run_dispatcher(config)
-    except Exception as exc:  # noqa: BLE001 - boundary: normalize phase, execution, and report callback failures into existing status/exit results
-        config.progress.emit(
-            "report", "skipped", reason=f"report not created: {output.path}"
-        )
-        safe_stderr(f"Error: {exc}; report not created: {output.path}")
-        return 1
+    except Exception as exc:  # noqa: BLE001 - preserve auth errors and normalize other cycle failures
+        return _failed_cycle(config, output, exc)
     code = _post_cycle_exit_code(
         result.post_cycle_results, lock_contended=result.lock_contended
     )
+    saved_path = None
+    error_message = None
     try:
         with progress_phase(config.progress, "report_save"):
-            final_dict = _report_to_dict(result.report)
-            if result.pre_integration_report is not None:
-                final_dict["pre_integration_cycle"] = _report_to_dict(
-                    result.pre_integration_report
-                )
-            if result.scheduling_deferred_reason is not None:
-                final_dict["scheduling_deferred_reason"] = (
-                    result.scheduling_deferred_reason
-                )
-            final_dict["post_cycle_results"] = [
-                phase.to_dict() for phase in result.post_cycle_results
-            ]
-            final_dict["parent_integration"] = build_parent_integration(
-                repository_id=observe_repository_id(Path.cwd(), config.resolved_forge),
-                parent_issue=config.parent_issue_number,
-                observed_at=_utc_now().strftime("%Y-%m-%dT%H:%M:%SZ"),
-                apply=config.apply,
-                integrator_report=result.integrator_run_report,
-            )
-            output.save(final_dict)
+            _save_cycle_report(config, result, output)
+            saved_path = output.path
         config.progress.emit(
             "report", "completed", reason=f"report saved: {output.path}"
         )
     except Exception as exc:  # noqa: BLE001 - boundary: normalize phase, execution, and report callback failures into existing status/exit results
         safe_stderr(f"report save failed: {output.path}: {exc}")
+        error_message = str(exc)
         code = 1
     try:
         _emit_dispatcher_report(result)
@@ -637,7 +688,9 @@ def _execute_and_save(config: DispatcherConfig, output: ReportOutput) -> int:
     config.progress.emit(
         "execution", "completed" if code == 0 else "failed", reason=f"exit_code={code}"
     )
-    return code
+    return CycleExecutionOutcome(
+        code, result, result.auth_error, saved_path, error_message
+    )
 
 
 if __name__ == "__main__":

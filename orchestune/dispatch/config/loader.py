@@ -257,9 +257,34 @@ def _add_execution_cli_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_loop_cli_arguments(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_argument_group("Continuous dispatch")
+    group.add_argument(
+        "--loop",
+        action="store_true",
+        help="Repeat apply cycles until a stop condition is reached.",
+    )
+    for option, help_text in (
+        ("--interval", "Seconds between cycles (default: 60)."),
+        ("--max-cycles", "Maximum number of cycles."),
+        ("--max-duration-seconds", "Maximum runtime in seconds (default: 28800)."),
+        (
+            "--max-consecutive-errors",
+            "Stop after this many consecutive errors (default: 3).",
+        ),
+    ):
+        group.add_argument(option, type=_positive_int, help=help_text)
+    group.add_argument(
+        "--bell",
+        action="store_true",
+        help="Ring the terminal bell when the loop stops.",
+    )
+
+
 def _add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     _add_core_cli_arguments(parser)
     _add_execution_cli_arguments(parser)
+    _add_loop_cli_arguments(parser)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
