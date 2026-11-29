@@ -424,6 +424,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "review.semantic_records",
             "review.acquisition",
             "review.judgment",
+            "review.local_evidence",
             "review.offline",
             "review.rounds",
             "review.snapshot",
