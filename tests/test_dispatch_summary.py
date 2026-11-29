@@ -308,3 +308,81 @@ class TestConflictDetailSummary:
         rendered = "\n".join(render_skipped_text([record]))
         rendered.encode("ascii")
         assert "conflict: #1947 (local-review-evidence-contract)" in rendered
+
+
+class TestRemainingSkipDetailSummary:
+    """#1966: スケジューリング系スキップの詳細が SkipRecord・Markdown・Text に表示される。"""
+
+    def test_merge_and_render_remaining_scheduling_details(self):
+        from orchestune.dispatch.scoring import (
+            REASON_LAUNCH_FAILED,
+            REASON_TOKEN_BUDGET,
+            REASON_YAML_ERROR,
+        )
+
+        decisions = [
+            SchedulingDecision(
+                issue_number=10,
+                subtask_id="t10",
+                mode="critical-path",
+                score=0.0,
+                components=ScoreComponents(),
+                selected=False,
+                reason=REASON_YAML_ERROR,
+                detail="invalid footprint YAML block",
+            ),
+            SchedulingDecision(
+                issue_number=11,
+                subtask_id="t11",
+                mode="critical-path",
+                score=0.0,
+                components=ScoreComponents(),
+                selected=False,
+                reason=REASON_INVALID_FOOTPRINT,
+                detail="path traversal not allowed: ../x.py",
+            ),
+            SchedulingDecision(
+                issue_number=12,
+                subtask_id="t12",
+                mode="critical-path",
+                score=1.0,
+                components=ScoreComponents(),
+                selected=False,
+                reason=REASON_LAUNCH_FAILED,
+                detail="worktree creation failed",
+            ),
+            SchedulingDecision(
+                issue_number=13,
+                subtask_id="t13",
+                mode="critical-path",
+                score=1.0,
+                components=ScoreComponents(),
+                selected=False,
+                reason=REASON_TOKEN_BUDGET,
+                detail="est=600 > rem=300",
+            ),
+            SchedulingDecision(
+                issue_number=14,
+                subtask_id="t14",
+                mode="critical-path",
+                score=1.0,
+                components=ScoreComponents(),
+                selected=False,
+                reason=REASON_QUOTA_EXHAUSTED,
+                detail="concurrency limit (2/2)",
+            ),
+        ]
+        records = merge_skips([], decisions)
+        md = "\n".join(render_skipped_markdown(records))
+        txt = "\n".join(render_skipped_text(records))
+        txt.encode("ascii")
+
+        for expected in (
+            "invalid footprint YAML block",
+            "path traversal not allowed: ../x.py",
+            "worktree creation failed",
+            "est=600 > rem=300",
+            "concurrency limit (2/2)",
+        ):
+            assert expected in md
+            assert expected in txt

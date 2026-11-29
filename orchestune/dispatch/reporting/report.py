@@ -10,6 +10,8 @@ from orchestune.consistency.supervisor import consistency_cycle_to_dict
 from orchestune.dispatch.cycle.report import LocalCliPreview
 from orchestune.dispatch.cycle.run import CycleReport
 from orchestune.dispatch.reporting.summary import (
+    REASON_EXTERNAL_LOCK,
+    format_skip_detail,
     merge_skips,
     render_forge_warnings_markdown,
     render_skipped_markdown,
@@ -144,7 +146,15 @@ def _format_scheduling_decisions(cycle_report: CycleReport) -> list[str]:
             if not decision.exact_downstream
             else "exact"
         )
-        outcome = "✅ 起動" if decision.selected else f"⏸️ 見送り (`{decision.reason}`)"
+        if decision.selected:
+            outcome = "✅ 起動"
+        elif decision.detail:
+            outcome = (
+                f"⏸️ 見送り (`{decision.reason}`: "
+                f"{format_skip_detail(decision.detail)})"
+            )
+        else:
+            outcome = f"⏸️ 見送り (`{decision.reason}`)"
         lines.append(
             f"| `{decision.subtask_id}` | #{decision.issue_number} | "
             f"{decision.score:.3f} | {decision.bottom_level:.0f} | "
@@ -154,6 +164,35 @@ def _format_scheduling_decisions(cycle_report: CycleReport) -> list[str]:
     return lines
 
 
+def _describe_lock_conflict_entry(entry: dict) -> str:
+    kind = str(entry.get("kind", ""))
+    source = str(entry.get("source", ""))
+    files = entry.get("files") or []
+    if kind == "branch-diff-unavailable":
+        return f"{source} (diff unavailable)"
+    if kind == "pr-files-truncated":
+        return f"{source} (file list truncated)"
+    if files:
+        return f"{source} [{', '.join(str(f) for f in files)}]"
+    return source
+
+
+def _lock_conflict_detail(cycle_report: CycleReport, issue_number: int) -> str:
+    conflicts = cycle_report.external_lock_conflicts.get(issue_number, [])
+    if conflicts:
+        head = _describe_lock_conflict_entry(conflicts[0])
+        raw = head if len(conflicts) == 1 else f"{head}, +{len(conflicts) - 1}"
+        return format_skip_detail(raw) or "-"
+    for skip in cycle_report.skips:
+        if (
+            skip.issue_number == issue_number
+            and skip.reason == REASON_EXTERNAL_LOCK
+            and skip.detail
+        ):
+            return format_skip_detail(skip.detail) or "-"
+    return "-"
+
+
 def _format_lock_changes(cycle_report: CycleReport) -> list[str]:
     lines = ["### 🔒 外部ロック（External Lock）変更"]
     to_lock = cycle_report.lock_changes.get("to_lock", [])
@@ -161,15 +200,16 @@ def _format_lock_changes(cycle_report: CycleReport) -> list[str]:
     if not to_lock and not to_unlock:
         lines.append("外部ロックの変更はありませんでした。\n")
         return lines
-    lines.append("| サブタスクID | Issue番号 | アクション |")
-    lines.append("| --- | --- | --- |")
+    lines.append("| サブタスクID | Issue番号 | アクション | 詳細（衝突先） |")
+    lines.append("| --- | --- | --- | --- |")
     lines.extend(
         f"| `{task.subtask_id}` | #{task.issue_number} | "
-        "🔒 ロック付与 (`status:external-lock`) |"
+        "🔒 ロック付与 (`status:external-lock`) | "
+        f"{_lock_conflict_detail(cycle_report, task.issue_number)} |"
         for task in to_lock
     )
     lines.extend(
-        f"| `{task.subtask_id}` | #{task.issue_number} | 🔓 ロック解除 |"
+        f"| `{task.subtask_id}` | #{task.issue_number} | 🔓 ロック解除 | - |"
         for task in to_unlock
     )
     lines.append("")

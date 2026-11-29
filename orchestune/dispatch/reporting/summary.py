@@ -172,7 +172,7 @@ def _split_conflict_targets(body: str) -> list[str]:
     return [item for item in items if item]
 
 
-def _format_skip_detail(detail: str) -> str:
+def format_skip_detail(detail: str) -> str:
     if not detail:
         return ""
     formatted = detail
@@ -194,7 +194,7 @@ def render_skipped_text(records: list[SkipRecord]) -> list[str]:
     listed, aggregated = _partition_aggregated(records)
     lines = [f"{SUMMARY_PREFIX} skipped tasks ({len(records)})"]
     for record in listed:
-        formatted = _format_skip_detail(record.detail)
+        formatted = format_skip_detail(record.detail)
         detail = f"  {formatted}" if formatted else ""
         lines.append(
             ascii_safe(
@@ -224,7 +224,7 @@ def render_skipped_markdown(records: list[SkipRecord]) -> list[str]:
         lines.extend(
             f"| #{record.issue_number} | `{record.subtask_id or '-'}` | "
             f"{_REASON_LABELS.get(record.reason, record.reason)} | "
-            f"{_format_skip_detail(record.detail) or '-'} |"
+            f"{format_skip_detail(record.detail) or '-'} |"
             for record in listed
         )
         lines.append("")

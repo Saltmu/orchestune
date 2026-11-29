@@ -431,3 +431,93 @@ class TestReportToDict:
         assert as_dict["external_lock_conflicts"][1][0]["source"] == "feat/x"
         assert as_dict["forge_warnings"][0]["operation"] == "list_prs"
         json.dumps(as_dict, ensure_ascii=False)
+
+
+class TestLockChangesAndSchedulingDecisionDetails:
+    """#1966: 外部ロック変更表の衝突先表示とスケジューリング判定表の詳細併記。"""
+
+    def test_lock_changes_renders_conflict_targets_from_external_lock_conflicts(
+        self, tmp_path
+    ):
+        summary_file = tmp_path / "step_summary.md"
+        lock_task = _task(issue_number=51, subtask_id="task-lock-51")
+        multi_task = _task(issue_number=52, subtask_id="task-lock-52")
+        unlock_task = _task(issue_number=53, subtask_id="task-unlock-53")
+        report = _cycle_report(
+            lock_changes={
+                "to_lock": [lock_task, multi_task],
+                "to_unlock": [unlock_task],
+            },
+            external_lock_conflicts={
+                51: [{"kind": "pr", "source": "PR #99", "files": ["a.py", "b.py"]}],
+                52: [
+                    {"kind": "branch", "source": "feat/x", "files": ["c.py"]},
+                    {"kind": "branch", "source": "feat/y", "files": ["d.py"]},
+                ],
+            },
+        )
+
+        write_github_step_summary(report, None, str(summary_file))
+        content = summary_file.read_text(encoding="utf-8")
+
+        assert "| サブタスクID | Issue番号 | アクション | 詳細（衝突先） |" in content
+        assert (
+            "| `task-lock-51` | #51 | 🔒 ロック付与 (`status:external-lock`) | PR #99 [a.py, b.py] |"
+            in content
+        )
+        assert (
+            "| `task-lock-52` | #52 | 🔒 ロック付与 (`status:external-lock`) | feat/x [c.py], +1 |"
+            in content
+        )
+        assert "| `task-unlock-53` | #53 | 🔓 ロック解除 | - |" in content
+
+    def test_lock_changes_falls_back_to_external_lock_skip_detail(self, tmp_path):
+        summary_file = tmp_path / "step_summary.md"
+        lock_task = _task(issue_number=54, subtask_id="task-lock-54")
+        report = _cycle_report(
+            lock_changes={"to_lock": [lock_task], "to_unlock": []},
+            skips=[
+                SkipRecord(
+                    issue_number=54,
+                    subtask_id="task-lock-54",
+                    reason=REASON_EXTERNAL_LOCK,
+                    detail="fix/other [src/app.py]",
+                )
+            ],
+        )
+
+        write_github_step_summary(report, None, str(summary_file))
+        content = summary_file.read_text(encoding="utf-8")
+        assert (
+            "| `task-lock-54` | #54 | 🔒 ロック付与 (`status:external-lock`) | fix/other [src/app.py] |"
+            in content
+        )
+
+    def test_scheduling_decisions_appends_detail_when_present(self, tmp_path):
+        summary_file = tmp_path / "step_summary.md"
+        report = _cycle_report(
+            scheduling_decisions=[
+                SchedulingDecision(
+                    issue_number=2,
+                    subtask_id="task-b",
+                    mode="critical-path",
+                    score=2.5,
+                    components=ScoreComponents(base_priority=2.0, critical_path=0.5),
+                    bottom_level=3600.0,
+                    unlocked_count=1,
+                    downstream_count=2,
+                    estimated_tokens=600,
+                    estimated_duration_seconds=1800.0,
+                    estimate_source="task-history",
+                    exact_bottom_level=True,
+                    exact_downstream=True,
+                    selected=False,
+                    reason="token-budget",
+                    detail="est=600 > rem=300",
+                )
+            ]
+        )
+
+        write_github_step_summary(report, None, str(summary_file))
+        content = summary_file.read_text(encoding="utf-8")
+        assert "⏸️ 見送り (`token-budget`: est=600 > rem=300)" in content

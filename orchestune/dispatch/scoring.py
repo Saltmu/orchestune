@@ -178,8 +178,23 @@ def decision_to_dict(decision: SchedulingDecision) -> dict:
     return payload
 
 
+_MAX_DETAIL_LINE_LENGTH = 120
+
+
+def _first_detail_line(text: str) -> str:
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped:
+            if len(stripped) > _MAX_DETAIL_LINE_LENGTH:
+                return stripped[: _MAX_DETAIL_LINE_LENGTH - 3].rstrip() + "..."
+            return stripped
+    return ""
+
+
 def reconcile_decisions_with_launches(
-    decisions: list[SchedulingDecision], launched: Iterable[TaskMetadata]
+    decisions: list[SchedulingDecision],
+    launched: Iterable[TaskMetadata],
+    failure_reasons: Mapping[int, str] | None = None,
 ) -> list[SchedulingDecision]:
     """実起動に失敗したタスクの判定を`launch-failed`へ落とす。
 
@@ -190,10 +205,16 @@ def reconcile_decisions_with_launches(
     レポートに`✅ 起動`と表示され、診断情報として信用できなくなる。
     """
     launched_issues = {task.issue_number for task in launched}
+    reasons = failure_reasons or {}
     return [
         decision
         if not decision.selected or decision.issue_number in launched_issues
-        else replace(decision, selected=False, reason=REASON_LAUNCH_FAILED)
+        else replace(
+            decision,
+            selected=False,
+            reason=REASON_LAUNCH_FAILED,
+            detail=_first_detail_line(reasons.get(decision.issue_number, "")),
+        )
         for decision in decisions
     ]
 
@@ -521,6 +542,16 @@ def _partition_candidates(
     return eligible, sorted(excluded, key=lambda item: item[0].issue_number)
 
 
+def _excluded_detail(task: TaskMetadata, reason: str) -> str:
+    if reason == REASON_YAML_ERROR:
+        if isinstance(task.yaml_error, str):
+            return _first_detail_line(task.yaml_error)
+        return "invalid footprint YAML block"
+    if reason == REASON_INVALID_FOOTPRINT and task.footprint_error:
+        return _first_detail_line(task.footprint_error)
+    return ""
+
+
 def _excluded_decision(
     task: TaskMetadata, reason: str, inputs: _ScoringInputs
 ) -> SchedulingDecision:
@@ -541,6 +572,7 @@ def _excluded_decision(
         exact_bottom_level=inputs.ranks.exact_bottom_level,
         exact_downstream=inputs.ranks.exact_downstream,
         reason=reason,
+        detail=_excluded_detail(task, reason),
     )
 
 
@@ -603,6 +635,34 @@ def _conflict_detail_for_task(
     return f"conflict: {', '.join(entries)}"
 
 
+def _token_budget_exceeded_detail(
+    token_budget: _TokenBudget,
+    has_selected: bool,
+    cost: int | None,
+    projected_tokens: int,
+) -> str:
+    # 先頭1件はトークン予算で弾かない（ただし実行中タスクがある場合は免除しない）。
+    if (
+        token_budget.remaining is not None
+        and (has_selected or not token_budget.exempt_first)
+        and cost is not None
+        and projected_tokens + cost > token_budget.remaining
+    ):
+        rem = max(0, token_budget.remaining - projected_tokens)
+        return f"est={cost} > rem={rem}"
+    return ""
+
+
+def _slot_exhausted_detail_for(
+    reason: str, decision: SchedulingDecision, quota_detail: str
+) -> str:
+    if reason == REASON_TOKEN_BUDGET:
+        if decision.estimated_tokens is not None:
+            return f"est={decision.estimated_tokens} > rem=0"
+        return "token budget exhausted (rem=0)"
+    return quota_detail
+
+
 def _apply_resource_constraints(
     ranked: list[tuple[TaskMetadata, SchedulingDecision]],
     slots: int,
@@ -611,6 +671,7 @@ def _apply_resource_constraints(
     active_subtask_ids: set[str] | None,
     slot_exhausted_reason: str = REASON_QUOTA_EXHAUSTED,
     subtask_issue_numbers: Mapping[str, int] | None = None,
+    slot_exhausted_detail: str = "",
 ) -> SchedulingResult:
     """クオータ・競合・トークン予算の順に制約を当てて貪欲に選ぶ。"""
     unavailable = set(active_subtask_ids or ())
@@ -624,30 +685,27 @@ def _apply_resource_constraints(
 
     for task, decision in ranked:
         if len(selected) >= slots:
-            decisions.append(replace(decision, reason=slot_exhausted_reason))
+            slot_detail = _slot_exhausted_detail_for(
+                slot_exhausted_reason, decision, slot_exhausted_detail
+            )
+            decisions.append(
+                replace(decision, reason=slot_exhausted_reason, detail=slot_detail)
+            )
             continue
-        conflict_detail = _conflict_detail_for_task(
+        if conflict_detail := _conflict_detail_for_task(
             task.subtask_id, unavailable, conflict_graph, issue_numbers
-        )
-        if conflict_detail:
+        ):
             decisions.append(
                 replace(decision, reason=REASON_CONFLICT, detail=conflict_detail)
             )
             continue
         cost = decision.estimated_tokens
-        # 先頭1件はトークン予算で弾かない。単体で残予算を超える見積りのタスク
-        # しか無いときにキューが永久に進まなくなる（終端の無い経路になる）ため。
-        # ただし実行中の起動が既にある場合（`exempt_first`が偽）はその完了が
-        # 前進を保証するので免除しない——サイクルごとに免除枠を発行すると、
-        # ウィンドウ内の見込み消費が上限を超え得る（PR#665レビュー指摘）。
-        # ウィンドウ上限そのものは`quota_available`のハードゲートが守る。
-        if (
-            token_budget.remaining is not None
-            and (selected or not token_budget.exempt_first)
-            and cost is not None
-            and projected_tokens + cost > token_budget.remaining
+        if budget_detail := _token_budget_exceeded_detail(
+            token_budget, bool(selected), cost, projected_tokens
         ):
-            decisions.append(replace(decision, reason=REASON_TOKEN_BUDGET))
+            decisions.append(
+                replace(decision, reason=REASON_TOKEN_BUDGET, detail=budget_detail)
+            )
             continue
         selected.append(task)
         unavailable.add(task.subtask_id)
@@ -695,6 +753,32 @@ def _slot_exhausted_reason(
     if hard_token_budget is not None and hard_token_budget <= 0:
         return REASON_TOKEN_BUDGET
     return REASON_QUOTA_EXHAUSTED
+
+
+def _quota_exhausted_detail(
+    run_state: RunState,
+    now: float,
+    max_concurrent: int,
+    max_launches_per_window: int | None,
+    window_seconds: int,
+    slots: int,
+) -> str:
+    active_count = len(run_state.active_worktrees)
+    concurrent_remaining = max(0, max_concurrent - active_count)
+    if max_launches_per_window is None:
+        return f"concurrency limit ({active_count + slots}/{max_concurrent})"
+    recent_count = sum(1 for t in run_state.launch_history if now - t < window_seconds)
+    rate_remaining = max(0, max_launches_per_window - recent_count)
+    if rate_remaining < concurrent_remaining:
+        return (
+            f"rate limit ({recent_count + slots}/{max_launches_per_window} per window)"
+        )
+    if concurrent_remaining < rate_remaining:
+        return f"concurrency limit ({active_count + slots}/{max_concurrent})"
+    return (
+        f"concurrency limit ({active_count + slots}/{max_concurrent}), "
+        f"rate limit ({recent_count + slots}/{max_launches_per_window} per window)"
+    )
 
 
 def _append_excluded_decisions(
@@ -812,6 +896,14 @@ def _execute_schedule_request(req: ScheduleRequest) -> SchedulingResult:
         ),
         subtask_issue_numbers=_subtask_issue_numbers(
             req.known_tasks, req.candidate_tasks
+        ),
+        slot_exhausted_detail=_quota_exhausted_detail(
+            run_state,
+            req.now,
+            req.max_concurrent,
+            req.max_launches_per_window,
+            req.window_seconds,
+            slots,
         ),
     )
     return _append_excluded_decisions(result, excluded, inputs)
