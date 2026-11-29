@@ -589,6 +589,7 @@ class TestDocsExecutionProfilesConsistency:
         config_orchestune = extract_execution_profile_config(orchestune_toml)
         assert config_orchestune.default_execution_profile == "balanced"
         assert "balanced" in config_orchestune.profiles
+        assert "complex-code" in config_orchestune.profiles
         assert "deep-reasoning" in config_orchestune.profiles
 
         # Check pyproject.toml example
@@ -641,6 +642,18 @@ class TestDocsExecutionProfilesConsistency:
                     prohibited not in config_table
                 ), f"Prohibited key {prohibited!r} found in {lang} TOML example"
 
+    @pytest.mark.parametrize("lang", sorted(USAGE_DOCS))
+    def test_complex_code_profile_is_documented_with_usage_and_selection(self, lang):
+        section = _section(lang, 4)
+        for marker in (
+            "complex-code",
+            "gpt-6.2-sol",
+            "execution_profile: complex-code",
+            "--profile complex-code",
+            "codex-cli",
+        ):
+            assert marker in section, f"{lang} usage.md ## 4. is missing {marker!r}"
+
 
 class TestOrchestuneTomlExample:
     """orchestune.toml.example が存在し、構文・設定値・ドキュメント参照が正しいことを検証する。"""
@@ -678,8 +691,10 @@ class TestOrchestuneTomlExample:
 
         # ExecutionProfile設定が正常に抽出できることを確認
         profile_config = extract_execution_profile_config(data)
+        assert profile_config.default_execution_profile == "balanced"
         assert profile_config.default_execution_profile in profile_config.profiles
         assert "balanced" in profile_config.profiles
+        assert "complex-code" in profile_config.profiles
         assert "deep-reasoning" in profile_config.profiles
         assert "fast-code" in profile_config.profiles
 
@@ -776,6 +791,7 @@ class TestOrchestuneTomlExample:
         [
             ("balanced", "codex-cli", "gpt-5.6-terra", "medium"),
             ("fast-code", "codex-cli", "gpt-5.6-luna", "medium"),
+            ("complex-code", "codex-cli", "gpt-6.2-sol", "high"),
             ("deep-reasoning", "codex-cli", "gpt-5.6-sol", "high"),
             ("balanced", "codex-cloud", "gpt-5.6-terra", "medium"),
             ("fast-code", "codex-cloud", "gpt-5.6-luna", "medium"),

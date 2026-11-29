@@ -148,6 +148,7 @@ dag_similarity_threshold = 0.2
 # Profile guidance:
 # - balanced: ordinary SubIssue implementation (default recommendation)
 # - fast-code: small, explicit, routine changes
+# - complex-code: multi-module implementation with clear design or careful regression checks (codex-cli example)
 # - deep-reasoning: architecture, uncertain requirements, or difficult refactors
 #
 # Claude CLI aliases follow Claude Code's currently recommended model versions;
@@ -188,6 +189,10 @@ model = "claude-haiku-4-5-20251001"
 [execution_profiles.fast-code.codex-cloud]
 model = "gpt-5.6-luna"
 reasoning_effort = "medium"
+
+[execution_profiles.complex-code.codex-cli]
+model = "gpt-6.2-sol"
+reasoning_effort = "high"
 
 [execution_profiles.deep-reasoning.claude-cli]
 model = "opus"
