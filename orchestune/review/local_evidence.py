@@ -48,9 +48,9 @@ _EVIDENCE_REQUIRED_KEYS = frozenset(
 
 
 def _require_nonempty_str(value: object, field: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{field} must be a non-empty string")
-    return value.strip()
+    if isinstance(value, str) and (stripped := value.strip()):
+        return stripped
+    raise ValueError(f"{field} must be a non-empty string")
 
 
 def _require_int_in_range(
