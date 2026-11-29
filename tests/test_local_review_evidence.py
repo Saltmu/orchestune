@@ -233,7 +233,10 @@ class TestBuildAndParseLocalReviewEvidence:
         with pytest.raises(ValueError, match="pr_number"):
             _make_evidence(pr_number=bad_pr)
 
-    @pytest.mark.parametrize("bad_repo", ["", "noslash", "a/b/c", "/repo", "owner/"])
+    @pytest.mark.parametrize(
+        "bad_repo",
+        ["", "noslash", "a/b/c", "/repo", "owner/", "owner/repo?x=1", "owner/repo#1"],
+    )
     def test_rejects_invalid_repository(self, bad_repo: Any) -> None:
         with pytest.raises(ValueError, match="repository"):
             _make_evidence(repository=bad_repo)
@@ -294,6 +297,7 @@ class TestBuildAndParseLocalReviewEvidence:
             [],
             {1: "non-str-key"},
             {"nested": [{1: "bad"}]},
+            {"nested": ({1: "bad"},)},
             {"x": object()},
         ],
     )

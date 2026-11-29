@@ -24,7 +24,7 @@ REVIEW_TARGET_SHA_SOURCE_BY_BACKEND: dict[LocalReviewBackend, str] = {
 
 _SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_REPO_SLUG_RE = re.compile(r"^[^/\s]+/[^/\s]+$")
+_REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _FINDING_REQUIRED_KEYS = frozenset({"source", "location", "body"})
 _FINDING_ALLOWED_KEYS = _FINDING_REQUIRED_KEYS | {"severity"}
 _EVIDENCE_REQUIRED_KEYS = frozenset(
@@ -94,7 +94,7 @@ def _check_json_mapping_keys(value: object, field: str) -> None:
             if not isinstance(key, str):
                 raise ValueError(f"{field} keys must be strings")
             _check_json_mapping_keys(item, field)
-    elif isinstance(value, list):
+    elif isinstance(value, list | tuple):
         for item in value:
             _check_json_mapping_keys(item, field)
 
