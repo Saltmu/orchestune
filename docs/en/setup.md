@@ -331,6 +331,9 @@ The standard supported configuration is **one control executor at a time per tar
 - A periodically run `orchestune gc --apply` must be placed in the same serialization scope as dispatch (the same group on Actions). One-off operations such as `orchestune recover --apply` must be performed only after confirming that the control executor has stopped.
 - In configurations outside the contract (concurrent runs with independent state), launch reservations may be overwritten and the same task may be selected twice.
 - The run-state lock covers only the cycle part of `execute_cycle`. It does not cover the subsequent not-needed review polling, Integrator (including Semantic Review), parent Issue completion, or reporting. Serialization of the whole CLI is guaranteed operationally, by a single owner or an Actions group. The local lock does not protect the whole CLI.
+- During local continuous operation (`orchestune dispatch --apply --loop`), in addition to the existing per-cycle `run_state.lock`, an exclusive lock `.dispatch-loop.lock` (derived from `run_state_path` and resolved to the same file in the primary checkout even from a linked worktree) is held for the entire duration of the loop.
+  - **Protected scope**: A duplicate `orchestune dispatch --apply --loop` launch within the same local clone (including linked worktrees) is rejected immediately with exit code `2`. Because `run_state.lock` is not held while waiting between cycles, it does not block `orchestune claim` / `orchestune complete` / `orchestune status`.
+  - **Unprotected scope**: `.dispatch-loop.lock` cannot prevent concurrent execution with a GitHub Actions runner, a different clone, a different machine, or an external cron. **Disable the scheduled GitHub Actions dispatch workflow when running local `--loop`** (concurrent use is prohibited).
 
 ### 6.2 Ownership Unit and Transfer
 
@@ -454,6 +457,15 @@ Note that this repository does not currently run its own `orchestune dispatch` o
 New not-needed completions and backfilled journal generations preserve dependency holds through `not-needed-review:pending` and the fixed Outcome after ledger loss. Ownership recovery and automatic review relaunch are excluded. Legacy histories lost before recording distinguishing evidence require an audit. See [migration and recovery](status-labels.md).
 
 ---
+
+### 6.6 Choosing Between Local Continuous Loop (`--loop`) and Scheduled GitHub Actions
+
+| Aspect | Local Continuous Loop (`orchestune dispatch --apply -p <N> --loop`) | Scheduled GitHub Actions (§6.3) |
+| --- | --- | --- |
+| Best suited for | Individual development, unattended batch runs, using local CLIs (`claude-cli` / `codex-cli` / `agy-cli` / `grok-cli`) | Team-shared continuous operation, using Cloud targets (`cloud-routine` / `codex-cloud`) |
+| Serialization / lock scope | Prevents duplicate `--loop` within the same local clone via `.dispatch-loop.lock` (per-cycle `run_state.lock` inside cycles) | Serializes runs within Actions via `concurrency.group` (`orchestune-control-${{ github.repository }}`) |
+| Concurrent use | **Prohibited** (do not run concurrently with scheduled Actions) | **Prohibited** (do not run concurrently with local `--loop`) |
+| Handoff check (§6.2) | Disable the Actions workflow and confirm any running run has finished before starting `--loop` | Safely stop `--loop` with `Ctrl+C` and confirm completion before enabling Actions |
 
 ## Local Trial Setup
 
