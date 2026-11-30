@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import threading
+import time
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -168,3 +170,79 @@ class TestReadJsonWithRecovery:
 
         # quarantineに失敗しているため、破損ファイルは元の場所に残る。
         assert path.exists()
+
+    def test_transient_permission_error_retries_and_succeeds(self, tmp_path):
+        path = tmp_path / "state.json"
+        write_json_atomic(path, {"pending": ["ok"]})
+
+        original_read_text = type(path).read_text
+        calls = 0
+
+        def flaky_read_text(self, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls <= 2:
+                raise PermissionError("sharing violation")
+            return original_read_text(self, *args, **kwargs)
+
+        with (
+            patch.object(Path, "read_text", flaky_read_text),
+            patch.object(time, "sleep"),
+        ):
+            assert read_json_with_recovery(path, label="state.json") == {
+                "pending": ["ok"]
+            }
+        assert calls == 3
+
+
+class TestReadJsonReadonly:
+    def test_transient_permission_error_retries_and_succeeds(self, tmp_path):
+        from orchestune.infra.json_state import read_json_readonly
+
+        path = tmp_path / "state.json"
+        write_json_atomic(path, {"pending": ["ok"]})
+
+        original_read_text = type(path).read_text
+        calls = 0
+
+        def flaky_read_text(self, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls <= 2:
+                raise PermissionError("sharing violation")
+            return original_read_text(self, *args, **kwargs)
+
+        with (
+            patch.object(Path, "read_text", flaky_read_text),
+            patch.object(time, "sleep"),
+        ):
+            assert read_json_readonly(path) == {"pending": ["ok"]}
+        assert calls == 3
+
+    def test_persistent_permission_error_propagates_after_retries(self, tmp_path):
+        from orchestune.infra.json_state import read_json_readonly
+
+        path = tmp_path / "state.json"
+        write_json_atomic(path, {"pending": ["ok"]})
+
+        with (
+            patch.object(
+                Path,
+                "read_text",
+                autospec=True,
+                side_effect=PermissionError("access denied"),
+            ) as mocked,
+            patch.object(time, "sleep"),
+        ):
+            with pytest.raises(PermissionError):
+                read_json_readonly(path)
+        assert mocked.call_count == 10
+
+    def test_load_run_state_readonly_rejects_json_null_root(self, tmp_path):
+        from orchestune.ledger.run_state import load_run_state_readonly
+
+        path = tmp_path / "run_state.json"
+        path.write_text("null", encoding="utf-8")
+
+        with pytest.raises(ValueError, match="root must be an object"):
+            load_run_state_readonly(path)

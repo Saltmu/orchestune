@@ -15,6 +15,20 @@ import time
 from pathlib import Path
 from typing import Any
 
+_PERMISSION_RETRY_MAX_ATTEMPTS = 10
+
+
+def _read_text_with_permission_retry(path: Path) -> str:
+    """Windows上でos.replaceと並行読み取りした際の一時的なPermissionErrorをリトライする。"""
+    for attempt in range(_PERMISSION_RETRY_MAX_ATTEMPTS):
+        try:
+            return path.read_text(encoding="utf-8")
+        except PermissionError:
+            if attempt == _PERMISSION_RETRY_MAX_ATTEMPTS - 1:
+                raise
+            time.sleep(0.01 * (attempt + 1))
+    raise AssertionError("unreachable")
+
 
 def write_json_atomic(path: str | Path, data: Any) -> None:
     """同一ディレクトリに一時ファイルを書き、flush/fsync後にos.replace()でatomic renameする。
@@ -37,19 +51,26 @@ def write_json_atomic(path: str | Path, data: Any) -> None:
             f.write(json.dumps(data, ensure_ascii=False, indent=2))
             f.flush()
             os.fsync(f.fileno())
-        max_attempts = 10
-        for attempt in range(max_attempts):
+        for attempt in range(_PERMISSION_RETRY_MAX_ATTEMPTS):
             try:
                 os.replace(tmp_path, path)
                 break
             except PermissionError:
-                if attempt == max_attempts - 1:
+                if attempt == _PERMISSION_RETRY_MAX_ATTEMPTS - 1:
                     raise
                 time.sleep(0.01 * (attempt + 1))
     except BaseException:  # cleanup: must run on BaseException
         with contextlib.suppress(OSError):
             tmp_path.unlink()
         raise
+
+
+def read_json_readonly(path: str | Path) -> Any | None:
+    """状態ファイルを破損復旧や書き込みなしで読み込む。存在しなければNoneを返す。"""
+    path = Path(path)
+    if not path.exists():
+        return None
+    return json.loads(_read_text_with_permission_retry(path))
 
 
 def read_json_with_recovery(path: str | Path, *, label: str) -> Any | None:
@@ -71,7 +92,7 @@ def read_json_with_recovery(path: str | Path, *, label: str) -> Any | None:
     if not path.exists():
         return None
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = _read_text_with_permission_retry(path)
         return json.loads(raw)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         quarantine_path = path.with_name(f"{path.name}.corrupt.{int(time.time())}")
