@@ -19,15 +19,24 @@ from typing import Any, TextIO
 
 from orchestune.config_contracts import ConfigError
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.reporting.summary import (
+    REASON_EARLY_DEATH_BACKOFF,
+    REASON_REVIEW_TIMEOUT_BACKOFF,
+    REASON_USAGE_LIMIT_BACKOFF,
+    REASON_USAGE_LIMIT_COOLDOWN,
+)
 from orchestune.dispatch.result import PhaseStatus
 from orchestune.execution_profiles import extract_target_name
 from orchestune.forge import Forge
 from orchestune.infra.cli_output import CliOutput, make_output
 from orchestune.infra.cli_progress import progress
 from orchestune.infra.process_utils import FileLock, FileLockContentionError
+from orchestune.integrator.review_gate import REASON_LOOKUP_UNKNOWN
 from orchestune.integrator.types import IntegrationStatus
 from orchestune.issue_parsing import ChildDiscoveryResult, find_children_by_parent
 from orchestune.labels import STATUS_LABEL_PREFIX, StatusLabel
+from orchestune.ledger.active_lifecycle import ActiveWorktreeLifecycle, lifecycle
+from orchestune.ledger.active_records import ActiveWorktree
 from orchestune.ledger.run_state import RunState, load_run_state_readonly
 from orchestune.models import IssueRecord
 
@@ -179,6 +188,190 @@ def _integration_pending(result: Any, parent: int) -> bool:
     )
 
 
+def _review_gate_report(result: Any, parent: int) -> dict[str, Any] | None:
+    if result is None:
+        return None
+    report, _ = select_parent_report(result.integrator_run_report, parent)
+    if report is None:
+        return None
+    status = report.get("status")
+    if getattr(status, "value", status) == IntegrationStatus.REVIEW_GATE_BLOCKED.value:
+        return report
+    return None
+
+
+def _format_gate_failure(raw: dict[str, Any]) -> str:
+    issue = raw.get("issue_number")
+    reason = raw.get("reason")
+    verdict = raw.get("verdict")
+    target = (
+        f"#{issue}" if isinstance(issue, int) and not isinstance(issue, bool) else ""
+    )
+    details: list[str] = []
+    if isinstance(reason, str) and reason:
+        details.append(reason)
+    if isinstance(verdict, str) and verdict and verdict != reason:
+        details.append(f"verdict={verdict}")
+    if target and details:
+        return f"{target}({', '.join(details)})"
+    return target or ", ".join(details)
+
+
+def _format_limited(items: list[str], *, limit: int = 3) -> str:
+    shown = ", ".join(items[:limit])
+    return f"{shown} (+{len(items) - limit})" if len(items) > limit else shown
+
+
+def _review_gate_line(report: dict[str, Any], parent: int) -> str:
+    raw_failures = report.get("child_review_gate_failures")
+    failures = (
+        [
+            text
+            for item in raw_failures
+            if isinstance(item, dict) and (text := _format_gate_failure(item))
+        ]
+        if isinstance(raw_failures, list)
+        else []
+    )
+    if failures:
+        detail = f"targets={_format_limited(failures)}"
+    else:
+        error = report.get("error")
+        first_line = (
+            error.strip().splitlines()[0]
+            if isinstance(error, str) and error.strip()
+            else "unknown"
+        )
+        detail = f"reason={first_line}"
+    return (
+        f"[orchestune:loop] review_gate_blocked {detail}; "
+        f"run: orchestune status -p {parent}"
+    )
+
+
+def _held_completions(result: Any) -> tuple[list[tuple[int, str]], bool]:
+    held: list[tuple[int, str]] = []
+    seen: set[tuple[int, str]] = set()
+    has_other = False
+    for report in (result.pre_integration_report, result.report):
+        if report is None:
+            continue
+        for event in report.completion_events:
+            if getattr(event, "action", None) != "completion_handoff_held":
+                has_other = True
+                continue
+            num = getattr(event, "issue_number", None)
+            if isinstance(num, int) and not isinstance(num, bool):
+                reason = getattr(event, "reason", None)
+                key = (num, reason if isinstance(reason, str) else "")
+                if key not in seen:
+                    seen.add(key)
+                    held.append(key)
+    return held, has_other
+
+
+def _cycle_status_lines(outcome: CycleExecutionOutcome, parent: int) -> list[str]:
+    result = outcome.run_result
+    if result is None:
+        return []
+    lines: list[str] = []
+    if gate_report := _review_gate_report(result, parent):
+        lines.append(_review_gate_line(gate_report, parent))
+    held, _ = _held_completions(result)
+    if held:
+        held_items = [
+            f"#{num}({reason})" if reason else f"#{num}" for num, reason in held
+        ]
+        lines.append(f"[orchestune:loop] handoff_held={_format_limited(held_items)}")
+    skips = getattr(result.report, "skips", ()) or ()
+    skip_items = [
+        f"#{skip.issue_number}({skip.reason})"
+        for skip in skips
+        if isinstance(getattr(skip, "issue_number", None), int)
+        and not isinstance(getattr(skip, "issue_number", None), bool)
+        and isinstance(getattr(skip, "reason", None), str)
+        and skip.reason
+    ]
+    if skip_items:
+        lines.append(f"[orchestune:loop] skipped={_format_limited(skip_items)}")
+    return lines
+
+
+def _emit_cycle_notes(
+    session: _LoopSession, outcome: CycleExecutionOutcome, parent: int
+) -> None:
+    for line in _cycle_status_lines(outcome, parent):
+        session.output.emit(session.output.text_block(line, multiline=False))
+
+
+def _is_held_worktree(wt: ActiveWorktree, held_issues: set[int]) -> bool:
+    return (
+        lifecycle(wt) == ActiveWorktreeLifecycle.HANDOFF_READY
+        or wt.core.issue_number in held_issues
+    )
+
+
+_TIME_BASED_SKIP_REASONS = frozenset(
+    {
+        REASON_EARLY_DEATH_BACKOFF,
+        REASON_REVIEW_TIMEOUT_BACKOFF,
+        REASON_USAGE_LIMIT_BACKOFF,
+        REASON_USAGE_LIMIT_COOLDOWN,
+    }
+)
+
+
+def _has_transient_review_gate_failure(report: dict[str, Any]) -> bool:
+    raw_failures = report.get("child_review_gate_failures")
+    if not isinstance(raw_failures, list):
+        return False
+    return any(
+        isinstance(item, dict) and item.get("reason") == REASON_LOOKUP_UNKNOWN
+        for item in raw_failures
+    )
+
+
+def _has_time_based_skips(reports: list[Any]) -> bool:
+    return any(
+        getattr(skip, "reason", None) in _TIME_BASED_SKIP_REASONS
+        for report in reports
+        for skip in (getattr(report, "skips", ()) or ())
+    )
+
+
+def _review_gate_stalled(
+    outcome: CycleExecutionOutcome,
+    state: RunState | None,
+    gate_report: dict[str, Any],
+) -> bool:
+    result = outcome.run_result
+    if (
+        state is None
+        or outcome.exit_code
+        or result is None
+        or result.scheduling_deferred_reason is not None
+        or _has_transient_review_gate_failure(gate_report)
+    ):
+        return False
+    reports = [
+        report
+        for report in (result.report, result.pre_integration_report)
+        if report is not None
+    ]
+    if any(
+        report.selected or report.promotion_events or report.forge_warnings
+        for report in reports
+    ) or _has_time_based_skips(reports):
+        return False
+    held, has_other_completions = _held_completions(result)
+    if has_other_completions:
+        return False
+    held_issues = {num for num, _ in held}
+    return all(
+        _is_held_worktree(wt, held_issues) for wt in state.active_worktrees.values()
+    )
+
+
 def _parent_stop(result: Any) -> LoopStopReason | None:
     if result is None:
         return None
@@ -300,6 +493,13 @@ def _wait(
                 break
 
 
+def _load_state(config: DispatcherConfig, runtime: _LoopRuntime) -> RunState | None:
+    try:
+        return runtime.load_run_state_readonly(config.run_state_path)
+    except Exception:  # noqa: BLE001 - unavailable ledger cannot justify a stop or extended wait
+        return None
+
+
 def _after_cycle(
     config: DispatcherConfig,
     options: DispatchLoopOptions,
@@ -314,17 +514,18 @@ def _after_cycle(
         return LoopStopReason.CONSECUTIVE_ERRORS
     if reason := _parent_stop(outcome.run_result):
         return reason
+    _emit_cycle_notes(session, outcome, config.parent_issue_number)
     pending = _integration_pending(outcome.run_result, config.parent_issue_number)
+    gate_report = _review_gate_report(outcome.run_result, config.parent_issue_number)
     children = (
         _discover_children(config, runtime)
-        if not pending and _idle_cycle(outcome)
+        if not pending and gate_report is None and _idle_cycle(outcome)
         else []
     )
     # A child can claim or complete while its Forge records are being fetched.
-    try:
-        state = runtime.load_run_state_readonly(config.run_state_path)
-    except Exception:  # noqa: BLE001 - unavailable ledger cannot justify a stop or extended wait
-        state = None
+    state = _load_state(config, runtime)
+    if gate_report is not None and _review_gate_stalled(outcome, state, gate_report):
+        return LoopStopReason.HUMAN_INTERVENTION_REQUIRED
     if children and state is not None and _all_children_blocked(children, state):
         return LoopStopReason.HUMAN_INTERVENTION_REQUIRED
     if options.max_cycles is not None and session.cycles >= options.max_cycles:
