@@ -18,6 +18,10 @@ from orchestune.config_schema import stale_read_gate_conflict
 from orchestune.consistency.supervisor import ConsistencyMode
 from orchestune.dag.models import (
     compile_extra_ignore_patterns,
+    compile_hotspot_ignore_patterns,
+    compile_hotspot_patterns,
+    extract_dag_hotspot_ignore_patterns,
+    extract_dag_hotspot_patterns,
     extract_dag_ignore_patterns,
     extract_dag_similarity_threshold,
 )
@@ -123,6 +127,8 @@ class DispatcherConfigInputs(TypedDict):
     final_acceptance_review: str
     ci_command: list[str] | None
     dag_ignore_patterns: tuple[re.Pattern[str], ...]
+    dag_hotspot_patterns: tuple[re.Pattern[str], ...]
+    dag_hotspot_ignore_patterns: tuple[re.Pattern[str], ...]
     dag_similarity_threshold: float
     execution_profile_config: ExecutionProfileConfig
     reviewer_by_target: dict[str, ReviewerBot]
@@ -577,6 +583,26 @@ def _resolved_stale_read_gate(toml_data: TomlTable, mode: str) -> str:
     return gate
 
 
+def _extract_dag_config_kwargs(toml_data: TomlTable) -> dict[str, object]:
+    extracted_similarity = extract_dag_similarity_threshold(toml_data)
+    return {
+        "dag_ignore_patterns": compile_extra_ignore_patterns(
+            extract_dag_ignore_patterns(toml_data)
+        ),
+        "dag_hotspot_patterns": compile_hotspot_patterns(
+            extract_dag_hotspot_patterns(toml_data)
+        ),
+        "dag_hotspot_ignore_patterns": compile_hotspot_ignore_patterns(
+            extract_dag_hotspot_ignore_patterns(toml_data)
+        ),
+        "dag_similarity_threshold": (
+            extracted_similarity
+            if extracted_similarity is not None
+            else DEFAULT_SIMILARITY_THRESHOLD
+        ),
+    }
+
+
 def _assemble_dispatcher_config(
     args: DispatchCliArgs,
     toml_data: TomlTable,
@@ -586,15 +612,6 @@ def _assemble_dispatcher_config(
     execution_profile_config: ExecutionProfileConfig,
     forge: Forge | None = None,
 ) -> DispatcherConfig:
-    dag_ignore_patterns = compile_extra_ignore_patterns(
-        extract_dag_ignore_patterns(toml_data)
-    )
-    extracted_similarity = extract_dag_similarity_threshold(toml_data)
-    dag_similarity_threshold = (
-        extracted_similarity
-        if extracted_similarity is not None
-        else DEFAULT_SIMILARITY_THRESHOLD
-    )
     ci_raw = toml_data.get("ci_command")
     ci_cmd = parse_ci_command(ci_raw) if ci_raw is not None else None
     repair_codes = list(toml_data.get("consistency_repair_code", []))
@@ -607,8 +624,7 @@ def _assemble_dispatcher_config(
         "child_review_gate": _resolve_child_review_gate(args, toml_data),
         "final_acceptance_review": _resolve_final_acceptance_review(args, toml_data),
         "ci_command": ci_cmd,
-        "dag_ignore_patterns": dag_ignore_patterns,
-        "dag_similarity_threshold": dag_similarity_threshold,
+        **_extract_dag_config_kwargs(toml_data),
         "execution_profile_config": execution_profile_config,
         "reviewer_by_target": extract_reviewer_by_target(toml_data),
         "consistency_mode": ConsistencyMode(

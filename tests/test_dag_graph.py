@@ -505,3 +505,118 @@ class TestIgnoredFootprintLockfileSymmetry:
         dag = build_dag(subtasks, threshold=0.1)
         reasons = {(e.left, e.right): e.reason for e in dag.conflict_graph.edges}
         assert reasons.get(("a", "b")) == "shared-contract"
+
+
+class TestConfigurableHotspotConfigAndPropagation:
+    """#1963: ホットスポット設定のスキーマ検証・読み込み・グラフ伝播。"""
+
+    def test_extract_and_compile_hotspot_patterns_with_hyphen_aliases(self):
+        from orchestune.dag.models import (
+            compile_hotspot_ignore_patterns,
+            compile_hotspot_patterns,
+            extract_dag_hotspot_ignore_patterns,
+            extract_dag_hotspot_patterns,
+        )
+
+        assert extract_dag_hotspot_patterns({}) == []
+        assert extract_dag_hotspot_ignore_patterns({}) == []
+
+        cfg = {
+            "dag-hotspot-patterns": [r"(^|/)mod\.rs$", r"(^|/)router\.py$"],
+            "dag-hotspot-ignore-patterns": [r"(^|/)cli\.py$"],
+        }
+        added = compile_hotspot_patterns(extract_dag_hotspot_patterns(cfg))
+        ignored = compile_hotspot_ignore_patterns(
+            extract_dag_hotspot_ignore_patterns(cfg)
+        )
+        assert len(added) == 2
+        assert len(ignored) == 1
+        assert added[0].search("src/mod.rs")
+        assert ignored[0].search("pkg/cli.py")
+
+    @pytest.mark.parametrize(
+        "bad_config",
+        [
+            {"dag_hotspot_patterns": "not-a-list"},
+            {"dag_hotspot_patterns": [""]},
+            {"dag_hotspot_patterns": [123]},
+            {"dag-hotspot-patterns": ["[unclosed"]},
+            {"dag_hotspot_ignore_patterns": "not-a-list"},
+            {"dag_hotspot_ignore_patterns": [""]},
+            {"dag-hotspot-ignore-patterns": ["(unclosed"]},
+        ],
+    )
+    def test_validate_toml_config_rejects_invalid_hotspot_patterns(self, bad_config):
+        from orchestune.config_contracts import ConfigError
+        from orchestune.config_schema import validate_toml_config
+
+        with pytest.raises(ConfigError):
+            validate_toml_config(bad_config)
+
+    def test_dispatcher_loader_populates_hotspot_patterns(self, tmp_path, fake_forge):
+        from orchestune.dispatch.config.loader import load_and_resolve_config
+
+        cfg = load_and_resolve_config(
+            ["--parent-issue", "1"],
+            cwd=tmp_path,
+            forge=fake_forge,
+            load_config_fn=lambda _: {
+                "dag-hotspot-patterns": [r"(^|/)mod\.rs$"],
+                "dag-hotspot-ignore-patterns": [r"(^|/)cli\.py$"],
+            },
+            build_target_fn=lambda _: None,
+            resolve_paths_fn=lambda _a, _c: (
+                tmp_path / "run_state.json",
+                tmp_path / "worktrees",
+            ),
+        )
+        assert len(cfg.dag_hotspot_patterns) == 1
+        assert cfg.dag_hotspot_patterns[0].search("src/mod.rs")
+        assert len(cfg.dag_hotspot_ignore_patterns) == 1
+        assert cfg.dag_hotspot_ignore_patterns[0].search("pkg/cli.py")
+
+    def test_build_dag_and_recompute_propagate_hotspot_patterns(self):
+        from orchestune.dag.models import (
+            compile_hotspot_ignore_patterns,
+            compile_hotspot_patterns,
+        )
+
+        custom = compile_hotspot_patterns([r"(^|/)mod\.rs$", r"(^|/)router\.py$"])
+        ignore = compile_hotspot_ignore_patterns([r"(^|/)cli\.py$"])
+
+        subtasks = [
+            _subtask("a", ["src/mod.rs"], []),
+            _subtask("b", ["src/router.py"], []),
+        ]
+        dag_default = build_dag(subtasks, threshold=0.9)
+        assert dag_default.conflict_graph.edges == ()
+
+        dag_custom = build_dag(subtasks, threshold=0.9, hotspot_patterns=custom)
+        assert [e.reason for e in dag_custom.conflict_graph.edges] == [
+            "shared-contract-hotspot"
+        ]
+        assert len(dag_custom.contract_warnings) == 1
+
+        cli_subtasks = [
+            _subtask("a", ["pkg/cli.py"], []),
+            _subtask("b", ["pkg/main.py"], []),
+        ]
+        dag_ignored = build_dag(
+            cli_subtasks, threshold=0.9, hotspot_ignore_patterns=ignore
+        )
+        assert dag_ignored.conflict_graph.edges == ()
+        assert dag_ignored.contract_warnings == ()
+
+        recomputed, conflicts = recompute_dag_for_footprint_change(
+            {
+                "a": _subtask("a", ["src/a.py"], []),
+                "b": _subtask("b", ["src/router.py"], []),
+            },
+            "a",
+            updated_footprint=["src/mod.rs"],
+            threshold=0.9,
+            hotspot_patterns=custom,
+        )
+        assert recomputed.conflict_graph.has_conflict("a", "b")
+        assert len(conflicts) == 1
+        assert conflicts[0].reason == "shared-contract-hotspot"

@@ -59,10 +59,27 @@ _SHARED_CONTRACT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _CONTRACT_RESOURCE_PREFIX = "shared_contract:"
 
 
-def _categorize(path: str) -> str | None:
+def _is_ignored_hotspot(
+    path: str, hotspot_ignore_patterns: tuple[re.Pattern[str], ...]
+) -> bool:
+    return any(pattern.search(path) for pattern in hotspot_ignore_patterns)
+
+
+def _categorize(
+    path: str,
+    *,
+    hotspot_patterns: Iterable[re.Pattern[str]] = (),
+    hotspot_ignore_patterns: Iterable[re.Pattern[str]] = (),
+) -> str | None:
+    ignore_tuple = tuple(hotspot_ignore_patterns)
+    if _is_ignored_hotspot(path, ignore_tuple):
+        return None
     for category, pattern in _SHARED_CONTRACT_PATTERNS:
         if pattern.search(path):
             return category
+    for pattern in hotspot_patterns:
+        if pattern.search(path):
+            return "custom"
     return None
 
 
@@ -73,42 +90,94 @@ class SharedContractTask(Protocol):
     def footprint(self) -> tuple[str, ...]: ...
 
     @property
-    def writes_shared_contract(self) -> bool: ...
+    def writes_shared_contract(self) -> bool | None: ...
 
 
-def _touches_hotspot_category(subtask: SharedContractTask) -> bool:
-    return any(_categorize(path) is not None for path in subtask.footprint)
+def _touches_hotspot_category(
+    subtask: SharedContractTask,
+    *,
+    hotspot_patterns: tuple[re.Pattern[str], ...] = (),
+    hotspot_ignore_patterns: tuple[re.Pattern[str], ...] = (),
+) -> bool:
+    return any(
+        _categorize(
+            path,
+            hotspot_patterns=hotspot_patterns,
+            hotspot_ignore_patterns=hotspot_ignore_patterns,
+        )
+        is not None
+        for path in subtask.footprint
+    )
 
 
-def is_contract_writer(subtask: SharedContractTask) -> bool:
+def _declares_non_ignored_shared_document(
+    subtask: SharedContractTask,
+    hotspot_ignore_patterns: tuple[re.Pattern[str], ...],
+) -> bool:
+    if not hotspot_ignore_patterns:
+        return declares_shared_document(subtask)
+    return any(
+        is_shared_document_path(path)
+        and not _is_ignored_hotspot(path, hotspot_ignore_patterns)
+        for path in subtask.footprint
+    )
+
+
+def is_contract_writer(
+    subtask: SharedContractTask,
+    *,
+    hotspot_patterns: Iterable[re.Pattern[str]] = (),
+    hotspot_ignore_patterns: Iterable[re.Pattern[str]] = (),
+) -> bool:
     """サブタスクが共有拡張ポイントの「書き込み者」かどうかを判定する。
 
     `shared_contract`タグは「同一の契約に関与している」ことしか意味しない —
     契約タスクにdepends_onするだけで自身のfootprintがその共有ファイルに
     触れない（依存・importするだけの）消費者サブタスクも同じタグを持ち得る。
     そうした消費者同士は互いに未接続でも安全に並列実行できるため、比較対象
-    から除外する必要がある。書き込み者かどうかは、明示的な
-    `writes_shared_contract`フラグ、footprintがいずれかの共有拡張ポイント
-    カテゴリに一致するか、または共有文書（`docs/`配下のMarkdown、#724）を
-    footprintへ宣言しているかで判定する（カテゴリ一致は一般的な命名のレジストリ
-    ファイル等を自動検出するためのヒューリスティックであり、命名パターンに
-    一致しない独自のファイル名を書き込む場合は明示的なフラグの指定が必要）。
+    から除外する必要がある。書き込み者かどうかは、まず明示的な
+    `writes_shared_contract`フラグ（`True` なら writer、`False` なら明示消費者と
+    してヒューリスティックを上書き）を尊重し、未指定（`None`）の場合のみ
+    footprintがいずれかの共有拡張ポイントカテゴリに一致するか、または共有文書
+    （`docs/`配下のMarkdown、#724）をfootprintへ宣言しているかで判定する。
     文書を読むだけでfootprintへ含めない消費者はwriterにならない。この判定は
     `dag_ignore_patterns`では解除されない（除外設定は自動検出だけに作用する）。
     """
-    return (
-        subtask.writes_shared_contract
-        or _touches_hotspot_category(subtask)
-        or declares_shared_document(subtask)
-    )
+    if subtask.writes_shared_contract is True:
+        return True
+    if subtask.writes_shared_contract is False and getattr(
+        subtask, "writes_shared_contract_explicit", False
+    ):
+        return False
+    added = tuple(hotspot_patterns)
+    ignored = tuple(hotspot_ignore_patterns)
+    return _touches_hotspot_category(
+        subtask,
+        hotspot_patterns=added,
+        hotspot_ignore_patterns=ignored,
+    ) or _declares_non_ignored_shared_document(subtask, ignored)
 
 
-def _representative_path(subtask: SubTask) -> str:
+def _representative_path(
+    subtask: SubTask,
+    *,
+    hotspot_patterns: tuple[re.Pattern[str], ...] = (),
+    hotspot_ignore_patterns: tuple[re.Pattern[str], ...] = (),
+) -> str:
     for path in subtask.footprint:
-        if _categorize(path) is not None:
+        if (
+            _categorize(
+                path,
+                hotspot_patterns=hotspot_patterns,
+                hotspot_ignore_patterns=hotspot_ignore_patterns,
+            )
+            is not None
+        ):
             return path
     for path in subtask.footprint:
-        if is_shared_document_path(path):
+        if is_shared_document_path(path) and not _is_ignored_hotspot(
+            path, hotspot_ignore_patterns
+        ):
             return path
     return subtask.footprint[0] if subtask.footprint else "(footprint未指定)"
 
@@ -132,10 +201,17 @@ def _pairwise(ids: list[str]) -> list[tuple[str, str]]:
 def _explicit_contract_conflicts(
     subtasks: list[SubTask],
     conflicts: dict[tuple[str, str], ConflictEdge],
+    *,
+    hotspot_patterns: tuple[re.Pattern[str], ...] = (),
+    hotspot_ignore_patterns: tuple[re.Pattern[str], ...] = (),
 ) -> None:
     explicit_groups: dict[str, list[str]] = {}
     for subtask in subtasks:
-        if subtask.shared_contract and is_contract_writer(subtask):
+        if subtask.shared_contract and is_contract_writer(
+            subtask,
+            hotspot_patterns=hotspot_patterns,
+            hotspot_ignore_patterns=hotspot_ignore_patterns,
+        ):
             explicit_groups.setdefault(subtask.shared_contract, []).append(subtask.id)
 
     for contract_id, ids in sorted(explicit_groups.items()):
@@ -152,6 +228,9 @@ def _heuristic_contract_conflicts(
     subtasks: list[SubTask],
     ignore_patterns: tuple[re.Pattern[str], ...],
     conflicts: dict[tuple[str, str], ConflictEdge],
+    *,
+    hotspot_patterns: tuple[re.Pattern[str], ...] = (),
+    hotspot_ignore_patterns: tuple[re.Pattern[str], ...] = (),
 ) -> None:
     heuristic_groups: dict[tuple[str, str], list[str]] = {}
     for subtask in subtasks:
@@ -159,7 +238,11 @@ def _heuristic_contract_conflicts(
         for path in subtask.footprint:
             if is_ignored_footprint(path, ignore_patterns):
                 continue
-            category = _categorize(path)
+            category = _categorize(
+                path,
+                hotspot_patterns=hotspot_patterns,
+                hotspot_ignore_patterns=hotspot_ignore_patterns,
+            )
             if category is None:
                 continue
             key = (category, _scope(path))
@@ -182,6 +265,9 @@ def _heuristic_contract_conflicts(
 def build_shared_contract_conflicts(
     subtasks: list[SubTask],
     ignore_patterns: Iterable[re.Pattern[str]] = (),
+    *,
+    hotspot_patterns: Iterable[re.Pattern[str]] = (),
+    hotspot_ignore_patterns: Iterable[re.Pattern[str]] = (),
 ) -> list[ConflictEdge]:
     """Return symmetric writer conflicts for declared and inferred contracts.
 
@@ -191,9 +277,22 @@ def build_shared_contract_conflicts(
     may run at the same time.
     """
     patterns = tuple(ignore_patterns)
+    added_hotspots = tuple(hotspot_patterns)
+    ignored_hotspots = tuple(hotspot_ignore_patterns)
     conflicts: dict[tuple[str, str], ConflictEdge] = {}
-    _explicit_contract_conflicts(subtasks, conflicts)
-    _heuristic_contract_conflicts(subtasks, patterns, conflicts)
+    _explicit_contract_conflicts(
+        subtasks,
+        conflicts,
+        hotspot_patterns=added_hotspots,
+        hotspot_ignore_patterns=ignored_hotspots,
+    )
+    _heuristic_contract_conflicts(
+        subtasks,
+        patterns,
+        conflicts,
+        hotspot_patterns=added_hotspots,
+        hotspot_ignore_patterns=ignored_hotspots,
+    )
     return list(conflicts.values())
 
 
@@ -295,13 +394,27 @@ def _check_explicit_contract_warnings(
     protected: dict[frozenset[str], set[str]],
     warned_pairs: set[frozenset[str]],
     warnings: list[str],
+    *,
+    hotspot_patterns: tuple[re.Pattern[str], ...] = (),
+    hotspot_ignore_patterns: tuple[re.Pattern[str], ...] = (),
 ) -> None:
     explicit_groups: dict[str, list[tuple[str, str]]] = {}
     for subtask in subtasks:
-        if not subtask.shared_contract or not is_contract_writer(subtask):
+        if not subtask.shared_contract or not is_contract_writer(
+            subtask,
+            hotspot_patterns=hotspot_patterns,
+            hotspot_ignore_patterns=hotspot_ignore_patterns,
+        ):
             continue
         explicit_groups.setdefault(subtask.shared_contract, []).append(
-            (subtask.id, _representative_path(subtask))
+            (
+                subtask.id,
+                _representative_path(
+                    subtask,
+                    hotspot_patterns=hotspot_patterns,
+                    hotspot_ignore_patterns=hotspot_ignore_patterns,
+                ),
+            )
         )
 
     for contract_id, entries in sorted(explicit_groups.items()):
@@ -324,30 +437,51 @@ def _check_explicit_contract_warnings(
         )
 
 
+def _collect_heuristic_touches(
+    subtasks: list[SubTask],
+    hotspot_patterns: tuple[re.Pattern[str], ...],
+    hotspot_ignore_patterns: tuple[re.Pattern[str], ...],
+) -> dict[tuple[str, str], list[tuple[str, str]]]:
+    touches: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for subtask in subtasks:
+        seen_keys: set[tuple[str, str]] = set()
+        for path in subtask.footprint:
+            category = _categorize(
+                path,
+                hotspot_patterns=hotspot_patterns,
+                hotspot_ignore_patterns=hotspot_ignore_patterns,
+            )
+            if category is None:
+                continue
+            key = (category, _scope(path))
+            if key not in seen_keys:
+                seen_keys.add(key)
+                touches.setdefault(key, []).append((subtask.id, path))
+    return touches
+
+
 def _check_heuristic_contract_warnings(
     subtasks: list[SubTask],
     reachable: dict[str, set[str]],
     protected: dict[frozenset[str], set[str]],
     warned_pairs: set[frozenset[str]],
     warnings: list[str],
+    *,
+    hotspot_patterns: tuple[re.Pattern[str], ...] = (),
+    hotspot_ignore_patterns: tuple[re.Pattern[str], ...] = (),
 ) -> None:
     contracts = {
         subtask.id: subtask.shared_contract
         for subtask in subtasks
-        if is_contract_writer(subtask)
+        if is_contract_writer(
+            subtask,
+            hotspot_patterns=hotspot_patterns,
+            hotspot_ignore_patterns=hotspot_ignore_patterns,
+        )
     }
-    heuristic_touches: dict[tuple[str, str], list[tuple[str, str]]] = {}
-    for subtask in subtasks:
-        seen_keys: set[tuple[str, str]] = set()
-        for path in subtask.footprint:
-            category = _categorize(path)
-            if category is None:
-                continue
-            key = (category, _scope(path))
-            if key in seen_keys:
-                continue
-            seen_keys.add(key)
-            heuristic_touches.setdefault(key, []).append((subtask.id, path))
+    heuristic_touches = _collect_heuristic_touches(
+        subtasks, hotspot_patterns, hotspot_ignore_patterns
+    )
 
     for (category, scope), entries in sorted(heuristic_touches.items()):
         ids = sorted({subtask_id for subtask_id, _ in entries})
@@ -391,6 +525,8 @@ def find_unowned_shared_contract_hotspots(
     edges: list[DagEdge],
     *,
     conflict_graph: ConflictGraph | None = None,
+    hotspot_patterns: Iterable[re.Pattern[str]] = (),
+    hotspot_ignore_patterns: Iterable[re.Pattern[str]] = (),
 ) -> list[str]:
     """所有者不明の共有拡張ポイントに対する警告メッセージ一覧を返す。
 
@@ -405,16 +541,30 @@ def find_unowned_shared_contract_hotspots(
     similarity・shared-document・hotspot辺や別契約の辺では抑制しない。
     省略時は排他確認をせず従来の保守的な判定を維持する。
     """
+    added_hotspots = tuple(hotspot_patterns)
+    ignored_hotspots = tuple(hotspot_ignore_patterns)
     reachable = _forward_reachable((subtask.id for subtask in subtasks), edges)
     protected = _protected_contracts(conflict_graph)
     warnings: list[str] = []
     warned_pairs: set[frozenset[str]] = set()
 
     _check_explicit_contract_warnings(
-        subtasks, reachable, protected, warned_pairs, warnings
+        subtasks,
+        reachable,
+        protected,
+        warned_pairs,
+        warnings,
+        hotspot_patterns=added_hotspots,
+        hotspot_ignore_patterns=ignored_hotspots,
     )
     _check_heuristic_contract_warnings(
-        subtasks, reachable, protected, warned_pairs, warnings
+        subtasks,
+        reachable,
+        protected,
+        warned_pairs,
+        warnings,
+        hotspot_patterns=added_hotspots,
+        hotspot_ignore_patterns=ignored_hotspots,
     )
 
     return warnings

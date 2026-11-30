@@ -16,7 +16,11 @@ from orchestune.dag.models import DagEdge, SubTask
 
 
 def _subtask(
-    id_, footprint, depends_on=(), shared_contract=None, writes_shared_contract=False
+    id_,
+    footprint,
+    depends_on=(),
+    shared_contract=None,
+    writes_shared_contract=None,
 ):
     return SubTask(
         id=id_,
@@ -27,7 +31,8 @@ def _subtask(
         risk=False,
         risk_reasons=(),
         shared_contract=shared_contract,
-        writes_shared_contract=writes_shared_contract,
+        writes_shared_contract=bool(writes_shared_contract),
+        writes_shared_contract_explicit=writes_shared_contract is not None,
     )
 
 
@@ -822,3 +827,165 @@ class TestBuildDagSuppression:
             ]
         )
         assert dag.warnings == ()
+
+
+class TestExplicitWritesSharedContractFalse:
+    """#1963: writes_shared_contract=False はヒューリスティックを上書きする。"""
+
+    def test_is_contract_writer_distinguishes_unspecified_false_and_true(self):
+        from orchestune.dag.contracts import is_contract_writer
+
+        assert is_contract_writer(
+            _subtask("a", ["orchestune/complete/cli.py"], writes_shared_contract=None)
+        )
+        assert is_contract_writer(
+            _subtask("b", ["docs/en/architecture.md"], writes_shared_contract=None)
+        )
+        assert not is_contract_writer(
+            _subtask("c", ["orchestune/complete/cli.py"], writes_shared_contract=False)
+        )
+        assert not is_contract_writer(
+            _subtask("d", ["docs/en/architecture.md"], writes_shared_contract=False)
+        )
+        assert is_contract_writer(
+            _subtask("e", ["src/plain.py"], writes_shared_contract=True)
+        )
+
+    def test_explicit_false_consumers_with_cli_and_docs_do_not_conflict(self):
+        """#1948/#1949 の再発防止: 変更ファイル重複がなく writes_shared_contract=False
+        を明示した消費者同士は、cli.py や docs/*.md を含んでいても shared-contract
+        競合にならない。"""
+        from orchestune.dag.graph import build_conflict_graph
+
+        subtasks = [
+            _subtask(
+                "complete-local-review-gate",
+                ["orchestune/complete/cli.py"],
+                shared_contract="local-review-evidence",
+                writes_shared_contract=False,
+            ),
+            _subtask(
+                "local-review-runner",
+                ["docs/en/architecture.md", "docs/ja/architecture.md"],
+                shared_contract="local-review-evidence",
+                writes_shared_contract=False,
+            ),
+        ]
+        graph = build_conflict_graph(subtasks, threshold=0.9)
+        assert graph.edges == ()
+        warnings = find_unowned_shared_contract_hotspots(
+            subtasks, edges=[], conflict_graph=graph
+        )
+        assert warnings == []
+
+    def test_explicit_false_preserves_same_file_and_same_scope_hotspot_safety(self):
+        """明示 false でも同一ファイル重複や同スコープ未所有ホットスポットの安全性は維持する。"""
+        from orchestune.dag.graph import build_conflict_graph
+
+        same_file = [
+            _subtask(
+                "a",
+                ["orchestune/complete/cli.py"],
+                shared_contract="c",
+                writes_shared_contract=False,
+            ),
+            _subtask(
+                "b",
+                ["orchestune/complete/cli.py"],
+                shared_contract="c",
+                writes_shared_contract=False,
+            ),
+        ]
+        graph_same_file = build_conflict_graph(same_file, threshold=0.2)
+        assert graph_same_file.has_conflict("a", "b")
+
+        same_scope = [
+            _subtask(
+                "a",
+                ["src/formats/registry.py"],
+                shared_contract="c",
+                writes_shared_contract=False,
+            ),
+            _subtask(
+                "b",
+                ["src/formats/registration.py"],
+                shared_contract="c",
+                writes_shared_contract=False,
+            ),
+        ]
+        graph_same_scope = build_conflict_graph(same_scope, threshold=0.9)
+        assert [e.reason for e in graph_same_scope.edges] == ["shared-contract-hotspot"]
+        warnings = find_unowned_shared_contract_hotspots(
+            same_scope, edges=[], conflict_graph=graph_same_scope
+        )
+        assert len(warnings) == 1
+
+
+class TestConfigurableHotspotPatterns:
+    """#1963: リポジトリ固有ホットスポットの追加・除外パターン。"""
+
+    def test_custom_hotspot_patterns_detect_new_hotspots(self):
+        import re
+
+        from orchestune.dag.contracts import (
+            build_shared_contract_conflicts,
+            is_contract_writer,
+        )
+
+        custom = (re.compile(r"(^|/)mod\.rs$"), re.compile(r"(^|/)routes\.rb$"))
+        assert _categorize("src/foo/mod.rs") is None
+        assert _categorize("src/foo/mod.rs", hotspot_patterns=custom) == "custom"
+        assert is_contract_writer(
+            _subtask("a", ["src/foo/mod.rs"]), hotspot_patterns=custom
+        )
+
+        subtasks = [
+            _subtask("a", ["src/foo/mod.rs"]),
+            _subtask("b", ["src/foo/routes.rb"]),
+        ]
+        assert build_shared_contract_conflicts(subtasks) == []
+        edges = build_shared_contract_conflicts(subtasks, hotspot_patterns=custom)
+        assert len(edges) == 1
+        assert edges[0].reason == "shared-contract-hotspot"
+        assert edges[0].resources == ("shared_contract_hotspot:custom:src/foo",)
+
+        warnings = find_unowned_shared_contract_hotspots(
+            subtasks, edges=[], hotspot_patterns=custom
+        )
+        assert len(warnings) == 1
+        assert "custom" in warnings[0]
+
+    def test_hotspot_ignore_patterns_exclude_builtin_and_custom_hotspots(self):
+        import re
+
+        from orchestune.dag.contracts import (
+            build_shared_contract_conflicts,
+            is_contract_writer,
+        )
+
+        ignore = (re.compile(r"(^|/)cli\.py$"), re.compile(r"^docs/"))
+        assert (
+            _categorize("orchestune/complete/cli.py", hotspot_ignore_patterns=ignore)
+            is None
+        )
+        assert not is_contract_writer(
+            _subtask("a", ["orchestune/complete/cli.py"]),
+            hotspot_ignore_patterns=ignore,
+        )
+        assert not is_contract_writer(
+            _subtask("b", ["docs/en/architecture.md"]),
+            hotspot_ignore_patterns=ignore,
+        )
+
+        subtasks = [
+            _subtask("a", ["pkg/cli.py"], shared_contract="c"),
+            _subtask("b", ["pkg/main.py"], shared_contract="c"),
+        ]
+        edges = build_shared_contract_conflicts(
+            subtasks, hotspot_ignore_patterns=ignore
+        )
+        assert edges == []
+        warnings = find_unowned_shared_contract_hotspots(
+            subtasks, edges=[], hotspot_ignore_patterns=ignore
+        )
+        assert warnings == []
