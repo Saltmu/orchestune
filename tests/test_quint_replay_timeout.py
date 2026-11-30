@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -16,6 +17,19 @@ from tests.quint_replay import (
     quint_executable,
     run_model,
 )
+
+
+def _is_posix_zombie(pid: int) -> bool:
+    """Return True if Linux /proc/<pid>/stat reports a zombie or dead process."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    _, sep, after_comm = stat.rpartition(")")
+    if not sep:
+        return False
+    fields = after_comm.split()
+    return bool(fields) and fields[0] in ("Z", "X")
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -38,13 +52,63 @@ def _is_pid_alive(pid: int) -> bool:
         finally:
             kernel32.CloseHandle(handle)
     else:
-        import os
-
         try:
             os.kill(pid, 0)
-            return True
         except OSError:
             return False
+        # A zombie awaiting its reaper (e.g. PID 1 in a container) is not running code.
+        return not _is_posix_zombie(pid)
+
+
+@pytest.mark.parametrize(
+    "stat_content",
+    [
+        "12345 (python3) Z 1 12345 12345 0 -1 0\n",
+        "12345 (python3) X 1 12345 12345 0 -1 0\n",
+        "12345 (python (child) 3) Z 1 12345 12345 0 -1 0\n",
+    ],
+)
+def test_is_pid_alive_treats_posix_zombie_and_dead_states_as_not_alive(
+    monkeypatch: pytest.MonkeyPatch, stat_content: str
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+    monkeypatch.setattr(Path, "read_text", lambda self, encoding=None: stat_content)
+
+    assert _is_pid_alive(12345) is False
+
+
+@pytest.mark.parametrize(
+    "stat_content",
+    [
+        "12345 (python3) S 1 12345 12345 0 -1 0\n",
+        "12345 (python3) R 1 12345 12345 0 -1 0\n",
+        "malformed stat line without parens\n",
+        "12345 (python3)\n",
+    ],
+)
+def test_is_pid_alive_treats_running_or_unparseable_proc_stat_as_alive(
+    monkeypatch: pytest.MonkeyPatch, stat_content: str
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+    monkeypatch.setattr(Path, "read_text", lambda self, encoding=None: stat_content)
+
+    assert _is_pid_alive(12345) is True
+
+
+def test_is_pid_alive_falls_back_to_true_when_proc_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+
+    def _raise_oserror(self: Path, encoding: str | None = None) -> str:
+        raise FileNotFoundError(str(self))
+
+    monkeypatch.setattr(Path, "read_text", _raise_oserror)
+
+    assert _is_pid_alive(12345) is True
 
 
 def test_run_bounded_terminates_process_tree_on_timeout(tmp_path: Path) -> None:
