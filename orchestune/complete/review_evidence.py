@@ -82,11 +82,32 @@ def _missing(message: str) -> CompletionJournalError:
     return CompletionJournalError(CompleteFailureReason.EVIDENCE_MISSING, message)
 
 
-def _head_mismatch() -> CompletionJournalError:
-    return CompletionJournalError(
-        CompleteFailureReason.REVIEW_HEAD_MISMATCH,
-        "Review target is unknown or differs from PR/local HEAD; return to Step 11 for re-review",
+def _short_sha(sha: str | None) -> str:
+    return sha[:12] if sha else "none"
+
+
+def _format_sources(sources: list[str], *, limit: int = 3) -> str:
+    shown = ", ".join(sources[:limit])
+    return f"{shown} (+{len(sources) - limit})" if len(sources) > limit else shown
+
+
+def _head_mismatch(
+    *,
+    pr_head: str | None = None,
+    local_head: str | None = None,
+    review_target: str | None = None,
+) -> CompletionJournalError:
+    base = (
+        "Review target is unknown or differs from PR/local HEAD; "
+        "return to Step 11 for re-review"
     )
+    if pr_head is not None or local_head is not None or review_target is not None:
+        base = (
+            f"{base} (pr_head={_short_sha(pr_head)}, "
+            f"local_head={_short_sha(local_head)}, "
+            f"review_target={_short_sha(review_target)})"
+        )
+    return CompletionJournalError(CompleteFailureReason.REVIEW_HEAD_MISMATCH, base)
 
 
 def _fetch(forge: ReviewEvidenceForge, pr: int, reviewer: str) -> dict[str, Any]:
@@ -118,17 +139,28 @@ def _latest_trigger(comments: list[dict[str, Any]], reviewer: str) -> ReviewTrig
     if triggers[-1].round != consumed_round(comments):
         raise _invalid("Latest consumed round has no active trigger")
     if triggers[-1].reviewer != reviewer:
-        raise _invalid("Latest trigger reviewer differs from --reviewer")
+        raise _invalid(
+            "Latest trigger reviewer differs from --reviewer "
+            f"(trigger={triggers[-1].reviewer}, --reviewer={reviewer})"
+        )
     return triggers[-1]
 
 
-def _acquire(state: dict[str, Any], reviewer: str, head: str | None) -> dict[str, Any]:
+def _acquire(
+    state: dict[str, Any],
+    reviewer: str,
+    head: str | None,
+    *,
+    local_head: str | None = None,
+) -> dict[str, Any]:
     trigger = _latest_trigger(state["issue_comments"], reviewer)
     requested = trigger.requested_head_sha
     # Even review_commit evidence requires a head-bound trigger; old requests
     # cannot certify which head was requested in this round.
     if requested is None or requested != head:
-        raise _head_mismatch()
+        raise _head_mismatch(
+            pr_head=head, local_head=local_head or head, review_target=requested
+        )
     # The latest trigger is open-ended. A reused Codex tracker updated since the
     # trigger holds completion unless its commit explicitly names another head.
     result = collect_review_state(
@@ -146,7 +178,9 @@ def _acquire(state: dict[str, Any], reviewer: str, head: str | None) -> dict[str
         raise _invalid("Review acquisition is incomplete or not final")
     target, source = derive_review_target(result["review_items"], requested, head)
     if target is None or target != head:
-        raise _head_mismatch()
+        raise _head_mismatch(
+            pr_head=head, local_head=local_head or head, review_target=target
+        )
     return {
         **result,
         "round": trigger.round,
@@ -246,11 +280,21 @@ class _FollowUps:
                 raise _missing("Repository identity is unavailable") from error
         return self.slug
 
-    def verify(self, evidence: str) -> None:
+    @staticmethod
+    def _describe_invalid(number: int, found: IssueReference | None) -> str:
+        if found is None:
+            return f"#{number} (not found)"
+        if found.is_pull_request:
+            return f"#{number} (pull request)"
+        return f"#{number} (state={found.state})"
+
+    def verify(self, evidence: str, *, source: str = "") -> None:
         """Pass when one candidate is an OPEN Issue; otherwise reject or hold."""
         candidates = _reference_candidates(evidence, self._repository(evidence))
-        unknown = False
-        for number in sorted(candidates - self.own_numbers):
+        checked = sorted(candidates - self.own_numbers)
+        unknown_numbers: list[int] = []
+        invalid_details: list[str] = []
+        for number in checked:
             found = self._lookup(number)
             if isinstance(
                 found,
@@ -260,16 +304,30 @@ class _FollowUps:
                 | subprocess.CalledProcessError
                 | subprocess.TimeoutExpired,
             ):
-                unknown = True
+                unknown_numbers.append(number)
             elif (
                 found is not None
                 and not found.is_pull_request
                 and found.state.upper() == "OPEN"
             ):
                 return
-        if unknown:
-            raise _missing("Follow-up Issue lookup failed")
-        raise _invalid("Required deferred finding lacks a valid open follow-up Issue")
+            else:
+                invalid_details.append(self._describe_invalid(number, found))
+        if unknown_numbers:
+            refs = ", ".join(f"#{n}" for n in unknown_numbers)
+            detail = f"{source}: {refs}" if source else refs
+            raise _missing(f"Follow-up Issue lookup failed ({detail})")
+        if invalid_details:
+            reason = ", ".join(invalid_details)
+        elif candidates:
+            refs = ", ".join(f"#{n}" for n in sorted(candidates))
+            reason = f"only self-reference ({refs})"
+        else:
+            reason = "no issue reference"
+        detail = f"{source}: {reason}" if source else reason
+        raise _invalid(
+            f"Required deferred finding lacks a valid open follow-up Issue ({detail})"
+        )
 
 
 def _judgments(
@@ -287,19 +345,29 @@ def _judgments(
     rows = table["findings"]
     final = result["round"] >= MAX_REVIEW_ROUNDS
     followups = _FollowUps(forge, frozenset({request.issue_number, payload.pr}))
+    unresolved = sorted(
+        {
+            row["source"]
+            for row in rows
+            if row["status"] == "unresolved"
+            or (row["judgment"] == "needs_information" and row["status"] != "deferred")
+        }
+    )
+    if unresolved:
+        raise _invalid(
+            "Review judgments contain unresolved findings: "
+            f"{_format_sources(unresolved)}"
+        )
     required_deferred = 0
     for row in rows:
         required = row["judgment"] in {"adopt", "needs_information"}
-        if row["status"] == "unresolved" or (
-            row["judgment"] == "needs_information" and row["status"] != "deferred"
-        ):
-            raise _invalid("Review judgments contain unresolved findings")
         if row["status"] == "deferred" and required:
             if not final:
                 raise _invalid(
-                    "Required findings can be deferred only in the final round"
+                    "Required findings can be deferred only in the final round: "
+                    f"{row['source']} (round {result['round']}/{MAX_REVIEW_ROUNDS})"
                 )
-            followups.verify(row["evidence"])
+            followups.verify(row["evidence"], source=row["source"])
             required_deferred += 1
     digest, counts = judgment_digest(table)
     if required_deferred:
@@ -423,9 +491,16 @@ def _verify_local_review_evidence(
     if evidence.repository.lower() != _repository_slug(forge).lower():
         raise _invalid("Local review evidence repository does not match")
     if payload.reviewer is not None and payload.reviewer != evidence.reviewer:
-        raise _invalid("Local review evidence reviewer does not match --reviewer")
+        raise _invalid(
+            "Local review evidence reviewer does not match --reviewer "
+            f"(evidence={evidence.reviewer}, --reviewer={payload.reviewer})"
+        )
     if evidence.reviewed_head_sha != head_sha or pr.head_sha != head_sha:
-        raise _head_mismatch()
+        raise _head_mismatch(
+            pr_head=pr.head_sha,
+            local_head=head_sha,
+            review_target=evidence.reviewed_head_sha,
+        )
     _require_matching_diff(request, evidence, head_sha)
     digest, counts = _judgments(request, forge, to_review_acquisition_result(evidence))
     return _local_pass_summary(evidence, head_sha, digest, counts)
@@ -437,7 +512,7 @@ def _require_review_head(head_sha: str | None, pr_head: str | None) -> str:
         or not re.fullmatch(r"[0-9a-f]{40}", head_sha)
         or pr_head != head_sha
     ):
-        raise _head_mismatch()
+        raise _head_mismatch(pr_head=pr_head, local_head=head_sha, review_target=None)
     return head_sha
 
 
@@ -474,7 +549,7 @@ def verify_review_evidence(
     if reviewer == "skip":
         summary, binding = _verify_skip_reviewer(state, bound)
     else:
-        result = _acquire(state, reviewer, pr.head_sha)
+        result = _acquire(state, reviewer, pr.head_sha, local_head=bound)
         digest, counts = _judgments(request, forge, result)
         summary = ReviewSummary(
             bot=reviewer,
