@@ -81,7 +81,13 @@ def is_closed_target_candidate(active: ActiveWorktree, state: RunState) -> bool:
         and not completion.completion_id
         and not completion.completion_stage
         and not completion.completion_handoff_ready
-        and _reservation_status(state, active.core.issue_number) == "legacy"
+        # A "handed_off" reservation belongs to an older claim generation
+        # whose completion already finished handoff: the status is only
+        # returned after posting/label evidence and the replay receipt check
+        # out, so it does not own this claim. "pending" and "invalid" stay
+        # fail-closed, matching inspection._completion_problem (#1972).
+        and _reservation_status(state, active.core.issue_number)
+        in {"legacy", "handed_off"}
     )
 
 
