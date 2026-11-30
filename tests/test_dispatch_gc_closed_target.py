@@ -339,6 +339,150 @@ def test_gc_phase_releases_merged_pr_claim_before_an_overlapping_launch(local_cl
     assert worktree.exists()
 
 
+_OLDER_GENERATION = "claim-older-generation"
+
+
+def _install_older_completion(
+    state,
+    active,
+    *,
+    stage,
+    posting_evidence=None,
+    label_evidence=None,
+    with_receipt=True,
+):
+    """Record another claim generation's completion for the same Issue."""
+    from orchestune.ledger.completion_records import (
+        CompletionJournalRecord,
+        CompletionReplayReceipt,
+        CompletionReservation,
+    )
+
+    payload = {
+        "schema_version": 1,
+        "repository_id": active.claim.repository_id,
+        "issue_number": active.core.issue_number,
+        "generation_id": _OLDER_GENERATION,
+        "completion_id": "completion-older-generation",
+        "owner_token_digest": "c" * 64,
+        "request_fingerprint": "d" * 64,
+        "result": "blocked",
+        "target_label": "status:done",
+        "outcome_payload": {
+            "result": "blocked",
+            "issue": active.core.issue_number,
+        },
+        "stage": stage,
+    }
+    if posting_evidence is not None:
+        payload["posting_evidence"] = posting_evidence
+    if label_evidence is not None:
+        payload["label_evidence"] = label_evidence
+    record = CompletionJournalRecord.from_dict(payload)
+    state.completion_journal[record.journal_key] = record
+    state.completion_reservations[record.reservation_key] = (
+        CompletionReservation.from_journal(record)
+    )
+    if stage == "handed_off" and with_receipt:
+        state.completion_replay_receipts[record.receipt_key] = CompletionReplayReceipt(
+            record
+        )
+    return record
+
+
+def _install_handed_off_older_completion(state, active):
+    return _install_older_completion(
+        state,
+        active,
+        stage="handed_off",
+        posting_evidence={
+            "comment_id": "1",
+            "comment_url": "https://example.test/1",
+        },
+        label_evidence={
+            "status": "confirmed",
+            "target_label": "status:done",
+            "observed_labels": ["status:done"],
+        },
+    )
+
+
+@pytest.mark.parametrize("target_state", ["CLOSED", "MERGED"])
+def test_handed_off_older_generation_reservation_is_released(local_claim, target_state):
+    """#1972: a handed_off reservation belongs to the older generation that
+    completed; it must not strand a newer interactive claim on a closed
+    target."""
+    from orchestune.ledger.completion_reservations import (
+        completion_reservation_status,
+    )
+
+    workspace, active, _ = local_claim
+    _replace_active(workspace, claim_stage="reserved")
+    state = load_run_state_readonly(workspace.run_state_path)
+    current = state.active_worktrees["7"]
+    record = _install_handed_off_older_completion(state, current)
+    assert completion_reservation_status(state, 7) == "handed_off"
+    assert [key for key, _ in closed_target_candidates(state)] == ["7"]
+
+    config = _config(workspace, _StateForge(target_state))
+    with run_state_lock(workspace.lock_path):
+        events = release_closed_target_claims(state, config)
+
+    assert [event.action for event in events] == [
+        "gc_released_interactive_closed_target"
+    ]
+    assert "7" not in state.active_worktrees
+    persisted = load_run_state_readonly(workspace.run_state_path)
+    assert claim_was_released(persisted, 7, active.claim.claim_id)
+    # The release leaves the older generation's completion records untouched.
+    assert persisted.completion_journal[record.journal_key] == record
+    assert (
+        persisted.completion_reservations[record.reservation_key].generation_id
+        == _OLDER_GENERATION
+    )
+    assert completion_reservation_status(persisted, 7) == "handed_off"
+
+
+def test_pending_older_generation_reservation_is_not_a_candidate(local_claim):
+    from orchestune.ledger.completion_reservations import (
+        completion_reservation_status,
+    )
+
+    workspace, _, _ = local_claim
+    state = load_run_state_readonly(workspace.run_state_path)
+    _install_older_completion(state, state.active_worktrees["7"], stage="reserved")
+    assert completion_reservation_status(state, 7) == "pending"
+    assert closed_target_candidates(state) == []
+
+
+def test_handed_off_without_replay_receipt_is_not_a_candidate(local_claim):
+    """A handed_off record whose replay receipt is missing proves nothing:
+    the reservation status is invalid and stays fail-closed."""
+    from orchestune.ledger.completion_reservations import (
+        completion_reservation_status,
+    )
+
+    workspace, _, _ = local_claim
+    state = load_run_state_readonly(workspace.run_state_path)
+    _install_older_completion(
+        state,
+        state.active_worktrees["7"],
+        stage="handed_off",
+        posting_evidence={
+            "comment_id": "1",
+            "comment_url": "https://example.test/1",
+        },
+        label_evidence={
+            "status": "confirmed",
+            "target_label": "status:done",
+            "observed_labels": ["status:done"],
+        },
+        with_receipt=False,
+    )
+    assert completion_reservation_status(state, 7) == "invalid"
+    assert closed_target_candidates(state) == []
+
+
 def test_dispatcher_release_with_a_worktree_root_outside_the_repository(
     local_claim, tmp_path
 ):
