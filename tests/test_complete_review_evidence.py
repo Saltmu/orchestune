@@ -943,3 +943,76 @@ def test_rows_sharing_a_followup_fetch_it_once_and_count_each_row(evidence):
     summary = verify(evidence)
     assert forge.fetched == [2000]
     assert summary.judgment_counts["required_deferred"] == 2
+
+
+def test_error_messages_identify_unresolved_sources_and_non_final_deferred(evidence):
+    _, forge, _, table = evidence
+    forge.reviews = [
+        dict(
+            id=i,
+            body=f"R{i}",
+            submitted_at="2026-10-03T00:02:00Z",
+            commit_id=HEAD,
+            user={"login": "claude[bot]"},
+        )
+        for i in (3, 4, 5)
+    ]
+    table["findings"] = [
+        {**table["findings"][0], "source": src, "status": "unresolved"}
+        for src in ("issue_comment:2", "review:3", "review:4", "review:5")
+    ]
+    rewrite(evidence)
+    with pytest.raises(CompletionJournalError) as exc:
+        verify(evidence)
+    assert exc.value.reason == CompleteFailureReason.REVIEW_EVIDENCE_INVALID
+    assert "issue_comment:2" in str(exc.value)
+    assert "(+1)" in str(exc.value)
+
+    table["findings"] = [
+        {
+            **table["findings"][0],
+            "source": "issue_comment:2",
+            "judgment": "adopt",
+            "status": "deferred",
+        },
+        *[
+            {**table["findings"][0], "source": f"review:{i}", "status": "resolved"}
+            for i in (3, 4, 5)
+        ],
+    ]
+    rewrite(evidence)
+    with pytest.raises(CompletionJournalError) as exc:
+        verify(evidence)
+    assert exc.value.reason == CompleteFailureReason.REVIEW_EVIDENCE_INVALID
+    assert "issue_comment:2" in str(exc.value)
+    assert "round 1/" in str(exc.value)
+
+
+def test_error_messages_identify_followup_head_and_reviewer_targets(evidence):
+    req, forge, pr, _ = evidence
+    forge.issues[2000] = SimpleNamespace(state="CLOSED", is_pull_request=False)
+    final_round(evidence, "Tracked in #2000")
+    with pytest.raises(CompletionJournalError) as exc:
+        verify(evidence)
+    assert exc.value.reason == CompleteFailureReason.REVIEW_EVIDENCE_INVALID
+    assert "issue_comment:2" in str(exc.value)
+    assert "#2000" in str(exc.value)
+
+    final_round(evidence, "No reference here")
+    with pytest.raises(CompletionJournalError) as exc:
+        verify(evidence)
+    assert "no issue reference" in str(exc.value)
+
+    other_head = "b" * 40
+    with pytest.raises(CompletionJournalError) as exc:
+        verify_review_evidence(req, forge, pr, other_head)
+    assert exc.value.reason == CompleteFailureReason.REVIEW_HEAD_MISMATCH
+    assert f"pr_head={HEAD[:12]}" in str(exc.value)
+    assert f"local_head={other_head[:12]}" in str(exc.value)
+
+    codex_req = replace(req, payload=replace(req.payload, reviewer="codex"))
+    with pytest.raises(CompletionJournalError) as exc:
+        verify_review_evidence(codex_req, forge, pr, HEAD)
+    assert exc.value.reason == CompleteFailureReason.REVIEW_EVIDENCE_INVALID
+    assert "trigger=claude" in str(exc.value)
+    assert "--reviewer=codex" in str(exc.value)
