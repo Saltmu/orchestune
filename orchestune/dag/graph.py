@@ -133,6 +133,9 @@ def _assemble_dag(
     edges: list[DagEdge],
     conflict_graph: ConflictGraph,
     repo_root: str | Path | None = None,
+    *,
+    hotspot_patterns: Iterable[re.Pattern[str]] = (),
+    hotspot_ignore_patterns: Iterable[re.Pattern[str]] = (),
 ) -> DagResult:
     node_ids = [subtask.id for subtask in subtasks]
     if cycle := _detect_cycle(node_ids, edges):
@@ -142,7 +145,11 @@ def _assemble_dag(
 
     contract_warnings = tuple(
         find_unowned_shared_contract_hotspots(
-            subtasks, edges, conflict_graph=conflict_graph
+            subtasks,
+            edges,
+            conflict_graph=conflict_graph,
+            hotspot_patterns=hotspot_patterns,
+            hotspot_ignore_patterns=hotspot_ignore_patterns,
         )
     )
     existence_warnings = tuple(
@@ -169,13 +176,21 @@ def build_conflict_graph(
     subtasks: list[SubTask],
     threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
     ignore_patterns: Iterable[re.Pattern[str]] = (),
+    *,
+    hotspot_patterns: Iterable[re.Pattern[str]] = (),
+    hotspot_ignore_patterns: Iterable[re.Pattern[str]] = (),
 ) -> ConflictGraph:
     """Build symmetric exclusion constraints independently of precedence."""
     ignore_patterns = tuple(ignore_patterns)
     similarity = build_similarity_conflicts(
         subtasks, threshold=threshold, ignore_patterns=ignore_patterns
     )
-    shared_contracts = build_shared_contract_conflicts(subtasks, ignore_patterns)
+    shared_contracts = build_shared_contract_conflicts(
+        subtasks,
+        ignore_patterns,
+        hotspot_patterns=hotspot_patterns,
+        hotspot_ignore_patterns=hotspot_ignore_patterns,
+    )
     shared_documents = build_shared_document_conflicts(subtasks, ignore_patterns)
     return ConflictGraph(tuple([*similarity, *shared_contracts, *shared_documents]))
 
@@ -185,17 +200,28 @@ def build_dag(
     threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
     repo_root: str | Path | None = None,
     ignore_patterns: Iterable[re.Pattern[str]] = (),
+    *,
+    hotspot_patterns: Iterable[re.Pattern[str]] = (),
+    hotspot_ignore_patterns: Iterable[re.Pattern[str]] = (),
 ) -> DagResult:
     """Build an explicit precedence DAG and a separate conflict graph."""
+    added_hotspots = tuple(hotspot_patterns)
+    ignored_hotspots = tuple(hotspot_ignore_patterns)
     explicit_edges = _collect_explicit_edges(subtasks)
     conflict_graph = build_conflict_graph(
-        subtasks, threshold=threshold, ignore_patterns=ignore_patterns
+        subtasks,
+        threshold=threshold,
+        ignore_patterns=ignore_patterns,
+        hotspot_patterns=added_hotspots,
+        hotspot_ignore_patterns=ignored_hotspots,
     )
     return _assemble_dag(
         subtasks,
         explicit_edges,
         conflict_graph,
         repo_root=repo_root,
+        hotspot_patterns=added_hotspots,
+        hotspot_ignore_patterns=ignored_hotspots,
     )
 
 
@@ -204,12 +230,17 @@ def build_dag_from_plan(
     threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
     repo_root: str | Path | None = None,
     ignore_patterns: Iterable[re.Pattern[str]] = (),
+    *,
+    hotspot_patterns: Iterable[re.Pattern[str]] = (),
+    hotspot_ignore_patterns: Iterable[re.Pattern[str]] = (),
 ) -> dict[str, Any]:
     return build_dag(
         parse_decomposition_plan(path),
         threshold=threshold,
         repo_root=repo_root,
         ignore_patterns=ignore_patterns,
+        hotspot_patterns=hotspot_patterns,
+        hotspot_ignore_patterns=hotspot_ignore_patterns,
     ).to_dict()
 
 
@@ -282,6 +313,22 @@ def _detect_new_footprint_conflicts(
     return conflicts
 
 
+def _build_conflicts(
+    subtasks: list[SubTask],
+    threshold: float,
+    ignore_patterns: tuple[re.Pattern[str], ...],
+    hotspot_patterns: tuple[re.Pattern[str], ...],
+    hotspot_ignore_patterns: tuple[re.Pattern[str], ...],
+) -> ConflictGraph:
+    return build_conflict_graph(
+        subtasks,
+        threshold=threshold,
+        ignore_patterns=ignore_patterns,
+        hotspot_patterns=hotspot_patterns,
+        hotspot_ignore_patterns=hotspot_ignore_patterns,
+    )
+
+
 def recompute_dag_for_footprint_change(
     subtasks: dict[str, SubTask],
     subtask_id: str,
@@ -289,35 +336,43 @@ def recompute_dag_for_footprint_change(
     updated_symbols: Iterable[str] | None = None,
     threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
     ignore_patterns: Iterable[re.Pattern[str]] = (),
+    *,
+    hotspot_patterns: Iterable[re.Pattern[str]] = (),
+    hotspot_ignore_patterns: Iterable[re.Pattern[str]] = (),
 ) -> tuple[DagResult, list[FootprintConflict]]:
     """Recompute the DAG after a running subtask changes its touch set."""
     if subtask_id not in subtasks:
         raise KeyError(f"未知のサブタスクIDです: {subtask_id}")
 
-    ignore_patterns_tuple = tuple(ignore_patterns)
+    ignore_tuple = tuple(ignore_patterns)
+    added = tuple(hotspot_patterns)
+    ignored = tuple(hotspot_ignore_patterns)
     previous_pairs = {
         edge.pair
-        for edge in build_conflict_graph(
-            list(subtasks.values()), threshold, ignore_patterns_tuple
+        for edge in _build_conflicts(
+            list(subtasks.values()), threshold, ignore_tuple, added, ignored
         ).edges
     }
-    updated_subtasks = dict(subtasks)
-    updated_subtasks[subtask_id] = _updated_subtask(
-        subtasks[subtask_id],
-        updated_footprint,
-        updated_symbols,
-    )
+    updated_subtasks = {
+        **subtasks,
+        subtask_id: _updated_subtask(
+            subtasks[subtask_id], updated_footprint, updated_symbols
+        ),
+    }
     subtask_list = list(updated_subtasks.values())
     explicit_edges = _collect_explicit_edges(subtask_list)
     explicit_pairs = {(edge.source, edge.target) for edge in explicit_edges}
-    conflict_graph = build_conflict_graph(
-        subtask_list, threshold=threshold, ignore_patterns=ignore_patterns_tuple
+    conflict_graph = _build_conflicts(
+        subtask_list, threshold, ignore_tuple, added, ignored
     )
     conflicts = _detect_new_footprint_conflicts(
-        conflict_graph,
-        subtask_id,
-        previous_pairs,
-        explicit_pairs,
+        conflict_graph, subtask_id, previous_pairs, explicit_pairs
     )
-    result = _assemble_dag(subtask_list, explicit_edges, conflict_graph)
+    result = _assemble_dag(
+        subtask_list,
+        explicit_edges,
+        conflict_graph,
+        hotspot_patterns=added,
+        hotspot_ignore_patterns=ignored,
+    )
     return result, conflicts

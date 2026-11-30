@@ -295,6 +295,7 @@ class TestSubtaskFieldContract:
         assert subtask.priority == "medium"
         assert subtask.shared_contract is None
         assert subtask.writes_shared_contract is False
+        assert subtask.writes_shared_contract_explicit is False
 
     def test_missing_description_and_footprint_are_warned(self, tmp_path, caplog):
         plan = """\
@@ -473,4 +474,59 @@ class TestSubtaskFieldContract:
         plan_yaml = f"---\n{yaml.dump(plan)}---\n"
         path = _write_plan(tmp_path, plan_yaml)
         with pytest.raises(ValueError, match=field_name):
+            parse_decomposition_plan(path)
+
+
+class TestWritesSharedContractParsing:
+    """#1963: writes_shared_contract の未指定(None)と明示 false / true を区別する。"""
+
+    def test_explicit_false_and_unspecified_are_distinguished(self, tmp_path):
+        plan = """\
+        ---
+        subtasks:
+          - id: consumer-explicit
+            footprint: ["orchestune/complete/cli.py"]
+            shared_contract: local-review-evidence
+            writes_shared_contract: false
+          - id: consumer-unspecified
+            footprint: ["orchestune/complete/cli.py"]
+            shared_contract: local-review-evidence
+          - id: consumer-null
+            footprint: ["orchestune/complete/cli.py"]
+            shared_contract: local-review-evidence
+            writes_shared_contract: null
+          - id: writer-explicit
+            footprint: ["src/custom.py"]
+            shared_contract: local-review-evidence
+            writes_shared_contract: true
+        ---
+        """
+        subtasks = {
+            s.id: s for s in parse_decomposition_plan(_write_plan(tmp_path, plan))
+        }
+        assert subtasks["consumer-explicit"].writes_shared_contract is False
+        assert subtasks["consumer-explicit"].writes_shared_contract_explicit is True
+        assert subtasks["consumer-unspecified"].writes_shared_contract is False
+        assert subtasks["consumer-unspecified"].writes_shared_contract_explicit is False
+        assert subtasks["consumer-null"].writes_shared_contract is False
+        assert subtasks["consumer-null"].writes_shared_contract_explicit is False
+        assert subtasks["writer-explicit"].writes_shared_contract is True
+        assert subtasks["writer-explicit"].writes_shared_contract_explicit is True
+
+    @pytest.mark.parametrize("invalid_value", ["false", "true", 0, 1, [], {}])
+    def test_non_boolean_writes_shared_contract_raises_value_error(
+        self, tmp_path, invalid_value
+    ):
+        import yaml
+
+        plan = {
+            "subtasks": [
+                {
+                    "id": "task-a",
+                    "writes_shared_contract": invalid_value,
+                }
+            ]
+        }
+        path = _write_plan(tmp_path, f"---\n{yaml.dump(plan)}---\n")
+        with pytest.raises(ValueError, match="writes_shared_contract"):
             parse_decomposition_plan(path)

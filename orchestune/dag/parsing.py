@@ -160,6 +160,18 @@ def _parse_execution_profile(raw_profile: object, subtask_id: str) -> str | None
     return raw_profile
 
 
+def _parse_writes_shared_contract(
+    raw_value: object, subtask_id: str
+) -> tuple[bool, bool]:
+    if raw_value is None:
+        return False, False
+    if not isinstance(raw_value, bool):
+        raise ValueError(
+            f"サブタスク '{subtask_id}' の 'writes_shared_contract' は真偽値である必要があります: {raw_value!r}"
+        )
+    return raw_value, True
+
+
 def reject_retired_model_tier(value: object) -> None:
     """Allow absent/null legacy keys, but reject every configured tier."""
     if value is not None:
@@ -187,7 +199,9 @@ def parse_subtask(raw: dict[str, Any]) -> SubTask:
     shared_contract = (
         str(raw["shared_contract"]) if raw.get("shared_contract") else None
     )
-    writes_shared_contract = bool(raw.get("writes_shared_contract", False))
+    writes_shared_contract, writes_shared_contract_explicit = (
+        _parse_writes_shared_contract(raw.get("writes_shared_contract"), subtask_id)
+    )
     execution_profile = _parse_execution_profile(
         raw.get("execution_profile"), subtask_id
     )
@@ -212,6 +226,7 @@ def parse_subtask(raw: dict[str, Any]) -> SubTask:
         verification_plan=verification_plan,
         shared_contract=shared_contract,
         writes_shared_contract=writes_shared_contract,
+        writes_shared_contract_explicit=writes_shared_contract_explicit,
         execution_profile=execution_profile,
     )
 

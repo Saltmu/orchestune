@@ -13,6 +13,10 @@ from orchestune.consistency.supervisor import MAX_REPAIR_PASSES
 from orchestune.dag.models import (
     DAG_TOOL_CONFIG_KEYS,
     compile_extra_ignore_patterns,
+    compile_hotspot_ignore_patterns,
+    compile_hotspot_patterns,
+    extract_dag_hotspot_ignore_patterns,
+    extract_dag_hotspot_patterns,
     extract_dag_ignore_patterns,
     extract_dag_similarity_threshold,
 )
@@ -439,6 +443,15 @@ def validate_toml_config(config_data: dict[str, Any]) -> dict[str, Any]:
     if "dag_ignore_patterns" in config_data or "dag-ignore-patterns" in config_data:
         patterns = extract_dag_ignore_patterns(config_data)
         compile_extra_ignore_patterns(patterns)
+    if "dag_hotspot_patterns" in config_data or "dag-hotspot-patterns" in config_data:
+        hotspot_patterns = extract_dag_hotspot_patterns(config_data)
+        compile_hotspot_patterns(hotspot_patterns)
+    if (
+        "dag_hotspot_ignore_patterns" in config_data
+        or "dag-hotspot-ignore-patterns" in config_data
+    ):
+        hotspot_ignore_patterns = extract_dag_hotspot_ignore_patterns(config_data)
+        compile_hotspot_ignore_patterns(hotspot_ignore_patterns)
     if (
         "execution_profiles" in config_data
         or "execution-profiles" in config_data

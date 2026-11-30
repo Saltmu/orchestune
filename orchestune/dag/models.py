@@ -43,19 +43,19 @@ DAG_TOOL_CONFIG_KEYS = frozenset(
     {
         "dag_ignore_patterns",
         "dag-ignore-patterns",
+        "dag_hotspot_patterns",
+        "dag-hotspot-patterns",
+        "dag_hotspot_ignore_patterns",
+        "dag-hotspot-ignore-patterns",
         "dag_similarity_threshold",
         "dag-similarity-threshold",
     }
 )
 
 
-def compile_extra_ignore_patterns(
-    patterns: Iterable[str],
+def _compile_regex_patterns(
+    patterns: Iterable[str], key_name: str
 ) -> tuple[re.Pattern[str], ...]:
-    """Compile user-supplied regex strings for use as extra ignore patterns.
-
-    Raises ConfigError if any pattern is not a valid regular expression.
-    """
     # A malicious/pathological pattern doesn't only fail with `re.error`:
     # an oversized repetition count (`a{9999...}`) raises `OverflowError`,
     # and ~500+ nested groups raise `RecursionError` (Codex review, #441).
@@ -66,9 +66,35 @@ def compile_extra_ignore_patterns(
     try:
         return tuple(re.compile(pattern) for pattern in patterns)
     except Exception as e:  # noqa: BLE001 - boundary: convert regex compiler failures into ConfigError
+        raise config_contracts.ConfigError(f"invalid {key_name!r} regex: {e}") from e
+
+
+def _extract_regex_pattern_list(
+    config: dict[str, Any], underscore_key: str, hyphen_key: str
+) -> list[str]:
+    patterns = config.get(underscore_key)
+    if patterns is None:
+        patterns = config.get(hyphen_key, [])
+    # 空文字列はre.compile("")で有効な正規表現になり、あらゆるパスに
+    # マッチしてしまうため、文字列であることに加えて空でないことも検証する（#404レビュー指摘）。
+    if not isinstance(patterns, list) or not all(
+        isinstance(p, str) and p for p in patterns
+    ):
         raise config_contracts.ConfigError(
-            f"invalid 'dag_ignore_patterns' regex: {e}"
-        ) from e
+            f"{underscore_key!r} (or {hyphen_key!r}) must be a list of "
+            "non-empty strings"
+        )
+    return patterns
+
+
+def compile_extra_ignore_patterns(
+    patterns: Iterable[str],
+) -> tuple[re.Pattern[str], ...]:
+    """Compile user-supplied regex strings for use as extra ignore patterns.
+
+    Raises ConfigError if any pattern is not a valid regular expression.
+    """
+    return _compile_regex_patterns(patterns, "dag_ignore_patterns")
 
 
 def extract_dag_ignore_patterns(config: dict[str, Any]) -> list[str]:
@@ -83,20 +109,37 @@ def extract_dag_ignore_patterns(config: dict[str, Any]) -> list[str]:
     is accepted as an alias for `dag_ignore_patterns` to avoid a silently
     no-op config for users following that convention (#404 review).
     """
-    patterns = config.get("dag_ignore_patterns")
-    if patterns is None:
-        patterns = config.get("dag-ignore-patterns", [])
-    # 空文字列はre.compile("")で有効な正規表現になり、あらゆるパスに
-    # マッチしてしまう（=全ての類似度競合辺が無診断で消える）ため、
-    # 文字列であることに加えて空でないことも検証する（#404レビュー指摘）。
-    if not isinstance(patterns, list) or not all(
-        isinstance(p, str) and p for p in patterns
-    ):
-        raise config_contracts.ConfigError(
-            "'dag_ignore_patterns' (or 'dag-ignore-patterns') must be a list of "
-            "non-empty strings"
-        )
-    return patterns
+    return _extract_regex_pattern_list(
+        config, "dag_ignore_patterns", "dag-ignore-patterns"
+    )
+
+
+def compile_hotspot_patterns(
+    patterns: Iterable[str],
+) -> tuple[re.Pattern[str], ...]:
+    """Compile user-supplied regex strings for extra shared-contract hotspots."""
+    return _compile_regex_patterns(patterns, "dag_hotspot_patterns")
+
+
+def extract_dag_hotspot_patterns(config: dict[str, Any]) -> list[str]:
+    """Validate and return the `dag_hotspot_patterns` list from a loaded config dict."""
+    return _extract_regex_pattern_list(
+        config, "dag_hotspot_patterns", "dag-hotspot-patterns"
+    )
+
+
+def compile_hotspot_ignore_patterns(
+    patterns: Iterable[str],
+) -> tuple[re.Pattern[str], ...]:
+    """Compile user-supplied regex strings for excluded shared-contract hotspots."""
+    return _compile_regex_patterns(patterns, "dag_hotspot_ignore_patterns")
+
+
+def extract_dag_hotspot_ignore_patterns(config: dict[str, Any]) -> list[str]:
+    """Validate and return `dag_hotspot_ignore_patterns` from a loaded config dict."""
+    return _extract_regex_pattern_list(
+        config, "dag_hotspot_ignore_patterns", "dag-hotspot-ignore-patterns"
+    )
 
 
 def extract_dag_similarity_threshold(config: dict[str, Any]) -> float | None:
@@ -178,6 +221,7 @@ class SubTask:
     verification_plan: tuple[str, ...] = ()
     shared_contract: str | None = None
     writes_shared_contract: bool = False
+    writes_shared_contract_explicit: bool = False
     issue_number: int | None = None
     execution_profile: str | None = None
 
