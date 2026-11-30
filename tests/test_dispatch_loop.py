@@ -811,3 +811,68 @@ def test_preflight_get_issue_auth_error_exits_with_code_1(config, runtime, clock
     run.assert_not_called()
     assert clock.waits == []
     assert "auth_error" in runtime.stderr.getvalue()
+
+
+def test_invalid_parent_missing_issue_when_child_discovery_raises(
+    config, runtime, clock
+):
+    runtime.find_children_by_parent.side_effect = RuntimeError(
+        "GraphQL error: Could not resolve to an Issue"
+    )
+    config.forge.get_issue.return_value = None
+    run = Mock()
+    assert (
+        run_dispatch_loop(config, DispatchLoopOptions(), run_cycle=run, runtime=runtime)
+        == 2
+    )
+    run.assert_not_called()
+    assert clock.waits == []
+    err = runtime.stderr.getvalue()
+    assert "invalid_parent" in err
+    assert "#42" in err
+    assert "not found" in err
+
+
+def test_invalid_parent_child_issue_when_child_discovery_raises(config, runtime, clock):
+    runtime.find_children_by_parent.side_effect = TypeError(
+        "'NoneType' object is not subscriptable"
+    )
+    config.forge.get_issue.return_value = IssueRecord(
+        number=42,
+        title="child task",
+        body="",
+        labels=(),
+        created_at="",
+        parent={"number": 1900},
+    )
+    run = Mock()
+    assert (
+        run_dispatch_loop(config, DispatchLoopOptions(), run_cycle=run, runtime=runtime)
+        == 2
+    )
+    run.assert_not_called()
+    assert clock.waits == []
+    assert "orchestune dispatch -p 1900 --apply --loop" in runtime.stderr.getvalue()
+
+
+def test_transient_discovery_error_on_existing_parent_proceeds_to_cycles(
+    config, runtime
+):
+    runtime.find_children_by_parent.side_effect = RuntimeError(
+        "503 Service Unavailable"
+    )
+    config.forge.get_issue.return_value = IssueRecord(
+        number=42,
+        title="parent epic",
+        body="",
+        labels=(),
+        created_at="",
+    )
+    run = Mock(return_value=outcome())
+    assert (
+        run_dispatch_loop(
+            config, DispatchLoopOptions(max_cycles=1), run_cycle=run, runtime=runtime
+        )
+        == 4
+    )
+    run.assert_called_once_with(config)

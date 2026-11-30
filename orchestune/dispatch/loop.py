@@ -621,7 +621,9 @@ def _describe_invalid_parent(
         )
     if issue is None:
         return LoopStopReason.INVALID_PARENT, f"Issue #{parent} was not found"
-    real_parent = effective_parent_number(issue)
+    real_parent = (
+        effective_parent_number(issue) if isinstance(issue, IssueRecord) else None
+    )
     if real_parent is not None:
         return (
             LoopStopReason.INVALID_PARENT,
@@ -634,6 +636,31 @@ def _describe_invalid_parent(
     )
 
 
+def _check_parent_on_discovery_error(
+    config: DispatcherConfig, session: _LoopSession
+) -> LoopStopReason | None:
+    parent = config.parent_issue_number
+    try:
+        issue = config.resolved_forge.get_issue(parent)
+    except ForgeAuthError:
+        return LoopStopReason.AUTH_ERROR
+    except Exception:  # noqa: BLE001 - transient lookup failure falls through to normal cycle retries
+        return None
+    if issue is None:
+        session.invalid_parent_detail = f"Issue #{parent} was not found"
+        return LoopStopReason.INVALID_PARENT
+    if not isinstance(issue, IssueRecord):
+        return None
+    real_parent = effective_parent_number(issue)
+    if real_parent is not None:
+        session.invalid_parent_detail = (
+            f"Issue #{parent} is a child of parent Issue #{real_parent}; "
+            f"run: orchestune dispatch -p {real_parent} --apply --loop"
+        )
+        return LoopStopReason.INVALID_PARENT
+    return None
+
+
 def _validate_parent_issue(
     config: DispatcherConfig, runtime: _LoopRuntime, session: _LoopSession
 ) -> LoopStopReason | None:
@@ -643,8 +670,8 @@ def _validate_parent_issue(
         )
     except ForgeAuthError:
         return LoopStopReason.AUTH_ERROR
-    except Exception:  # noqa: BLE001 - transient non-auth errors are handled by normal cycle retries
-        return None
+    except Exception:  # noqa: BLE001 - verify existence before treating discovery failure as transient
+        return _check_parent_on_discovery_error(config, session)
     if discovery.issues:
         return None
     reason, detail = _describe_invalid_parent(config)
