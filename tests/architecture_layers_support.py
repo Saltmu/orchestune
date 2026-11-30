@@ -280,6 +280,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "ledger.external_stop_receipts",
             "ledger.recovery_receipts",
             "ledger.escalation",
+            "ledger.events_compaction",
             "ledger.run_state",
             "ledger.status_events",
             "ledger.status_labels",
