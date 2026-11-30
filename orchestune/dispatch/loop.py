@@ -27,13 +27,17 @@ from orchestune.dispatch.reporting.summary import (
 )
 from orchestune.dispatch.result import PhaseStatus
 from orchestune.execution_profiles import extract_target_name
-from orchestune.forge import Forge
+from orchestune.forge import Forge, ForgeAuthError
 from orchestune.infra.cli_output import CliOutput, make_output
 from orchestune.infra.cli_progress import progress
 from orchestune.infra.process_utils import FileLock, FileLockContentionError
 from orchestune.integrator.review_gate import REASON_LOOKUP_UNKNOWN
 from orchestune.integrator.types import IntegrationStatus
-from orchestune.issue_parsing import ChildDiscoveryResult, find_children_by_parent
+from orchestune.issue_parsing import (
+    ChildDiscoveryResult,
+    effective_parent_number,
+    find_children_by_parent,
+)
 from orchestune.labels import STATUS_LABEL_PREFIX, StatusLabel
 from orchestune.ledger.active_lifecycle import ActiveWorktreeLifecycle, lifecycle
 from orchestune.ledger.active_records import ActiveWorktree
@@ -54,6 +58,7 @@ class LoopStopReason(StrEnum):
     PARENT_COMPLETED = "parent_completed"
     AUTH_ERROR = "auth_error"
     CONSECUTIVE_ERRORS = "consecutive_errors"
+    INVALID_PARENT = "invalid_parent"
     LOCK_CONTENDED = "lock_contended"
     HUMAN_INTERVENTION_REQUIRED = "human_intervention_required"
     LIMIT_REACHED = "limit_reached"
@@ -64,6 +69,7 @@ _EXIT_CODES = {
     LoopStopReason.PARENT_COMPLETED: DispatchLoopExitCode.COMPLETED,
     LoopStopReason.AUTH_ERROR: DispatchLoopExitCode.ERROR,
     LoopStopReason.CONSECUTIVE_ERRORS: DispatchLoopExitCode.ERROR,
+    LoopStopReason.INVALID_PARENT: DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR,
     LoopStopReason.LOCK_CONTENDED: DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR,
     LoopStopReason.HUMAN_INTERVENTION_REQUIRED: DispatchLoopExitCode.HUMAN_INTERVENTION_REQUIRED,
     LoopStopReason.LIMIT_REACHED: DispatchLoopExitCode.LIMIT_REACHED,
@@ -455,6 +461,7 @@ class _LoopSession:
     cycles: int = 0
     errors: int = 0
     latest_report: Path | None = None
+    invalid_parent_detail: str | None = None
 
     def record(self, outcome: CycleExecutionOutcome) -> None:
         self.cycles += 1
@@ -583,6 +590,11 @@ def _summary(
         if session.latest_report:
             action += f" --dispatch-report {shlex.quote(str(session.latest_report))}"
         action += f"; orchestune blocked -p {parent} --detail"
+    elif reason == LoopStopReason.INVALID_PARENT:
+        action = (
+            session.invalid_parent_detail
+            or f"Issue #{parent} has no child issues; specify a parent Issue with -p <N>"
+        )
     elif reason == LoopStopReason.LOCK_CONTENDED:
         action = "Another orchestune dispatch --loop is running in this repository"
     elif reason == LoopStopReason.AUTH_ERROR:
@@ -592,6 +604,80 @@ def _summary(
         f"elapsed={int(elapsed)}s latest_report={session.latest_report or '-'}; {action}"
     )
     session.output.emit(session.output.text_block(line, multiline=False))
+
+
+def _describe_invalid_parent(
+    config: DispatcherConfig,
+) -> tuple[LoopStopReason, str]:
+    parent = config.parent_issue_number
+    try:
+        issue = config.resolved_forge.get_issue(parent)
+    except ForgeAuthError:
+        return LoopStopReason.AUTH_ERROR, ""
+    except Exception:  # noqa: BLE001 - diagnostic lookup failure still reports invalid parent
+        return (
+            LoopStopReason.INVALID_PARENT,
+            f"Issue #{parent} has no child issues; run 'orchestune provision' or specify a parent Issue with -p <N>",
+        )
+    if issue is None:
+        return LoopStopReason.INVALID_PARENT, f"Issue #{parent} was not found"
+    real_parent = (
+        effective_parent_number(issue) if isinstance(issue, IssueRecord) else None
+    )
+    if real_parent is not None:
+        return (
+            LoopStopReason.INVALID_PARENT,
+            f"Issue #{parent} is a child of parent Issue #{real_parent}; "
+            f"run: orchestune dispatch -p {real_parent} --apply --loop",
+        )
+    return (
+        LoopStopReason.INVALID_PARENT,
+        f"Issue #{parent} has no child issues; run 'orchestune provision' or specify a parent Issue with -p <N>",
+    )
+
+
+def _check_parent_on_discovery_error(
+    config: DispatcherConfig, session: _LoopSession
+) -> LoopStopReason | None:
+    parent = config.parent_issue_number
+    try:
+        issue = config.resolved_forge.get_issue(parent)
+    except ForgeAuthError:
+        return LoopStopReason.AUTH_ERROR
+    except Exception:  # noqa: BLE001 - transient lookup failure falls through to normal cycle retries
+        return None
+    if issue is None:
+        session.invalid_parent_detail = f"Issue #{parent} was not found"
+        return LoopStopReason.INVALID_PARENT
+    if not isinstance(issue, IssueRecord):
+        return None
+    real_parent = effective_parent_number(issue)
+    if real_parent is not None:
+        session.invalid_parent_detail = (
+            f"Issue #{parent} is a child of parent Issue #{real_parent}; "
+            f"run: orchestune dispatch -p {real_parent} --apply --loop"
+        )
+        return LoopStopReason.INVALID_PARENT
+    return None
+
+
+def _validate_parent_issue(
+    config: DispatcherConfig, runtime: _LoopRuntime, session: _LoopSession
+) -> LoopStopReason | None:
+    try:
+        discovery = runtime.find_children_by_parent(
+            config.resolved_forge, config.parent_issue_number
+        )
+    except ForgeAuthError:
+        return LoopStopReason.AUTH_ERROR
+    except Exception:  # noqa: BLE001 - verify existence before treating discovery failure as transient
+        return _check_parent_on_discovery_error(config, session)
+    if discovery.issues:
+        return None
+    reason, detail = _describe_invalid_parent(config)
+    if reason == LoopStopReason.INVALID_PARENT:
+        session.invalid_parent_detail = detail
+    return reason
 
 
 def run_dispatch_loop(
@@ -617,7 +703,12 @@ def run_dispatch_loop(
     else:
         try:
             with _interrupt_handlers(session.interrupt, runtime.stderr):
-                reason = _run_cycles(config, options, run_cycle, runtime, session)
+                preflight = _validate_parent_issue(config, runtime, session)
+                reason = (
+                    preflight
+                    if preflight is not None
+                    else _run_cycles(config, options, run_cycle, runtime, session)
+                )
         finally:
             lock.release()
     _summary(config, reason, session, runtime.monotonic() - session.started)

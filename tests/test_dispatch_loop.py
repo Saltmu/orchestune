@@ -75,7 +75,11 @@ def runtime(clock):
         event_factory=lambda: clock,
         stderr=StringIO(),
         load_run_state_readonly=Mock(return_value=RunState()),
-        find_children_by_parent=Mock(return_value=ChildDiscoveryResult([], True)),
+        find_children_by_parent=Mock(
+            return_value=ChildDiscoveryResult(
+                [child(StatusLabel.QUEUED, number=101)], True
+            )
+        ),
     )
 
 
@@ -247,8 +251,8 @@ def test_cli_allocates_independent_reports_and_sinks(
 
 
 def test_pre_integration_completion_keeps_loop_running(config, runtime):
-    runtime.find_children_by_parent.return_value.issues.append(
-        child(StatusLabel.BLOCKED)
+    runtime.find_children_by_parent.return_value = ChildDiscoveryResult(
+        [child(StatusLabel.BLOCKED)], True
     )
     pre = outcome().run_result.report
     pre.completion_events.append(Mock())
@@ -259,7 +263,7 @@ def test_pre_integration_completion_keeps_loop_running(config, runtime):
         )
         == 4
     )
-    runtime.find_children_by_parent.assert_not_called()
+    runtime.find_children_by_parent.assert_called_once_with(config.resolved_forge, 42)
 
 
 def test_lock_contention_retries_and_success_resets_counter(config, runtime, clock):
@@ -312,8 +316,8 @@ def child(label, *, state="OPEN", number=11):
 )
 def test_idle_children(config, runtime, labels, code):
     issues = [child(label, number=i) for i, label in enumerate(labels, 1)]
-    runtime.find_children_by_parent.return_value.issues.extend(
-        issues + [child("status:queued", state="CLOSED")]
+    runtime.find_children_by_parent.return_value = ChildDiscoveryResult(
+        issues + [child("status:queued", state="CLOSED")], True
     )
     run = Mock(return_value=replace(outcome(), report_path=Path("latest.json")))
     assert (
@@ -347,8 +351,8 @@ def test_idle_children(config, runtime, labels, code):
     ],
 )
 def test_idle_detection_guards(config, runtime, guard):
-    runtime.find_children_by_parent.return_value.issues.append(
-        child(StatusLabel.BLOCKED)
+    runtime.find_children_by_parent.return_value = ChildDiscoveryResult(
+        [child(StatusLabel.BLOCKED)], True
     )
     pending = {"status": IntegrationStatus.SEMANTIC_REVIEW_PENDING}
     reports = {
@@ -365,7 +369,10 @@ def test_idle_detection_guards(config, runtime, guard):
             make_test_active_worktree(issue_number=11)
         )
     elif guard == "forge":
-        runtime.find_children_by_parent.side_effect = ForgeAuthError("offline")
+        runtime.find_children_by_parent.side_effect = [
+            ChildDiscoveryResult([child(StatusLabel.BLOCKED)], True),
+            ForgeAuthError("offline"),
+        ]
     elif guard == "state":
         runtime.load_run_state_readonly.side_effect = ValueError("unreadable")
     elif guard in {
@@ -582,7 +589,7 @@ def test_review_gate_blocked_stalls_and_emits_summary(config, runtime):
         == 3
     )
     run.assert_called_once_with(config)
-    runtime.find_children_by_parent.assert_not_called()
+    runtime.find_children_by_parent.assert_called_once_with(config.resolved_forge, 42)
     err = runtime.stderr.getvalue()
     assert "review_gate_blocked targets=#1947(skipped)" in err
     assert "orchestune status -p 42" in err
@@ -616,7 +623,7 @@ def test_review_gate_blocked_composite_and_handoff_ready_worktree(config, runtim
         == 3
     )
     run.assert_called_once_with(config)
-    runtime.find_children_by_parent.assert_not_called()
+    runtime.find_children_by_parent.assert_called_once_with(config.resolved_forge, 42)
     err = runtime.stderr.getvalue()
     assert (
         "review_gate_blocked reason=stale review; run: orchestune status -p 42" in err
@@ -693,10 +700,179 @@ def test_review_gate_blocked_continues_when_other_work_can_progress(
     )
     assert run.call_count == 2
     assert clock.waits == [5]
-    runtime.find_children_by_parent.assert_not_called()
+    runtime.find_children_by_parent.assert_called_once_with(config.resolved_forge, 42)
     err = runtime.stderr.getvalue()
     expected_reason = "lookup_unknown" if guard == "lookup_unknown" else "skipped"
     assert (
         f"review_gate_blocked targets=#1947({expected_reason}); run: orchestune status -p 42"
         in err
     )
+
+
+def test_invalid_parent_child_issue_fails_fast_with_parent_hint(config, runtime, clock):
+    runtime.find_children_by_parent.return_value = ChildDiscoveryResult([], True)
+    config.forge.get_issue.return_value = IssueRecord(
+        number=42,
+        title="child task",
+        body="",
+        labels=(),
+        created_at="",
+        parent={"number": 1900},
+    )
+    run = Mock()
+    assert (
+        run_dispatch_loop(config, DispatchLoopOptions(), run_cycle=run, runtime=runtime)
+        == 2
+    )
+    run.assert_not_called()
+    assert clock.waits == []
+    err = runtime.stderr.getvalue()
+    assert "invalid_parent" in err
+    assert "exit_code=2" in err
+    assert "orchestune dispatch -p 1900 --apply --loop" in err
+
+
+def test_invalid_parent_child_issue_from_body_metadata_hint(config, runtime, clock):
+    runtime.find_children_by_parent.return_value = ChildDiscoveryResult([], True)
+    config.forge.get_issue.return_value = IssueRecord(
+        number=42,
+        title="child task",
+        body="```yaml\nsubtask_id: t1\nparent_issue_number: 1850\n```\n",
+        labels=(),
+        created_at="",
+    )
+    run = Mock()
+    assert (
+        run_dispatch_loop(config, DispatchLoopOptions(), run_cycle=run, runtime=runtime)
+        == 2
+    )
+    run.assert_not_called()
+    assert clock.waits == []
+    assert "orchestune dispatch -p 1850 --apply --loop" in runtime.stderr.getvalue()
+
+
+def test_invalid_parent_standalone_issue_fails_fast(config, runtime, clock):
+    runtime.find_children_by_parent.return_value = ChildDiscoveryResult([], True)
+    config.forge.get_issue.return_value = IssueRecord(
+        number=42,
+        title="standalone",
+        body="just an issue",
+        labels=(),
+        created_at="",
+    )
+    run = Mock()
+    assert (
+        run_dispatch_loop(config, DispatchLoopOptions(), run_cycle=run, runtime=runtime)
+        == 2
+    )
+    run.assert_not_called()
+    assert clock.waits == []
+    err = runtime.stderr.getvalue()
+    assert "invalid_parent" in err
+    assert "orchestune provision" in err
+
+
+def test_invalid_parent_missing_issue_fails_fast(config, runtime, clock):
+    runtime.find_children_by_parent.return_value = ChildDiscoveryResult([], True)
+    config.forge.get_issue.return_value = None
+    run = Mock()
+    assert (
+        run_dispatch_loop(config, DispatchLoopOptions(), run_cycle=run, runtime=runtime)
+        == 2
+    )
+    run.assert_not_called()
+    assert clock.waits == []
+    err = runtime.stderr.getvalue()
+    assert "invalid_parent" in err
+    assert "#42" in err
+    assert "not found" in err
+
+
+def test_preflight_auth_error_exits_with_code_1(config, runtime, clock):
+    runtime.find_children_by_parent.side_effect = ForgeAuthError("token expired")
+    run = Mock()
+    assert (
+        run_dispatch_loop(config, DispatchLoopOptions(), run_cycle=run, runtime=runtime)
+        == 1
+    )
+    run.assert_not_called()
+    assert clock.waits == []
+    assert "auth_error" in runtime.stderr.getvalue()
+
+
+def test_preflight_get_issue_auth_error_exits_with_code_1(config, runtime, clock):
+    runtime.find_children_by_parent.return_value = ChildDiscoveryResult([], True)
+    config.forge.get_issue.side_effect = ForgeAuthError("token expired")
+    run = Mock()
+    assert (
+        run_dispatch_loop(config, DispatchLoopOptions(), run_cycle=run, runtime=runtime)
+        == 1
+    )
+    run.assert_not_called()
+    assert clock.waits == []
+    assert "auth_error" in runtime.stderr.getvalue()
+
+
+def test_invalid_parent_missing_issue_when_child_discovery_raises(
+    config, runtime, clock
+):
+    runtime.find_children_by_parent.side_effect = RuntimeError(
+        "GraphQL error: Could not resolve to an Issue"
+    )
+    config.forge.get_issue.return_value = None
+    run = Mock()
+    assert (
+        run_dispatch_loop(config, DispatchLoopOptions(), run_cycle=run, runtime=runtime)
+        == 2
+    )
+    run.assert_not_called()
+    assert clock.waits == []
+    err = runtime.stderr.getvalue()
+    assert "invalid_parent" in err
+    assert "#42" in err
+    assert "not found" in err
+
+
+def test_invalid_parent_child_issue_when_child_discovery_raises(config, runtime, clock):
+    runtime.find_children_by_parent.side_effect = TypeError(
+        "'NoneType' object is not subscriptable"
+    )
+    config.forge.get_issue.return_value = IssueRecord(
+        number=42,
+        title="child task",
+        body="",
+        labels=(),
+        created_at="",
+        parent={"number": 1900},
+    )
+    run = Mock()
+    assert (
+        run_dispatch_loop(config, DispatchLoopOptions(), run_cycle=run, runtime=runtime)
+        == 2
+    )
+    run.assert_not_called()
+    assert clock.waits == []
+    assert "orchestune dispatch -p 1900 --apply --loop" in runtime.stderr.getvalue()
+
+
+def test_transient_discovery_error_on_existing_parent_proceeds_to_cycles(
+    config, runtime
+):
+    runtime.find_children_by_parent.side_effect = RuntimeError(
+        "503 Service Unavailable"
+    )
+    config.forge.get_issue.return_value = IssueRecord(
+        number=42,
+        title="parent epic",
+        body="",
+        labels=(),
+        created_at="",
+    )
+    run = Mock(return_value=outcome())
+    assert (
+        run_dispatch_loop(
+            config, DispatchLoopOptions(max_cycles=1), run_cycle=run, runtime=runtime
+        )
+        == 4
+    )
+    run.assert_called_once_with(config)
