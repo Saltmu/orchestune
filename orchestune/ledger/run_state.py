@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -12,7 +11,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol, Self, TypedDict, TypeVar, cast
 
 from orchestune.footprint_paths import canonicalize_footprint
-from orchestune.infra.json_state import read_json_with_recovery, write_json_atomic
+from orchestune.infra import json_state
 from orchestune.infra.process_utils import assert_run_state_lock_held
 from orchestune.ledger.active_codec import (
     decode_active_worktree,
@@ -935,7 +934,7 @@ def _parse_completed_worktrees(data: dict) -> list[CompletedWorktree]:
 def load_run_state(path: str | Path) -> RunState:
     path = Path(path)
     file_existed = path.exists()
-    data = read_json_with_recovery(path, label="run_state.json")
+    data = json_state.read_json_with_recovery(path, label="run_state.json")
     if data is None:
         if file_existed:
             raise ValueError("run_state.json schema error: ledger could not be read")
@@ -948,13 +947,12 @@ def load_run_state(path: str | Path) -> RunState:
 
 def load_run_state_readonly(path: str | Path) -> RunState:
     """Read the ledger without corruption recovery or filesystem writes."""
-    path = Path(path)
-    if not path.exists():
-        return RunState()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json_state.read_json_readonly(path)
     except (OSError, ValueError) as error:
         raise ValueError("run_state.json could not be read without recovery") from error
+    if data is None:
+        return RunState()
     if not isinstance(data, dict):
         raise ValueError("run_state.json root must be an object")
     return _run_state_from_data(data)
@@ -1168,7 +1166,7 @@ def save_run_state(
         ],
     }
     data.update(_populated_optional_maps(state))
-    write_json_atomic(path, data)
+    json_state.write_json_atomic(path, data)
 
 
 def _populated_optional_maps(state: RunState) -> _OptionalRunStateMaps:

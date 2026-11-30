@@ -186,3 +186,48 @@ def test_simultaneous_successful_requests_publish_only_one_generation(
         )
         == 0
     )
+
+
+def test_simultaneous_not_needed_owners_survive_transient_permission_error(
+    unclaimed, monkeypatch
+):
+    from pathlib import Path
+
+    request, forge = unclaimed
+    original_read_text = Path.read_text
+    injected = False
+
+    def flaky_read_text(self, *args, **kwargs):
+        nonlocal injected
+        if self == request.state_path and not injected:
+            injected = True
+            raise PermissionError("simulated Windows os.replace sharing violation")
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", flaky_read_text)
+    monkeypatch.setattr("orchestune.infra.json_state.time.sleep", lambda _: None)
+
+    start = Barrier(2)
+    attempts = 0
+
+    def inject(operation, after):
+        nonlocal attempts
+        if operation == "post" and not after:
+            attempts += 1
+            if attempts == 1:
+                raise OSError("interrupted owner")
+
+    forge.inject = inject
+
+    def run(owner):
+        start.wait(timeout=5)
+        return complete_task(replace(request, owner_token=owner), forge=forge)
+
+    with ThreadPoolExecutor(2) as executor:
+        results = list(executor.map(run, ["owner-a", "owner-b"]))
+
+    assert injected
+    assert len({r.completion_id for r in results}) == 1
+    assert any(
+        r.failure.reason == CompleteFailureReason.GENERATION_MISMATCH for r in results
+    )

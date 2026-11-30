@@ -168,3 +168,69 @@ class TestReadJsonWithRecovery:
 
         # quarantineに失敗しているため、破損ファイルは元の場所に残る。
         assert path.exists()
+
+    def test_transient_permission_error_retries_and_succeeds(self, tmp_path):
+        path = tmp_path / "state.json"
+        write_json_atomic(path, {"pending": ["ok"]})
+
+        original_read_text = type(path).read_text
+        calls = 0
+
+        def flaky_read_text(self, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls <= 2:
+                raise PermissionError("sharing violation")
+            return original_read_text(self, *args, **kwargs)
+
+        with (
+            patch("orchestune.infra.json_state.Path.read_text", flaky_read_text),
+            patch("orchestune.infra.json_state.time.sleep"),
+        ):
+            assert read_json_with_recovery(path, label="state.json") == {
+                "pending": ["ok"]
+            }
+        assert calls == 3
+
+
+class TestReadJsonReadonly:
+    def test_transient_permission_error_retries_and_succeeds(self, tmp_path):
+        from orchestune.infra.json_state import read_json_readonly
+
+        path = tmp_path / "state.json"
+        write_json_atomic(path, {"pending": ["ok"]})
+
+        original_read_text = type(path).read_text
+        calls = 0
+
+        def flaky_read_text(self, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls <= 2:
+                raise PermissionError("sharing violation")
+            return original_read_text(self, *args, **kwargs)
+
+        with (
+            patch("orchestune.infra.json_state.Path.read_text", flaky_read_text),
+            patch("orchestune.infra.json_state.time.sleep"),
+        ):
+            assert read_json_readonly(path) == {"pending": ["ok"]}
+        assert calls == 3
+
+    def test_persistent_permission_error_propagates_after_retries(self, tmp_path):
+        from orchestune.infra.json_state import read_json_readonly
+
+        path = tmp_path / "state.json"
+        write_json_atomic(path, {"pending": ["ok"]})
+
+        with (
+            patch(
+                "orchestune.infra.json_state.Path.read_text",
+                autospec=True,
+                side_effect=PermissionError("access denied"),
+            ) as mocked,
+            patch("orchestune.infra.json_state.time.sleep"),
+        ):
+            with pytest.raises(PermissionError):
+                read_json_readonly(path)
+        assert mocked.call_count == 10
