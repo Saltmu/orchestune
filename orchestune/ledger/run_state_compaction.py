@@ -10,11 +10,11 @@ import os
 import tempfile
 import time
 import uuid
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from orchestune.infra.process_utils import (
     FileLock,
@@ -100,6 +100,38 @@ def _parse_iso_epoch(raw_timestamp: object) -> float | None:
     if parsed.tzinfo is None:
         return None
     return parsed.timestamp()
+
+
+class _OpenPullRequest(Protocol):
+    @property
+    def closes_issue_numbers(self) -> Sequence[int]: ...
+
+    @property
+    def head_ref(self) -> str: ...
+
+
+def _protected_completed_ids(
+    completed_worktrees: list[CompletedWorktree],
+    open_prs: Sequence[_OpenPullRequest] | None,
+) -> set[int]:
+    if not open_prs:
+        return set()
+    open_issues: set[int] = set()
+    open_branches: set[str] = set()
+    for pr in open_prs:
+        closes = getattr(pr, "closes_issue_numbers", ())
+        if closes:
+            open_issues.update(closes)
+        head_ref = getattr(pr, "head_ref", None)
+        if head_ref:
+            open_branches.add(head_ref)
+    latest_by_issue: dict[int, CompletedWorktree] = {}
+    for cw in completed_worktrees:
+        if cw.issue_number in open_issues or cw.branch in open_branches:
+            prev = latest_by_issue.get(cw.issue_number)
+            if prev is None or cw.completed_at >= prev.completed_at:
+                latest_by_issue[cw.issue_number] = cw
+    return {id(cw) for cw in latest_by_issue.values()}
 
 
 def _latest_completed_at_by_issue(
@@ -441,6 +473,26 @@ def _count_removed_entries(
     return {k: v for k, v in raw_counts.items() if v > 0}
 
 
+def _partition_completed_worktrees(
+    completed_worktrees: list[CompletedWorktree],
+    *,
+    cutoff_epoch: float,
+    open_prs: Sequence[_OpenPullRequest] | None,
+) -> tuple[list[CompletedWorktree], list[CompletedWorktree]]:
+    protected = _protected_completed_ids(completed_worktrees, open_prs)
+    kept = [
+        cw
+        for cw in completed_worktrees
+        if cw.completed_at > cutoff_epoch or id(cw) in protected
+    ]
+    removed = [
+        cw
+        for cw in completed_worktrees
+        if cw.completed_at <= cutoff_epoch and id(cw) not in protected
+    ]
+    return kept, removed
+
+
 def _make_compaction_plan(
     state: RunState,
     *,
@@ -450,6 +502,7 @@ def _make_compaction_plan(
     kept_reclaim: dict[int, TaskReclaimRecord],
     removed_reclaim: dict[int, TaskReclaimRecord],
     ledgers: _PartitionedLedgers,
+    open_prs: Sequence[_OpenPullRequest] | None = None,
 ) -> _CompactionPlan:
     kept_launch = [ts for ts in state.launch_history if ts > cutoff_epoch]
     removed_launch = [ts for ts in state.launch_history if ts <= cutoff_epoch]
@@ -457,10 +510,9 @@ def _make_compaction_plan(
     removed_cd = {
         k: v for k, v in state.usage_limit_cooldowns.items() if v <= now_epoch
     }
-    kept_cw = [cw for cw in state.completed_worktrees if cw.completed_at > cutoff_epoch]
-    removed_cw = [
-        cw for cw in state.completed_worktrees if cw.completed_at <= cutoff_epoch
-    ]
+    kept_cw, removed_cw = _partition_completed_worktrees(
+        state.completed_worktrees, cutoff_epoch=cutoff_epoch, open_prs=open_prs
+    )
     archive_payload = _build_archive_payload(
         now_epoch=now_epoch,
         keep_days=keep_days,
@@ -493,6 +545,7 @@ def _build_compaction_plan(
     keep_days: int,
     closed_issue_numbers: Collection[int],
     now_epoch: float,
+    open_prs: Sequence[_OpenPullRequest] | None = None,
 ) -> _CompactionPlan:
     cutoff_epoch = now_epoch - keep_days * 86400.0
     closed_set = frozenset(closed_issue_numbers)
@@ -525,6 +578,7 @@ def _build_compaction_plan(
         kept_reclaim=kept_reclaim,
         removed_reclaim=removed_reclaim,
         ledgers=ledgers,
+        open_prs=open_prs,
     )
 
 
@@ -573,6 +627,7 @@ def _apply_compaction_plan(
     archive: bool,
     archive_dir: str | Path | None,
     now_epoch: float,
+    open_prs: Sequence[_OpenPullRequest] | None = None,
 ) -> RunStateCompactionResult:
     written_archive: Path | None = None
     if archive:
@@ -590,6 +645,7 @@ def _apply_compaction_plan(
         now=now_epoch,
         launch_window_seconds=retention_seconds,
         completed_retention_seconds=retention_seconds,
+        open_prs=open_prs,
         max_completed_worktrees=max(500, len(plan.new_state.completed_worktrees)),
     )
     return RunStateCompactionResult(
@@ -617,6 +673,7 @@ def compact_run_state(
     archive: bool = True,
     archive_dir: str | Path | None = None,
     closed_issue_numbers: Collection[int] = (),
+    open_prs: Sequence[_OpenPullRequest] | None = None,
     now: float | None = None,
 ) -> RunStateCompactionResult:
     """Compact completed/expired history in ``run_state.json`` fail-closed."""
@@ -628,30 +685,18 @@ def compact_run_state(
 
     with _acquire_compaction_locks(path):
         if not path.exists():
-            return RunStateCompactionResult(
-                applied=False,
-                removed_counts={},
-                archive_path=None,
-                reason="run_state not found",
-            )
-        state = _load_state(path)
+            return RunStateCompactionResult(False, {}, None, "run_state not found")
         plan = _build_compaction_plan(
-            state,
+            _load_state(path),
             keep_days=keep_days,
             closed_issue_numbers=closed_issue_numbers,
             now_epoch=now_epoch,
+            open_prs=open_prs,
         )
         if sum(plan.removed_counts.values()) == 0:
-            return RunStateCompactionResult(
-                applied=False, removed_counts={}, archive_path=None, reason="no-op"
-            )
+            return RunStateCompactionResult(False, {}, None, "no-op")
         if not apply:
-            return RunStateCompactionResult(
-                applied=False,
-                removed_counts=plan.removed_counts,
-                archive_path=None,
-                reason="preview",
-            )
+            return RunStateCompactionResult(False, plan.removed_counts, None, "preview")
         return _apply_compaction_plan(
             path,
             plan,
@@ -659,4 +704,5 @@ def compact_run_state(
             archive=archive,
             archive_dir=archive_dir,
             now_epoch=now_epoch,
+            open_prs=open_prs,
         )

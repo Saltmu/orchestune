@@ -567,6 +567,59 @@ def test_lock_contention_raises_run_state_compaction_lock_error(
             compact_run_state(state_path, apply=False, now=now)
 
 
+def test_open_prs_protects_latest_completed_worktree(tmp_path: Path) -> None:
+    from dataclasses import dataclass
+
+    @dataclass
+    class _OpenPr:
+        closes_issue_numbers: tuple[int, ...]
+        head_ref: str
+
+    now = 1_700_000_000.0
+    older_ts = now - 30 * 86400.0
+    latest_ts = now - 20 * 86400.0
+    state_path = tmp_path / "run_state.json"
+
+    older_cw = CompletedWorktree(
+        issue_number=601,
+        subtask_id="sub-601",
+        branch="claude/issue-601",
+        started_at=older_ts - 10.0,
+        completed_at=older_ts,
+    )
+    latest_cw = CompletedWorktree(
+        issue_number=601,
+        subtask_id="sub-601",
+        branch="claude/issue-601",
+        started_at=latest_ts - 10.0,
+        completed_at=latest_ts,
+    )
+    unprotected_cw = CompletedWorktree(
+        issue_number=602,
+        subtask_id="sub-602",
+        branch="claude/issue-602",
+        started_at=older_ts - 10.0,
+        completed_at=older_ts,
+    )
+    state = RunState(completed_worktrees=[older_cw, latest_cw, unprotected_cw])
+    _write_state(state_path, state, now=now)
+
+    result = compact_run_state(
+        state_path,
+        keep_days=14,
+        apply=True,
+        open_prs=[_OpenPr(closes_issue_numbers=(601,), head_ref="claude/issue-601")],
+        now=now,
+    )
+    assert result.applied is True
+    assert result.removed_counts == {"completed_worktrees": 2}
+
+    after = load_run_state_readonly(state_path)
+    assert len(after.completed_worktrees) == 1
+    assert after.completed_worktrees[0].issue_number == 601
+    assert after.completed_worktrees[0].completed_at == latest_ts
+
+
 def test_negative_keep_days_and_missing_run_state(tmp_path: Path) -> None:
     state_path = tmp_path / "missing_run_state.json"
 
