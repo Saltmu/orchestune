@@ -442,16 +442,22 @@ def test_task_reclaim_counts_cursor_clamped_and_pending_protected(
         task_reclaim_counts={
             401: TaskReclaimRecord(count=2, last_reclaimed_at=old_ts, pending=False),
             402: TaskReclaimRecord(count=1, last_reclaimed_at=old_ts, pending=True),
-            403: TaskReclaimRecord(
-                count=3, last_reclaimed_at=now - 86400.0, pending=False
-            ),
+            403: TaskReclaimRecord(count=3, last_reclaimed_at=old_ts, pending=False),
             404: TaskReclaimRecord(count=1, last_reclaimed_at=0.0, pending=False),
         },
         task_reclaim_lookup_cursor=3,
     )
     _write_state(state_path, state, now=now)
 
-    result = compact_run_state(state_path, keep_days=14, apply=True, now=now)
+    # 403 has old last_reclaimed_at but is NOT closed, so it must stay protected.
+    # 401 and 402 are closed, but 402 has pending=True, so only 401 is removed.
+    result = compact_run_state(
+        state_path,
+        keep_days=14,
+        apply=True,
+        closed_issue_numbers=[401, 402],
+        now=now,
+    )
 
     assert result.applied is True
     assert result.removed_counts == {"task_reclaim_counts": 1}
@@ -459,6 +465,90 @@ def test_task_reclaim_counts_cursor_clamped_and_pending_protected(
     after = load_run_state_readonly(state_path)
     assert set(after.task_reclaim_counts.keys()) == {402, 403, 404}
     assert after.task_reclaim_lookup_cursor == 2
+
+
+def test_retained_worktree_release_receipt_preserved_for_open_issues(
+    tmp_path: Path,
+) -> None:
+    now = 1_700_000_000.0
+    old_iso = datetime.fromtimestamp(now - 20 * 86400.0, tz=UTC).isoformat()
+    state_path = tmp_path / "run_state.json"
+
+    retained_open = GcReleaseReceipt(
+        schema_version=1,
+        repository_id=_REPO_ID,
+        issue_number=501,
+        claim_id="claim-501",
+        operation="gc-release",
+        branch="claude/issue-501",
+        worktree_path="/tmp/wt-501",
+        worktree_action="retain",
+        stop_confirmed=True,
+        recorded_at=old_iso,
+        active=_make_snapshot(501, "claim-501"),
+        completion_id=None,
+        completion_result=None,
+        base_sha=None,
+    )
+    retained_closed = GcReleaseReceipt(
+        schema_version=1,
+        repository_id=_REPO_ID,
+        issue_number=502,
+        claim_id="claim-502",
+        operation="gc-release",
+        branch="claude/issue-502",
+        worktree_path="/tmp/wt-502",
+        worktree_action="retain",
+        stop_confirmed=True,
+        recorded_at=old_iso,
+        active=_make_snapshot(502, "claim-502"),
+        completion_id=None,
+        completion_result=None,
+        base_sha=None,
+    )
+
+    state = RunState(
+        recovery_receipts={
+            "retain-open": retained_open,
+            "retain-closed": retained_closed,
+        }
+    )
+    _write_state(state_path, state, now=now)
+
+    result = compact_run_state(
+        state_path,
+        keep_days=14,
+        apply=True,
+        closed_issue_numbers=[502],
+        now=now,
+    )
+    assert result.applied is True
+    assert result.removed_counts == {"recovery_receipts": 1}
+
+    after = load_run_state_readonly(state_path)
+    assert list(after.recovery_receipts.keys()) == ["retain-open"]
+
+
+def test_archive_filename_collision_preserves_both_archives(tmp_path: Path) -> None:
+    now = 1_700_000_000.0
+    old_ts = now - 20 * 86400.0
+    recent_ts = now - 2 * 86400.0
+    state_path = tmp_path / "run_state.json"
+
+    state = RunState(launch_history=[old_ts, recent_ts])
+    _write_state(state_path, state, now=now)
+
+    first = compact_run_state(state_path, keep_days=14, apply=True, now=now)
+    second = compact_run_state(state_path, keep_days=0, apply=True, now=now)
+
+    assert first.archive_path is not None and first.archive_path.exists()
+    assert second.archive_path is not None and second.archive_path.exists()
+    assert first.archive_path != second.archive_path
+
+    with gzip.open(first.archive_path, "rt", encoding="utf-8") as fh1:
+        assert json.load(fh1)["launch_history"] == [old_ts]
+    with gzip.open(second.archive_path, "rt", encoding="utf-8") as fh2:
+        assert json.load(fh2)["launch_history"] == [recent_ts]
 
 
 def test_lock_contention_raises_run_state_compaction_lock_error(

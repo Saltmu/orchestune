@@ -9,6 +9,7 @@ import json
 import os
 import tempfile
 import time
+import uuid
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -117,7 +118,6 @@ def _partition_task_reclaim_counts(
     *,
     active_issues: frozenset[int],
     closed_set: frozenset[int],
-    cutoff_epoch: float,
 ) -> tuple[dict[int, TaskReclaimRecord], dict[int, TaskReclaimRecord]]:
     kept: dict[int, TaskReclaimRecord] = {}
     removed: dict[int, TaskReclaimRecord] = {}
@@ -128,10 +128,11 @@ def _partition_task_reclaim_counts(
             or rec.review_timeout_retry_pending
             or rec.usage_limit_retry_pending
         )
-        eligible_age = (
-            issue_number in closed_set or 0.0 < rec.last_reclaimed_at <= cutoff_epoch
-        )
-        if issue_number not in active_issues and not has_pending and eligible_age:
+        if (
+            issue_number not in active_issues
+            and not has_pending
+            and issue_number in closed_set
+        ):
             removed[issue_number] = rec
         else:
             kept[issue_number] = rec
@@ -272,6 +273,7 @@ def _partition_recovery_receipts(
     *,
     active_issues: frozenset[int],
     active_claims: frozenset[str],
+    closed_set: frozenset[int],
     cutoff_epoch: float,
 ) -> tuple[dict[str, RecoveryReceiptValue], dict[str, RecoveryReceiptValue]]:
     kept: dict[str, RecoveryReceiptValue] = {}
@@ -281,6 +283,12 @@ def _partition_recovery_receipts(
             kept[key] = rec
             continue
         if rec.issue_number in active_issues or rec.claim_id in active_claims:
+            kept[key] = rec
+            continue
+        if (
+            getattr(rec, "worktree_action", None) == "retain"
+            and rec.issue_number not in closed_set
+        ):
             kept[key] = rec
             continue
         recorded_epoch = _parse_iso_epoch(getattr(rec, "recorded_at", None))
@@ -380,6 +388,7 @@ def _partition_ledgers(
         state.recovery_receipts,
         active_issues=active_issues,
         active_claims=active_claims,
+        closed_set=closed_set,
         cutoff_epoch=cutoff_epoch,
     )
     return _PartitionedLedgers(kj, rj, kr, rr, kp, rp, krec, rrec)
@@ -498,7 +507,6 @@ def _build_compaction_plan(
         state.task_reclaim_counts,
         active_issues=active_issues,
         closed_set=closed_set,
-        cutoff_epoch=cutoff_epoch,
     )
     ledgers = _partition_ledgers(
         state,
@@ -520,12 +528,25 @@ def _build_compaction_plan(
     )
 
 
+def _commit_archive_file(tmp_path: Path, archive_dir: Path, ts_str: str) -> Path:
+    for attempt in range(16):
+        suffix = "" if attempt == 0 else f"-{uuid.uuid4().hex[:8]}"
+        candidate = archive_dir / f"run_state-{ts_str}{suffix}.json.gz"
+        try:
+            os.link(tmp_path, candidate)
+            return candidate
+        except FileExistsError:
+            continue
+    raise RunStateCompactionError(
+        f"Failed to allocate unique archive filename in {archive_dir}"
+    )
+
+
 def _write_archive_atomic(
     archive_dir: Path, payload: dict[str, Any], now_epoch: float
 ) -> Path:
     archive_dir.mkdir(parents=True, exist_ok=True)
     ts_str = datetime.fromtimestamp(now_epoch, tz=UTC).strftime("%Y%m%dT%H%M%SZ")
-    archive_path = archive_dir / f"run_state-{ts_str}.json.gz"
     encoded = json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
 
     fd, tmp_name = tempfile.mkstemp(
@@ -538,12 +559,10 @@ def _write_archive_atomic(
                 gz_fh.write(encoded)
             raw_fh.flush()
             os.fsync(raw_fh.fileno())
-        os.replace(tmp_path, archive_path)
-    except BaseException:
+        return _commit_archive_file(tmp_path, archive_dir, ts_str)
+    finally:
         with contextlib.suppress(OSError):
             tmp_path.unlink()
-        raise
-    return archive_path
 
 
 def _apply_compaction_plan(
