@@ -424,6 +424,7 @@ class TestForgeProtocols:
             "is_current_branch_tip_merged_into",
             "get_current_branch_tip_sha_if_merged_into",
             "is_merge_commit_reachable_from",
+            "list_required_status_checks",
         }
         expected_review_methods = {
             "list_commit_checks",

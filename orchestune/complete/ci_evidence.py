@@ -20,6 +20,7 @@ from typing import TypedDict, cast
 from orchestune.complete.contracts import CompleteRequest
 from orchestune.infra.git_cli import WorktreeStatus, inspect_worktree_status, run_git
 from orchestune.infra.process_utils import platform_ci_script_relative
+from orchestune.models import CommitCheck
 from orchestune.outcome_record import RESULT_DONE
 
 CI_EVIDENCE_FILENAME = "ci_evidence.json"
@@ -855,6 +856,91 @@ def validate_ci_evidence(request: CompleteRequest) -> CiEvidence:
     evidence = CiEvidence.from_dict(data)
     _validate_evidence_context(evidence, worktree_path)
     return evidence
+
+
+def _check_failure_reason(matches: Sequence[CommitCheck]) -> str | None:
+    if not matches:
+        return "missing"
+    for check in matches:
+        if not check.completed:
+            return "in_progress"
+        if check.conclusion != "success":
+            return f"conclusion={check.conclusion or 'unknown'}"
+    return None
+
+
+def _evaluate_required_checks(
+    required: tuple[str, ...], commit_checks: Sequence[CommitCheck]
+) -> None:
+    checks_by_name: dict[str, list[CommitCheck]] = {}
+    for check in commit_checks:
+        checks_by_name.setdefault(check.name, []).append(check)
+    missing: list[str] = []
+    invalid: list[str] = []
+    for name in required:
+        reason = _check_failure_reason(checks_by_name.get(name, ()))
+        if reason == "missing":
+            missing.append(name)
+        elif reason is not None:
+            invalid.append(f"{name} ({reason})")
+    if missing:
+        raise CiEvidenceMissingError(
+            "Required remote CI check(s) missing: " + ", ".join(missing)
+        )
+    if invalid:
+        raise CiEvidenceInvalidError(
+            "Required remote CI check(s) not passing: " + ", ".join(invalid)
+        )
+
+
+def validate_remote_ci_evidence(
+    request: CompleteRequest,
+    *,
+    pr_head_sha: str | None,
+    commit_checks: Sequence[CommitCheck],
+    required_checks: Sequence[str],
+) -> CiEvidence:
+    """Fail-closed validation of remote PR required CI checks for the current HEAD."""
+    root = getattr(request, "worktree_root", None)
+    worktree_path = Path(root).resolve() if root is not None else Path.cwd().resolve()
+    if inspect_worktree_status(worktree_path) != WorktreeStatus.CLEAN:
+        raise CiEvidenceInvalidError(
+            "Worktree is not clean; remote CI evidence requires a clean worktree"
+        )
+    current_head = _resolve_head_sha(worktree_path)
+    if not pr_head_sha or pr_head_sha != current_head:
+        raise CiEvidenceMismatchError(
+            f"Remote PR HEAD SHA mismatch: PR has {pr_head_sha!r}, "
+            f"current worktree is {current_head!r}"
+        )
+    required = tuple(
+        dict.fromkeys(
+            c.strip() for c in required_checks if isinstance(c, str) and c.strip()
+        )
+    )
+    if not required:
+        raise CiEvidenceMissingError(
+            "No required remote CI checks are configured or reported by branch protection"
+        )
+    _evaluate_required_checks(required, commit_checks)
+    now_iso = datetime.datetime.now(datetime.UTC).isoformat()
+    return CiEvidence(
+        head_sha=current_head,
+        base_sha=_resolve_base_sha(worktree_path, request),
+        succeeded=True,
+        schema_version=CURRENT_SCHEMA_VERSION,
+        ci_definition_digest=compute_ci_definition_digest(worktree_path),
+        lockfile_digest=compute_lockfile_digest(worktree_path),
+        os="remote",
+        architecture="remote",
+        python_version="remote",
+        started_at=now_iso,
+        completed_at=now_iso,
+        exit_code=0,
+        status="passed",
+        worktree_clean=True,
+        tree_sha=_resolve_tree_sha(worktree_path),
+    )
 
 
 def _resolve_default_ci_command(root: Path) -> list[str]:

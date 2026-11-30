@@ -16,14 +16,18 @@ from orchestune.claim.ownership import owner_token_digest
 from orchestune.claim.workspace import (
     ClaimWorkspace,
     repository_identities_equal,
+    resolve_checkout_roots,
     resolve_claim_workspace,
 )
 from orchestune.complete.ci_command import configured_ci_command
 from orchestune.complete.ci_evidence import (
     CiEvidence,
     CiEvidenceError,
+    CiEvidenceMissingError,
+    CiExecutionError,
     run_local_ci_if_needed,
     validate_ci_evidence,
+    validate_remote_ci_evidence,
 )
 from orchestune.complete.contracts import (
     CompleteFailure,
@@ -58,8 +62,11 @@ from orchestune.complete.review_evidence import (
     verify_review_evidence,
 )
 from orchestune.complete.unclaimed import complete_unclaimed, validate_unclaimed
+from orchestune.config_contracts import ConfigError
+from orchestune.config_schema import parse_required_ci_checks, validate_toml_config
 from orchestune.forge import Forge, ForgeError, GitHubForge
 from orchestune.infra.git_cli import run_git
+from orchestune.infra.repository_config import find_and_load_config_file
 from orchestune.labels import StatusLabel
 from orchestune.ledger.active_codec import encode_active_worktree
 from orchestune.ledger.active_records import ActiveWorktree, ClaimInfo
@@ -567,6 +574,86 @@ def _run_configured_ci(request: CompleteRequest) -> CiEvidence:
     )
 
 
+def _configured_ci_evidence_policy(
+    worktree_root: Path | str | None,
+) -> tuple[str, tuple[str, ...]]:
+    primary, _ = resolve_checkout_roots(
+        Path(worktree_root) if worktree_root is not None else Path.cwd()
+    )
+    try:
+        config = validate_toml_config(find_and_load_config_file(primary))
+    except ConfigError as exc:
+        raise CiExecutionError(f"Invalid CI evidence configuration: {exc}") from exc
+    source = str(config.get("ci_evidence_source", "local"))
+    raw_required = config.get("required_ci_checks")
+    required = (
+        parse_required_ci_checks(raw_required) if raw_required is not None else ()
+    )
+    return source, required
+
+
+def _validate_remote_ci(
+    request: CompleteRequest,
+    forge: Forge,
+    configured_required: tuple[str, ...],
+) -> CiEvidence:
+    pr_number = request.to_outcome_record().pr
+    if pr_number is None:
+        raise CiEvidenceMissingError("PR number is required for remote CI evidence")
+    pr, supported, error = _fetched_pr(forge, pr_number)
+    if not supported or pr is None or error:
+        raise CiEvidenceMissingError("PR evidence is unavailable for remote CI check")
+    try:
+        checks = tuple(forge.list_commit_checks(pr.head_sha))
+    except Exception as exc:  # noqa: BLE001 - fail-closed on remote API errors
+        raise CiEvidenceMissingError(
+            f"Failed to fetch remote CI checks for {pr.head_sha}: {exc}"
+        ) from exc
+    required = configured_required
+    if not required:
+        fetcher = getattr(forge, "list_required_status_checks", None)
+        if callable(fetcher) and pr.base_ref:
+            try:
+                required = tuple(fetcher(pr.base_ref))
+            except Exception as exc:  # noqa: BLE001 - fail-closed on protection API errors
+                raise CiEvidenceMissingError(
+                    f"Failed to fetch required status checks for {pr.base_ref}: {exc}"
+                ) from exc
+    return validate_remote_ci_evidence(
+        request,
+        pr_head_sha=pr.head_sha,
+        commit_checks=checks,
+        required_checks=required,
+    )
+
+
+def _resolve_ci_evidence(
+    request: CompleteRequest,
+    forge: Forge,
+    *,
+    pending: CompletionJournalRecord | None,
+) -> CiEvidence:
+    source, required = _configured_ci_evidence_policy(request.worktree_root)
+    if source == "local":
+        return (
+            validate_ci_evidence(request)
+            if pending is not None
+            else _run_configured_ci(request)
+        )
+    if source == "remote":
+        return _validate_remote_ci(request, forge, required)
+    try:
+        return validate_ci_evidence(request)
+    except CiEvidenceError:
+        pass
+    try:
+        return _validate_remote_ci(request, forge, required)
+    except CiEvidenceError:
+        if pending is not None or request.dry_run:
+            raise
+    return _run_configured_ci(request)
+
+
 def _policy_for_request(
     request: CompleteRequest,
     state: RunState,
@@ -579,11 +666,7 @@ def _policy_for_request(
     ci = (
         cast(
             _PolicyCi,
-            (
-                validate_ci_evidence(request)
-                if pending is not None
-                else _run_configured_ci(request)
-            ).to_dict(),
+            _resolve_ci_evidence(request, forge, pending=pending).to_dict(),
         )
         if request.result == "done"
         else None
