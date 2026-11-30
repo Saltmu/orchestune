@@ -864,3 +864,264 @@ class TestReservedTokenEstimateReadsNestedViews:
     def test_recorded_unknown_estimate_reserves_nothing(self):
         state = self._state(estimated_tokens=None, token_estimate_recorded=True)
         assert _reserved_token_estimate(state, CostModel()) == 0
+
+
+class TestLaunchFailureReasonPropagation:
+    """#1978: launch_tasks の失敗理由を run_scheduling_phase とレポートへ伝搬する。"""
+
+    def test_apply_task_launches_records_error_message_and_hold_reasons(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        from orchestune.dispatch.config.model import DispatcherConfig
+        from orchestune.dispatch.launch import service as launch_service
+        from orchestune.dispatch.launch.service import (
+            TaskLaunchPlan,
+            _apply_task_launches,
+        )
+        from orchestune.dispatch.worktree import LaunchResult
+
+        t1, t2 = _task(11), _task(12)
+        plans = [
+            TaskLaunchPlan(
+                task=t1,
+                branch_name="claude/issue-11",
+                base_branch_for_launch="main",
+                base_branch_for_state="main",
+            ),
+            TaskLaunchPlan(
+                task=t2,
+                branch_name="claude/issue-12",
+                base_branch_for_launch="main",
+                base_branch_for_state="main",
+            ),
+        ]
+        target = MagicMock()
+        target.target_name = "claude-cli"
+        config = DispatcherConfig(
+            parent_issue_number=1,
+            apply=True,
+            run_state_path=tmp_path / "run_state.json",
+            events_log_path=tmp_path / "events.jsonl",
+            forge=MagicMock(),
+            dispatch_target=target,
+        )
+        run_state = RunState(active_worktrees={})
+        results = iter(
+            [
+                LaunchResult(
+                    issue_number=11,
+                    branch="claude/issue-11",
+                    worktree_path="",
+                    pid=None,
+                    launched=False,
+                    error_message="worktree creation failed\ndetailed trace",
+                ),
+                LaunchResult(
+                    issue_number=12,
+                    branch="claude/issue-12",
+                    worktree_path="",
+                    pid=None,
+                    launched=False,
+                    held=True,
+                    error_message="provider busy",
+                ),
+            ]
+        )
+
+        class _Reserve:
+            def __enter__(self):
+                return lambda: None
+
+            def __exit__(self, *args):
+                return False
+
+        monkeypatch.setattr(
+            launch_service, "_launch_reservation", lambda *a, **k: _Reserve()
+        )
+        monkeypatch.setattr(
+            launch_service, "prepare_journaled_target", lambda *a, **k: target
+        )
+        monkeypatch.setattr(
+            launch_service, "_try_launch_with_progress", lambda *a, **k: next(results)
+        )
+        monkeypatch.setattr(
+            launch_service, "_handle_launch_failure", lambda *a, **k: None
+        )
+        monkeypatch.setattr(launch_service, "save_run_state", lambda *a, **k: None)
+
+        reasons: dict[int, str] = {}
+        launched = _apply_task_launches(
+            plans,
+            run_state,
+            NOW,
+            config,
+            claim_fn=MagicMock(),
+            failure_reasons=reasons,
+        )
+        assert launched == []
+        assert reasons == {
+            11: "worktree creation failed\ndetailed trace",
+            12: "provider busy",
+        }
+
+    def test_launch_tasks_result_is_tuple_compatible_and_immutable(self) -> None:
+        from orchestune.dispatch.cycle.action_contracts import LaunchTasksResult
+
+        t = _task(21)
+        result: LaunchTasksResult = LaunchTasksResult(
+            (t,), failure_reasons={22: "cli exit 1"}
+        )
+        assert result.failure_reasons == {22: "cli exit 1"}
+        with pytest.raises(TypeError):
+            result.failure_reasons[23] = "nope"  # type: ignore[index]
+        assert isinstance(result, tuple)
+        assert result == (t,)
+
+    def test_run_scheduling_phase_propagates_failure_reasons_to_decisions_and_report(
+        self, tmp_path
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        from orchestune.dispatch.config.model import DispatcherConfig
+        from orchestune.dispatch.cycle.action_contracts import LaunchTasksResult
+        from orchestune.dispatch.locks import ExternalLockScanResult
+        from orchestune.dispatch.phase.scheduling import run_scheduling_phase
+        from orchestune.dispatch.reporting.report import (
+            CycleReport,
+            _format_cycle_report_summary,
+        )
+        from orchestune.dispatch.scoring import (
+            REASON_LAUNCH_FAILED,
+            REASON_SELECTED,
+            SchedulingDecision,
+            SchedulingResult,
+            ScoreComponents,
+        )
+
+        task = _task(31)
+        ctx = MagicMock()
+        ctx.config = DispatcherConfig(
+            parent_issue_number=1,
+            apply=True,
+            run_state_path=tmp_path / "run_state.json",
+            events_log_path=tmp_path / "events.jsonl",
+            forge=MagicMock(),
+        )
+        ctx.active_issue_numbers.return_value = frozenset()
+        ctx.all_tasks.return_value = (task,)
+        ctx.done_issue_numbers.return_value = frozenset()
+        ctx.ci_passed_pr_issue_numbers.return_value = frozenset()
+        ctx.changes_requested_pr_issue_numbers.return_value = frozenset()
+        ctx.dependency_assessment.return_value = MagicMock(
+            blocked_by=(), unmerged_stackable=()
+        )
+        ctx.resolve_task_branch.return_value = MagicMock(
+            branch=None, pr_number=None, base_branch=None
+        )
+        ctx.select_tasks.return_value = SchedulingResult(
+            selected=[task],
+            decisions=[
+                SchedulingDecision(
+                    issue_number=31,
+                    subtask_id="task-31",
+                    mode="throughput",
+                    score=1.0,
+                    components=ScoreComponents(),
+                    selected=True,
+                    reason=REASON_SELECTED,
+                )
+            ],
+            quota_slots_available=1,
+        )
+        ctx.launch_tasks.return_value = LaunchTasksResult(
+            (),
+            failure_reasons={31: "worktree creation failed\nsecond line"},
+        )
+
+        phase_result = run_scheduling_phase(
+            ctx,
+            ExternalLockScanResult(to_lock=[], to_unlock=[]),
+            deviation_events=[],
+        )
+        assert phase_result.selected == []
+        assert len(phase_result.decisions) == 1
+        decision = phase_result.decisions[0]
+        assert decision.selected is False
+        assert decision.reason == REASON_LAUNCH_FAILED
+        assert decision.detail == "worktree creation failed"
+
+        report = CycleReport(
+            selected=[],
+            lock_changes={"locked": [], "unlocked": []},
+            deviation_events=[],
+            completion_events=[],
+            promotion_events=[],
+            applied=True,
+            scheduling_decisions=phase_result.decisions,
+            quota_slots_available=1,
+        )
+        rendered = "\n".join(_format_cycle_report_summary(report))
+        assert "worktree creation failed" in rendered
+
+    def test_run_scheduling_phase_accepts_plain_tuple_launch_result(
+        self, tmp_path
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        from orchestune.dispatch.config.model import DispatcherConfig
+        from orchestune.dispatch.locks import ExternalLockScanResult
+        from orchestune.dispatch.phase.scheduling import run_scheduling_phase
+        from orchestune.dispatch.scoring import (
+            REASON_LAUNCH_FAILED,
+            REASON_SELECTED,
+            SchedulingDecision,
+            SchedulingResult,
+            ScoreComponents,
+        )
+
+        task = _task(32)
+        ctx = MagicMock()
+        ctx.config = DispatcherConfig(
+            parent_issue_number=1,
+            apply=True,
+            run_state_path=tmp_path / "run_state.json",
+            events_log_path=tmp_path / "events.jsonl",
+            forge=MagicMock(),
+        )
+        ctx.active_issue_numbers.return_value = frozenset()
+        ctx.all_tasks.return_value = (task,)
+        ctx.done_issue_numbers.return_value = frozenset()
+        ctx.ci_passed_pr_issue_numbers.return_value = frozenset()
+        ctx.changes_requested_pr_issue_numbers.return_value = frozenset()
+        ctx.dependency_assessment.return_value = MagicMock(
+            blocked_by=(), unmerged_stackable=()
+        )
+        ctx.resolve_task_branch.return_value = MagicMock(
+            branch=None, pr_number=None, base_branch=None
+        )
+        ctx.select_tasks.return_value = SchedulingResult(
+            selected=[task],
+            decisions=[
+                SchedulingDecision(
+                    issue_number=32,
+                    subtask_id="task-32",
+                    mode="throughput",
+                    score=1.0,
+                    components=ScoreComponents(),
+                    selected=True,
+                    reason=REASON_SELECTED,
+                )
+            ],
+            quota_slots_available=1,
+        )
+        ctx.launch_tasks.return_value = ()
+
+        phase_result = run_scheduling_phase(
+            ctx,
+            ExternalLockScanResult(to_lock=[], to_unlock=[]),
+            deviation_events=[],
+        )
+        assert phase_result.decisions[0].reason == REASON_LAUNCH_FAILED
+        assert phase_result.decisions[0].detail == ""
