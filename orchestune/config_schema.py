@@ -24,6 +24,7 @@ from orchestune.targets.contracts import ReviewerBot
 
 VALID_FINAL_ACCEPTANCE_REVIEW_MODES = frozenset({"advisory", "off"})
 VALID_REVIEW_BACKENDS = frozenset({"github-app", "local-cli", "subagent", "auto"})
+VALID_CI_EVIDENCE_SOURCES = frozenset({"local", "remote", "local-or-remote"})
 
 _WIN_PATH_SEPARATOR_RE = re.compile(r"[a-zA-Z]:\\|(?:^|[\\/\s\w.-])\\[\w.-]")
 
@@ -254,6 +255,7 @@ _CHOICE_CONFIG_MAP: dict[str, frozenset[str]] = {
     "dispatch_target": _TARGET_CHOICES,
     "reviewer_bot": _REVIEWER_BOT_CHOICES,
     "review_backend": VALID_REVIEW_BACKENDS,
+    "ci_evidence_source": VALID_CI_EVIDENCE_SOURCES,
     "consistency_mode": _CONSISTENCY_MODE_CHOICES,
     "child_review_gate": _CHILD_REVIEW_GATE_CHOICES,
     "semantic_review_mode": _SEMANTIC_REVIEW_MODE_CHOICES,
@@ -303,6 +305,22 @@ def parse_ci_command(value: Any) -> list[str]:
     raise config_contracts.ConfigError("ci-command must be a string or list of strings")
 
 
+def parse_required_ci_checks(value: Any) -> tuple[str, ...]:
+    """Parse and validate required-ci-checks as a list of non-empty check names."""
+    if not isinstance(value, list):
+        raise config_contracts.ConfigError(
+            "required-ci-checks must be a list of non-empty strings"
+        )
+    names: list[str] = []
+    for elem in value:
+        if not isinstance(elem, str) or not elem.strip():
+            raise config_contracts.ConfigError(
+                "required-ci-checks list elements must be non-empty strings"
+            )
+        names.append(elem.strip())
+    return tuple(dict.fromkeys(names))
+
+
 def _validate_compound_entry(normalized_key: str, raw_key: str, value: Any) -> Any:
     if normalized_key == "consistency_repair_code":
         if not isinstance(value, list) or not all(
@@ -315,6 +333,8 @@ def _validate_compound_entry(normalized_key: str, raw_key: str, value: Any) -> A
     if normalized_key == "ci_command":
         parse_ci_command(value)
         return value
+    if normalized_key == "required_ci_checks":
+        return list(parse_required_ci_checks(value))
     if raw_key in DAG_TOOL_CONFIG_KEYS:
         return value
     if (

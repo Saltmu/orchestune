@@ -282,3 +282,38 @@ class GitHubPullRequestMergeStateMixin:
             ]
         ).strip()
         return status in {"ahead", "identical"}
+
+    def list_required_status_checks(self, branch: str) -> tuple[str, ...]:
+        """Return branch-protection required status check names, or () when unset (404)."""
+        validate_ref_name(branch)
+        encoded_branch = quote(branch, safe="")
+        try:
+            stdout = self._run(
+                [
+                    "gh",
+                    "api",
+                    f"repos/{{owner}}/{{repo}}/branches/{encoded_branch}/protection/required_status_checks",
+                ]
+            )
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or "").lower()
+            if "404" in detail or "not found" in detail:
+                return ()
+            raise
+        parsed = json.loads(stdout)
+        if not isinstance(parsed, dict):
+            raise ValueError("GitHub returned invalid required_status_checks payload")
+        names: list[str] = []
+        raw_contexts = parsed.get("contexts")
+        if isinstance(raw_contexts, list):
+            names.extend(
+                c.strip() for c in raw_contexts if isinstance(c, str) and c.strip()
+            )
+        raw_checks = parsed.get("checks")
+        if isinstance(raw_checks, list):
+            for entry in raw_checks:
+                if isinstance(entry, dict):
+                    ctx = entry.get("context")
+                    if isinstance(ctx, str) and ctx.strip():
+                        names.append(ctx.strip())
+        return tuple(dict.fromkeys(names))

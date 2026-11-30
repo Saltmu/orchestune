@@ -77,6 +77,10 @@ reviewer-bot = "auto"                       # per-target vendor mapping: see [re
 # Integrator fallback: "./scripts/local-ci.sh". Set the command used by the
 # repository receiving this template (for example, "make ci" or "npm run ci").
 # ci-command = "./scripts/local-ci.sh"
+# Completion CI evidence source: "local" (default), "remote", or "local-or-remote".
+# ci-evidence-source = "local"
+# Required remote check names for "remote" / "local-or-remote" (unset = branch protection required checks).
+# required-ci-checks = ["ci (ubuntu-latest)", "ci (windows-latest)"]
 
 # Child sub-issue review gate: "required" (default) or "off".
 # Verifies that every merged child has a valid review evidence pass with matching SHA.
