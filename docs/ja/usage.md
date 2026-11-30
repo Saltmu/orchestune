@@ -389,6 +389,8 @@ orchestune dag --plan decomposition_plan.md
 | 設定項目 | デフォルト値 | 説明 |
 | :--- | :--- | :--- |
 | `dag_ignore_patterns`（または`dag-ignore-patterns`） | `[]` | 正規表現文字列のリスト。**`footprint`のパスに対してのみ**マッチし、`symbols`は常に類似度スコアの入力に残る。マッチしたパスは、組み込みの無視リスト（`pyproject.toml`、`poetry.lock`、`uv.lock`、`logging.py`、`logger.py`、`config.py`、`settings.py`）に加えて、類似度Conflict Edgeのスコア入力、ヒューリスティックなshared-contract hotspot競合、および`shared-document`競合の自動検出から除外される。ただし、別の非除外パスや共有`symbols`があればsimilarity競合は残り、明示的な`shared_contract` writer競合と独立したwriter警告もこの設定では消えない。Precedence DAGは明示的な`depends_on`だけから成るため、`DagCycleError`にも影響しない。空文字列は全パスに一致するため拒否される。 |
+| `dag_hotspot_patterns`（または`dag-hotspot-patterns`） | `[]` | リポジトリ固有の共有拡張ポイント（ホットスポット）を追加する正規表現文字列のリスト（例: `'(^|/)mod\.rs$'`、`'(^|/)routes\.rb$'`）。マッチしたパスは組み込み4カテゴリ（`registry`、`cli-wiring`、`public-api`、`dependency-manifest`）に加えて `custom` カテゴリとして判定される。不正な正規表現・非リスト・空文字列は `ConfigError` で拒否される。 |
+| `dag_hotspot_ignore_patterns`（または`dag-hotspot-ignore-patterns`） | `[]` | 組み込み／追加ホットスポット判定および共有文書によるwriterヒューリスティックから除外する正規表現文字列のリスト。`dag_ignore_patterns` と異なり類似度スコア計算には影響せず、ホットスポット判定のみを除外する。不正な正規表現・非リスト・空文字列は `ConfigError` で拒否される。 |
 | `dag_similarity_threshold`（または`dag-similarity-threshold`） | `0.2` | `--threshold`（前述）の永続的なフォールバック値。`[0, 1]`の範囲のfloat。同じ設定ファイルから`orchestune provision`側のConflict Graph計算にも読まれるため、ここで調整した閾値がそちらで黙って無視されることはない。注意: `orchestune-dag`と`orchestune provision`はいずれも共通の`resolve_repo_root()`関数を使ってリポジトリルートを解決しており、これは上位へ`.git`を探索してリポジトリルートを特定する。そのため`--plan`がリポジトリルートより下のネストしたファイルを指す場合でも、両ツールは一貫して同じリポジトリルートの設定を参照する。 |
 
 #### 設定ファイルの記述例 (`orchestune.toml`)
