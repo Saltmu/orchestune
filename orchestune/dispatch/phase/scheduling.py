@@ -393,16 +393,16 @@ def run_scheduling_phase(
             ctx.config.progress.emit(
                 "task_launch", "skipped", task_issue=task.issue_number, reason="dry_run"
             )
-    selected = list(
-        ctx.launch_tasks(
-            tuple(scheduling.selected),
-            tuple(
-                StackBase(issue_number, branch)
-                for issue_number, branch in sorted(task_to_base_branch.items())
-            ),
-            tuple(candidate_tasks),
-        )
+    launch_result = ctx.launch_tasks(
+        tuple(scheduling.selected),
+        tuple(
+            StackBase(issue_number, branch)
+            for issue_number, branch in sorted(task_to_base_branch.items())
+        ),
+        tuple(candidate_tasks),
     )
+    selected = list(launch_result)
+    failure_reasons = getattr(launch_result, "failure_reasons", None)
 
     execution_selections = {
         task.issue_number: resolve_task_execution_selection(task, ctx.config)
@@ -413,7 +413,9 @@ def run_scheduling_phase(
         quota_slots_available=scheduling.quota_slots_available or 0,
         # 実起動は選出の部分集合になり得る（起動枠の予約失敗・起動失敗）。
         # レポートが実態と食い違わないよう、起動結果で判定を突き合わせる。
-        decisions=reconcile_decisions_with_launches(decisions, selected),
+        decisions=reconcile_decisions_with_launches(
+            decisions, selected, failure_reasons=failure_reasons
+        ),
         execution_selections=execution_selections,
         skips=sorted(
             skips,

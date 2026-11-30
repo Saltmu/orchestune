@@ -34,6 +34,7 @@ from orchestune.dispatch.critical_path import pending_tasks
 from orchestune.dispatch.cycle.action_contracts import (
     ActivePhaseResult,
     GcPhaseResult,
+    LaunchTasksResult,
     StackBase,
 )
 from orchestune.dispatch.cycle.context import (
@@ -553,7 +554,7 @@ class CycleActionAdapter:
         """
         view = self._bound_view()
         if not self._config.apply:
-            return selected
+            return LaunchTasksResult(selected)
 
         task_to_base_branch = {base.issue_number: base.branch for base in bases}
 
@@ -565,6 +566,7 @@ class CycleActionAdapter:
                     f"#{active.core.issue_number}: {result.reason}"
                 )
 
+        failure_reasons: dict[int, str] = {}
         launched = _launch_selected_tasks(
             LaunchContext(
                 list(selected),
@@ -576,6 +578,7 @@ class CycleActionAdapter:
                 open_prs=view.pull_requests(),
                 on_launch_committed=_record_launch,
                 claim_fn=_bind_dispatch_claim_fn(self._config, view),
+                failure_reasons=failure_reasons,
             )
         )
         self._run_state.last_reconciled_at = self._now
@@ -586,7 +589,7 @@ class CycleActionAdapter:
             launch_window_seconds=self._config.window_seconds,
             open_prs=view.pull_requests(),
         )
-        return tuple(launched)
+        return LaunchTasksResult(launched, failure_reasons=failure_reasons)
 
     def reconcile_recovery(self) -> tuple[PromotionEvent, ...]:
         """通常cycleのpost-GC復帰を、束縛済みcontextの確認済み事実で処理する。"""

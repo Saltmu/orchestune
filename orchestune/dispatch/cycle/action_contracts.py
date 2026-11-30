@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Protocol
 
 from orchestune.consistency.models import RepairCommand, RepairResult
@@ -55,6 +57,22 @@ class GcPhaseResult:
 
     completion_events: tuple[CompletionEvent, ...]
     consistency: ConsistencyCycleReport
+
+
+class LaunchTasksResult(tuple[TaskMetadata, ...]):
+    """起動済みタスクtupleに、起動失敗・保留理由マップを添えた後方互換結果型。"""
+
+    failure_reasons: Mapping[int, str]
+
+    def __new__(
+        cls,
+        launched: Iterable[TaskMetadata] = (),
+        *,
+        failure_reasons: Mapping[int, str] | None = None,
+    ) -> LaunchTasksResult:
+        obj = tuple.__new__(cls, launched)
+        obj.failure_reasons = MappingProxyType(dict(failure_reasons or {}))
+        return obj
 
 
 class CycleQueries(Protocol):
@@ -145,5 +163,6 @@ __all__ = [
     "CycleActions",
     "CycleQueries",
     "GcPhaseResult",
+    "LaunchTasksResult",
     "StackBase",
 ]

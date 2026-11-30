@@ -904,6 +904,15 @@ def _waits_for_usage_limit(
     )
 
 
+def _record_failure_reason(
+    failure_reasons: dict[int, str] | None,
+    issue_number: int,
+    reason: str,
+) -> None:
+    if failure_reasons is not None and reason.strip():
+        failure_reasons[issue_number] = reason
+
+
 def _record_launched_task(
     plan: TaskLaunchPlan[TTask],
     launch: LaunchResult | None,
@@ -914,28 +923,32 @@ def _record_launched_task(
     on_launch_committed: LaunchCommitted | None,
     commit: Callable[[], None],
     emit: Callable[..., None],
-) -> TTask | None:
+) -> tuple[TTask | None, str | None]:
     assert config.dispatch_target is not None
     if launch is None:
         emit("unknown", reason="provider outcome unknown")
         run_state.launch_history.append(now)
-        return None
+        return None, "provider outcome unknown"
     if launch.held is True:
         emit("held", reason=launch.error_message)
-        return None
+        return None, (launch.error_message or "").strip() or "launch held"
     if not launch.launched:
         emit("failed", reason="provider launch failed; see stderr")
         _record_failed_launch_phase(
             plan.task.issue_number, run_state, config, now=now, open_prs=open_prs
         )
         _handle_launch_failure(plan.task, launch, config)
-        return None
+        return (
+            None,
+            (launch.error_message or "").strip()
+            or "provider launch failed; see stderr",
+        )
     commit()
     _commit_task_launch(
         plan, launch, run_state, now, config, open_prs, on_launch_committed
     )
     emit("launched", reason=f"target={config.dispatch_target.target_name}")
-    return plan.task
+    return plan.task, None
 
 
 def _apply_single_task_launch(
@@ -946,29 +959,35 @@ def _apply_single_task_launch(
     claim_fn: ClaimFn,
     open_prs: Sequence[PrRecord] | None,
     on_launch_committed: LaunchCommitted | None,
+    failure_reasons: dict[int, str] | None = None,
 ) -> TTask | None:
     assert config.dispatch_target is not None
     emit = partial(
         config.progress.emit, "task_launch", task_issue=plan.task.issue_number
     )
+
+    def _hold(reason: str) -> None:
+        emit("held", reason=reason)
+        _record_failure_reason(failure_reasons, plan.task.issue_number, reason)
+
     emit("started")
     if _waits_for_usage_limit(plan, run_state, now, config):
-        emit("held", reason="session usage limit wait")
+        _hold("session usage limit wait")
         return None
     with _launch_reservation(
         now, config, issue_number=plan.task.issue_number
     ) as commit:
         if commit is None:
-            emit("held", reason="launch reservation failed")
+            _hold("launch reservation failed")
             return None
         target = prepare_journaled_target(plan, run_state, now, config, commit)
         if target is None:
-            emit("held", reason="durable attempt recovery hold")
+            _hold("durable attempt recovery hold")
             return None
         launch = _try_launch_with_progress(
             plan, target, config, run_state, claim_fn, now=now, open_prs=open_prs
         )
-        return _record_launched_task(
+        task, reason = _record_launched_task(
             plan,
             launch,
             run_state,
@@ -979,6 +998,9 @@ def _apply_single_task_launch(
             commit,
             emit,
         )
+        if reason is not None:
+            _record_failure_reason(failure_reasons, plan.task.issue_number, reason)
+        return task
 
 
 def _try_launch_with_progress(
@@ -1031,13 +1053,21 @@ def _apply_task_launches(
     on_launch_committed: LaunchCommitted | None = None,
     *,
     claim_fn: ClaimFn,
+    failure_reasons: dict[int, str] | None = None,
 ) -> list[TTask]:
     actually_selected = [
         task
         for plan in plans
         if (
             task := _apply_single_task_launch(
-                plan, run_state, now, config, claim_fn, open_prs, on_launch_committed
+                plan,
+                run_state,
+                now,
+                config,
+                claim_fn,
+                open_prs,
+                on_launch_committed,
+                failure_reasons,
             )
         )
         is not None
@@ -1069,6 +1099,7 @@ class LaunchContext(Generic[TTask]):
     # `ClaimFn`をL3層（`orchestune.dispatch.cycle.actions`）からDIで受け取る
     # （このモジュールの`ClaimFn`定義を参照）。
     claim_fn: ClaimFn | None = None
+    failure_reasons: dict[int, str] | None = None
 
 
 def _launch_selected_tasks(ctx: LaunchContext[TTask]) -> list[TTask]:
@@ -1088,4 +1119,5 @@ def _launch_selected_tasks(ctx: LaunchContext[TTask]) -> list[TTask]:
         open_prs=ctx.open_prs,
         on_launch_committed=ctx.on_launch_committed,
         claim_fn=ctx.claim_fn,
+        failure_reasons=ctx.failure_reasons,
     )
