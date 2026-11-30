@@ -777,6 +777,16 @@ def _same_validation(previous: _PublicationPolicy, current: _PublicationPolicy) 
             new_pr.pop("head_sha", None)
         if "review" not in old:
             new.pop("review", None)
+        old_ci, new_ci = old.get("ci"), new.get("ci")
+        if (
+            isinstance(old_ci, dict)
+            and isinstance(new_ci, dict)
+            and old_ci.get("os") == "remote"
+            and new_ci.get("os") == "remote"
+        ):
+            for key in ("started_at", "completed_at"):
+                old_ci.pop(key, None)
+                new_ci.pop(key, None)
     return bool(old == new)
 
 

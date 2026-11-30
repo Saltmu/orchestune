@@ -6,6 +6,7 @@ import json
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -363,3 +364,97 @@ class TestServiceCiEvidenceRouting:
         with pytest.raises(CiEvidenceInvalidError, match="in_progress"):
             _resolve_ci_evidence(_request(tmp_path, dry_run=True), forge, pending=None)
         mock_local.assert_not_called()
+
+
+class TestRemoteCiEvidenceRetryStability:
+    def test_same_validation_ignores_remote_observation_timestamps(self) -> None:
+        base_ci = {
+            "head_sha": "abc123",
+            "base_sha": "base00",
+            "succeeded": True,
+            "schema_version": 1,
+            "ci_definition_digest": "d1",
+            "lockfile_digest": "l1",
+            "os": "remote",
+            "architecture": "remote",
+            "python_version": "remote",
+            "exit_code": 0,
+            "status": "passed",
+            "worktree_clean": True,
+            "tree_sha": "t1",
+        }
+        previous = {
+            "validation": {
+                "ci": {
+                    **base_ci,
+                    "started_at": "2026-11-30T01:00:00+00:00",
+                    "completed_at": "2026-11-30T01:00:00+00:00",
+                },
+                "pr": {"number": 10, "head_sha": "abc123", "state": "open"},
+            }
+        }
+        current = {
+            "validation": {
+                "ci": {
+                    **base_ci,
+                    "started_at": "2026-11-30T01:05:00+00:00",
+                    "completed_at": "2026-11-30T01:05:00+00:00",
+                },
+                "pr": {"number": 10, "head_sha": "abc123", "state": "open"},
+            }
+        }
+        assert (
+            complete_service._same_validation(
+                cast(complete_service._PublicationPolicy, previous),
+                cast(complete_service._PublicationPolicy, current),
+            )
+            is True
+        )
+
+    def test_same_validation_rejects_remote_head_change(self) -> None:
+        base_ci = {
+            "head_sha": "abc123",
+            "os": "remote",
+            "started_at": "2026-11-30T01:00:00+00:00",
+            "completed_at": "2026-11-30T01:00:00+00:00",
+        }
+        previous = {"validation": {"ci": dict(base_ci), "pr": {"number": 10}}}
+        current = {
+            "validation": {
+                "ci": {**base_ci, "head_sha": "def456"},
+                "pr": {"number": 10},
+            }
+        }
+        assert (
+            complete_service._same_validation(
+                cast(complete_service._PublicationPolicy, previous),
+                cast(complete_service._PublicationPolicy, current),
+            )
+            is False
+        )
+
+    def test_same_validation_keeps_strict_timestamps_for_local_evidence(self) -> None:
+        base_ci = {
+            "head_sha": "abc123",
+            "os": "linux",
+            "started_at": "2026-11-30T01:00:00+00:00",
+            "completed_at": "2026-11-30T01:00:00+00:00",
+        }
+        previous = {"validation": {"ci": dict(base_ci), "pr": {"number": 10}}}
+        current = {
+            "validation": {
+                "ci": {
+                    **base_ci,
+                    "started_at": "2026-11-30T01:05:00+00:00",
+                    "completed_at": "2026-11-30T01:05:00+00:00",
+                },
+                "pr": {"number": 10},
+            }
+        }
+        assert (
+            complete_service._same_validation(
+                cast(complete_service._PublicationPolicy, previous),
+                cast(complete_service._PublicationPolicy, current),
+            )
+            is False
+        )
