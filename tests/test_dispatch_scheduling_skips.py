@@ -474,3 +474,246 @@ class TestUsageLimitGate:
         config = self._config(fake_forge, None)
 
         assert self._select(run_state, config, 50.0).selected
+
+
+class TestPreselectionSkipDetails:
+    """#1965: 事前フィルタ系スキップの詳細欄に対象・待機手掛かりを出力する。"""
+
+    def test_deviation_blocked_detail_is_sorted_bounded_and_ascii_safe(self):
+        from orchestune.dispatch.cycle.events import (
+            DeviationConflict,
+            RecomputedDeviation,
+        )
+        from orchestune.dispatch.phase.scheduling import _filter_deviated_candidates
+        from orchestune.dispatch.reporting.summary import (
+            REASON_DEVIATION_BLOCKED,
+            render_skipped_markdown,
+            render_skipped_text,
+        )
+
+        src_b = _task(issue_number=20, subtask_id="src-b")
+        src_a = _task(issue_number=10, subtask_id="src-a")
+        blocked = _task(issue_number=30, subtask_id="blocked-task")
+        ctx = _ctx(tasks_by_issue={20: src_b, 10: src_a, 30: blocked})
+        events = [
+            RecomputedDeviation(
+                issue_number=20,
+                deviated_files=("z.py", "a.py", "m.py", "設計.py"),
+                conflicts=(
+                    DeviationConflict(
+                        subtask_id="src-b",
+                        other_subtask_id="blocked-task",
+                        similarity=0.9,
+                        blocked_subtask_id="blocked-task",
+                    ),
+                ),
+            ),
+            RecomputedDeviation(
+                issue_number=10,
+                deviated_files=("b.py",),
+                conflicts=(
+                    DeviationConflict(
+                        subtask_id="src-a",
+                        other_subtask_id="blocked-task",
+                        similarity=0.8,
+                        blocked_subtask_id="blocked-task",
+                    ),
+                ),
+            ),
+        ]
+        skips = []
+
+        survivors = _filter_deviated_candidates(
+            ctx, [CycleTask.from_task(blocked)], events, skips
+        )
+
+        assert survivors == []
+        assert len(skips) == 1
+        assert skips[0].reason == REASON_DEVIATION_BLOCKED
+        assert (
+            skips[0].detail == "#10 (src-a) [b.py], #20 (src-b) [a.py, m.py, z.py, +1]"
+        )
+        assert skips[0].detail.isascii()
+        assert all(line.isascii() for line in render_skipped_text(skips))
+        markdown = "\n".join(render_skipped_markdown(skips))
+        assert "#10 (src-a) [b.py]" in markdown
+        assert "| - |" not in markdown
+
+    def test_forced_serial_detail_lists_blocking_worktrees_deterministically(self):
+        from orchestune.dispatch.phase.scheduling import _collect_selection_skips
+        from orchestune.dispatch.reporting.summary import REASON_FORCED_SERIAL
+        from orchestune.dispatch.scoring import (
+            SCHEDULING_MODE_CRITICAL_PATH,
+            SchedulingDecision,
+            SchedulingResult,
+            ScoreComponents,
+        )
+
+        task_a = _task(issue_number=10, subtask_id="serial-a", footprint=("a.py",))
+        task_b = _task(issue_number=20, subtask_id="serial-b", footprint=("b.py",))
+        candidate = _task(
+            issue_number=30, subtask_id="waiting-c", footprint=("a.py", "b.py")
+        )
+        run_state = RunState(
+            active_worktrees={
+                "20": make_test_active_worktree(
+                    issue_number=20,
+                    declared_footprint=("b.py",),
+                    forced_serial=True,
+                ),
+                "10": make_test_active_worktree(
+                    issue_number=10,
+                    declared_footprint=("a.py",),
+                    forced_serial=True,
+                ),
+            }
+        )
+        ctx = _ctx(
+            tasks_by_issue={10: task_a, 20: task_b, 30: candidate},
+            run_state=run_state,
+        )
+        scheduling = SchedulingResult(
+            selected=[],
+            decisions=[
+                SchedulingDecision(
+                    30,
+                    "waiting-c",
+                    SCHEDULING_MODE_CRITICAL_PATH,
+                    0.0,
+                    ScoreComponents(),
+                    reason=REASON_FORCED_SERIAL,
+                )
+            ],
+        )
+        skips = []
+
+        remaining = _collect_selection_skips(
+            ctx, [CycleTask.from_task(candidate)], scheduling, skips
+        )
+
+        assert remaining == []
+        assert [(s.issue_number, s.reason, s.detail) for s in skips] == [
+            (30, REASON_FORCED_SERIAL, "serial: #10 (serial-a), #20 (serial-b)")
+        ]
+
+    def test_actor_unverified_detail_reports_actor_and_permission(self, fake_forge):
+        from orchestune.dispatch.phase.scheduling import _collect_selection_skips
+        from orchestune.dispatch.reporting.summary import REASON_ACTOR_UNVERIFIED
+        from orchestune.dispatch.scoring import (
+            SCHEDULING_MODE_CRITICAL_PATH,
+            SchedulingDecision,
+            SchedulingResult,
+            ScoreComponents,
+        )
+
+        fake_forge.get_label_actor.return_value = "outsider"
+        fake_forge.get_actor_permission.return_value = "read"
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=tmp_path / "run_state.json",
+            worktree_root=tmp_path / "worktrees",
+            forge=fake_forge,
+        )
+        task = _task(issue_number=7, subtask_id="unverified-task")
+        ctx = _ctx(tasks_by_issue={7: task}, config=config)
+        scheduling = SchedulingResult(
+            selected=[],
+            decisions=[
+                SchedulingDecision(
+                    7,
+                    "unverified-task",
+                    SCHEDULING_MODE_CRITICAL_PATH,
+                    0.0,
+                    ScoreComponents(),
+                    reason=REASON_ACTOR_UNVERIFIED,
+                )
+            ],
+        )
+        skips = []
+
+        _collect_selection_skips(ctx, [CycleTask.from_task(task)], scheduling, skips)
+
+        assert skips[0].detail == "actor=outsider (permission=read, required=triage+)"
+
+    @pytest.mark.parametrize(
+        ("reason", "reclaim_kwargs"),
+        [
+            ("early-death-backoff", {"early_death_retry_at": 1700000000.0}),
+            ("review-timeout-backoff", {"review_timeout_retry_at": 1700000000.0}),
+            ("usage-limit-backoff", {"usage_limit_retry_at": 1700000000.0}),
+        ],
+    )
+    def test_backoff_skips_include_retry_at_utc_iso(self, reason, reclaim_kwargs):
+        from orchestune.dispatch.phase.scheduling import _collect_selection_skips
+        from orchestune.dispatch.scoring import (
+            SCHEDULING_MODE_CRITICAL_PATH,
+            SchedulingDecision,
+            SchedulingResult,
+            ScoreComponents,
+        )
+
+        task = _task(issue_number=8, subtask_id="backoff-task")
+        run_state = RunState(
+            task_reclaim_counts={8: TaskReclaimRecord(**reclaim_kwargs)}
+        )
+        ctx = _ctx(tasks_by_issue={8: task}, run_state=run_state)
+        scheduling = SchedulingResult(
+            selected=[],
+            decisions=[
+                SchedulingDecision(
+                    8,
+                    "backoff-task",
+                    SCHEDULING_MODE_CRITICAL_PATH,
+                    0.0,
+                    ScoreComponents(),
+                    reason=reason,
+                )
+            ],
+        )
+        skips = []
+
+        _collect_selection_skips(ctx, [CycleTask.from_task(task)], scheduling, skips)
+
+        assert skips[0].detail == "retry_at=2023-11-14T22:13:20Z"
+
+    def test_usage_limit_cooldown_skip_includes_target_and_until(self, fake_forge):
+        from orchestune.dispatch.phase.scheduling import _collect_selection_skips
+        from orchestune.dispatch.reporting.summary import REASON_USAGE_LIMIT_COOLDOWN
+        from orchestune.dispatch.scoring import (
+            SCHEDULING_MODE_CRITICAL_PATH,
+            SchedulingDecision,
+            SchedulingResult,
+            ScoreComponents,
+        )
+        from orchestune.dispatch.targets import LocalProcessDispatchTarget
+
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=tmp_path / "run_state.json",
+            worktree_root=tmp_path / "worktrees",
+            forge=fake_forge,
+            dispatch_target=LocalProcessDispatchTarget(target_name="claude-cli"),
+        )
+        task = _task(issue_number=9, subtask_id="cooldown-task")
+        run_state = RunState(usage_limit_cooldowns={"claude-cli": 1700000000.0})
+        ctx = _ctx(tasks_by_issue={9: task}, run_state=run_state, config=config)
+        scheduling = SchedulingResult(
+            selected=[],
+            decisions=[
+                SchedulingDecision(
+                    9,
+                    "cooldown-task",
+                    SCHEDULING_MODE_CRITICAL_PATH,
+                    0.0,
+                    ScoreComponents(),
+                    reason=REASON_USAGE_LIMIT_COOLDOWN,
+                )
+            ],
+        )
+        skips = []
+
+        _collect_selection_skips(ctx, [CycleTask.from_task(task)], scheduling, skips)
+
+        assert skips[0].detail == "target=claude-cli, until=2023-11-14T22:13:20Z"

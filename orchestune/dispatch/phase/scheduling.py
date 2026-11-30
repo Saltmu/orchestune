@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from orchestune.dependencies.assessment import (
     DependencyAssessment,
@@ -21,12 +23,16 @@ from orchestune.dependencies.resolution import (
     describe_unresolved_dependency,
 )
 from orchestune.dispatch.cycle.action_contracts import StackBase
-from orchestune.dispatch.cycle.events import DeviationEvent
+from orchestune.dispatch.cycle.events import DeviationEvent, RecomputedDeviation
 from orchestune.dispatch.execution_profiles import (
     ExecutionSelection,
     resolve_task_execution_selection,
 )
-from orchestune.dispatch.filters import _filter_deviation_blocked_candidates
+from orchestune.dispatch.filters import (
+    _candidate_conflicts_with_forced_serial_active,
+    _filter_deviation_blocked_candidates,
+    _is_serializing_active,
+)
 from orchestune.dispatch.launch.service import (
     _get_stack_eligible_tasks,
     _is_task_stack_eligible,
@@ -44,6 +50,7 @@ from orchestune.dispatch.reporting.summary import (
     REASON_USAGE_LIMIT_BACKOFF,
     REASON_USAGE_LIMIT_COOLDOWN,
     SkipRecord,
+    ascii_safe,
 )
 from orchestune.dispatch.rules import CycleContext
 from orchestune.dispatch.scoring import (
@@ -51,7 +58,9 @@ from orchestune.dispatch.scoring import (
     SchedulingResult,
     reconcile_decisions_with_launches,
 )
+from orchestune.execution_profiles import extract_target_name
 from orchestune.labels import StatusLabel
+from orchestune.ledger.run_state import RunState
 from orchestune.task_metadata import TaskMetadata
 
 
@@ -313,6 +322,41 @@ _PRESELECTION_REASONS = {
 }
 
 
+_MAX_DETAIL_ITEMS = 3
+
+_BACKOFF_RETRY_ATTRS = {
+    REASON_EARLY_DEATH_BACKOFF: "early_death_retry_at",
+    REASON_REVIEW_TIMEOUT_BACKOFF: "review_timeout_retry_at",
+    REASON_USAGE_LIMIT_BACKOFF: "usage_limit_retry_at",
+}
+
+
+def _format_limited(items: Sequence[str], *, limit: int = _MAX_DETAIL_ITEMS) -> str:
+    shown = ", ".join(items[:limit])
+    return f"{shown}, +{len(items) - limit}" if len(items) > limit else shown
+
+
+def _format_utc(timestamp: float) -> str:
+    if not math.isfinite(timestamp) or timestamp <= 0:
+        return ""
+    try:
+        return datetime.fromtimestamp(timestamp, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def _task_label(ctx: CycleContext, issue_number: int) -> str:
+    task = ctx.task(issue_number)
+    if task is not None and task.subtask_id:
+        return f"#{issue_number} ({task.subtask_id})"
+    return f"#{issue_number}"
+
+
+def _run_state_of(ctx: CycleContext) -> RunState | None:
+    state = getattr(ctx, "_completion_reservation_state", None)
+    return state if isinstance(state, RunState) else None
+
+
 def _duplicate_detail(ctx: CycleContext, issue_number: int) -> str:
     # A duplicate skip is authorized by this same verified resolution. Do not
     # rescan raw PRs just to enrich diagnostics: that would reintroduce unsafe
@@ -320,6 +364,90 @@ def _duplicate_detail(ctx: CycleContext, issue_number: int) -> str:
     resolution = ctx.branch_resolution(issue_number)
     duplicate = None if resolution is None else resolution.pr
     return "" if duplicate is None else f"PR #{duplicate.number}"
+
+
+def _forced_serial_detail(ctx: CycleContext, task: TaskMetadata) -> str:
+    state = _run_state_of(ctx)
+    if state is None:
+        return "forced-serial active"
+    blockers = sorted(
+        {
+            active.core.issue_number
+            for active in state.active_worktrees.values()
+            if _is_serializing_active(active)
+            and _candidate_conflicts_with_forced_serial_active(
+                task, active, ctx.task(active.core.issue_number), ctx
+            )
+        }
+    )
+    if not blockers:
+        return "forced-serial active"
+    labels = [_task_label(ctx, number) for number in blockers]
+    return ascii_safe(f"serial: {_format_limited(labels)}")
+
+
+def _actor_unverified_detail(ctx: CycleContext, issue_number: int) -> str:
+    forge = None if ctx.config is None else ctx.config.forge
+    if forge is None:
+        return "status:queued actor unverified (required=triage+)"
+    actor = ""
+    try:
+        actor = forge.get_label_actor(issue_number, StatusLabel.QUEUED)
+        permission = forge.get_actor_permission(actor)
+    except Exception:  # noqa: BLE001 - diagnostic enrichment must never fail scheduling
+        permission = "unknown"
+    if actor:
+        return ascii_safe(f"actor={actor} (permission={permission}, required=triage+)")
+    return "status:queued actor unverified (required=triage+)"
+
+
+def _backoff_detail(ctx: CycleContext, issue_number: int, reason: str) -> str:
+    state = _run_state_of(ctx)
+    attr = _BACKOFF_RETRY_ATTRS[reason]
+    record = None if state is None else state.task_reclaim_counts.get(issue_number)
+    retry_at = 0.0 if record is None else float(getattr(record, attr, 0.0))
+    formatted = _format_utc(retry_at)
+    return f"retry_at={formatted}" if formatted else "retry backoff active"
+
+
+def _cooldown_detail(ctx: CycleContext) -> str:
+    state = _run_state_of(ctx)
+    target = (
+        None if ctx.config is None else extract_target_name(ctx.config.dispatch_target)
+    )
+    if target and state is not None:
+        formatted = _format_utc(state.usage_limit_cooldowns.get(target, 0.0))
+        if formatted:
+            return ascii_safe(f"target={target}, until={formatted}")
+        return ascii_safe(f"target={target}")
+    if target:
+        return ascii_safe(f"target={target}")
+    if state is not None and state.usage_limit_cooldowns:
+        parts = [
+            f"{name} (until={iso})" if (iso := _format_utc(until)) else name
+            for name, until in sorted(state.usage_limit_cooldowns.items())
+        ]
+        return ascii_safe(f"cooldown: {_format_limited(parts)}")
+    return "usage-limit cooldown active"
+
+
+def _selection_skip_detail(
+    ctx: CycleContext, task: TaskMetadata, decision: SchedulingDecision
+) -> str:
+    if decision.detail:
+        return ascii_safe(decision.detail)
+    reason = decision.reason
+    if reason == REASON_DUPLICATE_PR:
+        return _duplicate_detail(ctx, decision.issue_number)
+    if reason == REASON_FORCED_SERIAL:
+        return _forced_serial_detail(ctx, task)
+    if reason == REASON_ACTOR_UNVERIFIED:
+        return _actor_unverified_detail(ctx, decision.issue_number)
+    if reason in _BACKOFF_RETRY_ATTRS:
+        return _backoff_detail(ctx, decision.issue_number, reason)
+    if reason == REASON_USAGE_LIMIT_COOLDOWN:
+        return _cooldown_detail(ctx)
+    return ""
 
 
 def _collect_selection_skips(
@@ -332,19 +460,51 @@ def _collect_selection_skips(
     for decision in scheduling.decisions:
         if decision.reason not in _PRESELECTION_REASONS:
             continue
-        detail = (
-            _duplicate_detail(ctx, decision.issue_number)
-            if decision.reason == REASON_DUPLICATE_PR
-            else ""
-        )
-        skips.append(
-            _skip_record(tasks_by_issue[decision.issue_number], decision.reason, detail)
-        )
+        task = tasks_by_issue[decision.issue_number]
+        detail = _selection_skip_detail(ctx, task, decision)
+        skips.append(_skip_record(task, decision.reason, detail))
     return [
         decision
         for decision in scheduling.decisions
         if decision.reason not in _PRESELECTION_REASONS
     ]
+
+
+def _deviation_detail(
+    ctx: CycleContext,
+    task: TaskMetadata,
+    deviation_events: list[DeviationEvent],
+    issue_number_by_subtask_id: dict[str, int],
+) -> str:
+    sources: dict[int, set[str]] = {}
+    for event in deviation_events:
+        if not isinstance(event, RecomputedDeviation):
+            continue
+        matching = [
+            conflict
+            for conflict in event.conflicts
+            if issue_number_by_subtask_id.get(conflict.blocked_subtask_id)
+            == task.issue_number
+        ]
+        if not matching:
+            continue
+        files = sources.setdefault(event.issue_number, set())
+        if event.deviated_files:
+            files.update(event.deviated_files)
+        else:
+            for conflict in matching:
+                files.update(conflict.resources)
+    if not sources:
+        return "footprint deviation"
+    parts = []
+    for source_issue in sorted(sources):
+        label = _task_label(ctx, source_issue)
+        sorted_files = sorted(sources[source_issue])
+        if sorted_files:
+            parts.append(f"{label} [{_format_limited(sorted_files)}]")
+        else:
+            parts.append(label)
+    return ascii_safe(_format_limited(parts))
 
 
 def _filter_deviated_candidates(
@@ -353,13 +513,20 @@ def _filter_deviated_candidates(
     deviation_events: list[DeviationEvent],
     skips: list[SkipRecord],
 ) -> list[TaskMetadata]:
+    issue_number_by_subtask_id = {
+        task.subtask_id: task.issue_number for task in ctx.tasks() if task.subtask_id
+    }
     undeviated = _filter_deviation_blocked_candidates(
         candidates,
         deviation_events,
-        {task.subtask_id: task.issue_number for task in ctx.tasks() if task.subtask_id},
+        issue_number_by_subtask_id,
     )
     skips.extend(
-        _skip_record(task, REASON_DEVIATION_BLOCKED)
+        _skip_record(
+            task,
+            REASON_DEVIATION_BLOCKED,
+            _deviation_detail(ctx, task, deviation_events, issue_number_by_subtask_id),
+        )
         for task in _dropped_tasks(candidates, undeviated)
     )
     return undeviated
