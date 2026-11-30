@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from orchestune.config_schema import extract_reviewer_by_target, parse_ci_command
+from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.doctor.models import (
     CODE_READINESS_AUTH,
     CODE_READINESS_CI_COMMAND,
@@ -510,7 +512,86 @@ def _check_reviewer(
     )
 
 
-def _check_ignore(repo_root: Path) -> Diagnostic:
+_RUNTIME_PATH_SPECS: tuple[tuple[str, str, str, bool], ...] = (
+    ("run-state-path", "run_state_path", str(DispatcherConfig.run_state_path), False),
+    (
+        "events-log-path",
+        "events_log_path",
+        str(DispatcherConfig.events_log_path),
+        False,
+    ),
+    (
+        "not-needed-review-state-path",
+        "not_needed_review_state_path",
+        str(DispatcherConfig.not_needed_review_state_path),
+        False,
+    ),
+    ("log-dir", "log_dir", str(DispatcherConfig.log_dir), True),
+    ("worktree-root", "worktree_root", str(DispatcherConfig.worktree_root), True),
+    ("report-dir", "report_dir", str(DispatcherConfig.report_dir), True),
+)
+
+
+def _normalize_repo_relative_path(repo_root: Path, raw_path: Any) -> str | None:
+    text = str(raw_path).strip().replace("\\", "/")
+    if not text:
+        return None
+    p = Path(text)
+    if p.is_absolute():
+        try:
+            rel = p.resolve().relative_to(repo_root.resolve()).as_posix()
+        except ValueError:
+            return None
+    else:
+        rel = posixpath.normpath(text).lstrip("/")
+    if rel in ("", ".") or rel.startswith("../"):
+        return None
+    return rel
+
+
+def _is_under_dot_orchestune(rel_path: str) -> bool:
+    return rel_path == ".orchestune" or rel_path.startswith(".orchestune/")
+
+
+def _is_path_ignored_in_lines(rel_path: str, active_lines: list[str]) -> bool:
+    for line in active_lines:
+        if line.startswith("!"):
+            continue
+        norm_line = line.lstrip("/").rstrip("/")
+        if not norm_line:
+            continue
+        if norm_line == rel_path or rel_path.startswith(f"{norm_line}/"):
+            return True
+        if norm_line.endswith("/*"):
+            prefix = norm_line[:-2]
+            if prefix and (rel_path == prefix or rel_path.startswith(f"{prefix}/")):
+                return True
+    return False
+
+
+def _find_missing_runtime_ignore_patterns(
+    repo_root: Path,
+    config: Mapping[str, Any],
+    active_lines: list[str],
+) -> list[str]:
+    missing_runtime: list[str] = []
+    for kebab_key, snake_key, default_val, is_dir in _RUNTIME_PATH_SPECS:
+        raw = config.get(kebab_key)
+        if raw is None:
+            raw = config.get(snake_key)
+        if raw is None:
+            raw = default_val
+        rel = _normalize_repo_relative_path(repo_root, raw)
+        if rel is None or _is_under_dot_orchestune(rel):
+            continue
+        if not _is_path_ignored_in_lines(rel, active_lines):
+            pattern = f"{rel}/" if is_dir else rel
+            if pattern not in missing_runtime:
+                missing_runtime.append(pattern)
+    return missing_runtime
+
+
+def _load_gitignore_lines(repo_root: Path) -> list[str] | Diagnostic:
     gi_path = repo_root / ".gitignore"
     if not gi_path.is_file():
         return Diagnostic(
@@ -519,7 +600,6 @@ def _check_ignore(repo_root: Path) -> Diagnostic:
             ".gitignore が見つかりません。 / .gitignore not found.",
             remediation="orchestune.toml と .orchestune/ を .gitignore に追加してください。",
         )
-
     try:
         content = gi_path.read_text(encoding="utf-8")
     except (UnicodeDecodeError, OSError) as exc:
@@ -529,19 +609,29 @@ def _check_ignore(repo_root: Path) -> Diagnostic:
             f".gitignore の読込に失敗しました: {exc} / Failed to read .gitignore.",
             remediation="orchestune.toml と .orchestune/ を .gitignore に追加してください。",
         )
+    return [
+        stripped
+        for line in content.splitlines()
+        if (stripped := line.strip()) and not stripped.startswith("#")
+    ]
 
-    has_toml = False
-    has_dot_orchestune = False
-    for line in content.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if stripped in ("orchestune.toml", "/orchestune.toml"):
-            has_toml = True
-        if stripped in ORCHESTUNE_GITIGNORE_LINES:
-            has_dot_orchestune = True
 
-    if has_toml and has_dot_orchestune:
+def _check_ignore(
+    repo_root: Path, config: Mapping[str, Any] | None = None
+) -> Diagnostic:
+    loaded = _load_gitignore_lines(repo_root)
+    if isinstance(loaded, Diagnostic):
+        return loaded
+
+    has_toml = any(line in ("orchestune.toml", "/orchestune.toml") for line in loaded)
+    has_dot_orchestune = any(line in ORCHESTUNE_GITIGNORE_LINES for line in loaded)
+    missing_runtime = (
+        _find_missing_runtime_ignore_patterns(repo_root, config, loaded)
+        if config is not None
+        else []
+    )
+
+    if has_toml and has_dot_orchestune and not missing_runtime:
         return Diagnostic(
             CODE_READINESS_IGNORE,
             "ok",
@@ -556,7 +646,16 @@ def _check_ignore(repo_root: Path) -> Diagnostic:
         missing.append("orchestune.toml")
     if not has_dot_orchestune:
         missing.append(".orchestune/")
-    remed = f"{' と '.join(missing)} を .gitignore に追加してください。"
+    missing.extend(missing_runtime)
+
+    if missing_runtime:
+        remed = (
+            f"{', '.join(missing)} を .gitignore に追加するか、"
+            "ランタイム出力先を .orchestune/runtime/ 配下へ移行してください。"
+        )
+    else:
+        remed = f"{' と '.join(missing)} を .gitignore に追加してください。"
+
     return Diagnostic(
         CODE_READINESS_IGNORE,
         "warning",
@@ -654,7 +753,7 @@ def run_readiness_checks(
             _check_reviewer(config, effective_target, which_fn=active_which)
         )
 
-    diagnostics.append(_check_ignore(repo_root))
+    diagnostics.append(_check_ignore(repo_root, config if config_valid else None))
 
     if online:
         diagnostics.append(_check_auth(active_which, forge_factory))

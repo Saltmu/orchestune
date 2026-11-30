@@ -36,6 +36,14 @@ def _extract_dispatcher_config_defaults() -> dict[str, Any]:
 
 _DISPATCHER_CONFIG_DEFAULTS = _extract_dispatcher_config_defaults()
 
+RECOMMENDED_RUNTIME_PATHS: dict[str, str] = {
+    "run-state-path": ".orchestune/runtime/run_state.json",
+    "worktree-root": ".orchestune/runtime/worktrees",
+    "log-dir": ".orchestune/runtime/logs",
+    "events-log-path": ".orchestune/runtime/events.jsonl",
+    "not-needed-review-state-path": ".orchestune/runtime/not_needed_review_state.json",
+}
+
 BASIC_QUESTIONS: list[QuestionSpec] = [
     QuestionSpec(
         key="dispatch-target",

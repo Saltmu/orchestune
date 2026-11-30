@@ -404,11 +404,22 @@ class TestExecutorAndReviewerChecks:
 
 
 class TestIgnoreCheck:
+    _RUNTIME_CONFIG = {
+        "run-state-path": ".orchestune/runtime/run_state.json",
+        "events-log-path": ".orchestune/runtime/events.jsonl",
+        "not-needed-review-state-path": ".orchestune/runtime/not_needed_review_state.json",
+        "log-dir": ".orchestune/runtime/logs",
+        "worktree-root": ".orchestune/runtime/worktrees",
+        "report-dir": ".orchestune/reports/dispatch",
+    }
+
     def test_ignore_ok_when_both_present(self, tmp_path: Path) -> None:
         (tmp_path / ".gitignore").write_text(
             "orchestune.toml\n.orchestune/\n", encoding="utf-8"
         )
-        diags = run_readiness_checks(tmp_path, {}, True, which_fn=lambda _: None)
+        diags = run_readiness_checks(
+            tmp_path, self._RUNTIME_CONFIG, True, which_fn=lambda _: None
+        )
         diag = next(d for d in diags if d.code == CODE_READINESS_IGNORE)
         assert diag.status == "ok"
 
@@ -416,7 +427,9 @@ class TestIgnoreCheck:
         (tmp_path / ".gitignore").write_text(
             "/orchestune.toml\n.orchestune/tmp/\n", encoding="utf-8"
         )
-        diags = run_readiness_checks(tmp_path, {}, True, which_fn=lambda _: None)
+        diags = run_readiness_checks(
+            tmp_path, self._RUNTIME_CONFIG, True, which_fn=lambda _: None
+        )
         diag = next(d for d in diags if d.code == CODE_READINESS_IGNORE)
         assert diag.status == "ok"
 

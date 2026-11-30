@@ -6,6 +6,7 @@ import difflib
 import hashlib
 import os
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -380,6 +381,12 @@ class ConfigDocument:
             del self.doc[matched]
             return True
         return False
+
+    def apply_default_values(self, defaults: Mapping[str, Any]) -> None:
+        """Populate keys that are not already set in the document."""
+        for key, value in defaults.items():
+            if self.get_value(key) is None:
+                self.set_value(key, value)
 
     def to_toml_string(self) -> str:
         """Serialize document to TOML string."""
