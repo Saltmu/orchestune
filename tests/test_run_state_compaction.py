@@ -620,6 +620,70 @@ def test_open_prs_protects_latest_completed_worktree(tmp_path: Path) -> None:
     assert after.completed_worktrees[0].completed_at == latest_ts
 
 
+def test_pending_downstream_policy_protects_handed_off_records(
+    tmp_path: Path,
+) -> None:
+    from orchestune.ownership_contracts import DownstreamPolicyRecord
+
+    now = 1_700_000_000.0
+    state_path = tmp_path / "run_state.json"
+
+    pending_policy = DownstreamPolicyRecord(
+        repository_id=_REPO_ID,
+        issue_number=701,
+        generation_id="claim-701",
+        completion_id="comp-701",
+        policy_kind="not-needed-review",
+        status="pending",
+    )
+    base_journal = _make_journal(
+        701,
+        generation_id="claim-701",
+        completion_id="comp-701",
+        stage=CompleteStage.HANDED_OFF,
+    )
+    journal_with_policy = CompletionJournalRecord(
+        repository_id=base_journal.repository_id,
+        issue_number=base_journal.issue_number,
+        generation_id=base_journal.generation_id,
+        completion_id=base_journal.completion_id,
+        owner_token_digest=base_journal.owner_token_digest,
+        request_fingerprint=base_journal.request_fingerprint,
+        result=base_journal.result,
+        target_label=base_journal.target_label,
+        outcome_payload=base_journal.outcome_payload,
+        stage=CompleteStage.HANDED_OFF,
+        posting_evidence=base_journal.posting_evidence,
+        label_evidence=base_journal.label_evidence,
+        downstream_policy_records=(pending_policy,),
+    )
+    state = RunState(
+        completion_journal={journal_with_policy.journal_key: journal_with_policy},
+        completion_reservations={
+            reservation_key_for(_REPO_ID, 701): _make_reservation(journal_with_policy)
+        },
+        completion_replay_receipts={
+            journal_with_policy.receipt_key: _make_replay_receipt(journal_with_policy)
+        },
+    )
+    _write_state(state_path, state, now=now)
+
+    result = compact_run_state(
+        state_path,
+        keep_days=0,
+        apply=True,
+        closed_issue_numbers=[701],
+        now=now,
+    )
+    assert result.applied is False
+    assert result.reason == "no-op"
+
+    after = load_run_state_readonly(state_path)
+    assert len(after.completion_journal) == 1
+    assert len(after.completion_reservations) == 1
+    assert len(after.completion_replay_receipts) == 1
+
+
 def test_negative_keep_days_and_missing_run_state(tmp_path: Path) -> None:
     state_path = tmp_path / "missing_run_state.json"
 

@@ -23,6 +23,7 @@ from orchestune.infra.process_utils import (
     run_state_lock,
 )
 from orchestune.ledger.completion_records import (
+    CompletionJournalRecord,
     CompletionJournalValue,
     CompletionReplayReceiptValue,
     CompletionReservationValue,
@@ -177,6 +178,10 @@ def _clamp_cursor(cursor: int, remaining_count: int) -> int:
     return min(max(0, cursor), remaining_count - 1)
 
 
+def _has_pending_downstream_policy(rec: CompletionJournalRecord) -> bool:
+    return any(policy.status != "applied" for policy in rec.downstream_policy_records)
+
+
 def _partition_completion_journal(
     journal: dict[str, CompletionJournalValue],
     *,
@@ -196,7 +201,7 @@ def _partition_completion_journal(
         if isinstance(rec, InvalidLedgerRecord):
             kept[key] = rec
             continue
-        if rec.stage != CompleteStage.HANDED_OFF:
+        if rec.stage != CompleteStage.HANDED_OFF or _has_pending_downstream_policy(rec):
             pending_issues.add(rec.issue_number)
             kept[key] = rec
             continue
@@ -242,6 +247,7 @@ def _partition_completion_reservations(
         is_incomplete = j_rec is not None and (
             isinstance(j_rec, InvalidLedgerRecord)
             or j_rec.stage != CompleteStage.HANDED_OFF
+            or _has_pending_downstream_policy(j_rec)
         )
         if is_incomplete:
             kept[key] = rec
@@ -278,6 +284,7 @@ def _partition_replay_receipts(
             or rec.record.generation_id in active_claims
             or rec.record.issue_number in pending_journal_issues
             or rec.record.stage != CompleteStage.HANDED_OFF
+            or _has_pending_downstream_policy(rec.record)
         ):
             kept[key] = rec
             continue
