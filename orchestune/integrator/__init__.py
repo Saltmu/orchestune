@@ -346,13 +346,16 @@ def _format_report_finish_detail(report: IntegrationReport) -> str:
     error = report.get("error")
     if isinstance(error, str) and error.strip():
         return error.strip().splitlines()[0]
-    failed_reasons = report.get("failed_reasons")
-    if isinstance(failed_reasons, dict) and failed_reasons:
-        return ", ".join(
-            f"{task} ({str(msg).strip().splitlines()[0]})"
-            for task, msg in failed_reasons.items()
-            if str(msg).strip()
-        )
+    for key in ("failed_reasons", "blocked_reasons"):
+        reasons = report.get(key)
+        if isinstance(reasons, dict) and reasons:
+            summary = ", ".join(
+                f"{task} ({str(msg).strip().splitlines()[0]})"
+                for task, msg in reasons.items()
+                if str(msg).strip()
+            )
+            if summary:
+                return summary
     return ""
 
 
