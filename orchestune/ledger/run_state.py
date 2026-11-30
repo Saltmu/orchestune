@@ -947,12 +947,13 @@ def load_run_state(path: str | Path) -> RunState:
 
 def load_run_state_readonly(path: str | Path) -> RunState:
     """Read the ledger without corruption recovery or filesystem writes."""
+    path = Path(path)
+    if not path.exists():
+        return RunState()
     try:
         data = json_state.read_json_readonly(path)
     except (OSError, ValueError) as error:
         raise ValueError("run_state.json could not be read without recovery") from error
-    if data is None:
-        return RunState()
     if not isinstance(data, dict):
         raise ValueError("run_state.json root must be an object")
     return _run_state_from_data(data)

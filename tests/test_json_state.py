@@ -234,3 +234,12 @@ class TestReadJsonReadonly:
             with pytest.raises(PermissionError):
                 read_json_readonly(path)
         assert mocked.call_count == 10
+
+    def test_load_run_state_readonly_rejects_json_null_root(self, tmp_path):
+        from orchestune.ledger.run_state import load_run_state_readonly
+
+        path = tmp_path / "run_state.json"
+        path.write_text("null", encoding="utf-8")
+
+        with pytest.raises(ValueError, match="root must be an object"):
+            load_run_state_readonly(path)
