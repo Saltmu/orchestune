@@ -538,7 +538,7 @@ orchestune dispatch --apply -p <N> --loop
 | :--- | :--- |
 | `0` | Parent Issue completed (`final_pr_ready` / `parent_closed` / `already_closed`) |
 | `1` | Authentication error (stops immediately on `ForgeAuthError`) or consecutive error limit reached (`--max-consecutive-errors`) |
-| `2` | Invalid configuration/arguments, or `.dispatch-loop.lock` contention (another `--loop` is running in the same repository) |
+| `2` | Invalid configuration/arguments, non-parent Issue target (child Issue, standalone Issue with 0 children, or nonexistent Issue), or `.dispatch-loop.lock` contention (another `--loop` is running in the same repository) |
 | `3` | Human intervention required (`final_pr_conflict` / `unsafe_final_pr` / 0 child Issues / 0 runnable or active tasks with only blocked/human-intervention tasks remaining) |
 | `4` | Limit reached (`--max-cycles` or `--max-duration-seconds`, including when a cooldown expiry exceeds the duration limit) |
 | `130` | Safe stop on 1st `SIGINT` / `SIGTERM` (`SIGBREAK` on Windows); 2nd signal raises `KeyboardInterrupt` for forced stop |

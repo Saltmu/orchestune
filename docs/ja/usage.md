@@ -520,7 +520,7 @@ orchestune dispatch --apply -p <N> --loop
 | :--- | :--- |
 | `0` | 親 Issue 完了（`final_pr_ready` / `parent_closed` / `already_closed`） |
 | `1` | 認証エラー（`ForgeAuthError` で即停止）または連続エラー上限到達（`--max-consecutive-errors`） |
-| `2` | 設定・引数不正、または `.dispatch-loop.lock` 競合（同一リポジトリで別 `--loop` が稼働中） |
+| `2` | 設定・引数不正、親 Issue 以外の指定（子 Issue・子 0 件の単独 Issue・存在しない Issue）、または `.dispatch-loop.lock` 競合（同一リポジトリで別 `--loop` が稼働中） |
 | `3` | 人間介入待ち（`final_pr_conflict` / `unsafe_final_pr` / 子 Issue 0 件 / 進行可能・稼働中タスク 0 件で介入待ちのみ） |
 | `4` | 上限到達（`--max-cycles` または `--max-duration-seconds`、クールダウン解除時刻が期限超過する場合を含む） |
 | `130` | `SIGINT` / `SIGTERM`（Windows は `SIGBREAK`）1 回目による安全停止（2 回目で `KeyboardInterrupt` 強制停止） |
