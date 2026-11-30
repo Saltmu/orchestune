@@ -23,6 +23,7 @@ from orchestune.targets.cloud_routine import ROUTINE_TOKEN_ENV_VAR
 from orchestune.targets.contracts import ReviewerBot
 
 VALID_FINAL_ACCEPTANCE_REVIEW_MODES = frozenset({"advisory", "off"})
+VALID_REVIEW_BACKENDS = frozenset({"github-app", "local-cli", "subagent", "auto"})
 
 _WIN_PATH_SEPARATOR_RE = re.compile(r"[a-zA-Z]:\\|(?:^|[\\/\s\w.-])\\[\w.-]")
 
@@ -249,20 +250,23 @@ def _validate_numeric_entry(normalized_key: str, raw_key: str, value: Any) -> An
     return value
 
 
+_CHOICE_CONFIG_MAP: dict[str, frozenset[str]] = {
+    "dispatch_target": _TARGET_CHOICES,
+    "reviewer_bot": _REVIEWER_BOT_CHOICES,
+    "review_backend": VALID_REVIEW_BACKENDS,
+    "consistency_mode": _CONSISTENCY_MODE_CHOICES,
+    "child_review_gate": _CHILD_REVIEW_GATE_CHOICES,
+    "semantic_review_mode": _SEMANTIC_REVIEW_MODE_CHOICES,
+    "stale_read_gate": VALID_STALE_READ_GATE_MODES,
+    "final_acceptance_review": VALID_FINAL_ACCEPTANCE_REVIEW_MODES,
+    "semantic_review_provider": _SEMANTIC_REVIEW_PROVIDER_CHOICES,
+    "semantic_fix_provider": _SEMANTIC_FIX_PROVIDER_CHOICES,
+    "semantic_review_trigger": _SEMANTIC_REVIEW_TRIGGER_CHOICES,
+}
+
+
 def _validate_choice_entry(normalized_key: str, raw_key: str, value: Any) -> Any:
-    choice_map = {
-        "dispatch_target": _TARGET_CHOICES,
-        "reviewer_bot": _REVIEWER_BOT_CHOICES,
-        "consistency_mode": _CONSISTENCY_MODE_CHOICES,
-        "child_review_gate": _CHILD_REVIEW_GATE_CHOICES,
-        "semantic_review_mode": _SEMANTIC_REVIEW_MODE_CHOICES,
-        "stale_read_gate": VALID_STALE_READ_GATE_MODES,
-        "final_acceptance_review": VALID_FINAL_ACCEPTANCE_REVIEW_MODES,
-        "semantic_review_provider": _SEMANTIC_REVIEW_PROVIDER_CHOICES,
-        "semantic_fix_provider": _SEMANTIC_FIX_PROVIDER_CHOICES,
-        "semantic_review_trigger": _SEMANTIC_REVIEW_TRIGGER_CHOICES,
-    }
-    allowed = choice_map[normalized_key]
+    allowed = _CHOICE_CONFIG_MAP[normalized_key]
     if not isinstance(value, str) or value not in allowed:
         choices = ", ".join(repr(c) for c in sorted(allowed))
         raise config_contracts.ConfigError(f"{raw_key!r} must be one of: {choices}")
@@ -382,18 +386,7 @@ def _validate_single_entry(normalized_key: str, raw_key: str, value: Any) -> Any
         or normalized_key == "consistency_max_repair_passes"
     ):
         return _validate_numeric_entry(normalized_key, raw_key, value)
-    if normalized_key in {
-        "dispatch_target",
-        "reviewer_bot",
-        "consistency_mode",
-        "child_review_gate",
-        "semantic_review_mode",
-        "stale_read_gate",
-        "final_acceptance_review",
-        "semantic_review_provider",
-        "semantic_fix_provider",
-        "semantic_review_trigger",
-    }:
+    if normalized_key in _CHOICE_CONFIG_MAP:
         return _validate_choice_entry(normalized_key, raw_key, value)
     return _validate_compound_entry(normalized_key, raw_key, value)
 
