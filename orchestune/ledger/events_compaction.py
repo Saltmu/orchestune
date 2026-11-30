@@ -98,6 +98,11 @@ def extract_promotion_intent_ids(events_log_path: str | Path) -> frozenset[str]:
 def _parse_record_timestamp(entry: dict[str, object]) -> datetime | None:
     for key in ("timestamp", "compacted_at"):
         raw = entry.get(key)
+        if isinstance(raw, int | float) and not isinstance(raw, bool):
+            try:
+                return datetime.fromtimestamp(float(raw), tz=UTC)
+            except (OverflowError, OSError, ValueError):
+                continue
         if not isinstance(raw, str) or not raw.strip():
             continue
         try:
@@ -232,6 +237,16 @@ def _build_checkpoint(
     return checkpoint, compacted_ids
 
 
+def _resolve_archive_path(archive_dir: Path, ref_now: datetime) -> Path:
+    stem = f"events-{ref_now.strftime('%Y%m%dT%H%M%SZ')}"
+    candidate = archive_dir / f"{stem}.jsonl.gz"
+    counter = 1
+    while candidate.exists():
+        candidate = archive_dir / f"{stem}-{counter}.jsonl.gz"
+        counter += 1
+    return candidate
+
+
 def _apply_compaction(
     events_path: Path,
     records: list[tuple[str, dict[str, object]]],
@@ -251,9 +266,7 @@ def _apply_compaction(
             if archive_dir is not None
             else events_path.parent / "archives"
         )
-        archive_dest = (
-            target_archive_dir / f"events-{ref_now.strftime('%Y%m%dT%H%M%SZ')}.jsonl.gz"
-        )
+        archive_dest = _resolve_archive_path(target_archive_dir, ref_now)
         _write_gzip_archive([raw for raw, _ in records], archive_dest)
 
     checkpoint_line = json.dumps(checkpoint, ensure_ascii=False, separators=(",", ":"))

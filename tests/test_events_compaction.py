@@ -396,3 +396,83 @@ def test_blank_lines_and_invalid_or_naive_timestamps(tmp_path: Path) -> None:
     assert result.kept_lines == 2
     assert result.compacted_lines == 1
     assert extract_promotion_intent_ids(events_path) == frozenset({"i1", "i2", "i3"})
+
+
+def test_numeric_unix_timestamps_are_retained_by_keep_days(tmp_path: Path) -> None:
+    now = datetime(2026, 11, 30, 12, 0, 0, tzinfo=UTC)
+    events_path = tmp_path / "events.jsonl"
+    run_state_path = tmp_path / "run_state.json"
+
+    records = [
+        {
+            "timestamp": (now - timedelta(days=30)).timestamp(),
+            "promotion_events": [{"intent_id": "old-num"}],
+        },
+        {
+            "timestamp": (now - timedelta(hours=1)).timestamp(),
+            "promotion_events": [{"intent_id": "recent-num-1"}],
+        },
+        {
+            "timestamp": (now - timedelta(minutes=10)).timestamp(),
+            "promotion_events": [{"intent_id": "recent-num-2"}],
+        },
+    ]
+    _write_jsonl(events_path, records)
+
+    result = compact_events_log(
+        events_path,
+        run_state_path,
+        keep_days=14,
+        keep_lines=1,
+        apply=True,
+        archive=False,
+        now=now,
+    )
+    assert result.applied is True
+    assert result.total_lines == 3
+    assert result.kept_lines == 2
+    assert result.compacted_lines == 1
+    assert confirmed_promotion_intent_ids(events_path) == frozenset(
+        {"old-num", "recent-num-1", "recent-num-2"}
+    )
+
+
+def test_consecutive_compactions_within_same_second_do_not_overwrite_archive(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 11, 30, 12, 0, 0, tzinfo=UTC)
+    events_path = tmp_path / "events.jsonl"
+    run_state_path = tmp_path / "run_state.json"
+
+    _write_jsonl(
+        events_path,
+        [_make_record(now - timedelta(days=1), ["intent-1"])],
+    )
+
+    first = compact_events_log(
+        events_path,
+        run_state_path,
+        keep_days=0,
+        keep_lines=0,
+        apply=True,
+        archive=True,
+        now=now,
+    )
+    assert first.applied is True
+    assert first.archive_path is not None
+    assert first.archive_path.name == "events-20261130T120000Z.jsonl.gz"
+
+    second = compact_events_log(
+        events_path,
+        run_state_path,
+        keep_days=0,
+        keep_lines=0,
+        apply=True,
+        archive=True,
+        now=now + timedelta(microseconds=500_000),
+    )
+    assert second.applied is True
+    assert second.archive_path is not None
+    assert second.archive_path.name == "events-20261130T120000Z-1.jsonl.gz"
+    assert first.archive_path.exists()
+    assert second.archive_path.exists()
