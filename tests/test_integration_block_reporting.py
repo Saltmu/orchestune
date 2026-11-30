@@ -208,6 +208,90 @@ class TestPostEventLogCommentIntegrationBlockReason:
         mock_post.assert_called_once()
         assert mock_post.call_args.kwargs["integrator_report"] == integrator_report
 
+    def _empty_report(self) -> CycleReport:
+        return CycleReport(
+            selected=[],
+            quota_slots_available=1,
+            lock_changes={"to_lock": [], "to_unlock": []},
+            deviation_events=[],
+            completion_events=[],
+            promotion_events=[],
+            applied=True,
+        )
+
+    def test_posts_comment_when_only_integration_block_exists(
+        self, tmp_path: Path
+    ) -> None:
+        config, forge = self._config(tmp_path)
+        forge.list_comments.return_value = []
+        integrator_report = {
+            "status": IntegrationStatus.REVIEW_GATE_BLOCKED,
+            "child_review_gate_failures": [{"issue_number": 1947, "reason": "skipped"}],
+        }
+
+        result = _post_event_log_comment(
+            config,
+            self._empty_report(),
+            integrator_report=integrator_report,
+        )
+
+        assert result.status == PhaseStatus.SUCCESS
+        assert result.report == {"posted": True, "issue_number": 1946}
+        body = forge.add_comment.call_args.args[1]
+        assert "review_gate_blocked" in body
+        assert "#1947" in body
+        assert "skipped" in body
+
+    def test_skips_duplicate_integration_only_comment_when_unchanged(
+        self, tmp_path: Path
+    ) -> None:
+        config, forge = self._config(tmp_path)
+        integrator_report = {
+            "status": IntegrationStatus.REVIEW_GATE_BLOCKED,
+            "child_review_gate_failures": [{"issue_number": 1947, "reason": "skipped"}],
+        }
+        forge.list_comments.return_value = []
+        first = _post_event_log_comment(
+            config, self._empty_report(), integrator_report=integrator_report
+        )
+        assert first.report == {"posted": True, "issue_number": 1946}
+        posted_body = forge.add_comment.call_args.args[1]
+
+        forge.add_comment.reset_mock()
+        forge.list_comments.return_value = [{"body": posted_body}]
+        second = _post_event_log_comment(
+            config, self._empty_report(), integrator_report=integrator_report
+        )
+
+        assert second.status == PhaseStatus.SUCCESS
+        assert second.report == {
+            "posted": False,
+            "reason": "duplicate integration status in this cycle",
+        }
+        forge.add_comment.assert_not_called()
+
+    def test_renders_dependency_blocked_reasons_in_integration_details(
+        self, tmp_path: Path
+    ) -> None:
+        config, forge = self._config(tmp_path)
+        integrator_report = {
+            "status": IntegrationStatus.FAILURE,
+            "failed_reasons": {},
+            "blocked_reasons": {
+                "task-1948": "blocked by unmerged dependency task-1947"
+            },
+        }
+
+        _post_event_log_comment(
+            config,
+            self._report_with_completion(),
+            integrator_report=integrator_report,
+        )
+
+        body = forge.add_comment.call_args.args[1]
+        assert "task-1948" in body
+        assert "blocked by unmerged dependency task-1947" in body
+
 
 class TestExecutionFinishedReason:
     """#1961: integration-execution:v1 の finished コメントに具体的な reason を記録する。"""
@@ -309,3 +393,22 @@ class TestExecutionFinishedReason:
         assert len(finished) == 1
         assert finished[0].outcome == "success"
         assert finished[0].reason is None
+
+    def test_records_blocked_reasons_when_no_failed_reasons(
+        self, fake_forge: MagicMock, tmp_path: Path
+    ) -> None:
+        state = self._state(fake_forge, tmp_path)
+        ctx = self._ctx(fake_forge, tmp_path)
+        report: IntegrationReport = {
+            "status": IntegrationStatus.FAILURE,
+            "failed_reasons": {},
+            "blocked_reasons": {"task-1948": "waiting on task-1947"},
+        }
+
+        SingleIssueIntegrator._finalize(ctx, state, report)
+
+        events = state.store.read_events()
+        finished = [e for e in events if e.event == "finished"]
+        assert len(finished) == 1
+        assert finished[0].outcome == "failed"
+        assert finished[0].reason == "failure: task-1948 (waiting on task-1947)"

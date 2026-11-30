@@ -251,6 +251,11 @@ def _integration_detail_lines(parent_report: dict[str, Any]) -> list[str]:
         for task_id, msg in failed_reasons.items():
             summary = str(msg).strip().splitlines()[0] if str(msg).strip() else "不明"
             lines.append(f"- 失敗タスク: `{task_id}` — {summary}")
+    blocked_reasons = parent_report.get("blocked_reasons")
+    if isinstance(blocked_reasons, dict):
+        for task_id, msg in blocked_reasons.items():
+            summary = str(msg).strip().splitlines()[0] if str(msg).strip() else "不明"
+            lines.append(f"- ブロックタスク: `{task_id}` — {summary}")
     exec_failures = parent_report.get("execution_failures")
     if isinstance(exec_failures, list):
         for item in exec_failures:
@@ -387,6 +392,26 @@ def _merge_cycle_reports_for_comment(
     )
 
 
+def _has_duplicate_integration_status_comment(
+    forge: Forge, parent_issue_number: int, integration_block: str
+) -> bool:
+    if not integration_block:
+        return False
+    try:
+        comments = forge.list_comments(parent_issue_number)
+    except Exception:  # noqa: BLE001 - best-effort deduplication
+        return False
+    if not isinstance(comments, list):
+        return False
+    for comment in reversed(comments):
+        if not isinstance(comment, dict):
+            continue
+        body = comment.get("body")
+        if isinstance(body, str) and "## 🤖 Orchestune Dispatch Cycle Report" in body:
+            return integration_block in body
+    return False
+
+
 def _post_event_log_comment(
     config: DispatcherConfig,
     report: CycleReport,
@@ -413,14 +438,27 @@ def _post_event_log_comment(
     def work() -> dict:
         eff_report = _merge_cycle_reports_for_comment(report, pre_integration_report)
         deviation_events = _noteworthy_deviation_events(eff_report)
-        has_events = bool(
+        has_cycle_events = bool(
             eff_report.selected
             or deviation_events
             or eff_report.completion_events
             or eff_report.promotion_events
         )
-        if not has_events:
-            return {"posted": False, "reason": "no events in this cycle"}
+        integration_lines = _render_integration_status_markdown(
+            integrator_report, parent_issue_number=config.parent_issue_number
+        )
+        if not has_cycle_events:
+            if not integration_lines:
+                return {"posted": False, "reason": "no events in this cycle"}
+            if _has_duplicate_integration_status_comment(
+                config.resolved_forge,
+                config.parent_issue_number,
+                "\n".join(integration_lines).strip(),
+            ):
+                return {
+                    "posted": False,
+                    "reason": "duplicate integration status in this cycle",
+                }
 
         body = _format_event_log_comment(
             eff_report,
