@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import threading
+import time
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -184,8 +186,8 @@ class TestReadJsonWithRecovery:
             return original_read_text(self, *args, **kwargs)
 
         with (
-            patch("orchestune.infra.json_state.Path.read_text", flaky_read_text),
-            patch("orchestune.infra.json_state.time.sleep"),
+            patch.object(Path, "read_text", flaky_read_text),
+            patch.object(time, "sleep"),
         ):
             assert read_json_with_recovery(path, label="state.json") == {
                 "pending": ["ok"]
@@ -211,8 +213,8 @@ class TestReadJsonReadonly:
             return original_read_text(self, *args, **kwargs)
 
         with (
-            patch("orchestune.infra.json_state.Path.read_text", flaky_read_text),
-            patch("orchestune.infra.json_state.time.sleep"),
+            patch.object(Path, "read_text", flaky_read_text),
+            patch.object(time, "sleep"),
         ):
             assert read_json_readonly(path) == {"pending": ["ok"]}
         assert calls == 3
@@ -224,12 +226,13 @@ class TestReadJsonReadonly:
         write_json_atomic(path, {"pending": ["ok"]})
 
         with (
-            patch(
-                "orchestune.infra.json_state.Path.read_text",
+            patch.object(
+                Path,
+                "read_text",
                 autospec=True,
                 side_effect=PermissionError("access denied"),
             ) as mocked,
-            patch("orchestune.infra.json_state.time.sleep"),
+            patch.object(time, "sleep"),
         ):
             with pytest.raises(PermissionError):
                 read_json_readonly(path)

@@ -191,6 +191,7 @@ def test_simultaneous_successful_requests_publish_only_one_generation(
 def test_simultaneous_not_needed_owners_survive_transient_permission_error(
     unclaimed, monkeypatch
 ):
+    import time
     from pathlib import Path
 
     request, forge = unclaimed
@@ -205,7 +206,7 @@ def test_simultaneous_not_needed_owners_survive_transient_permission_error(
         return original_read_text(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", flaky_read_text)
-    monkeypatch.setattr("orchestune.infra.json_state.time.sleep", lambda _: None)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
 
     start = Barrier(2)
     attempts = 0
