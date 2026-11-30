@@ -10,6 +10,7 @@ import pytest
 
 from orchestune.dispatch import dispatcher, loop
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.cycle.events import HandoffCollectionCompletion
 from orchestune.dispatch.cycle.report import CycleReport
 from orchestune.dispatch.loop import (
     CycleExecutionOutcome,
@@ -17,6 +18,7 @@ from orchestune.dispatch.loop import (
     run_dispatch_loop,
 )
 from orchestune.dispatch.reporting.report_output import reserve_report
+from orchestune.dispatch.reporting.summary import SkipRecord
 from orchestune.dispatch.result import PhaseResult, PhaseStatus
 from orchestune.execution_profiles import extract_target_name
 from orchestune.forge import ForgeAuthError
@@ -549,3 +551,136 @@ def test_phase_auth_failure_propagates_to_run_result(
     )
     result = dispatcher._run_dispatcher(config)
     assert result.auth_error is expected_auth_error
+
+
+def test_review_gate_blocked_stalls_and_emits_summary(config, runtime):
+    result = outcome(
+        integration={
+            "status": IntegrationStatus.REVIEW_GATE_BLOCKED,
+            "child_review_gate_failures": [{"issue_number": 1947, "reason": "skipped"}],
+        }
+    )
+    result.run_result.report.completion_events.append(
+        HandoffCollectionCompletion(
+            issue_number=1947,
+            worktree_path="worktrees/issue-1947",
+            action="completion_handoff_held",
+            reason="pr_not_merged",
+        )
+    )
+    result.run_result.report.skips.append(
+        SkipRecord(1948, "sub-1948", "dependency_blocked")
+    )
+    runtime.load_run_state_readonly.return_value.active_worktrees["wt-1947"] = (
+        make_test_active_worktree(issue_number=1947)
+    )
+    run = Mock(return_value=result)
+    assert (
+        run_dispatch_loop(
+            config, DispatchLoopOptions(max_cycles=3), run_cycle=run, runtime=runtime
+        )
+        == 3
+    )
+    run.assert_called_once_with(config)
+    runtime.find_children_by_parent.assert_not_called()
+    err = runtime.stderr.getvalue()
+    assert "review_gate_blocked targets=#1947(skipped)" in err
+    assert "orchestune status -p 42" in err
+    assert "handoff_held=#1947(pr_not_merged)" in err
+    assert "skipped=#1948(dependency_blocked)" in err
+    assert "human_intervention_required" in err
+
+
+def test_review_gate_blocked_composite_and_handoff_ready_worktree(config, runtime):
+    result = outcome(
+        integration={
+            "status": IntegrationStatus.COMPOSITE_PARTIAL_SUCCESS,
+            "details": {
+                "issue_42": {
+                    "status": "review_gate_blocked",
+                    "error": "stale review\nsecond line",
+                }
+            },
+        }
+    )
+    wt = make_test_active_worktree(issue_number=1947)
+    wt.completion = replace(
+        wt.completion, completion_id="comp-1947", completion_handoff_ready=True
+    )
+    runtime.load_run_state_readonly.return_value.active_worktrees["wt-1947"] = wt
+    run = Mock(return_value=result)
+    assert (
+        run_dispatch_loop(
+            config, DispatchLoopOptions(max_cycles=3), run_cycle=run, runtime=runtime
+        )
+        == 3
+    )
+    run.assert_called_once_with(config)
+    runtime.find_children_by_parent.assert_not_called()
+    err = runtime.stderr.getvalue()
+    assert (
+        "review_gate_blocked reason=stale review; run: orchestune status -p 42" in err
+    )
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "active_other",
+        "selected",
+        "promotion_events",
+        "forge_warnings",
+        "other_completion",
+        "deferred",
+        "state_error",
+    ],
+)
+def test_review_gate_blocked_continues_when_other_work_can_progress(
+    config, runtime, clock, guard
+):
+    result = outcome(
+        integration={
+            "status": IntegrationStatus.REVIEW_GATE_BLOCKED,
+            "child_review_gate_failures": [
+                {"issue_number": 1947, "reason": "skipped", "verdict": "skipped"}
+            ],
+        },
+        scheduling_deferred_reason="deferred" if guard == "deferred" else None,
+    )
+    result.run_result.report.completion_events.append(
+        HandoffCollectionCompletion(
+            issue_number=1947,
+            worktree_path="worktrees/issue-1947",
+            action="completion_handoff_held",
+            reason="pr_not_merged",
+        )
+    )
+    state = runtime.load_run_state_readonly.return_value
+    state.active_worktrees["wt-1947"] = make_test_active_worktree(issue_number=1947)
+    if guard == "active_other":
+        state.active_worktrees["wt-1948"] = make_test_active_worktree(issue_number=1948)
+    elif guard == "state_error":
+        runtime.load_run_state_readonly.side_effect = ValueError("unreadable")
+    elif guard == "other_completion":
+        result.run_result.report.completion_events.append(Mock(action="merged"))
+    elif guard in {"selected", "promotion_events", "forge_warnings"}:
+        getattr(result.run_result.report, guard).append(Mock())
+
+    run = Mock(return_value=result)
+    assert (
+        run_dispatch_loop(
+            config,
+            DispatchLoopOptions(interval=5, max_cycles=2),
+            run_cycle=run,
+            runtime=runtime,
+        )
+        == 4
+    )
+    assert run.call_count == 2
+    assert clock.waits == [5]
+    runtime.find_children_by_parent.assert_not_called()
+    err = runtime.stderr.getvalue()
+    assert (
+        "review_gate_blocked targets=#1947(skipped); run: orchestune status -p 42"
+        in err
+    )
