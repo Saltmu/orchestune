@@ -784,7 +784,7 @@ def _same_validation(previous: _PublicationPolicy, current: _PublicationPolicy) 
             and old_ci.get("os") == "remote"
             and new_ci.get("os") == "remote"
         ):
-            for key in ("started_at", "completed_at"):
+            for key in ("started_at", "completed_at", "base_sha"):
                 old_ci.pop(key, None)
                 new_ci.pop(key, None)
     return bool(old == new)

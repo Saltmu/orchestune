@@ -397,6 +397,7 @@ class TestRemoteCiEvidenceRetryStability:
             "validation": {
                 "ci": {
                     **base_ci,
+                    "base_sha": "base01",
                     "started_at": "2026-11-30T01:05:00+00:00",
                     "completed_at": "2026-11-30T01:05:00+00:00",
                 },
