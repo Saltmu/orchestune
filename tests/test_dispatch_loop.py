@@ -633,6 +633,9 @@ def test_review_gate_blocked_composite_and_handoff_ready_worktree(config, runtim
         "other_completion",
         "deferred",
         "state_error",
+        "usage_limit_cooldown",
+        "early_death_backoff",
+        "lookup_unknown",
     ],
 )
 def test_review_gate_blocked_continues_when_other_work_can_progress(
@@ -663,6 +666,18 @@ def test_review_gate_blocked_continues_when_other_work_can_progress(
         runtime.load_run_state_readonly.side_effect = ValueError("unreadable")
     elif guard == "other_completion":
         result.run_result.report.completion_events.append(Mock(action="merged"))
+    elif guard == "usage_limit_cooldown":
+        result.run_result.report.skips.append(
+            SkipRecord(1948, "sub-1948", "usage-limit-cooldown")
+        )
+    elif guard == "early_death_backoff":
+        result.run_result.report.skips.append(
+            SkipRecord(1948, "sub-1948", "early-death-backoff")
+        )
+    elif guard == "lookup_unknown":
+        result.run_result.integrator_run_report["child_review_gate_failures"] = [
+            {"issue_number": 1947, "reason": "lookup_unknown"}
+        ]
     elif guard in {"selected", "promotion_events", "forge_warnings"}:
         getattr(result.run_result.report, guard).append(Mock())
 
@@ -680,7 +695,8 @@ def test_review_gate_blocked_continues_when_other_work_can_progress(
     assert clock.waits == [5]
     runtime.find_children_by_parent.assert_not_called()
     err = runtime.stderr.getvalue()
+    expected_reason = "lookup_unknown" if guard == "lookup_unknown" else "skipped"
     assert (
-        "review_gate_blocked targets=#1947(skipped); run: orchestune status -p 42"
+        f"review_gate_blocked targets=#1947({expected_reason}); run: orchestune status -p 42"
         in err
     )

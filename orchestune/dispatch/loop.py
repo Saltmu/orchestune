@@ -19,12 +19,19 @@ from typing import Any, TextIO
 
 from orchestune.config_contracts import ConfigError
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.reporting.summary import (
+    REASON_EARLY_DEATH_BACKOFF,
+    REASON_REVIEW_TIMEOUT_BACKOFF,
+    REASON_USAGE_LIMIT_BACKOFF,
+    REASON_USAGE_LIMIT_COOLDOWN,
+)
 from orchestune.dispatch.result import PhaseStatus
 from orchestune.execution_profiles import extract_target_name
 from orchestune.forge import Forge
 from orchestune.infra.cli_output import CliOutput, make_output
 from orchestune.infra.cli_progress import progress
 from orchestune.infra.process_utils import FileLock, FileLockContentionError
+from orchestune.integrator.review_gate import REASON_LOOKUP_UNKNOWN
 from orchestune.integrator.types import IntegrationStatus
 from orchestune.issue_parsing import ChildDiscoveryResult, find_children_by_parent
 from orchestune.labels import STATUS_LABEL_PREFIX, StatusLabel
@@ -304,8 +311,38 @@ def _is_held_worktree(wt: ActiveWorktree, held_issues: set[int]) -> bool:
     )
 
 
+_TIME_BASED_SKIP_REASONS = frozenset(
+    {
+        REASON_EARLY_DEATH_BACKOFF,
+        REASON_REVIEW_TIMEOUT_BACKOFF,
+        REASON_USAGE_LIMIT_BACKOFF,
+        REASON_USAGE_LIMIT_COOLDOWN,
+    }
+)
+
+
+def _has_transient_review_gate_failure(report: dict[str, Any]) -> bool:
+    raw_failures = report.get("child_review_gate_failures")
+    if not isinstance(raw_failures, list):
+        return False
+    return any(
+        isinstance(item, dict) and item.get("reason") == REASON_LOOKUP_UNKNOWN
+        for item in raw_failures
+    )
+
+
+def _has_time_based_skips(reports: list[Any]) -> bool:
+    return any(
+        getattr(skip, "reason", None) in _TIME_BASED_SKIP_REASONS
+        for report in reports
+        for skip in (getattr(report, "skips", ()) or ())
+    )
+
+
 def _review_gate_stalled(
-    outcome: CycleExecutionOutcome, state: RunState | None
+    outcome: CycleExecutionOutcome,
+    state: RunState | None,
+    gate_report: dict[str, Any],
 ) -> bool:
     result = outcome.run_result
     if (
@@ -313,6 +350,7 @@ def _review_gate_stalled(
         or outcome.exit_code
         or result is None
         or result.scheduling_deferred_reason is not None
+        or _has_transient_review_gate_failure(gate_report)
     ):
         return False
     reports = [
@@ -323,7 +361,7 @@ def _review_gate_stalled(
     if any(
         report.selected or report.promotion_events or report.forge_warnings
         for report in reports
-    ):
+    ) or _has_time_based_skips(reports):
         return False
     held, has_other_completions = _held_completions(result)
     if has_other_completions:
@@ -478,17 +516,15 @@ def _after_cycle(
         return reason
     _emit_cycle_notes(session, outcome, config.parent_issue_number)
     pending = _integration_pending(outcome.run_result, config.parent_issue_number)
-    review_gate_blocked = (
-        _review_gate_report(outcome.run_result, config.parent_issue_number) is not None
-    )
+    gate_report = _review_gate_report(outcome.run_result, config.parent_issue_number)
     children = (
         _discover_children(config, runtime)
-        if not pending and not review_gate_blocked and _idle_cycle(outcome)
+        if not pending and gate_report is None and _idle_cycle(outcome)
         else []
     )
     # A child can claim or complete while its Forge records are being fetched.
     state = _load_state(config, runtime)
-    if review_gate_blocked and _review_gate_stalled(outcome, state):
+    if gate_report is not None and _review_gate_stalled(outcome, state, gate_report):
         return LoopStopReason.HUMAN_INTERVENTION_REQUIRED
     if children and state is not None and _all_children_blocked(children, state):
         return LoopStopReason.HUMAN_INTERVENTION_REQUIRED
