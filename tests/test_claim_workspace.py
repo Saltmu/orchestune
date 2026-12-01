@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from orchestune.claim import workspace as claim_workspace
 from orchestune.claim.workspace import (
     ClaimWorkspace,
     assert_repository_identity_match,
@@ -332,9 +333,7 @@ class TestResolveClaimWorkspace:
         def fail_load(_root: object) -> dict[str, object]:
             raise AssertionError("find_and_load_config_file should not be called")
 
-        monkeypatch.setattr(
-            "orchestune.claim.workspace.find_and_load_config_file", fail_load
-        )
+        monkeypatch.setattr(claim_workspace, "find_and_load_config_file", fail_load)
         ws = resolve_claim_workspace(
             cwd=primary_repo,
             explicit_state_path="explicit_state.json",
