@@ -67,10 +67,22 @@ def _fail_if(kind: str) -> None:
 
 args = sys.argv[1:]
 if args[:2] == ["run", "mypy"]:
+    mypy_env_path = os.environ.get("CI_MYPY_ENV")
+    if mypy_env_path:
+        Path(mypy_env_path).write_text(
+            json.dumps(
+                {k: os.environ[k] for k in ("MYPY_CACHE_DIR",) if k in os.environ}
+            )
+        )
     _fail_if("mypy")
     raise SystemExit(0)
 if args[:2] == ["run", "pytest"]:
     key = "CI_PYTEST_ENV"
+    tmpdir_env_path = os.environ.get("CI_TMPDIR_ENV")
+    if tmpdir_env_path:
+        Path(tmpdir_env_path).write_text(
+            json.dumps({k: os.environ[k] for k in ("TMPDIR",) if k in os.environ})
+        )
     summary = (
         Path(os.environ["ORCHESTUNE_QUINT_REPLAY_DIR"])
         / "test_bounded_exploration_replays_on_production"
@@ -511,3 +523,58 @@ def test_powershell_timing_records_terminating_exception(tmp_path: Path) -> None
         quint_body="throw 'boom'\n",
     )
     _assert_timed_failure(run, "quint_toolchain", 1, record_started=False)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell CI path")
+def test_posix_local_ci_uses_shm_tmpdir_when_unset_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not (Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK)):
+        pytest.skip("/dev/shm is not writable")
+    tmpdir_env = tmp_path / "tmpdir-env.json"
+    monkeypatch.setenv("CI_TMPDIR_ENV", str(tmpdir_env))
+    monkeypatch.delenv("TMPDIR", raising=False)
+    run = _run_ci(tmp_path, "local-ci.sh", ["bash"])
+    assert run.result.returncode == 0, run.result.stderr
+    recorded = json.loads(tmpdir_env.read_text(encoding="utf-8"))
+    chosen = Path(recorded["TMPDIR"])
+    assert chosen.parent == Path("/dev/shm")
+    assert chosen.name.startswith("pytest_tmp.")
+    assert not chosen.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell CI path")
+def test_posix_local_ci_preserves_explicit_tmpdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    custom_tmp = tmp_path / "custom_tmp"
+    custom_tmp.mkdir()
+    tmpdir_env = tmp_path / "tmpdir-env.json"
+    monkeypatch.setenv("CI_TMPDIR_ENV", str(tmpdir_env))
+    monkeypatch.setenv("TMPDIR", str(custom_tmp))
+    run = _run_ci(tmp_path, "local-ci.sh", ["bash"])
+    assert run.result.returncode == 0, run.result.stderr
+    recorded = json.loads(tmpdir_env.read_text(encoding="utf-8"))
+    assert recorded["TMPDIR"] == str(custom_tmp)
+    assert custom_tmp.is_dir()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell CI path")
+def test_posix_local_ci_shared_mypy_cache_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mypy_env = tmp_path / "mypy-env.json"
+    monkeypatch.delenv("MYPY_CACHE_DIR", raising=False)
+    monkeypatch.setenv("CI_MYPY_ENV", str(mypy_env))
+
+    monkeypatch.delenv("ORCHESTUNE_SHARED_MYPY_CACHE", raising=False)
+    run_default = _run_ci(tmp_path / "default", "local-ci.sh", ["bash"])
+    assert run_default.result.returncode == 0, run_default.result.stderr
+    assert json.loads(mypy_env.read_text(encoding="utf-8")) == {}
+
+    monkeypatch.setenv("ORCHESTUNE_SHARED_MYPY_CACHE", "1")
+    run_shared = _run_ci(tmp_path / "shared", "local-ci.sh", ["bash"])
+    assert run_shared.result.returncode == 0, run_shared.result.stderr
+    shared_env = json.loads(mypy_env.read_text(encoding="utf-8"))
+    expected = (tmp_path / "shared" / "repo" / ".git" / "mypy_cache").resolve()
+    assert Path(shared_env["MYPY_CACHE_DIR"]).resolve() == expected
