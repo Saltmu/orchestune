@@ -531,16 +531,32 @@ def test_posix_local_ci_uses_shm_tmpdir_when_unset_and_cleans_up(
 ) -> None:
     if not (Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK)):
         pytest.skip("/dev/shm is not writable")
+    probe = Path("/dev/shm") / f"pytest_exec_probe_{os.getpid()}.sh"
+    try:
+        probe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        probe.chmod(0o755)
+        shm_executable = (
+            subprocess.run([str(probe)], check=False, capture_output=True).returncode
+            == 0
+        )
+    except OSError:
+        shm_executable = False
+    finally:
+        probe.unlink(missing_ok=True)
+
     tmpdir_env = tmp_path / "tmpdir-env.json"
     monkeypatch.setenv("CI_TMPDIR_ENV", str(tmpdir_env))
     monkeypatch.delenv("TMPDIR", raising=False)
     run = _run_ci(tmp_path, "local-ci.sh", ["bash"])
     assert run.result.returncode == 0, run.result.stderr
     recorded = json.loads(tmpdir_env.read_text(encoding="utf-8"))
-    chosen = Path(recorded["TMPDIR"])
-    assert chosen.parent == Path("/dev/shm")
-    assert chosen.name.startswith("pytest_tmp.")
-    assert not chosen.exists()
+    if shm_executable:
+        chosen = Path(recorded["TMPDIR"])
+        assert chosen.parent == Path("/dev/shm")
+        assert chosen.name.startswith("pytest_tmp.")
+        assert not chosen.exists()
+    else:
+        assert recorded == {}
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell CI path")
