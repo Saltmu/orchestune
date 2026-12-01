@@ -60,8 +60,8 @@ def _optional_path(config: dict[str, object], key: str) -> str | None:
 
 def _resolve_paths() -> _MaintenancePaths:
     try:
-        primary_root, _checkout_root = resolve_checkout_roots(Path.cwd())
-        config = find_and_load_config_file(primary_root)
+        primary_root, checkout_root = resolve_checkout_roots(Path.cwd())
+        config = find_and_load_config_file(checkout_root)
         run_state_raw = _optional_path(config, "run_state_path")
         worktree_raw = _optional_path(config, "worktree_root")
         workspace = resolve_claim_workspace(

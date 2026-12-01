@@ -528,7 +528,10 @@ def test_maintenance_cli_resolves_shared_paths_against_primary_checkout(
     )
 
     old_epoch = datetime.now(UTC).timestamp() - 30 * 86400
-    primary_log = repo / "logs" / "old.log"
+    (linked / "orchestune.toml").write_text(
+        'log_dir = "custom-logs"\n', encoding="utf-8"
+    )
+    primary_log = repo / "custom-logs" / "old.log"
     primary_log.parent.mkdir(parents=True)
     primary_log.write_text("old\n", encoding="utf-8")
     _set_mtime(primary_log, old_epoch)
