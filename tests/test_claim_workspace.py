@@ -280,6 +280,118 @@ class TestResolveClaimWorkspace:
         with pytest.raises((AttributeError, TypeError)):
             ws.repository_identity = "modified"  # type: ignore[misc]
 
+    @pytest.mark.parametrize(
+        ("toml_body"),
+        [
+            'run-state-path = ".orchestune/runtime/run_state.json"\n'
+            'worktree-root = ".orchestune/runtime/worktrees"\n',
+            'run_state_path = ".orchestune/runtime/run_state.json"\n'
+            'worktree_root = ".orchestune/runtime/worktrees"\n',
+        ],
+    )
+    def test_resolve_priority_explicit_over_orchestune_toml_over_pyproject(
+        self,
+        git_repo_with_worktree: tuple[Path, Path],
+        toml_body: str,
+    ) -> None:
+        primary_repo, _ = git_repo_with_worktree
+        (primary_repo / "pyproject.toml").write_text(
+            '[tool.orchestune]\nrun_state_path = "py_state.json"\nworktree_root = "py_wt"\n',
+            encoding="utf-8",
+        )
+        ws_py = resolve_claim_workspace(cwd=primary_repo)
+        assert ws_py.run_state_path == (primary_repo / "py_state.json").resolve()
+        assert ws_py.worktree_root == (primary_repo / "py_wt").resolve()
+
+        (primary_repo / "orchestune.toml").write_text(toml_body, encoding="utf-8")
+        ws_toml = resolve_claim_workspace(cwd=primary_repo)
+        assert (
+            ws_toml.run_state_path
+            == (primary_repo / ".orchestune/runtime/run_state.json").resolve()
+        )
+        assert (
+            ws_toml.worktree_root
+            == (primary_repo / ".orchestune/runtime/worktrees").resolve()
+        )
+
+        ws_explicit = resolve_claim_workspace(
+            cwd=primary_repo,
+            explicit_state_path="cli_state.json",
+            explicit_worktree_root="cli_wt",
+        )
+        assert ws_explicit.run_state_path == (primary_repo / "cli_state.json").resolve()
+        assert ws_explicit.worktree_root == (primary_repo / "cli_wt").resolve()
+
+    def test_resolve_does_not_read_config_when_both_explicit(
+        self,
+        git_repo_with_worktree: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        primary_repo, _ = git_repo_with_worktree
+
+        def fail_load(_root: object) -> dict[str, object]:
+            raise AssertionError("find_and_load_config_file should not be called")
+
+        monkeypatch.setattr(
+            "orchestune.claim.workspace.find_and_load_config_file", fail_load
+        )
+        ws = resolve_claim_workspace(
+            cwd=primary_repo,
+            explicit_state_path="explicit_state.json",
+            explicit_worktree_root="explicit_wt",
+        )
+        assert ws.run_state_path == (primary_repo / "explicit_state.json").resolve()
+        assert ws.worktree_root == (primary_repo / "explicit_wt").resolve()
+
+    def test_resolve_from_linked_worktree_uses_primary_orchestune_toml(
+        self,
+        git_repo_with_worktree: tuple[Path, Path],
+    ) -> None:
+        from orchestune.dispatch.config.loader import (
+            _default_resolve_dispatch_shared_paths,
+            _PathArgs,
+        )
+
+        primary_repo, linked_worktree = git_repo_with_worktree
+        (primary_repo / "orchestune.toml").write_text(
+            'run-state-path = ".orchestune/runtime/run_state.json"\n'
+            'worktree-root = ".orchestune/runtime/worktrees"\n',
+            encoding="utf-8",
+        )
+        ws_linked = resolve_claim_workspace(cwd=linked_worktree)
+        dispatch_state, dispatch_wt = _default_resolve_dispatch_shared_paths(
+            _PathArgs(), linked_worktree
+        )
+        assert (
+            ws_linked.run_state_path
+            == (primary_repo / ".orchestune/runtime/run_state.json").resolve()
+        )
+        assert (
+            ws_linked.worktree_root
+            == (primary_repo / ".orchestune/runtime/worktrees").resolve()
+        )
+        assert ws_linked.run_state_path == dispatch_state
+        assert ws_linked.worktree_root == dispatch_wt
+
+    @pytest.mark.parametrize(
+        "bad_toml",
+        [
+            'run-state-path = ""\n',
+            "worktree-root = 123\n",
+        ],
+    )
+    def test_resolve_invalid_config_path_raises_config_error(
+        self,
+        git_repo_with_worktree: tuple[Path, Path],
+        bad_toml: str,
+    ) -> None:
+        from orchestune.config_contracts import ConfigError
+
+        primary_repo, _ = git_repo_with_worktree
+        (primary_repo / "orchestune.toml").write_text(bad_toml, encoding="utf-8")
+        with pytest.raises(ConfigError):
+            resolve_claim_workspace(cwd=primary_repo)
+
 
 class TestResolveCheckoutRoots:
     def test_primary_checkout_returns_same_root_twice(

@@ -205,3 +205,42 @@ def test_run_doctor_reports_missing_workflow(tmp_path: Path) -> None:
     assert report.has_error
     assert report.configuration_status == "invalid"
     assert any(d.code == "dispatch.workflow.readable" for d in report.diagnostics)
+
+
+def test_check_ignore_all_runtime_paths_under_dot_orchestune_ok(tmp_path: Path) -> None:
+    from orchestune.dispatch.doctor.readiness import _check_ignore
+
+    _write(tmp_path, ".gitignore", "orchestune.toml\n.orchestune/\n")
+    config = {
+        "run-state-path": ".orchestune/runtime/run_state.json",
+        "events-log-path": ".orchestune/runtime/events.jsonl",
+        "not-needed-review-state-path": ".orchestune/runtime/not_needed_review_state.json",
+        "log-dir": ".orchestune/runtime/logs",
+        "worktree-root": ".orchestune/runtime/worktrees",
+        "report-dir": ".orchestune/reports/dispatch",
+    }
+    diag = _check_ignore(tmp_path, config)
+    assert diag.status == "ok"
+
+
+def test_check_ignore_root_runtime_paths_warns_with_remediation(tmp_path: Path) -> None:
+    from orchestune.dispatch.doctor.readiness import _check_ignore
+
+    _write(tmp_path, ".gitignore", "orchestune.toml\n.orchestune/\n")
+    diag = _check_ignore(tmp_path, {})
+    assert diag.status == "warning"
+    remed = diag.remediation or ""
+    assert "run_state.json" in remed
+    assert "events.jsonl" in remed
+    assert "not_needed_review_state.json" in remed
+    assert "logs/" in remed
+    assert "worktrees/" in remed
+    assert ".orchestune/runtime/" in remed
+
+
+def test_check_ignore_single_arg_backward_compatible(tmp_path: Path) -> None:
+    from orchestune.dispatch.doctor.readiness import _check_ignore
+
+    _write(tmp_path, ".gitignore", "orchestune.toml\n.orchestune/\n")
+    diag = _check_ignore(tmp_path)
+    assert diag.status == "ok"

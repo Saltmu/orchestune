@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
+from typing import Any
 
+from orchestune.config_contracts import ConfigError
 from orchestune.infra.git_cli import get_git_repository_paths, run_git
+from orchestune.infra.repository_config import find_and_load_config_file
 
 
 @dataclass(frozen=True)
@@ -114,6 +118,27 @@ def _read_core_worktree(common_dir: Path, toplevel: Path) -> Path | None:
     )
 
 
+def _configured_workspace_path(
+    config: Mapping[str, Any],
+    kebab_key: str,
+    snake_key: str,
+) -> str | None:
+    """Read an optional string path from config, checking kebab-case then snake_case."""
+    raw = config.get(kebab_key)
+    if raw is None:
+        raw = config.get(snake_key)
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ConfigError(
+            f"Configuration '{kebab_key}' must be a string, got {type(raw).__name__}"
+        )
+    stripped = raw.strip()
+    if not stripped:
+        raise ConfigError(f"Configuration '{kebab_key}' must not be empty")
+    return stripped
+
+
 def resolve_claim_workspace(
     cwd: str | Path | None = None,
     *,
@@ -124,6 +149,11 @@ def resolve_claim_workspace(
 
     Resolves primary checkout, linked worktrees, and subdirectories to the same
     canonical repository identity, run_state.json path, and run_state.lock path.
+
+    Priority order:
+      1. Explicit arguments (`explicit_state_path` / `explicit_worktree_root`)
+      2. Repository TOML config (`orchestune.toml` -> `pyproject.toml` `[tool.orchestune]`)
+      3. Legacy defaults (`"run_state.json"` / `"worktrees"`)
 
     `explicit_worktree_root`（#943レビュー対応(Codex P1, round4)）: dispatchは
     `DispatcherConfig.worktree_root`をデフォルト値（`<repo>/worktrees`）以外へ
@@ -149,12 +179,27 @@ def resolve_claim_workspace(
     )
     repository_identity = common_dir.as_posix()
 
+    config: Mapping[str, Any] = {}
+    if explicit_state_path is None or explicit_worktree_root is None:
+        config = find_and_load_config_file(primary_root)
+
+    effective_state_path: str | Path | None = (
+        explicit_state_path
+        if explicit_state_path is not None
+        else _configured_workspace_path(config, "run-state-path", "run_state_path")
+    )
+    effective_worktree_root: str | Path | None = (
+        explicit_worktree_root
+        if explicit_worktree_root is not None
+        else _configured_workspace_path(config, "worktree-root", "worktree_root")
+    )
+
     run_state_path = resolve_relative_to(
-        primary_root, explicit_state_path, "run_state.json"
+        primary_root, effective_state_path, "run_state.json"
     )
     lock_path = run_state_path.with_suffix(".lock")
     worktree_root = resolve_relative_to(
-        primary_root, explicit_worktree_root, "worktrees"
+        primary_root, effective_worktree_root, "worktrees"
     )
 
     return ClaimWorkspace(

@@ -347,3 +347,36 @@ def test_wizard_advanced_menu_edit_skip_readiness_check(tmp_path: Path):
     assert result.status == "saved"
     saved_text = (tmp_path / "orchestune.toml").read_text(encoding="utf-8")
     assert "skip-readiness-check = true" in saved_text
+
+
+def test_init_fresh_repo_writes_recommended_runtime_paths(tmp_path: Path):
+    from orchestune.config_wizard.questions import RECOMMENDED_RUNTIME_PATHS
+
+    prompt = MockPromptPort(
+        choice_responses=["auto", "claude", "preview", "save"],
+        text_responses=["pytest -v"],
+        integer_responses=[2, None, 3600],
+    )
+    result = run_config_wizard(mode="init", project_dir=tmp_path, prompt=prompt)
+    assert result.status == "saved"
+    saved_text = (tmp_path / "orchestune.toml").read_text(encoding="utf-8")
+    for key, val in RECOMMENDED_RUNTIME_PATHS.items():
+        assert f'{key} = "{val}"' in saved_text
+
+
+def test_init_with_legacy_run_state_preserves_paths_and_guides_migration(
+    tmp_path: Path,
+):
+    (tmp_path / "run_state.json").write_text("{}", encoding="utf-8")
+    prompt = MockPromptPort(
+        choice_responses=["auto", "claude", "preview", "save"],
+        text_responses=["pytest -v"],
+        integer_responses=[2, None, 3600],
+    )
+    result = run_config_wizard(mode="init", project_dir=tmp_path, prompt=prompt)
+    assert result.status == "saved"
+    saved_text = (tmp_path / "orchestune.toml").read_text(encoding="utf-8")
+    assert ".orchestune/runtime/" not in saved_text
+    joined_messages = "\n".join(prompt.messages)
+    assert ".orchestune/runtime/" in joined_messages
+    assert "orchestune doctor" in joined_messages
