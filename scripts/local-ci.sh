@@ -145,7 +145,14 @@ export ORCHESTUNE_QUINT_REPLAY_DIR="${QUINT_REPLAY_DIR}"
 
 if [ -z "${TMPDIR:-}" ] && [ -d "/dev/shm" ] && [ -w "/dev/shm" ]; then
   if PYTEST_SHM_TMPDIR=$(mktemp -d "/dev/shm/pytest_tmp.XXXXXX" 2>/dev/null); then
-    :
+    printf '#!/bin/sh\nexit 0\n' > "${PYTEST_SHM_TMPDIR}/.exec_probe.sh"
+    chmod +x "${PYTEST_SHM_TMPDIR}/.exec_probe.sh"
+    if "${PYTEST_SHM_TMPDIR}/.exec_probe.sh" 2>/dev/null; then
+      rm -f "${PYTEST_SHM_TMPDIR}/.exec_probe.sh"
+    else
+      rm -rf "${PYTEST_SHM_TMPDIR}" 2>/dev/null || true
+      PYTEST_SHM_TMPDIR=""
+    fi
   else
     PYTEST_SHM_TMPDIR=""
   fi
