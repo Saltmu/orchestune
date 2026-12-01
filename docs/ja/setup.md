@@ -505,7 +505,7 @@ orchestune.toml
 既存のルート直下配置（`run_state.json`・`events.jsonl`・`logs/`・`worktrees/` 等）に対する後方互換は維持されます。Orchestune は既存ファイルを無断で移動する暗黙マイグレーションを行いません。`.orchestune/runtime/` へ移行する場合は、上記の単独コマンド制約（`--state` 明示）を踏まえた上で以下の 4 ステップを手動で実施してください。
 
 1. **制御実行者を停止しアクティブな claim を空にする**: 稼働中の `orchestune dispatch --loop` や定期実行（GitHub Actions 等）を停止し、すべての進行中タスクを完了・GC（`orchestune gc --apply`）または解放して `active_worktrees` が空であることを確認する（一時停止中でも `active_worktrees` に残った claim の `worktree_path` は移動に追従しないため、空にしてから移動する）。
-2. **実行時ファイルを移動する**: `.orchestune/runtime/` を作成し、ルート直下の `run_state.json`（派生ファイル `.lock` / `.status-intents.json` / `.promotion-reports.json` を含む）・`events.jsonl`・`not_needed_review_state.json`・`logs/`・`worktrees/` を `.orchestune/runtime/` 配下へ移動する（`worktrees/` 配下に既存 worktree がある場合は `git worktree repair` または `orchestune gc --apply` 完了後に移動する）。
+2. **実行時ファイルを移動する**: `.orchestune/runtime/` を作成し、ルート直下の `run_state.json`（派生ファイル `.lock` / `.status-intents.json` / `.promotion-reports.json` を含む）・`events.jsonl`・`not_needed_review_state.json`・`logs/`・`worktrees/` を `.orchestune/runtime/` 配下へ移動する（残存する linked worktree を移動した場合は、移動**後**に primary checkout から新しいパスを指定して `git worktree repair .orchestune/runtime/worktrees/<name>` を実行し、Git のメタデータを更新する）。
 3. **`orchestune.toml` を更新する**: 上記の 6 パスを `orchestune.toml`（または `pyproject.toml` の `[tool.orchestune]`）へ記載し、`.gitignore` に `orchestune.toml` と `.orchestune/` が含まれることを確認する。
 4. **`orchestune doctor` と実効パスを確認する**: `orchestune doctor --execution-mode local` で `dispatch.config.readable` と `dispatch.readiness.ignore` が `ok` であることを確認し、単独コマンド（`claim` / `complete` / `gc` / `recover`）を実行する際は `--state .orchestune/runtime/run_state.json` を指定して同じ台帳を参照することを確認する。
 
