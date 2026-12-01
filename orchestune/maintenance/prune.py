@@ -13,7 +13,7 @@ from typing import Literal
 from orchestune.complete.contracts import CompleteStage
 from orchestune.infra.process_utils import FileLock, FileLockContentionError
 from orchestune.ledger.completion_records import InvalidLedgerRecord
-from orchestune.ledger.run_state import RunState, load_run_state
+from orchestune.ledger.run_state import RunState, load_run_state_readonly
 
 PruneTarget = Literal["all", "reports", "tmp", "logs"]
 _VALID_TARGETS = frozenset({"all", "reports", "tmp", "logs"})
@@ -111,8 +111,15 @@ def _build_protection_set(state: RunState) -> _ProtectionSet:
     )
 
 
-def _is_lock_name(name: str) -> bool:
-    return name.endswith(".lock") or name.endswith(".report.lock")
+def _is_active_lock_file(path: Path) -> bool:
+    name = path.name
+    if name.endswith(".report.lock"):
+        try:
+            with FileLock(path, timeout=0.0):
+                return False
+        except FileLockContentionError:
+            return True
+    return name.endswith(".lock")
 
 
 def _matches_protected_text(rel_text: str, protected: _ProtectionSet) -> bool:
@@ -139,7 +146,7 @@ def _dir_contains_protected(
         current_path = Path(current)
         for name in [*dirnames, *filenames]:
             child = current_path / name
-            if child.is_symlink() or _is_lock_name(name):
+            if child.is_symlink() or _is_active_lock_file(child):
                 return True
             resolved = child.resolve(strict=False)
             if not resolved.is_relative_to(root_resolved):
@@ -150,7 +157,7 @@ def _dir_contains_protected(
 
 
 def _is_protected(entry: Path, root_resolved: Path, protected: _ProtectionSet) -> bool:
-    if entry.is_symlink() or _is_lock_name(entry.name):
+    if entry.is_symlink() or _is_active_lock_file(entry):
         return True
     resolved = entry.resolve(strict=False)
     if not resolved.is_relative_to(root_resolved):
@@ -280,7 +287,7 @@ def _load_protection_locked(run_state_path: Path) -> _ProtectionSet:
     if not run_state_path.exists():
         return _build_protection_set(RunState())
     try:
-        state = load_run_state(run_state_path)
+        state = load_run_state_readonly(run_state_path)
     except (OSError, ValueError, RuntimeError) as exc:
         raise MaintenancePruneError(
             f"Failed to load run_state at {run_state_path}: {exc}"

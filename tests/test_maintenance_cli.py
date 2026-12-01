@@ -283,6 +283,17 @@ def test_prune_protects_active_incomplete_locks_latest_symlinks_and_outside_path
     (lock_dir / "state.lock").write_text("lock\n", encoding="utf-8")
     _set_mtime(lock_dir, old_epoch)
 
+    parent1_newest = report_dir / "parent-1" / "run-newest"
+    parent1_newest.mkdir(parents=True)
+    (parent1_newest / "result.json").write_text("{}", encoding="utf-8")
+    _set_mtime(parent1_newest, now_epoch - 60)
+
+    released_report_dir = report_dir / "parent-1" / "run-released"
+    released_report_dir.mkdir(parents=True)
+    (released_report_dir / "result.json").write_text("{}", encoding="utf-8")
+    (released_report_dir / "result.json.report.lock").write_text("", encoding="utf-8")
+    _set_mtime(released_report_dir, old_epoch - 10)
+
     report_lock_file = (
         report_dir / "parent-1" / "run-locked" / "result.json.report.lock"
     )
@@ -345,21 +356,24 @@ def test_prune_protects_active_incomplete_locks_latest_symlinks_and_outside_path
     incomplete_res_log.write_text("pending handoff\n", encoding="utf-8")
     _set_mtime(incomplete_res_log, old_epoch)
 
-    result = prune_runtime_artifacts(
-        repo_root=repo,
-        run_state_path=run_state_path,
-        report_dir=report_dir,
-        log_dir=log_dir,
-        tmp_dir=tmp_dir,
-        target="all",
-        keep_days=14,
-        keep_latest=1,
-        apply=True,
-        now=now_epoch,
-    )
+    with FileLock(report_lock_file, timeout=0.0):
+        result = prune_runtime_artifacts(
+            repo_root=repo,
+            run_state_path=run_state_path,
+            report_dir=report_dir,
+            log_dir=log_dir,
+            tmp_dir=tmp_dir,
+            target="all",
+            keep_days=14,
+            keep_latest=1,
+            apply=True,
+            now=now_epoch,
+        )
 
     assert result.applied is True
-    assert result.candidates == ()
+    assert [c.path for c in result.candidates] == [released_report_dir]
+    assert not released_report_dir.exists()
+    assert parent1_newest.exists()
     assert result.skipped_protected >= 5
     assert active_log.exists()
     assert incomplete_tmp.exists()
@@ -436,11 +450,13 @@ def test_maintenance_boundaries_and_plain_output(
     assert main(["prune"]) == 2
     (repo / "orchestune.toml").unlink()
 
-    # Corrupted run_state.json -> MaintenancePruneError and CLI exit 1
+    # Corrupted run_state.json -> MaintenancePruneError and CLI exit 1 without quarantine
     run_state_path = repo / "run_state.json"
     run_state_path.write_text("{corrupt", encoding="utf-8")
     assert main(["prune"]) == 1
-    run_state_path.write_text("{corrupt", encoding="utf-8")
+    assert run_state_path.exists()
+    assert run_state_path.read_text(encoding="utf-8") == "{corrupt"
+    assert not list(repo.glob("run_state.json.corrupt.*"))
     with pytest.raises(MaintenancePruneError):
         prune_runtime_artifacts(
             repo_root=repo,
@@ -475,3 +491,54 @@ def test_maintenance_boundaries_and_plain_output(
             log_dir=repo / "logs",
             target="invalid",  # type: ignore[arg-type]
         )
+
+
+def test_maintenance_cli_resolves_shared_paths_against_primary_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from orchestune.maintenance.cli import main
+
+    repo = _init_repo(tmp_path)
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Test"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    (repo / "README.md").write_text("init\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "add", "README.md"], cwd=repo, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True
+    )
+
+    linked = tmp_path / "linked-wt"
+    subprocess.run(
+        ["git", "worktree", "add", str(linked), "-b", "wt-branch"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+
+    old_epoch = datetime.now(UTC).timestamp() - 30 * 86400
+    primary_log = repo / "logs" / "old.log"
+    primary_log.parent.mkdir(parents=True)
+    primary_log.write_text("old\n", encoding="utf-8")
+    _set_mtime(primary_log, old_epoch)
+
+    monkeypatch.chdir(linked)
+    rc = main(["prune", "--target", "logs", "--keep-days", "14", "--json", "--apply"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["applied"] is True
+    assert [Path(c["path"]).resolve() for c in payload["candidates"]] == [
+        primary_log.resolve()
+    ]
+    assert not primary_log.exists()

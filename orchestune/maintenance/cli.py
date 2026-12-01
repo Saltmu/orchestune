@@ -10,7 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
 
-from orchestune.claim.workspace import resolve_claim_workspace, resolve_relative_to
+from orchestune.claim.workspace import (
+    resolve_checkout_roots,
+    resolve_claim_workspace,
+    resolve_relative_to,
+)
 from orchestune.config_contracts import ConfigError
 from orchestune.infra.apply_mode import add_apply_switch
 from orchestune.infra.repository_config import find_and_load_config_file
@@ -56,8 +60,8 @@ def _optional_path(config: dict[str, object], key: str) -> str | None:
 
 def _resolve_paths() -> _MaintenancePaths:
     try:
-        base_workspace = resolve_claim_workspace()
-        config = find_and_load_config_file(base_workspace.repository_root)
+        primary_root, _checkout_root = resolve_checkout_roots(Path.cwd())
+        config = find_and_load_config_file(primary_root)
         run_state_raw = _optional_path(config, "run_state_path")
         worktree_raw = _optional_path(config, "worktree_root")
         workspace = resolve_claim_workspace(
@@ -67,18 +71,21 @@ def _resolve_paths() -> _MaintenancePaths:
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         raise ConfigError(f"unable to resolve maintenance paths: {exc}") from exc
 
-    root = workspace.repository_root
     return _MaintenancePaths(
-        primary_root=root,
+        primary_root=primary_root,
         run_state_path=workspace.run_state_path,
         events_log_path=resolve_relative_to(
-            root, _optional_path(config, "events_log_path"), "events.jsonl"
+            primary_root, _optional_path(config, "events_log_path"), "events.jsonl"
         ),
-        log_dir=resolve_relative_to(root, _optional_path(config, "log_dir"), "logs"),
+        log_dir=resolve_relative_to(
+            primary_root, _optional_path(config, "log_dir"), "logs"
+        ),
         report_dir=resolve_relative_to(
-            root, _optional_path(config, "report_dir"), ".orchestune/reports/dispatch"
+            primary_root,
+            _optional_path(config, "report_dir"),
+            ".orchestune/reports/dispatch",
         ),
-        archive_dir=root / ".orchestune" / "archives",
+        archive_dir=primary_root / ".orchestune" / "archives",
     )
 
 
