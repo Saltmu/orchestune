@@ -16,6 +16,7 @@ from orchestune.claim.workspace import (
     resolve_relative_to,
 )
 from orchestune.config_contracts import ConfigError
+from orchestune.config_schema import validate_toml_config
 from orchestune.infra.apply_mode import add_apply_switch
 from orchestune.infra.repository_config import find_and_load_config_file
 from orchestune.ledger.events_compaction import (
@@ -49,10 +50,12 @@ class _MaintenancePaths:
     archive_dir: Path
 
 
-def _optional_path(config: dict[str, object], key: str) -> str | None:
+def _optional_path(config: dict[str, object], key: str) -> str | Path | None:
     value = config.get(key)
     if value is None:
         return None
+    if isinstance(value, Path):
+        return value
     if not isinstance(value, str) or not value.strip():
         raise ConfigError(f"config key {key!r} must be a non-empty string")
     return value
@@ -61,7 +64,7 @@ def _optional_path(config: dict[str, object], key: str) -> str | None:
 def _resolve_paths() -> _MaintenancePaths:
     try:
         primary_root, checkout_root = resolve_checkout_roots(Path.cwd())
-        config = find_and_load_config_file(checkout_root)
+        config = validate_toml_config(find_and_load_config_file(checkout_root))
         run_state_raw = _optional_path(config, "run_state_path")
         worktree_raw = _optional_path(config, "worktree_root")
         workspace = resolve_claim_workspace(
