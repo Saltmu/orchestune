@@ -30,11 +30,13 @@ _HEAVY_TEST_MODULE_PRIORITY: dict[str, int] = {
 _AST_SCAN_TEST_MODULES: tuple[str, ...] = (
     "tests/test_active_worktree_ownership_architecture.py",
     "tests/test_architecture.py",
+    "tests/test_architecture_duplicate_functions.py",
     "tests/test_architecture_forge_patch.py",
     "tests/test_architecture_internals.py",
     "tests/test_architecture_layer_table.py",
     "tests/test_architecture_private_imports.py",
     "tests/test_architecture_source_support.py",
+    "tests/test_architecture_string_patches.py",
     "tests/test_dispatch_dependency_boundary.py",
     "tests/test_footprint_paths.py",
     "tests/test_labels.py",

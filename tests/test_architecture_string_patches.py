@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from architecture_source_support import _source_ast
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TESTS_ROOT = REPO_ROOT / "tests"
@@ -45,13 +46,18 @@ def count_string_patches(
     Excludes patch.object and object-target monkeypatch.setattr.
     Returns (total, {module_key: count}) where module_key is target.rsplit(".", 1)[0].
     """
+    use_cache = test_paths is None
     if test_paths is None:
         test_paths = sorted(TESTS_ROOT.rglob("*.py"))
 
     counts: Counter[str] = Counter()
     for path in test_paths:
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            tree = (
+                _source_ast(path)
+                if use_cache
+                else ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            )
         except (SyntaxError, UnicodeDecodeError):
             continue
 
@@ -239,8 +245,8 @@ class TestArchitectureDecoupling:
             REPO_ROOT / "orchestune" / "dispatch" / "pre_scheduling_integration.py"
         )
 
-        dispatcher_tree = ast.parse(dispatcher_path.read_text(encoding="utf-8"))
-        psi_tree = ast.parse(psi_path.read_text(encoding="utf-8"))
+        dispatcher_tree = _source_ast(dispatcher_path)
+        psi_tree = _source_ast(psi_path)
 
         dispatcher_fns = {
             node.name

@@ -6,6 +6,8 @@ import ast
 from collections import defaultdict
 from pathlib import Path
 
+from architecture_source_support import _source_ast
+
 
 def _function_body_without_docstring(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
@@ -35,7 +37,7 @@ def test_no_duplicate_functions_over_600_ast_chars() -> None:
     for py_file in sorted(src_root.rglob("*.py")):
         rel_path = py_file.relative_to(repo_root).as_posix()
         try:
-            tree = ast.parse(py_file.read_text("utf-8"), filename=rel_path)
+            tree = _source_ast(py_file)
         except Exception as exc:
             raise AssertionError(f"Failed to parse {rel_path}: {exc}") from exc
 

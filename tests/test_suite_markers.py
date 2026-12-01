@@ -75,7 +75,7 @@ def test_architecture_source_support_priority_precedes_forge_patch() -> None:
 
 def test_ast_scan_test_modules_files_exist() -> None:
     repo_root = Path(__file__).parents[1]
-    assert len(_AST_SCAN_TEST_MODULES) == 11
+    assert len(_AST_SCAN_TEST_MODULES) == 13
     assert "tests/test_labels.py" in _AST_SCAN_TEST_MODULES
     assert "tests/test_architecture_source_support.py" in _AST_SCAN_TEST_MODULES
     for rel_path in _AST_SCAN_TEST_MODULES:
