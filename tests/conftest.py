@@ -992,3 +992,26 @@ def _guard_dispatch_cycle_ensure_parent_branch(
             isolate_parent_branch_ready,
         )
     yield
+
+
+@pytest.fixture(scope="session")
+def built_package_artifacts(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[Path, Path]:
+    repo_root = Path(__file__).parents[1]
+    out_dir = tmp_path_factory.mktemp("dist")
+    result = subprocess.run(
+        ["uv", "build", "--out-dir", str(out_dir)],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (
+        result.returncode == 0
+    ), f"uv build failed:\nSTDOUT: {result.stdout}\nSTDERR: {result.stderr}"
+    wheels = sorted(out_dir.glob("*.whl"))
+    sdists = sorted(out_dir.glob("*.tar.gz"))
+    assert len(wheels) == 1, f"Expected 1 wheel file, found {wheels}"
+    assert len(sdists) == 1, f"Expected 1 sdist file, found {sdists}"
+    return wheels[0], sdists[0]

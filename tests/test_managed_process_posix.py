@@ -23,8 +23,9 @@ pytestmark = pytest.mark.skipif(
 PY = sys.executable
 
 # The managed-process timeout counts from before the child starts, so tests that
-# need a child to record its PID first must not race interpreter startup (#1459).
-START_HEADROOM_SECONDS = 5.0
+# need a child to record its PID first use /bin/sh (~2ms startup) with modest
+# headroom to avoid racing interpreter startup (#1459).
+START_HEADROOM_SECONDS = 0.8
 
 
 def _write_scripts(tmp_path: Path, *, parent_body: str) -> tuple[Path, Path]:
@@ -101,20 +102,22 @@ def _read_pids(path: Path, count: int) -> list[int]:
 
 
 def test_timeout_stops_child_and_grandchild(tmp_path: Path) -> None:
-    pid_file = tmp_path / "pids"
-    parent, pids = _write_scripts(
-        tmp_path,
-        parent_body=(
-            f"while not (os.path.exists({str(pid_file)!r})"
-            f" and os.path.getsize({str(pid_file)!r}) > 0): time.sleep(0.05)\n"
-            f"open({str(pid_file)!r}, 'a').write(str(os.getpid()) + ' ')\n"
-            "time.sleep(60)\n"
-        ),
-    )
+    pids = tmp_path / "pids"
 
-    # The timeout runs from before the parent starts, so leave headroom for a
-    # slow grandchild start; the parent waits for the grandchild's PID first.
-    result = _run_script(parent, timeout=START_HEADROOM_SECONDS)
+    result = run_managed(
+        ManagedProcessSpec(
+            args=[
+                "/bin/sh",
+                "-c",
+                'sleep 60 & child=$!; printf "%s %s " "$child" "$$" > "$1"; wait',
+                "_",
+                str(pids),
+            ],
+            stage="ci",
+            timeout_seconds=START_HEADROOM_SECONDS,
+            term_grace_seconds=0.3,
+        )
+    )
 
     assert result.outcome is ProcessOutcome.TIMED_OUT
     assert result.stop_confirmed is True
@@ -126,17 +129,21 @@ def test_child_ignoring_sigterm_is_killed_after_the_grace_period(
     tmp_path: Path,
 ) -> None:
     pids = tmp_path / "pids"
-    script = tmp_path / "stubborn.py"
-    script.write_text(
-        "import os, signal, time\n"
-        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-        f"open({str(pids)!r}, 'w').write(str(os.getpid()))\n"
-        "time.sleep(60)\n",
-        encoding="utf-8",
-    )
 
-    # Headroom for a slow interpreter start: the PID is recorded after startup.
-    result = _run_script(script, timeout=START_HEADROOM_SECONDS)
+    result = run_managed(
+        ManagedProcessSpec(
+            args=[
+                "/bin/sh",
+                "-c",
+                'trap "" TERM; printf "%s" "$$" > "$1"; sleep 60',
+                "_",
+                str(pids),
+            ],
+            stage="ci",
+            timeout_seconds=START_HEADROOM_SECONDS,
+            term_grace_seconds=0.3,
+        )
+    )
 
     assert result.outcome is ProcessOutcome.TIMED_OUT
     assert result.stop_confirmed is True

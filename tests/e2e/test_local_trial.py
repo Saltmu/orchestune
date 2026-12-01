@@ -153,9 +153,10 @@ sys.exit(0)
 """
 
 
-@pytest.fixture
-def e2e_setup(tmp_path: Path):
-    bin_dir = tmp_path / "bin"
+@pytest.fixture(scope="module")
+def _e2e_template(tmp_path_factory: pytest.TempPathFactory):
+    base_dir = tmp_path_factory.mktemp("e2e_template")
+    bin_dir = base_dir / "bin"
     bin_dir.mkdir()
     fake_codex = bin_dir / "codex"
     fake_codex.write_text(_FAKE_CODEX_SCRIPT)
@@ -166,7 +167,7 @@ def e2e_setup(tmp_path: Path):
         fake_codex_cmd = bin_dir / "codex.cmd"
         fake_codex_cmd.write_text(f'@"{sys.executable}" "{fake_codex}" %*\n')
 
-    repo_dir = tmp_path / "repo"
+    repo_dir = base_dir / "repo"
     repo_dir.mkdir()
 
     # Initial git repo
@@ -180,10 +181,6 @@ def e2e_setup(tmp_path: Path):
     else:
         path_dirs.extend(["/bin", "/usr/bin"])
     env["PATH"] = os.pathsep.join(path_dirs)
-
-    marker_dir = tmp_path / "markers"
-    marker_dir.mkdir()
-    env["FAKE_CODEX_MARKER_DIR"] = str(marker_dir)
 
     subprocess.run(
         ["git", "init", "-b", "main"],
@@ -211,6 +208,19 @@ def e2e_setup(tmp_path: Path):
     subprocess.run(
         ["git", "commit", "-m", "initial commit"], cwd=repo_dir, env=env, check=True
     )
+
+    return {"repo_dir": repo_dir, "base_env": env}
+
+
+@pytest.fixture
+def e2e_setup(tmp_path: Path, _e2e_template: dict):
+    repo_dir = tmp_path / "repo"
+    shutil.copytree(_e2e_template["repo_dir"], repo_dir)
+
+    marker_dir = tmp_path / "markers"
+    marker_dir.mkdir()
+    env = dict(_e2e_template["base_env"])
+    env["FAKE_CODEX_MARKER_DIR"] = str(marker_dir)
 
     req_file = tmp_path / "request.txt"
     req_file.write_text("Please implement requested sample feature.\n")

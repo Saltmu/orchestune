@@ -267,24 +267,11 @@ def test_missing_or_malformed_resource_is_an_error(monkeypatch, tmp_path):
         load_stage_definitions()
 
 
-def test_real_wheel_and_sdist_include_loadable_resource(tmp_path):
-    output = tmp_path / "dist"
-    result = subprocess.run(
-        [
-            "uv",
-            "--cache-dir",
-            str(ROOT / ".orchestune/uv-cache"),
-            "build",
-            "--out-dir",
-            str(output),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
-    (wheel,) = output.glob("*.whl")
-    (sdist,) = output.glob("*.tar.gz")
+@pytest.mark.xdist_group("packaging")
+def test_real_wheel_and_sdist_include_loadable_resource(
+    tmp_path: Path, built_package_artifacts: tuple[Path, Path]
+):
+    wheel, sdist = built_package_artifacts
     resource = "orchestune/workflow/stages.toml"
     with tarfile.open(sdist) as archive:
         assert any(name.endswith("/" + resource) for name in archive.getnames())

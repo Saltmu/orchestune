@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).parents[1]
+pytestmark = pytest.mark.xdist_group("packaging")
 DISTRIBUTABLE_SKILLS = frozenset(
     {
         "orchestune",
@@ -44,27 +45,11 @@ def _expected_distributable_skill_files() -> set[str]:
     return result
 
 
-@pytest.fixture(scope="module")
-def built_artifacts(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
-    out_dir = tmp_path_factory.mktemp("dist")
-    result = subprocess.run(
-        ["uv", "build", "--out-dir", str(out_dir)],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert (
-        result.returncode == 0
-    ), f"uv build failed:\nSTDOUT: {result.stdout}\nSTDERR: {result.stderr}"
-
-    wheels = sorted(out_dir.glob("*.whl"))
-    sdists = sorted(out_dir.glob("*.tar.gz"))
-
-    assert len(wheels) == 1, f"Expected 1 wheel file, found {wheels}"
-    assert len(sdists) == 1, f"Expected 1 sdist file, found {sdists}"
-
-    return wheels[0], sdists[0]
+@pytest.fixture(scope="session")
+def built_artifacts(
+    built_package_artifacts: tuple[Path, Path],
+) -> tuple[Path, Path]:
+    return built_package_artifacts
 
 
 def test_wheel_contains_distributable_skills(
@@ -165,24 +150,11 @@ def test_wheel_contains_package_and_entry_points(
     assert scripts == EXPECTED_ENTRY_POINTS
 
 
-def test_build_does_not_pollute_repo(tmp_path: Path) -> None:
+def test_build_does_not_pollute_repo(built_artifacts: tuple[Path, Path]) -> None:
+    wheel_path, sdist_path = built_artifacts
+    assert wheel_path.is_file()
+    assert sdist_path.is_file()
     dist_dir = REPO_ROOT / "dist"
-    assert (
-        not dist_dir.exists()
-    ), f"Repository root polluted with dist directory prior to build: {dist_dir}"
-
-    out_dir = tmp_path / "dist"
-    result = subprocess.run(
-        ["uv", "build", "--out-dir", str(out_dir)],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert (
-        result.returncode == 0
-    ), f"uv build failed:\nSTDOUT: {result.stdout}\nSTDERR: {result.stderr}"
-
     assert (
         not dist_dir.exists()
     ), f"Repository root polluted with dist directory after build: {dist_dir}"
