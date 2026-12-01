@@ -291,7 +291,8 @@ The responsibilities of each ledger module, the ownership contracts, and the
 boundaries of `targets`, repository configuration, and the consistency status
 kernel are described in [Shared Execution Ledger & Package Boundaries (ledger.md)](architecture/ledger.md).
 `ledger.recovery_receipts` owns the typed operation-specific recovery receipt
-records and their JSON codec.
+records and their JSON codec, and `ledger.events_compaction` handles single-owner-locked
+atomic compaction, archiving, and `intent_id` checkpoint preservation for `events.jsonl`.
 `ledger.run_state_compaction` provides fail-closed archiving and compaction of completed history in `run_state.json`.
 For detailed `ActiveWorktree` specifications and lifecycle priority rules, see
 [Stateless CI & Self-Healing State Recovery (state-recovery.md)](architecture/state-recovery.md#active-worktree-lifecycle).
