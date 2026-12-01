@@ -1,0 +1,195 @@
+"""Unit tests for scripts/select_impacted_tests.py."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import scripts.select_impacted_tests as select_impacted_tests_mod
+from scripts.select_impacted_tests import (
+    SelectionResult,
+    collect_changed_files,
+    compute_changed_files_digest,
+    main,
+    select_impacted_tests,
+)
+
+
+def _write_py(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+def _make_sample_repo(root: Path) -> None:
+    _write_py(root / "orchestune" / "__init__.py", "")
+    _write_py(root / "orchestune" / "mod_a.py", "def fn_a() -> int:\n    return 1\n")
+    _write_py(
+        root / "orchestune" / "mod_b.py",
+        "from orchestune.mod_a import fn_a\n\ndef fn_b() -> int:\n    return fn_a() + 1\n",
+    )
+    _write_py(root / "orchestune" / "mod_c.py", "def fn_c() -> int:\n    return 3\n")
+    _write_py(
+        root / "tests" / "test_a.py",
+        "from orchestune.mod_a import fn_a\n\ndef test_a() -> None:\n    assert fn_a() == 1\n",
+    )
+    _write_py(
+        root / "tests" / "test_b.py",
+        "from orchestune.mod_b import fn_b\n\ndef test_b() -> None:\n    assert fn_b() == 2\n",
+    )
+    _write_py(
+        root / "tests" / "test_c.py",
+        "from orchestune.mod_c import fn_c\n\ndef test_c() -> None:\n    assert fn_c() == 3\n",
+    )
+
+
+def _stub_changed_files(
+    monkeypatch: pytest.MonkeyPatch,
+    files: tuple[str, ...],
+    error: str | None = None,
+) -> None:
+    def _fake_collect(
+        worktree_root: Path, base_sha: str
+    ) -> tuple[tuple[str, ...], str | None]:
+        return files, error
+
+    monkeypatch.setattr(
+        select_impacted_tests_mod,
+        "collect_changed_files",
+        _fake_collect,
+    )
+
+
+def test_impacted_tests_include_direct_and_one_hop_reverse_deps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_sample_repo(tmp_path)
+    _stub_changed_files(monkeypatch, ("orchestune/mod_a.py",))
+
+    result = select_impacted_tests(tmp_path, "HEAD")
+
+    assert isinstance(result, SelectionResult)
+    assert result.fallback_to_full is False
+    assert result.quint_required is False
+    assert result.selected_tests == ("tests/test_a.py", "tests/test_b.py")
+    assert "tests/test_c.py" not in result.selected_tests
+
+
+def test_docs_only_change_runs_only_contract_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_sample_repo(tmp_path)
+    _write_py(
+        tmp_path / "tests" / "test_ci_workflow.py",
+        "def test_ci() -> None:\n    pass\n",
+    )
+    _stub_changed_files(monkeypatch, ("docs/ja/usage.md",))
+
+    result = select_impacted_tests(tmp_path, "HEAD")
+
+    assert result.selected_tests == ()
+    assert result.fallback_to_full is False
+    assert result.quint_required is False
+    assert result.contract_tests == ("tests/test_ci_workflow.py",)
+    assert result.all_tests == result.contract_tests
+
+
+@pytest.mark.parametrize(
+    "fallback_file",
+    ["pyproject.toml", "tests/conftest.py", "scripts/local-ci.sh"],
+)
+def test_fallback_files_trigger_full_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fallback_file: str
+) -> None:
+    _make_sample_repo(tmp_path)
+    _stub_changed_files(monkeypatch, (fallback_file,))
+
+    result = select_impacted_tests(tmp_path, "HEAD")
+
+    assert result.fallback_to_full is True
+    assert len(result.fallback_reasons) >= 1
+    assert any(fallback_file in reason for reason in result.fallback_reasons)
+
+
+def test_git_failure_fails_closed_to_full(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_sample_repo(tmp_path)
+
+    def _failing_run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=args[0], returncode=128, stdout="", stderr="fatal: bad revision"
+        )
+
+    monkeypatch.setattr(subprocess, "run", _failing_run)
+    files, err = collect_changed_files(tmp_path, "bad-sha")
+    assert files == ()
+    assert err is not None
+
+    result = select_impacted_tests(tmp_path, "bad-sha")
+    assert result.fallback_to_full is True
+    assert result.fallback_reasons
+
+
+@pytest.mark.parametrize(
+    ("changed_path", "expected"),
+    [
+        ("specs/x.qnt", True),
+        ("orchestune/dag/foo.py", True),
+        ("tests/test_status_machine_stateful.py", True),
+        ("orchestune/mod_c.py", False),
+    ],
+)
+def test_quint_trigger_detection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    changed_path: str,
+    expected: bool,
+) -> None:
+    _make_sample_repo(tmp_path)
+    _stub_changed_files(monkeypatch, (changed_path,))
+
+    result = select_impacted_tests(tmp_path, "HEAD")
+
+    assert result.quint_required is expected
+
+
+def test_changed_files_digest_is_deterministic_and_sensitive() -> None:
+    d1 = compute_changed_files_digest(["b.py", "a.py", "a.py"])
+    d2 = compute_changed_files_digest(["a.py", "b.py"])
+    d3 = compute_changed_files_digest(["a.py", "b.py", "c.py"])
+
+    assert d1 == d2
+    assert len(d1) == 64
+    assert d1 != d3
+
+
+def test_cli_json_output_contains_all_expected_keys(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _make_sample_repo(tmp_path)
+    _stub_changed_files(monkeypatch, ("orchestune/mod_a.py",))
+
+    exit_code = main(["--base-sha", "HEAD", "--worktree", str(tmp_path), "--json"])
+    assert exit_code == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    expected_keys = {
+        "base_sha",
+        "changed_files",
+        "changed_files_digest",
+        "fallback_to_full",
+        "fallback_reasons",
+        "quint_required",
+        "contract_tests",
+        "selected_tests",
+        "all_tests",
+    }
+    assert set(payload.keys()) == expected_keys
+    assert payload["base_sha"] == "HEAD"
+    assert payload["selected_tests"] == ["tests/test_a.py", "tests/test_b.py"]

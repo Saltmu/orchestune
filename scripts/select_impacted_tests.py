@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Deterministic change-impacted test selector and Quint trigger detector."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import fnmatch
+import hashlib
+import json
+import subprocess
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from tests.suite_collection_support import _AST_SCAN_TEST_MODULES  # noqa: E402
+
+CONTRACT_CORE_TESTS: tuple[str, ...] = tuple(
+    sorted(
+        {
+            *_AST_SCAN_TEST_MODULES,
+            "tests/test_docs_spec_sync.py",
+            "tests/test_ci_workflow.py",
+            "tests/test_complete_ci_evidence.py",
+        }
+    )
+)
+
+FULL_FALLBACK_FILES: frozenset[str] = frozenset(
+    {
+        "pyproject.toml",
+        "uv.lock",
+        "tests/conftest.py",
+        "tests/suite_collection_support.py",
+        "scripts/local-ci.sh",
+        "scripts/local-ci.ps1",
+        ".github/workflows/ci.yml",
+        "scripts/select_impacted_tests.py",
+    }
+)
+
+QUINT_TRIGGER_PREFIXES: tuple[str, ...] = (
+    "specs/",
+    "orchestune/dag/",
+    "orchestune/dependencies/",
+    "orchestune/dispatch/",
+    "orchestune/ledger/",
+)
+
+QUINT_TRIGGER_EXACT: frozenset[str] = frozenset(
+    {
+        "scripts/quint-check.sh",
+        "scripts/quint-check.ps1",
+        "package.json",
+        "package-lock.json",
+    }
+)
+
+QUINT_TRIGGER_TEST_GLOBS: tuple[str, ...] = (
+    "tests/test_quint*.py",
+    "tests/*stateful*.py",
+)
+
+QUINT_REQUIRED_TESTS: tuple[str, ...] = (
+    "tests/test_quint_dependency_replay.py",
+    "tests/test_dependency_liveness_stateful.py",
+    "tests/test_status_reconciliation_stateful.py",
+    "tests/test_status_events_stateful.py",
+    "tests/test_status_machine_stateful.py",
+)
+
+SCRIPT_SKILL_TEST_GLOB_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("scripts/detect_bloat.py", ("tests/test_detect_bloat*.py",)),
+    ("scripts/ci_baseline.py", ("tests/test_ci_baseline.py",)),
+    ("scripts/setup-git-hooks.", ("tests/test_setup_git_hooks.py",)),
+    ("scripts/jev_", ("tests/test_jev_*.py",)),
+    ("scripts/review_", ("tests/test_review_*.py",)),
+    ("scripts/wait_for_review.py", ("tests/test_wait_for_review*.py",)),
+    (
+        "skills/",
+        (
+            "tests/test_skill*.py",
+            "tests/test_workflow*.py",
+            "tests/test_wheel_skills_packaging.py",
+        ),
+    ),
+)
+
+
+@dataclass(frozen=True)
+class SelectionResult:
+    base_sha: str
+    changed_files: tuple[str, ...]
+    changed_files_digest: str
+    fallback_to_full: bool
+    fallback_reasons: tuple[str, ...]
+    quint_required: bool
+    contract_tests: tuple[str, ...]
+    selected_tests: tuple[str, ...]
+    all_tests: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "base_sha": self.base_sha,
+            "changed_files": list(self.changed_files),
+            "changed_files_digest": self.changed_files_digest,
+            "fallback_to_full": self.fallback_to_full,
+            "fallback_reasons": list(self.fallback_reasons),
+            "quint_required": self.quint_required,
+            "contract_tests": list(self.contract_tests),
+            "selected_tests": list(self.selected_tests),
+            "all_tests": list(self.all_tests),
+        }
+
+
+def _normalize_rel_path(raw: str) -> str:
+    return raw.strip().replace("\\", "/").lstrip("./")
+
+
+def collect_changed_files(
+    worktree_root: Path, base_sha: str
+) -> tuple[tuple[str, ...], str | None]:
+    """Collect union of committed diff, unstaged, staged, and untracked files."""
+    commands = (
+        ["git", "diff", "--name-only", f"{base_sha}...HEAD"],
+        ["git", "diff", "--name-only"],
+        ["git", "diff", "--cached", "--name-only"],
+        ["git", "ls-files", "--others", "--exclude-standard"],
+    )
+    collected: set[str] = set()
+    for cmd in commands:
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=worktree_root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+        except OSError as exc:
+            return (), f"git command failed ({' '.join(cmd)}): {exc}"
+        if proc.returncode != 0:
+            detail = proc.stderr.strip() or f"exit {proc.returncode}"
+            return (), f"git command failed ({' '.join(cmd)}): {detail}"
+        for line in proc.stdout.splitlines():
+            normalized = _normalize_rel_path(line)
+            if normalized:
+                collected.add(normalized)
+    return tuple(sorted(collected)), None
+
+
+def compute_changed_files_digest(changed_files: Sequence[str]) -> str:
+    """Compute deterministic SHA-256 digest for the changed file set."""
+    payload = "\n".join(sorted(set(changed_files))).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _path_to_module(rel_path: str) -> str:
+    stripped = rel_path.removesuffix(".py")
+    parts = stripped.split("/")
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def _resolve_import_from(
+    node: ast.ImportFrom, current_module: str, is_package: bool
+) -> list[str]:
+    if node.level == 0:
+        base = node.module or ""
+    else:
+        parts = current_module.split(".")
+        pkg_parts = parts if is_package else parts[:-1]
+        up = node.level - 1
+        if up > len(pkg_parts):
+            return []
+        base_parts = pkg_parts[: len(pkg_parts) - up]
+        if node.module:
+            base_parts = [*base_parts, node.module]
+        base = ".".join(base_parts)
+    if not base:
+        return []
+    targets = [base]
+    for alias in node.names:
+        if alias.name != "*":
+            targets.append(f"{base}.{alias.name}")
+    return targets
+
+
+def _parse_python_imports(py_path: Path, current_module: str) -> frozenset[str]:
+    """Parse orchestune.* imports from a Python file using AST."""
+    try:
+        source = py_path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(py_path))
+    except (SyntaxError, OSError, UnicodeDecodeError):
+        return frozenset()
+
+    is_package = py_path.name == "__init__.py"
+    imports: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.startswith("orchestune"):
+                    imports.add(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            for target in _resolve_import_from(node, current_module, is_package):
+                if target.startswith("orchestune"):
+                    imports.add(target)
+    return frozenset(imports)
+
+
+def _build_reverse_import_graph(
+    worktree_root: Path,
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """Build 1-hop reverse dependency graph and module-to-tests map."""
+    reverse_graph: dict[str, set[str]] = {}
+    test_graph: dict[str, set[str]] = {}
+
+    pkg_dir = worktree_root / "orchestune"
+    if pkg_dir.is_dir():
+        for py_path in sorted(pkg_dir.rglob("*.py")):
+            rel = py_path.relative_to(worktree_root).as_posix()
+            mod = _path_to_module(rel)
+            for imported in _parse_python_imports(py_path, mod):
+                reverse_graph.setdefault(imported, set()).add(mod)
+
+    tests_dir = worktree_root / "tests"
+    if tests_dir.is_dir():
+        for test_path in sorted(tests_dir.rglob("test_*.py")):
+            rel = test_path.relative_to(worktree_root).as_posix()
+            for imported in _parse_python_imports(test_path, "tests"):
+                test_graph.setdefault(imported, set()).add(rel)
+
+    return reverse_graph, test_graph
+
+
+def _expand_impacted_modules(
+    changed_files: Sequence[str], reverse_graph: Mapping[str, set[str]]
+) -> set[str]:
+    """Map changed orchestune/*.py files to direct and 1-hop reverse modules."""
+    impacted: set[str] = set()
+    for rel in changed_files:
+        if rel.startswith("orchestune/") and rel.endswith(".py"):
+            mod = _path_to_module(rel)
+            impacted.add(mod)
+            impacted.update(reverse_graph.get(mod, ()))
+    return impacted
+
+
+def _is_quint_triggered(changed_files: Sequence[str]) -> bool:
+    """Return True if any changed file triggers Quint replay."""
+    for rel in changed_files:
+        if rel in QUINT_TRIGGER_EXACT:
+            return True
+        if rel.startswith(QUINT_TRIGGER_PREFIXES):
+            return True
+        if any(fnmatch.fnmatch(rel, pat) for pat in QUINT_TRIGGER_TEST_GLOBS):
+            return True
+    return False
+
+
+def _collect_script_skill_tests(
+    worktree_root: Path, changed_files: Sequence[str]
+) -> set[str]:
+    matched: set[str] = set()
+    for rel in changed_files:
+        for prefix, patterns in SCRIPT_SKILL_TEST_GLOB_MAP:
+            if rel.startswith(prefix):
+                for pat in patterns:
+                    for path in worktree_root.glob(pat):
+                        if path.is_file():
+                            matched.add(path.relative_to(worktree_root).as_posix())
+    return matched
+
+
+def _collect_fallback_reasons(
+    changed_files: Sequence[str], git_error: str | None
+) -> tuple[str, ...]:
+    reasons: list[str] = []
+    if git_error is not None:
+        reasons.append(f"git diff failed: {git_error}")
+    for rel in changed_files:
+        if rel in FULL_FALLBACK_FILES:
+            reasons.append(f"fallback file modified: {rel}")
+    return tuple(reasons)
+
+
+def select_impacted_tests(worktree_root: Path, base_sha: str) -> SelectionResult:
+    """Select deterministic impacted tests and Quint/full-fallback flags."""
+    contract_tests = tuple(
+        p for p in CONTRACT_CORE_TESTS if (worktree_root / p).is_file()
+    )
+    changed_files, git_error = collect_changed_files(worktree_root, base_sha)
+    digest = compute_changed_files_digest(changed_files)
+    fallback_reasons = _collect_fallback_reasons(changed_files, git_error)
+    fallback_to_full = bool(fallback_reasons)
+    quint_required = _is_quint_triggered(changed_files)
+
+    selected: set[str] = _collect_script_skill_tests(worktree_root, changed_files)
+    if any(
+        rel.startswith("orchestune/") and rel.endswith(".py") for rel in changed_files
+    ):
+        reverse_graph, test_graph = _build_reverse_import_graph(worktree_root)
+        for mod in _expand_impacted_modules(changed_files, reverse_graph):
+            selected.update(test_graph.get(mod, ()))
+    for rel in changed_files:
+        if (
+            rel.startswith("tests/")
+            and Path(rel).name.startswith("test_")
+            and rel.endswith(".py")
+            and (worktree_root / rel).is_file()
+        ):
+            selected.add(rel)
+    if quint_required:
+        for q_test in QUINT_REQUIRED_TESTS:
+            if (worktree_root / q_test).is_file():
+                selected.add(q_test)
+
+    selected_tests = tuple(sorted(selected))
+    all_tests = tuple(sorted(set(contract_tests) | selected))
+    return SelectionResult(
+        base_sha=base_sha,
+        changed_files=changed_files,
+        changed_files_digest=digest,
+        fallback_to_full=fallback_to_full,
+        fallback_reasons=fallback_reasons,
+        quint_required=quint_required,
+        contract_tests=contract_tests,
+        selected_tests=selected_tests,
+        all_tests=all_tests,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Select impacted tests from git diff and AST import graph."
+    )
+    parser.add_argument("--base-sha", required=True, help="Base git revision")
+    parser.add_argument(
+        "--worktree",
+        type=Path,
+        default=Path.cwd(),
+        help="Target worktree root (default: cwd)",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit full SelectionResult as deterministic JSON",
+    )
+    args = parser.parse_args(argv)
+    result = select_impacted_tests(args.worktree, args.base_sha)
+    if args.json:
+        print(json.dumps(result.to_dict(), sort_keys=True))
+    else:
+        for test_path in result.all_tests:
+            print(test_path)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
