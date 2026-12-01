@@ -286,7 +286,7 @@ kernel の境界は、[共有実行台帳とパッケージ境界 (ledger.md)](a
 まとめています。`ledger.recovery_receipts` は操作別の型付き復旧receipt recordと
 JSON codecを管理し、`ledger.events_compaction` は `events.jsonl` の単一所有者ロック下の
 原子的圧縮・アーカイブと `intent_id` チェックポイント保持を担います。`ledger.run_state_compaction` は
-`run_state.json` の完了済み履歴を fail-closed でアーカイブおよびコンパクションします。`ActiveWorktree` の詳細な仕様とライフサイクルの優先順位は
+`run_state.json` の完了済み履歴を fail-closed でアーカイブおよびコンパクションします。さらに L3 の `maintenance` / `maintenance.prune` が古いレポート・`.orchestune/tmp/`・完了済みログの保護付き整理を担い、L4 の `maintenance.cli` が `orchestune maintenance compact` / `prune` のエントリポイントを提供します。`ActiveWorktree` の詳細な仕様とライフサイクルの優先順位は
 [ステートレスCIと自己修復 (state-recovery.md)](architecture/state-recovery.md#active-worktree-lifecycle)
 を参照してください。
 

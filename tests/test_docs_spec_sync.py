@@ -889,6 +889,8 @@ _QUICK_REFERENCE_COMMANDS = {
     "replan",
     "remediate",
     "recover",
+    "maintenance compact",
+    "maintenance prune",
     "review retry",
     "review override",
 }
