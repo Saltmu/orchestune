@@ -88,6 +88,7 @@ ALLOWED_L4_DEPENDENTS = {
     "config_wizard.cli": frozenset({"cli"}),
     "context.cli": frozenset({"cli"}),
     "installer.cli": frozenset({"cli"}),
+    "maintenance.cli": frozenset({"cli"}),
     "scratch.cli": frozenset({"cli"}),
     "workflow.cli": frozenset({"cli"}),
     "local_trial.cli": frozenset({"cli"}),

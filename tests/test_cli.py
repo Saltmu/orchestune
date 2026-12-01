@@ -624,32 +624,33 @@ _PLAIN_COMMAND_LIST = """\
 Usage: orchestune <command> [<args>]
 Available commands:
 Getting started
-  trial      Local autonomous trial without GitHub setup
-  config     Create or edit orchestune.toml interactively
-  skills     Install and manage Orchestune skills for AI assistants
-  bootstrap  Verify gh auth and ensure required GitHub labels exist
-  doctor     Diagnose dispatch single-executor setup (offline, read-only)
+  trial        Local autonomous trial without GitHub setup
+  config       Create or edit orchestune.toml interactively
+  skills       Install and manage Orchestune skills for AI assistants
+  bootstrap    Verify gh auth and ensure required GitHub labels exist
+  doctor       Diagnose dispatch single-executor setup (offline, read-only)
 Run and monitor
-  dag        DAG validation tool
-  provision  Provision GitHub Issues from decomposition_plan.md
-  dispatch   Dispatcher/scheduler tool
-  status     Monitor dispatched agent sessions (--watch for live view)
-  blocked    Count blocked-human-review markers (read-only)
-  review     Inspect, retry or override a Layer-2 semantic review
+  dag          DAG validation tool
+  provision    Provision GitHub Issues from decomposition_plan.md
+  dispatch     Dispatcher/scheduler tool
+  status       Monitor dispatched agent sessions (--watch for live view)
+  blocked      Count blocked-human-review markers (read-only)
+  review       Inspect, retry or override a Layer-2 semantic review
 Recovery and maintenance
-  replan     Preview or replace an unstarted decomposition generation
-  remediate  Preview parent-scope remediation tasks
-  recover    Inspect or recover one stopped claim (preview by default)
-  gc         Release handoff-ready task reservations (--apply to release)
+  replan       Preview or replace an unstarted decomposition generation
+  remediate    Preview parent-scope remediation tasks
+  recover      Inspect or recover one stopped claim (preview by default)
+  gc           Release handoff-ready task reservations (--apply to release)
+  maintenance  Compact runtime ledgers and prune old dispatch artifacts
 Agent and advanced commands
-  claim      Claim a task issue (--apply to claim)
-  complete   Complete a claimed task issue
-  scratch    Create scratch session directories for task artifacts
-  workflow   Check read-only advisory workflow gates
-  context    Rebuild and export the local context index
-  reviewer   Resolve the interactive review bot (read-only)
+  claim        Claim a task issue (--apply to claim)
+  complete     Complete a claimed task issue
+  scratch      Create scratch session directories for task artifacts
+  workflow     Check read-only advisory workflow gates
+  context      Rebuild and export the local context index
+  reviewer     Resolve the interactive review bot (read-only)
 Deprecated
-  setup      Deprecated: use 'orchestune skills install' instead.
+  setup        Deprecated: use 'orchestune skills install' instead.
 """
 
 
