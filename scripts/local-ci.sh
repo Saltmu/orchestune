@@ -28,8 +28,15 @@ ci_phase_end() {
   fi
 }
 
+PYTEST_SHM_TMPDIR=""
+cleanup_shm_tmpdir() {
+  if [ -n "${PYTEST_SHM_TMPDIR:-}" ] && [ -d "${PYTEST_SHM_TMPDIR}" ]; then
+    rm -rf "${PYTEST_SHM_TMPDIR}" 2>/dev/null || true
+  fi
+}
+
 # Save $? before any timing write, then keep that code if the write fails.
-trap 'ci_exit_code=$?; ci_phase_end "${ci_exit_code}" || true; exit "${ci_exit_code}"' EXIT
+trap 'ci_exit_code=$?; cleanup_shm_tmpdir; ci_phase_end "${ci_exit_code}" || true; exit "${ci_exit_code}"' EXIT
 
 echo "========================================="
 echo "Running Orchestune Local CI Check..."
@@ -115,6 +122,13 @@ ci_phase_end 0
 
 ci_phase_begin mypy
 echo "[3/7] Checking types (mypy)..."
+if [ -z "${MYPY_CACHE_DIR:-}" ] && [ "${ORCHESTUNE_SHARED_MYPY_CACHE:-}" = "1" ]; then
+  if GIT_COMMON_DIR=$(git rev-parse --git-common-dir 2>/dev/null) && [ -n "${GIT_COMMON_DIR}" ]; then
+    if GIT_COMMON_ABS=$(cd "${GIT_COMMON_DIR}" 2>/dev/null && pwd); then
+      export MYPY_CACHE_DIR="${GIT_COMMON_ABS}/mypy_cache"
+    fi
+  fi
+fi
 uv run mypy orchestune tests
 ci_phase_end 0
 
@@ -129,6 +143,21 @@ ci_phase_begin pytest
 QUINT_REPLAY_DIR="$(./scripts/create-session-dir.sh quint-replay 1276)"
 export ORCHESTUNE_QUINT_REPLAY_DIR="${QUINT_REPLAY_DIR}"
 
+if [ -z "${TMPDIR:-}" ] && [ -d "/dev/shm" ] && [ -w "/dev/shm" ]; then
+  if PYTEST_SHM_TMPDIR=$(mktemp -d "/dev/shm/pytest_tmp.XXXXXX" 2>/dev/null); then
+    printf '#!/bin/sh\nexit 0\n' > "${PYTEST_SHM_TMPDIR}/.exec_probe.sh"
+    chmod +x "${PYTEST_SHM_TMPDIR}/.exec_probe.sh"
+    if "${PYTEST_SHM_TMPDIR}/.exec_probe.sh" 2>/dev/null; then
+      rm -f "${PYTEST_SHM_TMPDIR}/.exec_probe.sh"
+    else
+      rm -rf "${PYTEST_SHM_TMPDIR}" 2>/dev/null || true
+      PYTEST_SHM_TMPDIR=""
+    fi
+  else
+    PYTEST_SHM_TMPDIR=""
+  fi
+fi
+
 echo "[5/7] Running tests with coverage (pytest)..."
 (
   # Tests create independent Git repositories; completion's CI context belongs only
@@ -138,6 +167,9 @@ echo "[5/7] Running tests with coverage (pytest)..."
   unset ORCHESTUNE_EXPECTED_HEAD ORCHESTUNE_EXPECTED_TREE
   unset ORCHESTUNE_BASE_SHA ORCHESTUNE_BASE_REF ORCHESTUNE_STATE_PATH
   unset ORCHESTUNE_ISSUE_NUMBER ORCHESTUNE_CI_EVIDENCE_PATH
+  if [ -n "${PYTEST_SHM_TMPDIR:-}" ]; then
+    export TMPDIR="${PYTEST_SHM_TMPDIR}"
+  fi
   PYTEST_WORKER_ARGS=()
   if [ -n "${ORCHESTUNE_TEST_WORKERS:-}" ]; then
     PYTEST_WORKER_ARGS+=("-n" "${ORCHESTUNE_TEST_WORKERS}")
