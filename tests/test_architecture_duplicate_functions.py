@@ -6,7 +6,7 @@ import ast
 from collections import defaultdict
 from pathlib import Path
 
-from tests.architecture_source_support import _source_ast
+from architecture_source_support import _source_ast
 
 
 def _function_body_without_docstring(

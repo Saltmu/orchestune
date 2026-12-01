@@ -14,6 +14,7 @@ from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 import pytest
 
 from orchestune.config_schema import parse_ci_command
+from orchestune.infra.git_cli import get_clean_git_env
 from orchestune.local_trial.contracts import plan_digest
 from orchestune.local_trial.models import TrialPlan
 
@@ -153,8 +154,20 @@ sys.exit(0)
 """
 
 
+def _build_e2e_path(bin_dir: Path) -> str:
+    git_bin_dir = str(Path(shutil.which("git") or "/usr/bin/git").parent)
+    python_bin_dir = str(Path(sys.executable).parent)
+    path_dirs = [str(bin_dir), git_bin_dir, python_bin_dir]
+    if sys.platform == "win32":
+        system_root = os.environ.get("SystemRoot", r"C:\Windows")
+        path_dirs.extend([system_root, str(Path(system_root) / "System32")])
+    else:
+        path_dirs.extend(["/bin", "/usr/bin"])
+    return os.pathsep.join(path_dirs)
+
+
 @pytest.fixture(scope="module")
-def _e2e_template(tmp_path_factory: pytest.TempPathFactory):
+def _e2e_template(tmp_path_factory: pytest.TempPathFactory, _isolated_gitconfig: Path):
     base_dir = tmp_path_factory.mktemp("e2e_template")
     bin_dir = base_dir / "bin"
     bin_dir.mkdir()
@@ -170,46 +183,45 @@ def _e2e_template(tmp_path_factory: pytest.TempPathFactory):
     repo_dir = base_dir / "repo"
     repo_dir.mkdir()
 
-    # Initial git repo
-    env = os.environ.copy()
-    git_bin_dir = str(Path(shutil.which("git") or "/usr/bin/git").parent)
-    python_bin_dir = str(Path(sys.executable).parent)
-    path_dirs = [str(bin_dir), git_bin_dir, python_bin_dir]
-    if sys.platform == "win32":
-        system_root = os.environ.get("SystemRoot", r"C:\Windows")
-        path_dirs.extend([system_root, str(Path(system_root) / "System32")])
-    else:
-        path_dirs.extend(["/bin", "/usr/bin"])
-    env["PATH"] = os.pathsep.join(path_dirs)
+    # Initial git repo under isolated Git environment (no ambient GIT_* / global config)
+    init_env = get_clean_git_env()
+    init_env["PATH"] = _build_e2e_path(bin_dir)
+    init_env["GIT_CONFIG_GLOBAL"] = str(_isolated_gitconfig)
+    init_env["GIT_CONFIG_COUNT"] = "1"
+    init_env["GIT_CONFIG_KEY_0"] = "core.filemode"
+    init_env["GIT_CONFIG_VALUE_0"] = "false"
 
     subprocess.run(
         ["git", "init", "-b", "main"],
         cwd=repo_dir,
-        env=env,
+        env=init_env,
         check=True,
         capture_output=True,
     )
     subprocess.run(
         ["git", "config", "user.name", "Trial Tester"],
         cwd=repo_dir,
-        env=env,
+        env=init_env,
         check=True,
     )
     subprocess.run(
         ["git", "config", "user.email", "trial@example.com"],
         cwd=repo_dir,
-        env=env,
+        env=init_env,
         check=True,
     )
 
     (repo_dir / "sample.txt").write_text("initial\n")
     (repo_dir / "test.py").write_text(_TEST_PY_CONTENT)
-    subprocess.run(["git", "add", "."], cwd=repo_dir, env=env, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo_dir, env=init_env, check=True)
     subprocess.run(
-        ["git", "commit", "-m", "initial commit"], cwd=repo_dir, env=env, check=True
+        ["git", "commit", "-m", "initial commit"],
+        cwd=repo_dir,
+        env=init_env,
+        check=True,
     )
 
-    return {"repo_dir": repo_dir, "base_env": env}
+    return {"repo_dir": repo_dir, "bin_dir": bin_dir}
 
 
 @pytest.fixture
@@ -217,9 +229,11 @@ def e2e_setup(tmp_path: Path, _e2e_template: dict):
     repo_dir = tmp_path / "repo"
     shutil.copytree(_e2e_template["repo_dir"], repo_dir)
 
+    env = os.environ.copy()
+    env["PATH"] = _build_e2e_path(_e2e_template["bin_dir"])
+
     marker_dir = tmp_path / "markers"
     marker_dir.mkdir()
-    env = dict(_e2e_template["base_env"])
     env["FAKE_CODEX_MARKER_DIR"] = str(marker_dir)
 
     req_file = tmp_path / "request.txt"
