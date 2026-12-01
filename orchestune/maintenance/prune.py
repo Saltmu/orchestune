@@ -8,7 +8,7 @@ import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypedDict, Unpack
 
 from orchestune.complete.contracts import CompleteStage
 from orchestune.infra.process_utils import FileLock, FileLockContentionError
@@ -346,20 +346,31 @@ def _prune_locked(
     )
 
 
-def prune_runtime_artifacts(  # noqa: PLR0913
+class _PruneOptions(TypedDict, total=False):
+    tmp_dir: Path | None
+    target: PruneTarget
+    keep_days: int
+    keep_latest: int
+    apply: bool
+    now: float | None
+
+
+def prune_runtime_artifacts(
     *,
     repo_root: Path,
     run_state_path: Path,
     report_dir: Path,
     log_dir: Path,
-    tmp_dir: Path | None = None,
-    target: PruneTarget = "all",
-    keep_days: int = 14,
-    keep_latest: int = 5,
-    apply: bool = False,
-    now: float | None = None,
+    **options: Unpack[_PruneOptions],
 ) -> PruneResult:
     """Preview or prune old dispatch reports, .orchestune/tmp/, and logs."""
+    tmp_dir = options.get("tmp_dir")
+    target: PruneTarget = options.get("target", "all")
+    keep_days = options.get("keep_days", 14)
+    keep_latest = options.get("keep_latest", 5)
+    apply = options.get("apply", False)
+    now = options.get("now")
+
     if isinstance(keep_days, bool) or keep_days < 0:
         raise ValueError("keep_days must be >= 0")
     if isinstance(keep_latest, bool) or keep_latest < 1:
