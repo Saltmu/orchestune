@@ -184,6 +184,13 @@ _COMMAND_SPECS: tuple[_Command, ...] = (
         exit_with_return=True,
     ),
     _Command(
+        "maintenance",
+        "Compact runtime ledgers and prune old dispatch artifacts",
+        "Recovery and maintenance",
+        "orchestune.maintenance.cli",
+        exit_with_return=True,
+    ),
+    _Command(
         "claim",
         "Claim a task issue (--apply to claim)",
         "Agent and advanced commands",
