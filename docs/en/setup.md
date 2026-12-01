@@ -478,7 +478,7 @@ New not-needed completions and backfilled journal generations preserve dependenc
 
 ### 6.7 Consolidating Runtime State Files under `.orchestune/runtime/` and Manual Migration
 
-To keep repository roots clean and minimize `.gitignore` entries, placing Orchestune runtime state files under `.orchestune/runtime/` is the recommended target layout (note that `orchestune.toml.example` and `orchestune config init` currently still emit root-level defaults, so set these paths explicitly in `orchestune.toml` if you adopt `.orchestune/runtime/`):
+To keep repository roots clean and minimize `.gitignore` entries, placing Orchestune runtime state files under `.orchestune/runtime/` is the recommended layout for newly adopted repositories (it is the default recommendation in `orchestune.toml.example` and is automatically populated by `orchestune config init` when neither `orchestune.toml` nor a root-level `run_state.json` exists):
 
 ```toml
 run-state-path = ".orchestune/runtime/run_state.json"
@@ -497,17 +497,17 @@ orchestune.toml
 .orchestune/
 ```
 
-- **Current path resolution and avoiding split-brain (important)**: `orchestune dispatch` and `orchestune maintenance` read `run-state-path` and related paths from `orchestune.toml` / `pyproject.toml`. However, standalone `orchestune claim`, `complete`, `gc`, and `recover` currently call `resolve_claim_workspace()`, which does **not** load TOML and defaults to root-level `run_state.json` (and `worktrees/`). When `.orchestune/runtime/run_state.json` is configured, always pass `--state .orchestune/runtime/run_state.json` to standalone `claim` / `complete` / `gc` / `recover` commands to avoid split-brain state (and if you mix standalone `claim` with `dispatch`, keep `worktree-root = "worktrees"` or retain the root-level layout until configuration-aware workspace resolution lands).
-- **Current `orchestune doctor` coverage**: `dispatch.readiness.ignore` (`_check_ignore()`) currently checks only for `orchestune.toml` and `.orchestune/` in `.gitignore`. If you keep root-level runtime paths (`run_state.json`, `events.jsonl`, `not_needed_review_state.json`, `logs/`, `worktrees/`), `orchestune doctor` can still report `ok` even if those root-level paths are unignored—verify their `.gitignore` entries manually.
+- **Unified path resolution and avoiding split-brain**: Alongside `orchestune dispatch` and `orchestune maintenance`, standalone `orchestune claim`, `complete`, `gc`, and `recover` call `resolve_claim_workspace()`, which resolves effective paths in the order explicit CLI flag (`--state`, etc.) -> `orchestune.toml` / `pyproject.toml` (`[tool.orchestune]`) -> legacy defaults (`run_state.json` / `worktrees`). This prevents split-brain state between `dispatch` and standalone commands when `.orchestune/runtime/` is configured (note that `orchestune status` still defaults to `run_state.json`, so pass `--run-state-path .orchestune/runtime/run_state.json` when using the `.orchestune/runtime/` layout).
+- **`orchestune doctor` `.gitignore` verification**: When the configuration is valid, `dispatch.readiness.ignore` (`_check_ignore()`) checks `.gitignore` for `orchestune.toml`, `.orchestune/`, and all 6 resolved effective runtime paths (`run-state-path`, `events-log-path`, `not-needed-review-state-path`, `log-dir`, `worktree-root`, `report-dir`). If any path outside `.orchestune/` lacks an ignore rule, it reports a `warning` listing the missing patterns or recommending migration under `.orchestune/runtime/`.
 
 #### Manual Migration from Root-Level Layout
 
-Backward compatibility is preserved for existing repositories that keep `run_state.json`, `events.jsonl`, `logs/`, and `worktrees/` at the repository root. Orchestune never performs implicit migration of existing runtime files. To move to `.orchestune/runtime/` while respecting the standalone `--state` requirement above, follow these 4 manual steps:
+Backward compatibility is preserved for existing repositories that keep `run_state.json`, `events.jsonl`, `logs/`, and `worktrees/` at the repository root. Orchestune never performs implicit migration of existing runtime files (when `orchestune.toml` or a root-level `run_state.json` already exists, `orchestune config init` / `edit` preserves the existing paths and displays the manual migration steps). To move to `.orchestune/runtime/`, follow these 4 manual steps:
 
 1. **Stop the control executor and drain active claims**: Stop any running `orchestune dispatch --loop` or scheduled workflow (such as GitHub Actions), then finish/GC (`orchestune gc --apply`) or release all active claims so `active_worktrees` is empty (moving `worktrees/` while any active claim remains leaves its persisted `worktree_path` pointing to the old location).
 2. **Move runtime files**: Create `.orchestune/runtime/` and move root-level `run_state.json` (with sidecars `.lock`, `.status-intents.json`, `.promotion-reports.json`), `events.jsonl`, `not_needed_review_state.json`, `logs/`, and `worktrees/` into `.orchestune/runtime/` (if any linked worktrees were moved, run `git worktree repair .orchestune/runtime/worktrees/<name>` from the primary checkout **after** moving so Git updates its metadata).
 3. **Update `orchestune.toml`**: Add the 6 paths above to `orchestune.toml` (or `[tool.orchestune]` in `pyproject.toml`) and verify `orchestune.toml` and `.orchestune/` are listed in `.gitignore`.
-4. **Verify with `orchestune doctor` and explicit `--state`**: Run `orchestune doctor --execution-mode local` to confirm `dispatch.config.readable` and `dispatch.readiness.ignore` report `ok`, and pass `--state .orchestune/runtime/run_state.json` when invoking standalone `claim` / `complete` / `gc` / `recover` commands so they target the same ledger.
+4. **Verify with `orchestune doctor`**: Run `orchestune doctor --execution-mode local` to confirm `dispatch.config.readable` and `dispatch.readiness.ignore` report `ok`.
 
 ## Local Trial Setup
 
