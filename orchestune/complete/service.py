@@ -21,6 +21,7 @@ from orchestune.claim.workspace import (
 )
 from orchestune.complete.ci_command import configured_ci_command
 from orchestune.complete.ci_evidence import (
+    CI_MODE_FULL,
     CiEvidence,
     CiEvidenceError,
     CiEvidenceMissingError,
@@ -627,6 +628,24 @@ def _validate_remote_ci(
     )
 
 
+def _resolve_local_fast_and_remote_ci(
+    request: CompleteRequest,
+    forge: Forge,
+    required: tuple[str, ...],
+    *,
+    pending: CompletionJournalRecord | None,
+) -> CiEvidence:
+    try:
+        local_ev = validate_ci_evidence(request, allow_fast=True)
+    except CiEvidenceError:
+        if pending is not None or request.dry_run:
+            raise
+        return _run_configured_ci(request)
+    if local_ev.ci_mode == CI_MODE_FULL:
+        return local_ev
+    return _validate_remote_ci(request, forge, required)
+
+
 def _resolve_ci_evidence(
     request: CompleteRequest,
     forge: Forge,
@@ -642,6 +661,10 @@ def _resolve_ci_evidence(
         )
     if source == "remote":
         return _validate_remote_ci(request, forge, required)
+    if source == "local-fast-and-remote":
+        return _resolve_local_fast_and_remote_ci(
+            request, forge, required, pending=pending
+        )
     try:
         return validate_ci_evidence(request)
     except CiEvidenceError:

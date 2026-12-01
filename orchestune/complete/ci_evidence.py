@@ -13,168 +13,62 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import cast
 
+from orchestune.complete.ci_evidence_models import (
+    CI_EVIDENCE_FILENAME as CI_EVIDENCE_FILENAME,
+)
+from orchestune.complete.ci_evidence_models import (
+    CI_MODE_FAST as CI_MODE_FAST,
+)
+from orchestune.complete.ci_evidence_models import (
+    CI_MODE_FULL as CI_MODE_FULL,
+)
+from orchestune.complete.ci_evidence_models import (
+    CURRENT_SCHEMA_VERSION as CURRENT_SCHEMA_VERSION,
+)
+from orchestune.complete.ci_evidence_models import (
+    VALID_CI_MODES as VALID_CI_MODES,
+)
+from orchestune.complete.ci_evidence_models import (
+    ActiveWorktreeEntry as ActiveWorktreeEntry,
+)
+from orchestune.complete.ci_evidence_models import (
+    CiEvidence as CiEvidence,
+)
+from orchestune.complete.ci_evidence_models import (
+    CiEvidenceError as CiEvidenceError,
+)
+from orchestune.complete.ci_evidence_models import (
+    CiEvidenceInvalidError as CiEvidenceInvalidError,
+)
+from orchestune.complete.ci_evidence_models import (
+    CiEvidenceJson as CiEvidenceJson,
+)
+from orchestune.complete.ci_evidence_models import (
+    CiEvidenceMismatchError as CiEvidenceMismatchError,
+)
+from orchestune.complete.ci_evidence_models import (
+    CiEvidenceMissingError as CiEvidenceMissingError,
+)
+from orchestune.complete.ci_evidence_models import (
+    CiExecutionError as CiExecutionError,
+)
+from orchestune.complete.ci_evidence_models import (
+    CiRecordOptions as CiRecordOptions,
+)
+from orchestune.complete.ci_evidence_models import (
+    CiSelectionBasis as CiSelectionBasis,
+)
+from orchestune.complete.ci_evidence_models import (
+    validate_raw_evidence_data as validate_raw_evidence_data,
+)
 from orchestune.complete.contracts import CompleteRequest
 from orchestune.infra.git_cli import WorktreeStatus, inspect_worktree_status, run_git
 from orchestune.infra.process_utils import platform_ci_script_relative
 from orchestune.models import CommitCheck
 from orchestune.outcome_record import RESULT_DONE
-
-CI_EVIDENCE_FILENAME = "ci_evidence.json"
-CURRENT_SCHEMA_VERSION = 1
-
-
-class CiEvidenceError(ValueError):
-    """Base error for CI evidence validation and execution failures."""
-
-
-class CiEvidenceMissingError(CiEvidenceError):
-    """Raised when CI evidence does not exist."""
-
-
-class CiEvidenceInvalidError(CiEvidenceError):
-    """Raised when CI evidence is corrupt, partial, or has an invalid/unknown schema."""
-
-
-class CiEvidenceMismatchError(CiEvidenceError):
-    """Raised when CI evidence does not match the current HEAD, base, definition, or environment."""
-
-
-class CiExecutionError(CiEvidenceError):
-    """Raised when running local CI fails."""
-
-
-class CiEvidenceJson(TypedDict):
-    """JSON object written by ``CiEvidence.to_dict`` and read by ``from_dict``."""
-
-    head_sha: str
-    base_sha: str
-    succeeded: bool
-    schema_version: int
-    ci_definition_digest: str
-    lockfile_digest: str
-    os: str
-    architecture: str
-    python_version: str
-    started_at: str
-    completed_at: str
-    exit_code: int
-    status: str
-    worktree_clean: bool
-    tree_sha: str
-
-
-class ActiveWorktreeEntry(TypedDict, total=False):
-    """Fields read from one ``active_worktrees`` value. All may be absent."""
-
-    base_ref: str
-    base_sha: str
-    worktree_path: str
-
-
-@dataclass(frozen=True)
-class CiEvidence:
-    """Versioned evidence bound to a completion request."""
-
-    head_sha: str
-    base_sha: str
-    succeeded: bool
-    schema_version: int = CURRENT_SCHEMA_VERSION
-    ci_definition_digest: str = ""
-    lockfile_digest: str = ""
-    os: str = ""
-    architecture: str = ""
-    python_version: str = ""
-    started_at: str = ""
-    completed_at: str = ""
-    exit_code: int = 0
-    status: str = "passed"
-    worktree_clean: bool = True
-    tree_sha: str = ""
-
-    def to_dict(self) -> CiEvidenceJson:
-        """Serialize evidence to a dictionary."""
-        return cast(CiEvidenceJson, asdict(self))
-
-    @classmethod
-    def from_dict(cls, data: object) -> CiEvidence:
-        """Construct and validate CiEvidence from dictionary."""
-        validated = _validate_raw_evidence_data(data)
-        return cls(
-            head_sha=str(validated["head_sha"]),
-            base_sha=str(validated["base_sha"]),
-            succeeded=bool(validated["succeeded"]),
-            schema_version=int(validated["schema_version"]),
-            ci_definition_digest=str(validated["ci_definition_digest"]),
-            lockfile_digest=str(validated["lockfile_digest"]),
-            os=str(validated["os"]),
-            architecture=str(validated["architecture"]),
-            python_version=str(validated["python_version"]),
-            started_at=str(validated["started_at"]),
-            completed_at=str(validated["completed_at"]),
-            exit_code=int(validated["exit_code"]),
-            status=str(validated["status"]),
-            worktree_clean=bool(validated["worktree_clean"]),
-            tree_sha=str(validated["tree_sha"]),
-        )
-
-
-@dataclass(frozen=True)
-class CiRecordOptions:
-    """Options and boundary constraints for recording CI evidence."""
-
-    started_at: str | None = None
-    completed_at: str | None = None
-    exit_code: int = 0
-    base_sha: str | None = None
-    base_ref: str | None = None
-    state_path: Path | str | None = None
-    issue_number: int | str | None = None
-    expected_head: str | None = None
-    expected_tree: str | None = None
-
-
-def _validate_raw_evidence_data(data: object) -> CiEvidenceJson:
-    if not isinstance(data, dict):
-        raise CiEvidenceInvalidError("Evidence payload must be a dictionary")
-    schema_version = data.get("schema_version")
-    if schema_version != CURRENT_SCHEMA_VERSION:
-        raise CiEvidenceInvalidError(
-            f"Unsupported schema version: {schema_version!r} (expected {CURRENT_SCHEMA_VERSION})"
-        )
-    required = (
-        "head_sha",
-        "base_sha",
-        "succeeded",
-        "ci_definition_digest",
-        "lockfile_digest",
-        "os",
-        "architecture",
-        "python_version",
-        "started_at",
-        "completed_at",
-        "exit_code",
-        "status",
-        "worktree_clean",
-        "tree_sha",
-    )
-    for field_name in required:
-        if field_name not in data:
-            raise CiEvidenceInvalidError(
-                f"Missing required evidence field: {field_name!r}"
-            )
-    if data["exit_code"] != 0:
-        raise CiEvidenceInvalidError(
-            f"Evidence recorded non-zero exit code: {data['exit_code']}"
-        )
-    if data["succeeded"] is not True:
-        raise CiEvidenceInvalidError("Evidence succeeded flag is not True")
-    if data["status"] not in ("passed", "success"):
-        raise CiEvidenceInvalidError(f"Invalid evidence status: {data['status']!r}")
-    return cast(CiEvidenceJson, data)
 
 
 def resolve_evidence_dir(worktree_root: Path | str | None = None) -> Path:
@@ -218,6 +112,7 @@ def compute_ci_definition_digest(worktree_root: Path | str | None = None) -> str
         "pyproject.toml",
         "scripts/local-ci.ps1",
         "scripts/local-ci.sh",
+        "scripts/select_impacted_tests.py",
     ]
     for rel_path in sorted(definition_files):
         p = root / rel_path
@@ -600,30 +495,34 @@ def _build_ci_evidence(
     tree_sha: str,
     is_clean: bool,
     resolved_base: str,
-    started_at: str | None,
-    completed_at: str | None,
-    exit_code: int,
+    opts: CiRecordOptions,
 ) -> CiEvidence:
-    """Construct CiEvidence instance for the validated worktree run."""
+    """Construct and validate CiEvidence instance for the worktree run."""
     os_name, arch_name, py_ver = _resolve_runner_environment(root)
     now_utc = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return CiEvidence(
+    evidence = CiEvidence(
         head_sha=current_head,
         base_sha=resolved_base,
-        succeeded=(exit_code == 0),
+        succeeded=(opts.exit_code == 0),
         schema_version=CURRENT_SCHEMA_VERSION,
         ci_definition_digest=compute_ci_definition_digest(root),
         lockfile_digest=compute_lockfile_digest(root),
         os=os_name,
         architecture=arch_name,
         python_version=py_ver,
-        started_at=started_at or now_utc,
-        completed_at=completed_at or now_utc,
-        exit_code=exit_code,
-        status="passed" if exit_code == 0 else "failed",
+        started_at=opts.started_at or now_utc,
+        completed_at=opts.completed_at or now_utc,
+        exit_code=opts.exit_code,
+        status="passed" if opts.exit_code == 0 else "failed",
         worktree_clean=is_clean,
         tree_sha=tree_sha,
+        ci_mode=opts.ci_mode,
+        coverage_enforced=opts.coverage_enforced,
+        quint_executed=opts.quint_executed,
+        selection_basis=opts.selection_basis,
     )
+    validate_raw_evidence_data(evidence.to_dict())
+    return evidence
 
 
 def _record_and_save_evidence(
@@ -631,9 +530,7 @@ def _record_and_save_evidence(
     current_head: str,
     tree_sha: str,
     resolved_base: str,
-    started_at: str | None,
-    completed_at: str | None,
-    exit_code: int,
+    opts: CiRecordOptions,
 ) -> CiEvidence:
     """Build and atomically persist CI evidence."""
     status = inspect_worktree_status(root)
@@ -643,9 +540,7 @@ def _record_and_save_evidence(
         tree_sha=tree_sha,
         is_clean=(status == WorktreeStatus.CLEAN),
         resolved_base=resolved_base,
-        started_at=started_at,
-        completed_at=completed_at,
-        exit_code=exit_code,
+        opts=opts,
     )
     _write_evidence_atomic(evidence, resolve_evidence_path(root))
     return evidence
@@ -665,38 +560,33 @@ def _resolve_record_ci_options(
     issue_number = cast(int | str | None, raw.pop("issue_number", None))
     expected_head = cast(str | None, raw.pop("expected_head", None))
     expected_tree = cast(str | None, raw.pop("expected_tree", None))
+    ci_mode = cast(str | None, raw.pop("ci_mode", None))
+    cov_enforced = cast(bool | None, raw.pop("coverage_enforced", None))
+    quint_exec = cast(bool | None, raw.pop("quint_executed", None))
+    sel_basis = cast(CiSelectionBasis | None, raw.pop("selection_basis", None))
     if raw:
         unexpected = ", ".join(sorted(raw.keys()))
         raise TypeError(
             f"record_ci_evidence() got unexpected keyword argument(s): {unexpected}"
         )
 
-    if options is not None:
-        return CiRecordOptions(
-            started_at=options.started_at if started_at is None else started_at,
-            completed_at=options.completed_at if completed_at is None else completed_at,
-            exit_code=options.exit_code if exit_code == 0 else exit_code,
-            base_sha=options.base_sha if base_sha is None else base_sha,
-            base_ref=options.base_ref if base_ref is None else base_ref,
-            state_path=options.state_path if state_path is None else state_path,
-            issue_number=options.issue_number if issue_number is None else issue_number,
-            expected_head=options.expected_head
-            if expected_head is None
-            else expected_head,
-            expected_tree=options.expected_tree
-            if expected_tree is None
-            else expected_tree,
-        )
+    base = options or CiRecordOptions()
     return CiRecordOptions(
-        started_at=started_at,
-        completed_at=completed_at,
-        exit_code=exit_code,
-        base_sha=base_sha,
-        base_ref=base_ref,
-        state_path=state_path,
-        issue_number=issue_number,
-        expected_head=expected_head,
-        expected_tree=expected_tree,
+        started_at=base.started_at if started_at is None else started_at,
+        completed_at=base.completed_at if completed_at is None else completed_at,
+        exit_code=base.exit_code if exit_code == 0 else exit_code,
+        base_sha=base.base_sha if base_sha is None else base_sha,
+        base_ref=base.base_ref if base_ref is None else base_ref,
+        state_path=base.state_path if state_path is None else state_path,
+        issue_number=base.issue_number if issue_number is None else issue_number,
+        expected_head=base.expected_head if expected_head is None else expected_head,
+        expected_tree=base.expected_tree if expected_tree is None else expected_tree,
+        ci_mode=base.ci_mode if ci_mode is None else ci_mode,
+        coverage_enforced=base.coverage_enforced
+        if cov_enforced is None
+        else cov_enforced,
+        quint_executed=base.quint_executed if quint_exec is None else quint_exec,
+        selection_basis=base.selection_basis if sel_basis is None else sel_basis,
     )
 
 
@@ -738,9 +628,7 @@ def record_ci_evidence(
         current_head,
         tree_sha,
         resolved_base,
-        opts.started_at,
-        opts.completed_at,
-        opts.exit_code,
+        opts,
     )
 
 
@@ -838,7 +726,9 @@ def _validate_evidence_context(evidence: CiEvidence, root: Path) -> None:
     _validate_digests_and_env(evidence, root)
 
 
-def validate_ci_evidence(request: CompleteRequest) -> CiEvidence:
+def validate_ci_evidence(
+    request: CompleteRequest, *, allow_fast: bool = False
+) -> CiEvidence:
     """Validate saved local-CI evidence for a completion request."""
     root = getattr(request, "worktree_root", None)
     worktree_path = Path(root).resolve() if root is not None else Path.cwd().resolve()
@@ -855,6 +745,10 @@ def validate_ci_evidence(request: CompleteRequest) -> CiEvidence:
 
     evidence = CiEvidence.from_dict(data)
     _validate_evidence_context(evidence, worktree_path)
+    if not allow_fast and evidence.ci_mode != CI_MODE_FULL:
+        raise CiEvidenceMismatchError(
+            "Local CI evidence was recorded in 'fast' mode; 'full' mode is required"
+        )
     return evidence
 
 
@@ -893,6 +787,19 @@ def _evaluate_required_checks(
         )
 
 
+def _normalize_required_checks(required_checks: Sequence[str]) -> tuple[str, ...]:
+    required = tuple(
+        dict.fromkeys(
+            c.strip() for c in required_checks if isinstance(c, str) and c.strip()
+        )
+    )
+    if not required:
+        raise CiEvidenceMissingError(
+            "No required remote CI checks are configured or reported by branch protection"
+        )
+    return required
+
+
 def validate_remote_ci_evidence(
     request: CompleteRequest,
     *,
@@ -913,15 +820,7 @@ def validate_remote_ci_evidence(
             f"Remote PR HEAD SHA mismatch: PR has {pr_head_sha!r}, "
             f"current worktree is {current_head!r}"
         )
-    required = tuple(
-        dict.fromkeys(
-            c.strip() for c in required_checks if isinstance(c, str) and c.strip()
-        )
-    )
-    if not required:
-        raise CiEvidenceMissingError(
-            "No required remote CI checks are configured or reported by branch protection"
-        )
+    required = _normalize_required_checks(required_checks)
     _evaluate_required_checks(required, commit_checks)
     now_iso = datetime.datetime.now(datetime.UTC).isoformat()
     return CiEvidence(
@@ -940,6 +839,10 @@ def validate_remote_ci_evidence(
         status="passed",
         worktree_clean=True,
         tree_sha=_resolve_tree_sha(worktree_path),
+        ci_mode=CI_MODE_FULL,
+        coverage_enforced=True,
+        quint_executed=True,
+        selection_basis=None,
     )
 
 
@@ -1093,6 +996,27 @@ def _cli_resolve_base(args: argparse.Namespace) -> None:
         print(base_sha)
 
 
+def _parse_selection_basis_json(raw: str | None) -> CiSelectionBasis | None:
+    if raw is None:
+        return None
+    text = raw
+    if raw.startswith("@"):
+        basis_path = Path(raw[1:])
+        try:
+            text = basis_path.read_text(encoding="utf-8")
+        except OSError as err:
+            raise CiEvidenceInvalidError(
+                f"Failed to read selection basis file {basis_path}: {err}"
+            ) from err
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as err:
+        raise CiEvidenceInvalidError(f"Invalid selection-basis JSON: {err}") from err
+    if not isinstance(parsed, dict):
+        raise CiEvidenceInvalidError("selection-basis JSON must be an object")
+    return cast(CiSelectionBasis, parsed)
+
+
 def _cli_record(args: argparse.Namespace) -> None:
     options = CiRecordOptions(
         started_at=args.started_at,
@@ -1103,6 +1027,10 @@ def _cli_record(args: argparse.Namespace) -> None:
         issue_number=args.issue,
         expected_head=args.expected_head,
         expected_tree=args.expected_tree,
+        ci_mode=args.ci_mode,
+        coverage_enforced=args.coverage_enforced,
+        quint_executed=args.quint_executed,
+        selection_basis=_parse_selection_basis_json(args.selection_basis_json),
     )
     record_ci_evidence(
         worktree_root=args.worktree,
@@ -1156,6 +1084,34 @@ def _add_record_args(parser: argparse.ArgumentParser) -> None:
         type=str,
         default=None,
         help="Initial tree SHA before CI",
+    )
+    _add_record_v2_args(parser)
+
+
+def _add_record_v2_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--ci-mode",
+        choices=(CI_MODE_FULL, CI_MODE_FAST),
+        default=CI_MODE_FULL,
+        help="Local CI execution mode",
+    )
+    parser.add_argument(
+        "--coverage-enforced",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Whether branch coverage gate was enforced",
+    )
+    parser.add_argument(
+        "--quint-executed",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Whether Quint specification replay was executed",
+    )
+    parser.add_argument(
+        "--selection-basis-json",
+        type=str,
+        default=None,
+        help="Selection basis JSON string or @<filepath> for fast mode",
     )
 
 

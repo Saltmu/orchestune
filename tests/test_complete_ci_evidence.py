@@ -30,6 +30,9 @@ from orchestune.complete.ci_evidence import (
     run_local_ci_if_needed,
     validate_ci_evidence,
 )
+from orchestune.complete.ci_evidence import (
+    main as ci_main,
+)
 from orchestune.complete.contracts import CompleteRequest
 
 
@@ -76,7 +79,7 @@ class TestCiEvidenceDataclass:
             head_sha="a" * 40,
             base_sha="b" * 40,
             succeeded=True,
-            schema_version=1,
+            schema_version=CURRENT_SCHEMA_VERSION,
             ci_definition_digest="c" * 64,
             lockfile_digest="d" * 64,
             os="Linux",
@@ -87,8 +90,7 @@ class TestCiEvidenceDataclass:
             exit_code=0,
             status="passed",
         )
-        assert ev.head_sha == "a" * 40
-        assert ev.base_sha == "b" * 40
+        assert (ev.head_sha, ev.base_sha) == ("a" * 40, "b" * 40)
         assert ev.succeeded is True
         assert ev.schema_version == CURRENT_SCHEMA_VERSION
         assert ev.exit_code == 0
@@ -99,7 +101,7 @@ class TestCiEvidenceDataclass:
             head_sha="a" * 40,
             base_sha="b" * 40,
             succeeded=True,
-            schema_version=1,
+            schema_version=CURRENT_SCHEMA_VERSION,
             ci_definition_digest="c" * 64,
             lockfile_digest="d" * 64,
             os="Linux",
@@ -112,7 +114,7 @@ class TestCiEvidenceDataclass:
         )
         data = ev.to_dict()
         assert isinstance(data, dict)
-        assert data["schema_version"] == 1
+        assert data["schema_version"] == CURRENT_SCHEMA_VERSION
         assert data["exit_code"] == 0
         assert data["status"] == "passed"
         assert data["succeeded"] is True
@@ -140,23 +142,21 @@ class TestCiEvidenceDataclass:
             CiEvidence.from_dict(data)
 
     def test_from_dict_rejects_missing_or_failed_status(self):
-        base_data = {
-            "schema_version": 1,
-            "head_sha": "a" * 40,
-            "base_sha": "b" * 40,
-            "succeeded": True,
-            "ci_definition_digest": "c" * 64,
-            "lockfile_digest": "d" * 64,
-            "os": "Linux",
-            "architecture": "x86_64",
-            "python_version": "CPython 3.13.0",
-            "started_at": "2026-09-24T12:00:00Z",
-            "completed_at": "2026-09-24T12:01:00Z",
-            "exit_code": 0,
-            "status": "passed",
-            "worktree_clean": True,
-            "tree_sha": "e" * 40,
-        }
+        base_data = dict(
+            CiEvidence(
+                head_sha="a" * 40,
+                base_sha="b" * 40,
+                succeeded=True,
+                ci_definition_digest="c" * 64,
+                lockfile_digest="d" * 64,
+                os="Linux",
+                architecture="x86_64",
+                python_version="CPython 3.13.0",
+                started_at="2026-09-24T12:00:00Z",
+                completed_at="2026-09-24T12:01:00Z",
+                tree_sha="e" * 40,
+            ).to_dict()
+        )
 
         # Failed exit code
         failed_exit = dict(base_data, exit_code=1)
@@ -1152,8 +1152,6 @@ class TestEdgeCasesAndBoundaryConditions:
     def test_cli_resolve_base_outputs_base_sha(
         self, git_worktree: Path, capsys: pytest.CaptureFixture[str]
     ):
-        from orchestune.complete.ci_evidence import main as ci_main
-
         ci_main(["resolve-base", "--worktree", str(git_worktree)])
         captured = capsys.readouterr()
         assert len(captured.out.strip()) == 40
