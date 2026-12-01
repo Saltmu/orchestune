@@ -17,6 +17,8 @@
 | `orchestune replan` | プレビュー | `--apply` で適用（`--confirm-preview <token>` も必要） |
 | `orchestune remediate` | プレビュー | `--apply` で適用（`--confirm-preview <token>` も必要） |
 | `orchestune recover` | プレビュー | `--apply` で適用 |
+| `orchestune maintenance compact` | プレビュー | `--apply` で適用 |
+| `orchestune maintenance prune` | プレビュー | `--apply` で適用 |
 | `orchestune review retry` | プレビュー | `--apply` で適用 |
 | `orchestune review override` | プレビュー | `--apply` で適用 |
 
@@ -1189,6 +1191,65 @@ active回収後もreplay receiptと後続処理の対象・設定情報を保持
 | `--apply` | 無効 | 予約を解放して完了ポリシーを進める。 |
 | `--state <path>` | primary checkoutの `run_state.json` | 台帳パスを指定する。相対パスはprimary checkout基準。 |
 | `--timeout <seconds>` | `0` | 台帳とclaim lockの取得待ち秒数。負数・非有限値は引数エラー。 |
+
+## ランタイム台帳の圧縮と古い成果物の整理（`orchestune maintenance`）
+
+肥大化する `events.jsonl`・`run_state.json` の安全な圧縮と、古いディスパッチレポート・`.orchestune/tmp/`・完了済み `logs/` の整理を、単一所有者ロック下で実行します。既定は読み取り専用のプレビューで、`--apply` を指定したときのみアーカイブ書き出し・更新・削除を行います。
+
+```bash
+# 圧縮プレビュー / 適用
+orchestune maintenance compact [--target all|events|run-state] [--keep-days 14] [--keep-lines 500] [--no-archive] [--json] [--apply]
+
+# 古いレポート・tmp・ログ整理のプレビュー / 適用
+orchestune maintenance prune [--target all|reports|tmp|logs] [--keep-days 14] [--keep-latest 5] [--json] [--apply]
+```
+
+### `orchestune maintenance compact` オプション
+
+| オプション | 既定値 | 説明 |
+| :--- | :--- | :--- |
+| `--target` | `all` | 圧縮対象（`all` / `events` / `run-state`）。 |
+| `--keep-days` | `14` | 保持する日数（`0` 以上の整数）。`events` では `--keep-lines` との和集合を保持し、`run-state` では完了済み旧世代履歴の基準日数として使う。 |
+| `--keep-lines` | `500` | `events.jsonl` の末尾から常に保持する行数（`0` 以上の整数）。 |
+| `--no-archive` | 無効 | `--apply` 時の `.orchestune/archives/` への `.gz` アーカイブ書き出しを省略する。 |
+| `--json` | 無効 | 結果を JSON 形式で出力する。 |
+| `--apply` | 無効 | 実際に圧縮・アーカイブを適用する（未指定時はプレビューのみ）。 |
+
+- `events.jsonl` の圧縮では、対象行に含まれるすべての `promotion_events` の `intent_id` を先頭 1 行の `compaction_checkpoint` レコードへ重複除去・ソート済みで集約し、原子的置換前に `confirmed_promotion_intent_ids` の完全一致を自己検証します（1 行でも破損 JSON や不正形式があれば fail-closed で中止し元ファイルを変更しません）。
+
+### `orchestune maintenance prune` オプション
+
+| オプション | 既定値 | 説明 |
+| :--- | :--- | :--- |
+| `--target` | `all` | 整理対象（`all` / `reports` / `tmp` / `logs`）。 |
+| `--keep-days` | `14` | 削除対象とする経過日数のしきい値（`0` 以上の整数）。 |
+| `--keep-latest` | `5` | 親 Issue ごとに必ず残す最新レポート件数（`1` 以上の整数）。 |
+| `--json` | 無効 | 結果を JSON 形式で出力する。 |
+| `--apply` | 無効 | 対象ファイルを実際に削除する（未指定時はプレビューのみ）。 |
+
+### 保護対象（削除・改変禁止）
+
+- **ロック排他**: `.dispatch-loop.lock` または `run_state.lock` が保持されている間は変更せず終了コード `2` で拒否します。
+- **`run_state.json` 保護対象**: `active_worktrees`、`pending_lock_release_notices`、`last_reconciled_at`、未完了（`handed_off` 以外、または未完了の後続ポリシーを持つ）`completion_journal` / `completion_reservations`、`InvalidLedgerRecord`、および未来時刻の `usage_limit_cooldowns` は常に保護されます。
+- **`prune` 保護対象**: `active_worktrees` が参照する `launch_log_path`・`worktree_path`・`claim_id`・`issue_number` 関連ファイル、未完了 `completion_journal` / `completion_reservations` 関連ファイル、保持中の `.lock` / `.report.lock` および同一ディレクトリ、親 Issue ごとの最新 `--keep-latest` 件のレポート、シンボリックリンク、管理ルート外へ逸脱するパスは常に除外されます。
+
+### 終了コード
+
+| 終了コード | 意味 |
+| :--- | :--- |
+| `0` | 正常終了（プレビュー表示成功、または `--apply` 適用成功・no-op を含む） |
+| `1` | I/O エラー、または破損データ・自己検証不一致による fail-closed 中止 |
+| `2` | 引数・設定エラー（負の `--keep-days`、`1` 未満の `--keep-latest` 等）、または排他ロック競合（`.dispatch-loop.lock` / `run_state.lock` 保持中） |
+
+### `RunState` の責務分類と再構築方針
+
+`run_state.json` の全フィールドは次の 3 分類で管理し、常に **GitHub（Issue 状態・ラベル・PR）とローカル実体（worktree・生存 PID）を上位の事実（Source of Truth）** として扱います。
+
+| 分類 | 主なフィールド | 扱いと方針 |
+| :--- | :--- | :--- |
+| 稼働中揮発リース | `active_worktrees`, `usage_limit_cooldowns` | 進行中リースと未来のクールダウンは常に保護。期限切れクールダウンは圧縮対象。将来的な Git ref リモートリース（#1952）移行時に差し替え可能な境界を維持する。 |
+| 実行時キャッシュ | `launch_history`, `completed_worktrees`, `task_reclaim_counts`, `task_reclaim_lookup_cursor`, `last_reconciled_at` | 保持期間超過分・クローズ済み分を安全に圧縮・アーカイブし、`task_reclaim_lookup_cursor` は残件数範囲内へ丸める。 |
+| クラッシュ再開・監査履歴 | `pending_lock_release_notices`, `completion_journal`, `completion_reservations`, `completion_replay_receipts`, `recovery_receipts` | 未完了・`InvalidLedgerRecord`・アクティブ参照分は常に保護。完了済み（`handed_off` 済み・保持期間超過または対象 Issue クローズ済み）の旧世代履歴はアーカイブ後に圧縮し、旧世代予約の残留が後続タスクや GC を永続ブロックする事象（#1972 型）を防ぐ。 |
 
 ## ローカルclaimの復旧（`orchestune recover`）
 

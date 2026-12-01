@@ -17,6 +17,8 @@ The behavior of a command run with no extra option, and the option that switches
 | `orchestune replan` | Preview | `--apply` to apply (`--confirm-preview <token>` is also required) |
 | `orchestune remediate` | Preview | `--apply` to apply (`--confirm-preview <token>` is also required) |
 | `orchestune recover` | Preview | `--apply` to apply |
+| `orchestune maintenance compact` | Preview | `--apply` to apply |
+| `orchestune maintenance prune` | Preview | `--apply` to apply |
 | `orchestune review retry` | Preview | `--apply` to apply |
 | `orchestune review override` | Preview | `--apply` to apply |
 
@@ -1212,6 +1214,65 @@ All writers using the same resolved state path share its reentrant ledger lock a
 | `--apply` | disabled | Apply decisions and advance completion policies. |
 | `--state <path>` | primary checkout's `run_state.json` | Select the ledger path. Relative paths are based on the primary checkout. |
 | `--timeout <seconds>` | `0` | Lock wait time for the ledger and claim lock. Negative and non-finite values are argument errors. |
+
+## Runtime Ledger Compaction and Artifact Pruning (`orchestune maintenance`)
+
+Safely compacts growing `events.jsonl` and `run_state.json` ledgers and prunes old dispatch reports, `.orchestune/tmp/`, and completed `logs/` under the single-owner lock. Preview is the default (read-only); archives, updates, and deletions happen only when `--apply` is passed.
+
+```bash
+# Preview or apply ledger compaction
+orchestune maintenance compact [--target all|events|run-state] [--keep-days 14] [--keep-lines 500] [--no-archive] [--json] [--apply]
+
+# Preview or apply pruning of old reports, tmp directories, and logs
+orchestune maintenance prune [--target all|reports|tmp|logs] [--keep-days 14] [--keep-latest 5] [--json] [--apply]
+```
+
+### `orchestune maintenance compact` Options
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `--target` | `all` | Compaction target (`all` / `events` / `run-state`). |
+| `--keep-days` | `14` | Retention window in days (integer `>= 0`). For `events`, kept lines are the union with `--keep-lines`; for `run-state`, sets the retention age for completed historical records. |
+| `--keep-lines` | `500` | Trailing lines of `events.jsonl` always retained (integer `>= 0`). |
+| `--no-archive` | disabled | Skip writing `.gz` archives under `.orchestune/archives/` when `--apply` is used. |
+| `--json` | disabled | Emit machine-readable JSON output. |
+| `--apply` | disabled | Apply compaction and archiving (preview only when omitted). |
+
+- Compacting `events.jsonl` aggregates every compacted `promotion_events` `intent_id` (deduplicated and sorted) into a leading `compaction_checkpoint` line and verifies exact equality with `confirmed_promotion_intent_ids` before atomic replacement. Any malformed JSON or invalid `promotion_events` entry fails closed without modifying the original file.
+
+### `orchestune maintenance prune` Options
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `--target` | `all` | Pruning target (`all` / `reports` / `tmp` / `logs`). |
+| `--keep-days` | `14` | Minimum age in days for deletion eligibility (integer `>= 0`). |
+| `--keep-latest` | `5` | Latest report entries always kept per parent Issue (integer `>= 1`). |
+| `--json` | disabled | Emit machine-readable JSON output. |
+| `--apply` | disabled | Delete eligible artifacts (preview only when omitted). |
+
+### Protected Resources (Never Deleted or Mutated)
+
+- **Exclusive locking**: If `.dispatch-loop.lock` or `run_state.lock` is held, maintenance refuses to run and exits with code `2`.
+- **`run_state.json` protections**: `active_worktrees`, `pending_lock_release_notices`, `last_reconciled_at`, incomplete `completion_journal` / `completion_reservations` (non-`handed_off` or with pending downstream policies), `InvalidLedgerRecord` entries, and future `usage_limit_cooldowns` are always preserved.
+- **`prune` protections**: Files referenced by `active_worktrees` (`launch_log_path`, `worktree_path`, `claim_id`, `issue_number`), artifacts referenced by incomplete `completion_journal` / `completion_reservations`, active `.lock` / `.report.lock` files and their directories, the latest `--keep-latest` reports per parent Issue, symlinks, and any path escaping its managed root are always skipped.
+
+### Exit Codes
+
+| Exit Code | Meaning |
+| :--- | :--- |
+| `0` | Success (preview completed, `--apply` succeeded, or no-op) |
+| `1` | I/O error, or fail-closed abort due to corrupt data / self-verification mismatch |
+| `2` | Invalid arguments or configuration (e.g., negative `--keep-days`, `--keep-latest < 1`), or lock contention (`.dispatch-loop.lock` / `run_state.lock` held) |
+
+### `RunState` Responsibility Classification and Rebuildability Policy
+
+All `run_state.json` fields fall into three categories, with **GitHub (Issue state, labels, PRs) and local state (worktrees, live PIDs) always treated as the authoritative Source of Truth**:
+
+| Category | Fields | Policy |
+| :--- | :--- | :--- |
+| Volatile active leases | `active_worktrees`, `usage_limit_cooldowns` | Active leases and future cooldowns are always protected; expired cooldowns are compacted. Keeps a clean boundary for future Git-ref remote leases (#1952). |
+| Runtime caches | `launch_history`, `completed_worktrees`, `task_reclaim_counts`, `task_reclaim_lookup_cursor`, `last_reconciled_at` | Entries past the retention window or for closed Issues are archived and pruned; `task_reclaim_lookup_cursor` is clamped to the remaining length. |
+| Crash-recovery and audit history | `pending_lock_release_notices`, `completion_journal`, `completion_reservations`, `completion_replay_receipts`, `recovery_receipts` | Incomplete records, `InvalidLedgerRecord`, and active references are always preserved. Completed (`handed_off`) historical entries past retention or for closed Issues are archived and compacted so stale reservations cannot permanently block follow-up work or GC (#1972). |
 
 ## Local claim recovery (`orchestune recover`)
 

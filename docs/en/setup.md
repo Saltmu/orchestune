@@ -438,7 +438,7 @@ orchestune doctor --execution-mode local --online
 | `dispatch.readiness.ci_command` | ok if configured `ci-command` (or fallback `platform_ci_script_relative()`) executable exists; warning otherwise |
 | `dispatch.readiness.executor` | ok if execution target (local, CLI, or cloud settings) is available and configured; warning otherwise |
 | `dispatch.readiness.reviewer` | ok if reviewer bot CLI is available; warning if unresolved or CLI missing |
-| `dispatch.readiness.ignore` | ok if `.gitignore` contains `orchestune.toml` and `.orchestune/` patterns; warning otherwise |
+| `dispatch.readiness.ignore` | ok if `.gitignore` contains `orchestune.toml` and `.orchestune/` patterns; warning otherwise (note: the current `_check_ignore()` does not inspect individual runtime paths outside `.orchestune/`, so verify root-level runtime entries in `.gitignore` manually when keeping the legacy layout) |
 | `dispatch.readiness.auth` | Evaluated only when `--online`; ok if GitHub authentication is verified; warning otherwise |
 | `dispatch.local.serialization` | Always not_checked in local mode (confirm single ownership and serial execution of the whole CLI operationally) |
 | `dispatch.repository.other_entrypoints` | Direct dispatch in unspecified workflows. warning for the standard group; error for a missing or non-standard group (including leftover old workflows). In local mode, warning if any workflow contains a direct dispatch |
@@ -475,6 +475,39 @@ New not-needed completions and backfilled journal generations preserve dependenc
 | Serialization / lock scope | Prevents duplicate `--loop` within the same local clone via `.dispatch-loop.lock` (per-cycle `run_state.lock` inside cycles) | Serializes runs within Actions via `concurrency.group` (`orchestune-control-${{ github.repository }}`) |
 | Concurrent use | **Prohibited** (do not run concurrently with scheduled Actions) | **Prohibited** (do not run concurrently with local `--loop`) |
 | Handoff check (§6.2) | Disable the Actions workflow and confirm any running run has finished before starting `--loop` | Safely stop `--loop` with `Ctrl+C` and confirm completion before enabling Actions |
+
+### 6.7 Consolidating Runtime State Files under `.orchestune/runtime/` and Manual Migration
+
+To keep repository roots clean and minimize `.gitignore` entries, placing Orchestune runtime state files under `.orchestune/runtime/` is the recommended target layout (note that `orchestune.toml.example` and `orchestune config init` currently still emit root-level defaults, so set these paths explicitly in `orchestune.toml` if you adopt `.orchestune/runtime/`):
+
+```toml
+run-state-path = ".orchestune/runtime/run_state.json"
+events-log-path = ".orchestune/runtime/events.jsonl"
+not-needed-review-state-path = ".orchestune/runtime/not_needed_review_state.json"
+log-dir = ".orchestune/runtime/logs"
+worktree-root = ".orchestune/runtime/worktrees"
+report-dir = ".orchestune/reports/dispatch"
+```
+
+- Sidecar files derived from `run-state-path` (`.lock`, `.status-intents.json`, `.promotion-reports.json`, `.dispatch-loop.lock`) are automatically placed alongside it under `.orchestune/runtime/`.
+- **Minimal `.gitignore` setup**: When all 6 runtime paths live under `.orchestune/`, only two entries in `.gitignore` are needed to exclude all runtime files from Git tracking:
+
+```gitignore
+orchestune.toml
+.orchestune/
+```
+
+- **Current path resolution and avoiding split-brain (important)**: `orchestune dispatch` and `orchestune maintenance` read `run-state-path` and related paths from `orchestune.toml` / `pyproject.toml`. However, standalone `orchestune claim`, `complete`, `gc`, and `recover` currently call `resolve_claim_workspace()`, which does **not** load TOML and defaults to root-level `run_state.json` (and `worktrees/`). When `.orchestune/runtime/run_state.json` is configured, always pass `--state .orchestune/runtime/run_state.json` to standalone `claim` / `complete` / `gc` / `recover` commands to avoid split-brain state (and if you mix standalone `claim` with `dispatch`, keep `worktree-root = "worktrees"` or retain the root-level layout until configuration-aware workspace resolution lands).
+- **Current `orchestune doctor` coverage**: `dispatch.readiness.ignore` (`_check_ignore()`) currently checks only for `orchestune.toml` and `.orchestune/` in `.gitignore`. If you keep root-level runtime paths (`run_state.json`, `events.jsonl`, `not_needed_review_state.json`, `logs/`, `worktrees/`), `orchestune doctor` can still report `ok` even if those root-level paths are unignored—verify their `.gitignore` entries manually.
+
+#### Manual Migration from Root-Level Layout
+
+Backward compatibility is preserved for existing repositories that keep `run_state.json`, `events.jsonl`, `logs/`, and `worktrees/` at the repository root. Orchestune never performs implicit migration of existing runtime files. To move to `.orchestune/runtime/` while respecting the standalone `--state` requirement above, follow these 4 manual steps:
+
+1. **Stop the control executor and drain active claims**: Stop any running `orchestune dispatch --loop` or scheduled workflow (such as GitHub Actions), then finish/GC (`orchestune gc --apply`) or release all active claims so `active_worktrees` is empty (moving `worktrees/` while any active claim remains leaves its persisted `worktree_path` pointing to the old location).
+2. **Move runtime files**: Create `.orchestune/runtime/` and move root-level `run_state.json` (with sidecars `.lock`, `.status-intents.json`, `.promotion-reports.json`), `events.jsonl`, `not_needed_review_state.json`, `logs/`, and `worktrees/` into `.orchestune/runtime/` (if any linked worktrees were moved, run `git worktree repair .orchestune/runtime/worktrees/<name>` from the primary checkout **after** moving so Git updates its metadata).
+3. **Update `orchestune.toml`**: Add the 6 paths above to `orchestune.toml` (or `[tool.orchestune]` in `pyproject.toml`) and verify `orchestune.toml` and `.orchestune/` are listed in `.gitignore`.
+4. **Verify with `orchestune doctor` and explicit `--state`**: Run `orchestune doctor --execution-mode local` to confirm `dispatch.config.readable` and `dispatch.readiness.ignore` report `ok`, and pass `--state .orchestune/runtime/run_state.json` when invoking standalone `claim` / `complete` / `gc` / `recover` commands so they target the same ledger.
 
 ## Local Trial Setup
 
