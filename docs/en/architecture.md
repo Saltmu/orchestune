@@ -293,7 +293,7 @@ kernel are described in [Shared Execution Ledger & Package Boundaries (ledger.md
 `ledger.recovery_receipts` owns the typed operation-specific recovery receipt
 records and their JSON codec, and `ledger.events_compaction` handles single-owner-locked
 atomic compaction, archiving, and `intent_id` checkpoint preservation for `events.jsonl`.
-`ledger.run_state_compaction` provides fail-closed archiving and compaction of completed history in `run_state.json`.
+`ledger.run_state_compaction` provides fail-closed archiving and compaction of completed history in `run_state.json`. Above L2, L3 `maintenance` / `maintenance.prune` handle guarded pruning of old reports, `.orchestune/tmp/`, and completed logs, while L4 `maintenance.cli` exposes the `orchestune maintenance compact` and `prune` entrypoints.
 For detailed `ActiveWorktree` specifications and lifecycle priority rules, see
 [Stateless CI & Self-Healing State Recovery (state-recovery.md)](architecture/state-recovery.md#active-worktree-lifecycle).
 

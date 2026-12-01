@@ -438,7 +438,7 @@ orchestune doctor --execution-mode local --online
 | `dispatch.readiness.ci_command` | 設定された `ci-command`（または未設定時のフォールバック先 `platform_ci_script_relative()`）の実行ファイルが存在すればok。無ければwarning |
 | `dispatch.readiness.executor` | 実行先（local、CLI、cloud設定）の実行ファイルまたは必須設定が確認できればok。不足時はwarning |
 | `dispatch.readiness.reviewer` | 子タスクのレビュー担当（設定または自動解決）のCLIが確認できればok。未解決またはCLI不足時はwarning |
-| `dispatch.readiness.ignore` | `.gitignore` に `orchestune.toml` と `.orchestune/` の除外設定があればok。不足時はwarning |
+| `dispatch.readiness.ignore` | `.gitignore` に `orchestune.toml`・`.orchestune/`、および解決済み実効ランタイムパス 6 件（`run-state-path`・`events-log-path`・`not-needed-review-state-path`・`log-dir`・`worktree-root`・`report-dir`）の除外設定があればok。`.orchestune/` 外パスの除外漏れはwarning |
 | `dispatch.readiness.auth` | `--online` 指定時のみ診断。GitHub 認証が確認できればok。未認証・失敗時はwarning |
 | `dispatch.local.serialization` | localモードでは常にnot_checked（単一所有者とCLI全体の直列実行を運用で確認） |
 | `dispatch.repository.other_entrypoints` | 指定外workflowの直接dispatch。標準groupならwarning、欠落・非標準groupはerror（旧workflowの残置を含む）。localモードでは直接dispatchを含むworkflowがあればwarning |
@@ -475,6 +475,39 @@ not-needed の新規完了・旧 journal から補填した世代は `not-needed
 | 直列化・排他範囲 | 同一ローカル clone 内の二重 `--loop` を `.dispatch-loop.lock` で防止（サイクル内は `run_state.lock`） | `concurrency.group`（`orchestune-control-${{ github.repository }}`）で Actions 内の run を直列化 |
 | 同時併用 | **不可**（Actions 定期実行と同時稼働させない） | **不可**（ローカル `--loop` と同時稼働させない） |
 | 移管時の確認（§6.2） | Actions workflow を停止し実行中 run 完了を確認してから `--loop` 開始 | `--loop` を `Ctrl+C` で安全停止し完了確認してから Actions を有効化 |
+
+### 6.7 実行時状態ファイルの `.orchestune/runtime/` 集約と手動移行手順
+
+新規導入リポジトリでは、Orchestune が生成する実行時状態ファイルを `.orchestune/runtime/` 配下へ集約する配置を推奨します（`orchestune.toml.example` および `orchestune config init` の新規テンプレート既定）。
+
+```toml
+run-state-path = ".orchestune/runtime/run_state.json"
+events-log-path = ".orchestune/runtime/events.jsonl"
+not-needed-review-state-path = ".orchestune/runtime/not_needed_review_state.json"
+log-dir = ".orchestune/runtime/logs"
+worktree-root = ".orchestune/runtime/worktrees"
+report-dir = ".orchestune/reports/dispatch"
+```
+
+- `run-state-path` から派生する `.lock`・`.status-intents.json`・`.promotion-reports.json`・`.dispatch-loop.lock` も自動的に `.orchestune/runtime/` 配下へ配置されます。
+- **最小 `.gitignore` 構成**: 上記レイアウトでは `.gitignore` に以下の 2 行を記載するだけで全実行時ファイルが Git 追跡対象から除外されます。
+
+```gitignore
+orchestune.toml
+.orchestune/
+```
+
+- **全コマンド統一のパス解決**: `claim`・`complete`・`gc`・`recover`・`status`・`maintenance` を含む全コマンドは、明示引数（`--state` 等）→ `orchestune.toml` / `pyproject.toml` 設定 → 従来既定値（`run_state.json` / `worktrees`）の優先順位で実効パスを解決するため、`.orchestune/runtime/` 設定時でも `dispatch` との Split-Brain は発生しません。
+- **`orchestune doctor` による検査**: `dispatch.readiness.ignore` は `orchestune.toml`・`.orchestune/` に加え、解決済みの実効ランタイムパス 6 件が `.gitignore` で除外されているか検査します。ルート直下配置のまま除外漏れがある場合は `warning` と不足パターンまたは `.orchestune/runtime/` への移行案内を提示します。
+
+#### 既存ルート直下配置からの手動移行手順
+
+既存のルート直下配置（`run_state.json`・`events.jsonl`・`logs/`・`worktrees/` 等）に対する後方互換は維持されます。Orchestune は既存ファイルを無断で移動する暗黙マイグレーションを行いません。`.orchestune/runtime/` へ移行する場合は、以下の 4 ステップを手動で実施してください。
+
+1. **制御実行者を停止する**: 稼働中の `orchestune dispatch --loop` や定期実行（GitHub Actions 等）を停止し、進行中の `active_worktrees` が無いこと（または全タスクが一時停止していること）を確認する。
+2. **実行時ファイルを移動する**: `.orchestune/runtime/` を作成し、ルート直下の `run_state.json`（派生ファイル `.lock` / `.status-intents.json` / `.promotion-reports.json` を含む）・`events.jsonl`・`not_needed_review_state.json`・`logs/`・`worktrees/` を `.orchestune/runtime/` 配下へ移動する（`worktrees/` 配下に既存 worktree がある場合は `git worktree repair` または `orchestune gc --apply` 完了後に移動する）。
+3. **`orchestune.toml` を更新する**: 上記の 6 パスを `orchestune.toml`（または `pyproject.toml` の `[tool.orchestune]`）へ記載し、`.gitignore` に `orchestune.toml` と `.orchestune/` が含まれることを確認する。
+4. **`orchestune doctor` で確認する**: `orchestune doctor --execution-mode local` を実行し、`dispatch.config.readable` と `dispatch.readiness.ignore` が `ok` であることを確認する。
 
 ## ローカル初回体験のセットアップ
 
