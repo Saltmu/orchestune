@@ -113,6 +113,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "recovery.release_review",
             "complete.merged",
             "complete.ci_evidence",
+            "complete.ci_evidence_models",
             "complete.ci_command",
             "complete.review_evidence",
             "complete.local_review_runner",

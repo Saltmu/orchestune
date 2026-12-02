@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from orchestune.config_contracts import ConfigError
+from orchestune.config_schema import validate_toml_config
 from orchestune.config_wizard.document import (
     ConfigDocument,
     create_snapshot,
@@ -140,3 +141,8 @@ class TestConfigDocumentLoading:
         create_test_symlink(target, real_file)
         with pytest.raises(ConfigError, match="symlink"):
             ConfigDocument.load(tmp_path, mode="edit")
+
+
+def test_ci_evidence_source_local_fast_and_remote_is_valid() -> None:
+    validated = validate_toml_config({"ci-evidence-source": "local-fast-and-remote"})
+    assert validated["ci_evidence_source"] == "local-fast-and-remote"

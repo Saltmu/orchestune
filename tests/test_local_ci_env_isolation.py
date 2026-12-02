@@ -21,6 +21,7 @@ _COMPLETION_CONTEXT = (
     "ORCHESTUNE_STATE_PATH",
     "ORCHESTUNE_ISSUE_NUMBER",
     "ORCHESTUNE_CI_EVIDENCE_PATH",
+    "ORCHESTUNE_LOCAL_CI_MODE",
     "PYTHONWARNDEFAULTENCODING",
 )
 _PHASES = (
@@ -52,6 +53,7 @@ NAMES = (
     "ORCHESTUNE_STATE_PATH",
     "ORCHESTUNE_ISSUE_NUMBER",
     "ORCHESTUNE_CI_EVIDENCE_PATH",
+    "ORCHESTUNE_LOCAL_CI_MODE",
     "PYTHONWARNDEFAULTENCODING",
 )
 
@@ -266,7 +268,11 @@ def _command_env(
 ) -> dict[str, str]:
     pytest_env, record_env, record_args = outputs
     env = base.copy()
-    env.update({name: "a" * 40 for name in _COMPLETION_CONTEXT[:-1]})
+    for name in _COMPLETION_CONTEXT[:-1]:
+        if name == "ORCHESTUNE_LOCAL_CI_MODE":
+            env.setdefault(name, "full")
+        else:
+            env[name] = "a" * 40
     env.pop("ORCHESTUNE_LOCAL_CI_TIMING", None)
     if options.timing is not None:
         env["ORCHESTUNE_LOCAL_CI_TIMING"] = options.timing
@@ -342,7 +348,10 @@ def _assert_isolation(run: _CiRun) -> None:
         "PYTHONWARNDEFAULTENCODING": "1"
     }
     assert json.loads(run.record_env.read_text(encoding="utf-8")) == {
-        **{name: "a" * 40 for name in _COMPLETION_CONTEXT[:-1]},
+        **{
+            name: ("full" if name == "ORCHESTUNE_LOCAL_CI_MODE" else "a" * 40)
+            for name in _COMPLETION_CONTEXT[:-1]
+        },
         "PYTHONWARNDEFAULTENCODING": "0",
     }
     args = json.loads(run.record_args.read_text(encoding="utf-8"))
@@ -630,3 +639,20 @@ def test_posix_local_ci_splits_coverage_and_heavy_tests(
     assert "--ignore=tests/e2e" in calls[0]
     assert "--no-cov" in calls[1]
     assert "tests/e2e" in calls[1]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell CI path")
+def test_posix_local_ci_drops_local_ci_mode_and_rejects_invalid_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ORCHESTUNE_LOCAL_CI_MODE", "invalid")
+    bad = _run_ci(tmp_path / "invalid", "local-ci.sh", ["bash"])
+    assert bad.result.returncode == 2
+    assert "full" in bad.result.stderr and "fast" in bad.result.stderr
+
+    monkeypatch.setenv("ORCHESTUNE_LOCAL_CI_MODE", "full")
+    good = _run_ci(tmp_path / "full", "local-ci.sh", ["bash"])
+    assert good.result.returncode == 0, good.result.stderr
+    assert "ORCHESTUNE_LOCAL_CI_MODE" not in json.loads(
+        good.pytest_env.read_text(encoding="utf-8")
+    )

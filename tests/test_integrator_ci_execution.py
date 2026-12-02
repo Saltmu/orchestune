@@ -128,3 +128,20 @@ def test_documented_ci_resource_override_still_reaches_ci(
 
     assert env["ORCHESTUNE_TEST_WORKERS"] == "4"
     assert _orchestune_keys(env) == []
+
+
+def test_prepared_environment_drops_local_ci_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ORCHESTUNE_LOCAL_CI_MODE", "fast")
+    repository = _repository(tmp_path)
+
+    env, failure = prepare_environment(
+        repository,
+        repository,
+        policy=IntegrationExecutionPolicy(),
+        runner=RecordingRunner(),
+    )
+
+    assert failure is None
+    assert "ORCHESTUNE_LOCAL_CI_MODE" not in env

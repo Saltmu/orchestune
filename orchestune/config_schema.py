@@ -28,7 +28,9 @@ from orchestune.targets.contracts import ReviewerBot
 
 VALID_FINAL_ACCEPTANCE_REVIEW_MODES = frozenset({"advisory", "off"})
 VALID_REVIEW_BACKENDS = frozenset({"github-app", "local-cli", "subagent", "auto"})
-VALID_CI_EVIDENCE_SOURCES = frozenset({"local", "remote", "local-or-remote"})
+VALID_CI_EVIDENCE_SOURCES = frozenset(
+    {"local", "remote", "local-or-remote", "local-fast-and-remote"}
+)
 
 _WIN_PATH_SEPARATOR_RE = re.compile(r"[a-zA-Z]:\\|(?:^|[\\/\s\w.-])\\[\w.-]")
 

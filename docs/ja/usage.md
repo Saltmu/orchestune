@@ -553,6 +553,7 @@ dry-run dispatchを使って各ターゲットの解決結果を確認します�
 | :--- | :--- | :--- |
 | `reviewer-bot` | `"auto"` | 実装後に依頼するレビュアー（`"auto"`, `"claude"`, `"codex"`）。`auto`はレビュー用CLIがPATHに片方だけあればその担当を使い、それ以外はClaude系にCodex、Codex/agy/Grok系にClaudeを割り当てます。割り当ては`[reviewer_by_target]`でターゲットごとに上書きできます（下記）。`"claude"`/`"codex"`の固定指定が常に優先されます。 |
 | `ci-command` | `"./scripts/local-ci.sh"` | Integratorが統合ブランチ上で実行するCIコマンド（shlex構文の文字列または文字列リスト。例: `"make ci"`）。プラットフォームの既定スクリプトが無い場合は設定が必要です。未設定のapply dispatchはレポート予約前に終了コード2で停止します。 |
+| `ci-evidence-source` | `"local"` | `orchestune complete` が受け入れるCI証跡ソース（`"local"`, `"remote"`, `"local-or-remote"`, `"local-fast-and-remote"`）。`"local-fast-and-remote"` はローカル `fast` 証跡を前提としつつ `orchestune complete` でリモート Required Checks（`full`）通過を必須検証します（オフライン・リモート未設定時はローカル `full` 必須へ Fail-Closed フォールバック）。 |
 | `child-review-gate` | `"required"` | 子タスクのレビュー合格証跡（`verdict=pass`、SHA一致）を検証するゲート（`"required"`, `"off"`）。`"off"`で検証をスキップし警告を出力。 |
 | `final-acceptance-review` | `"advisory"` | 最終PR/headごとに、そのheadのCI完了後に1件依頼。`"off"` で無効。CLI > TOML > `ORCHESTUNE_FINAL_ACCEPTANCE_REVIEW` > 既定。 |
 | `semantic-review-mode` | `"required"` | 統合PRの第2層セマンティックレビューモード（`"required"`, `"advisory"`, `"off"`）。既定値は`"required"`。 |
@@ -1156,6 +1157,20 @@ claim済みworktreeから `orchestune complete --apply --issue <N> --pr <PR> --r
 - **環境変数による上書き**: `ORCHESTUNE_CI_EVIDENCE_PATH` を指定することで、任意のファイルパスへ保存先を変更できます。
 - **権限分離とサンドボックス対応**: Git metadata directory（`.git` や `.git/worktrees/<name>`）が読み取り専用のサンドボックス環境やlinked worktreeであっても、worktree内が書き込み可能であれば証跡の無効化・保存・検証が正常に動作します。
 - **移行時の注意**: 旧バージョンで `.git` 配下に保存されていた古い証跡は新しい既定経路では再利用されません。移行後はローカルCI（`./scripts/local-ci.sh` または `.\scripts\local-ci.ps1`）を再実行して新たな証跡を生成してください。
+
+### ローカル CI モード（fast / full）と 2 CPU VM 推奨プロファイル
+
+`scripts/local-ci.sh`（Linux/macOS）および `scripts/local-ci.ps1`（Windows）は `--mode full|fast`（PowerShell: `-Mode full|fast`、環境変数 `ORCHESTUNE_LOCAL_CI_MODE`）に対応しています。CLI 指定が環境変数より優先され、どちらも未指定の場合は既定で `full` モードになります（`full`/`fast` 以外の値は終了コード `2` で Fail-Closed 停止します）。
+
+- **`full` モード（既定）**: 全テスト（ユニット・統合テストのブランチカバレッジ 90% ゲート＋重量 Quint / Hypothesis stateful / `tests/e2e` の `--no-cov` フェーズ）、Quint ツールチェーン検証、`detect_bloat.py`、`gitleaks` を実行し、`ci_evidence.json`（v2）に `ci_mode: "full"`, `coverage_enforced: true`, `quint_executed: true` を記録します。オフライン環境やリモート CI 無効時は `full` が必須です。
+- **`fast` モード**: `scripts/select_impacted_tests.py` による決定論的な変更影響テスト選定＋契約コアテストのみを `--no-cov` で実行し、`ci_mode: "fast"`, `coverage_enforced: false`, `selection_basis` を記録します。以下のいずれかに該当する場合は自動的に `full` モードへ昇格します：
+  - `pyproject.toml`, `uv.lock`, `tests/conftest.py`（および `pytest_plugins` 登録モジュール）, `tests/suite_collection_support.py`, `scripts/local-ci.sh`, `scripts/local-ci.ps1`, `.github/workflows/ci.yml`, `scripts/select_impacted_tests.py`, 未マップの `tests/fixtures/` 配下ファイルが変更された場合、または `git diff` が失敗した場合。
+  - Quint 検証は `specs/`, `orchestune/dag/`, `orchestune/dependencies/`, `orchestune/dispatch/`, `orchestune/ledger/`, `scripts/quint-check.*`, `package.json`, `package-lock.json`, `tests/test_quint*.py`, `tests/*stateful*.py` の変更、または選定テストに `test_quint*` が含まれる場合のみ条件付き実行されます。
+- **2 CPU VM（Antigravity VM 等）向け推奨プロファイル**:
+  - `ORCHESTUNE_TEST_WORKERS=2`: 2 CPU 環境での xdist ワーカー数を固定し、過負荷による遅延を防ぎます。
+  - `ORCHESTUNE_SHARED_MYPY_CACHE=1`: worktree 間で `<git-common-dir>/mypy_cache` を共有します（既定で有効。無効化する場合は `ORCHESTUNE_SHARED_MYPY_CACHE=0`）。
+  - `ORCHESTUNE_LOCAL_CI_TIMING=1`: 各フェーズの所要秒数を stderr へ `[local-ci-timing]` 形式で記録します。
+  - `TMPDIR` 未指定時（Linux）は実行可能な `/dev/shm` を自動プローブして pytest 一時ディレクトリとして活用し、終了時に自動削除します。
 
 ## 9. handoff-readyタスクのGC（`orchestune gc`）
 
