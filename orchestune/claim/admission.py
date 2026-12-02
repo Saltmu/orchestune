@@ -152,7 +152,13 @@ def _enrich_already_in_progress_failure(
 
     try:
         open_prs = forge.list_open_prs()
-    except (ForgeError, RuntimeError, OSError, ValueError):
+    except (
+        ForgeError,
+        RuntimeError,
+        OSError,
+        ValueError,
+        subprocess.CalledProcessError,
+    ):
         open_prs = []
     matching_prs = [
         pr.number
