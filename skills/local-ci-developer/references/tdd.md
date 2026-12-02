@@ -16,15 +16,17 @@ Record unmodified-code CI to distinguish pre-existing failures from regressions:
 - Windows: `uv run python scripts/ci_baseline.py record --ci-command "powershell -ExecutionPolicy Bypass -File .\\scripts\\local-ci.ps1"`.
 
 ## 5–6. Test first, then implement
-Add happy-path and major-scenario tests under `tests/`; verify the new tests fail with `uv run pytest` (Red).
-Implement the minimal change, then verify tests pass (Green).
+Add happy-path and major-scenario tests under `tests/`; verify the new tests fail with targeted `uv run pytest <target> --no-cov` (Red).
+Implement the minimal change, then iterate with targeted `uv run pytest <target> --no-cov` until tests pass (Green).
 
 ## 7–8. Failure analysis and boundaries
 After the same failure persists twice, stop uninformed edits: record its direct cause, why the prior hypothesis failed, and a concrete alternative. `ci_baseline.py` tracks consecutive failures; after three unsuccessful analysis attempts escalate.
-Add boundary/error scenarios and inspect `uv run pytest --cov=orchestune --cov-branch --cov-report=term-missing`.
+Add boundary/error scenarios (run targeted `--no-cov` during iteration, then inspect `uv run pytest <target> --cov=orchestune --cov-branch --cov-report=term-missing` when checking branch coverage).
 
 ## 9. Mandatory local CI
-Determine the execution OS. Before committing or pushing, run Linux/macOS `./scripts/local-ci.sh` or Windows `.\\scripts\\local-ci.ps1` and confirm zero errors.
+Determine the execution OS. Before committing or pushing, run local CI and confirm zero errors:
+- Default / offline or without remote CI gate: run `full` mode (`./scripts/local-ci.sh` or `./scripts/local-ci.sh --mode full`; Windows `.\\scripts\\local-ci.ps1` or `.\\scripts\\local-ci.ps1 -Mode full`).
+- With remote CI gate enabled (`ci-evidence-source = "local-fast-and-remote"`): run `./scripts/local-ci.sh --mode fast` (Windows `.\\scripts\\local-ci.ps1 -Mode fast`) on the clean final committed HEAD before pushing/completing so `ci_evidence.json` binds to that HEAD, then wait for GitHub Actions `full` Required Checks to pass on the PR before running `orchestune complete`. Offline or when remote CI is disabled, `full` mode remains mandatory.
 Baseline-aware equivalent: `uv run python scripts/ci_baseline.py check`; on Windows append `--ci-command "powershell -ExecutionPolicy Bypass -File .\\scripts\\local-ci.ps1"`.
 Resolve regressions and record baseline failures; baseline classification never waives required quality gates.
 - Format/lint: `uv run ruff format`, `uv run ruff check --fix`.
