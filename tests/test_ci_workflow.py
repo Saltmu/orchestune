@@ -280,3 +280,34 @@ def test_local_ci_scripts_support_mode_flag_and_record_ci_mode():
         assert "select_impacted_tests.py" in content
         assert "--ci-mode" in content
         assert "--selection-basis-json" in content
+
+
+def test_ci_workflow_triggers_on_main_and_parent_pull_requests():
+    """CI must run on pull requests targeting main and EPIC parent/** branches."""
+    workflow_path = os.path.join(
+        os.path.dirname(__file__), "..", ".github", "workflows", "ci.yml"
+    )
+    with open(workflow_path, encoding="utf-8") as f:
+        workflow = yaml.safe_load(f)
+
+    # PyYAML (YAML 1.1) parses bare `on` as boolean True.
+    triggers = workflow.get("on") if "on" in workflow else workflow[True]
+    pr_branches = triggers["pull_request"]["branches"]
+    assert "main" in pr_branches
+    assert "parent/**" in pr_branches
+
+
+def test_ci_workflow_configures_pr_concurrency_cancellation():
+    """PR runs should cancel superseded runs in-progress without cancelling main pushes."""
+    workflow_path = os.path.join(
+        os.path.dirname(__file__), "..", ".github", "workflows", "ci.yml"
+    )
+    with open(workflow_path, encoding="utf-8") as f:
+        workflow = yaml.safe_load(f)
+
+    concurrency = workflow.get("concurrency")
+    assert isinstance(concurrency, dict), "concurrency block is missing in ci.yml"
+    assert "github.workflow" in concurrency.get("group", "")
+    assert "github.event.pull_request.number" in concurrency.get("group", "")
+    cancel_expr = str(concurrency.get("cancel-in-progress", ""))
+    assert "github.event_name == 'pull_request'" in cancel_expr

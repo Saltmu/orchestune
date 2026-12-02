@@ -82,6 +82,7 @@ reviewer-bot = "auto"                       # per-target vendor mapping: see [re
 # `./scripts/local-ci.sh --mode fast` locally while enforcing remote full Required Checks at complete time.
 # ci-evidence-source = "local"
 # Required remote check names for "remote" / "local-or-remote" / "local-fast-and-remote" (unset = branch protection required checks).
+# For child PRs targeting unprotected parent/** branches, explicitly set required-ci-checks below.
 # required-ci-checks = ["ci (ubuntu-latest)", "ci (windows-latest)"]
 
 # Child sub-issue review gate: "required" (default) or "off".
