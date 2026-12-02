@@ -72,12 +72,23 @@ if args[:2] == ["run", "mypy"]:
         Path(mypy_env_path).write_text(
             json.dumps(
                 {k: os.environ[k] for k in ("MYPY_CACHE_DIR",) if k in os.environ}
-            )
+            ),
+            encoding="utf-8",
         )
     _fail_if("mypy")
     raise SystemExit(0)
 if args[:2] == ["run", "pytest"]:
     key = "CI_PYTEST_ENV"
+    calls_path = os.environ.get("CI_PYTEST_CALLS")
+    if calls_path:
+        calls_file = Path(calls_path)
+        existing = (
+            json.loads(calls_file.read_text(encoding="utf-8"))
+            if calls_file.exists()
+            else []
+        )
+        existing.append(args)
+        calls_file.write_text(json.dumps(existing), encoding="utf-8")
     tmpdir_env_path = os.environ.get("CI_TMPDIR_ENV")
     if tmpdir_env_path:
         Path(tmpdir_env_path).write_text(
@@ -576,7 +587,7 @@ def test_posix_local_ci_preserves_explicit_tmpdir(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell CI path")
-def test_posix_local_ci_shared_mypy_cache_opt_in(
+def test_posix_local_ci_shared_mypy_cache_default_and_opt_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mypy_env = tmp_path / "mypy-env.json"
@@ -586,11 +597,36 @@ def test_posix_local_ci_shared_mypy_cache_opt_in(
     monkeypatch.delenv("ORCHESTUNE_SHARED_MYPY_CACHE", raising=False)
     run_default = _run_ci(tmp_path / "default", "local-ci.sh", ["bash"])
     assert run_default.result.returncode == 0, run_default.result.stderr
+    default_env = json.loads(mypy_env.read_text(encoding="utf-8"))
+    expected = (tmp_path / "default" / "repo" / ".git" / "mypy_cache").resolve()
+    assert Path(default_env["MYPY_CACHE_DIR"]).resolve() == expected
+
+    monkeypatch.setenv("ORCHESTUNE_SHARED_MYPY_CACHE", "0")
+    run_opt_out = _run_ci(tmp_path / "opt_out", "local-ci.sh", ["bash"])
+    assert run_opt_out.result.returncode == 0, run_opt_out.result.stderr
     assert json.loads(mypy_env.read_text(encoding="utf-8")) == {}
 
-    monkeypatch.setenv("ORCHESTUNE_SHARED_MYPY_CACHE", "1")
-    run_shared = _run_ci(tmp_path / "shared", "local-ci.sh", ["bash"])
-    assert run_shared.result.returncode == 0, run_shared.result.stderr
-    shared_env = json.loads(mypy_env.read_text(encoding="utf-8"))
-    expected = (tmp_path / "shared" / "repo" / ".git" / "mypy_cache").resolve()
-    assert Path(shared_env["MYPY_CACHE_DIR"]).resolve() == expected
+    explicit_cache = tmp_path / "explicit_cache"
+    monkeypatch.setenv("MYPY_CACHE_DIR", str(explicit_cache))
+    monkeypatch.delenv("ORCHESTUNE_SHARED_MYPY_CACHE", raising=False)
+    run_explicit = _run_ci(tmp_path / "explicit", "local-ci.sh", ["bash"])
+    assert run_explicit.result.returncode == 0, run_explicit.result.stderr
+    assert json.loads(mypy_env.read_text(encoding="utf-8")) == {
+        "MYPY_CACHE_DIR": str(explicit_cache)
+    }
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell CI path")
+def test_posix_local_ci_splits_coverage_and_heavy_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest_calls = tmp_path / "pytest-calls.json"
+    monkeypatch.setenv("CI_PYTEST_CALLS", str(pytest_calls))
+    run = _run_ci(tmp_path, "local-ci.sh", ["bash"])
+    assert run.result.returncode == 0, run.result.stderr
+    calls = json.loads(pytest_calls.read_text(encoding="utf-8"))
+    assert len(calls) == 2
+    assert "--cov=orchestune" in calls[0]
+    assert "--ignore=tests/e2e" in calls[0]
+    assert "--no-cov" in calls[1]
+    assert "tests/e2e" in calls[1]

@@ -217,3 +217,37 @@ def test_ci_workflow_puts_windows_temp_on_the_runner_temp_drive():
         else:
             assert "TEMP" not in env
             assert "TMP" not in env
+
+
+def test_local_ci_scripts_split_coverage_and_heavy_tests_symmetrically():
+    """Both local-ci.sh and local-ci.ps1 must run ignored heavy tests in a --no-cov phase."""
+    expected_heavy = {
+        "tests/e2e",
+        "tests/test_quint_dependency_replay.py",
+        "tests/test_dependency_liveness_stateful.py",
+        "tests/test_status_reconciliation_stateful.py",
+        "tests/test_status_events_stateful.py",
+        "tests/test_status_machine_stateful.py",
+    }
+    root = os.path.join(os.path.dirname(__file__), "..")
+    for name in ("local-ci.sh", "local-ci.ps1"):
+        with open(os.path.join(root, "scripts", name), encoding="utf-8") as f:
+            content = f.read()
+        pytest_lines = [
+            line.strip()
+            for line in content.splitlines()
+            if "uv run pytest" in line and not line.strip().startswith("#")
+        ]
+        assert (
+            len(pytest_lines) == 2
+        ), f"{name}: expected 2 pytest phases, got {pytest_lines}"
+        cov_line, nocov_line = pytest_lines
+        assert "--cov=orchestune" in cov_line
+        assert "--cov-branch" in cov_line
+        assert "--cov-fail-under=90" in cov_line
+        assert "--no-cov" in nocov_line
+        for target in expected_heavy:
+            assert (
+                f"--ignore={target}" in cov_line
+            ), f"{name}: missing --ignore={target}"
+            assert target in nocov_line, f"{name}: missing {target} in --no-cov phase"

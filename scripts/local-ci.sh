@@ -122,7 +122,7 @@ ci_phase_end 0
 
 ci_phase_begin mypy
 echo "[3/7] Checking types (mypy)..."
-if [ -z "${MYPY_CACHE_DIR:-}" ] && [ "${ORCHESTUNE_SHARED_MYPY_CACHE:-}" = "1" ]; then
+if [ -z "${MYPY_CACHE_DIR:-}" ] && [ "${ORCHESTUNE_SHARED_MYPY_CACHE:-}" != "0" ]; then
   if GIT_COMMON_DIR=$(git rev-parse --git-common-dir 2>/dev/null) && [ -n "${GIT_COMMON_DIR}" ]; then
     if GIT_COMMON_ABS=$(cd "${GIT_COMMON_DIR}" 2>/dev/null && pwd); then
       export MYPY_CACHE_DIR="${GIT_COMMON_ABS}/mypy_cache"
@@ -174,7 +174,8 @@ echo "[5/7] Running tests with coverage (pytest)..."
   if [ -n "${ORCHESTUNE_TEST_WORKERS:-}" ]; then
     PYTEST_WORKER_ARGS+=("-n" "${ORCHESTUNE_TEST_WORKERS}")
   fi
-  PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --cov=orchestune --cov-branch --cov-fail-under=90 --cov-report=term-missing
+  PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --ignore=tests/e2e --ignore=tests/test_quint_dependency_replay.py --ignore=tests/test_dependency_liveness_stateful.py --ignore=tests/test_status_reconciliation_stateful.py --ignore=tests/test_status_events_stateful.py --ignore=tests/test_status_machine_stateful.py --cov=orchestune --cov-branch --cov-fail-under=90 --cov-report=term-missing
+  PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --no-cov tests/test_quint_dependency_replay.py tests/test_dependency_liveness_stateful.py tests/test_status_reconciliation_stateful.py tests/test_status_events_stateful.py tests/test_status_machine_stateful.py tests/e2e
 )
 
 QUINT_SUMMARY="${QUINT_REPLAY_DIR}/test_bounded_exploration_replays_on_production/exploration-summary.json"
