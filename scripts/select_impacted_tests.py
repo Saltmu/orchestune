@@ -80,7 +80,12 @@ SCRIPT_SKILL_TEST_GLOB_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("scripts/setup-git-hooks.", ("tests/test_setup_git_hooks.py",)),
     ("scripts/jev_", ("tests/test_jev_*.py",)),
     ("scripts/review_", ("tests/test_review_*.py",)),
-    ("scripts/wait_for_review.py", ("tests/test_wait_for_review*.py",)),
+    (
+        "scripts/wait_for_review.py",
+        ("tests/test_wait_for_review*.py", "tests/test_review_*.py"),
+    ),
+    ("scripts/muse_bridge.py", ("tests/test_muse_bridge*.py",)),
+    ("scripts/planning_history_poc.py", ("tests/test_planning_history*.py",)),
     ("orchestune/workflow/stages.toml", ("tests/test_workflow*.py",)),
     (
         "skills/",
@@ -287,12 +292,17 @@ def _collect_script_skill_tests(
 ) -> set[str]:
     matched: set[str] = set()
     for rel in changed_files:
-        for prefix, patterns in SCRIPT_SKILL_TEST_GLOB_MAP:
+        patterns: list[str] = []
+        for prefix, mapped in SCRIPT_SKILL_TEST_GLOB_MAP:
             if rel.startswith(prefix):
-                for pat in patterns:
-                    for path in worktree_root.glob(pat):
-                        if path.is_file():
-                            matched.add(path.relative_to(worktree_root).as_posix())
+                patterns.extend(mapped)
+        if rel.startswith("scripts/"):
+            stem = Path(rel).stem.replace("-", "_")
+            patterns.append(f"tests/test_{stem}*.py")
+        for pat in patterns:
+            for path in worktree_root.glob(pat):
+                if path.is_file():
+                    matched.add(path.relative_to(worktree_root).as_posix())
     return matched
 
 
@@ -363,6 +373,19 @@ def select_impacted_tests(worktree_root: Path, base_sha: str) -> SelectionResult
     )
 
 
+def _all_repo_tests(worktree_root: Path) -> tuple[str, ...]:
+    tests_dir = worktree_root / "tests"
+    if not tests_dir.is_dir():
+        return ()
+    return tuple(
+        sorted(
+            p.relative_to(worktree_root).as_posix()
+            for p in tests_dir.rglob("test_*.py")
+            if p.is_file()
+        )
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Select impacted tests from git diff and AST import graph."
@@ -384,7 +407,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.json:
         print(json.dumps(result.to_dict(), sort_keys=True))
     else:
-        for test_path in result.all_tests:
+        paths = (
+            _all_repo_tests(args.worktree)
+            if result.fallback_to_full
+            else result.all_tests
+        )
+        for test_path in paths:
             print(test_path)
     return 0
 

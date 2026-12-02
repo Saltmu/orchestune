@@ -158,6 +158,36 @@ def test_stages_toml_change_selects_workflow_tests(
     assert result.selected_tests == ("tests/test_workflow_stages.py",)
 
 
+def test_script_stem_mapping_selects_matching_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_sample_repo(tmp_path)
+    _write_py(
+        tmp_path / "tests" / "test_muse_bridge.py",
+        "def test_muse() -> None:\n    pass\n",
+    )
+    _stub_changed_files(monkeypatch, ("scripts/muse_bridge.py",))
+
+    result = select_impacted_tests(tmp_path, "HEAD")
+
+    assert result.selected_tests == ("tests/test_muse_bridge.py",)
+
+
+def test_cli_path_only_outputs_full_suite_on_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _make_sample_repo(tmp_path)
+    _stub_changed_files(monkeypatch, ("pyproject.toml",))
+
+    exit_code = main(["--base-sha", "HEAD", "--worktree", str(tmp_path)])
+    assert exit_code == 0
+
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines == ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
+
+
 def test_git_failure_fails_closed_to_full(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
