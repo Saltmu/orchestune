@@ -161,6 +161,7 @@ def test_check_only_succeeds_when_toolchain_matches(
     assert done.returncode == 0, done.stderr
     assert "uv --version" in vm_env.logged()
     assert "uv lock --check" in vm_env.logged()
+    assert "uv sync --check" in vm_env.logged()
     assert "quint-check" not in vm_env.logged()
     assert "setup-git-hooks" not in vm_env.logged()
     assert not vm_env.link.exists()
@@ -240,3 +241,21 @@ def test_pinned_node_version_matches_package_json_engines() -> None:
     assert match is not None
     lower, upper = map(int, match.groups())
     assert lower <= int(pinned.group(1)) < upper
+
+
+def test_check_only_fails_when_uv_env_out_of_sync(
+    vm_env: VmSetupEnv, github_access_isolation: Any
+) -> None:
+    github_access_isolation.expect("cli", 2)
+    vm_env.install_node_stub("v24.21.0")
+    vm_env.install_quint_stub(QUINT_VERSION)
+    _write_exec(
+        vm_env.bin / "uv",
+        f'echo "$(basename "$0") $*" >> {vm_env.calls}\n'
+        'if [ "${1:-} ${2:-}" = "sync --check" ]; then exit 1; fi\n',
+    )
+
+    done = vm_env.run("--check-only")
+
+    assert done.returncode == 1
+    assert "uv sync" in done.stderr

@@ -76,6 +76,8 @@ else
     uv --version >/dev/null
     if ! uv lock --check >/dev/null 2>&1; then
       record_missing "uv lockfile check failed. Run: uv sync"
+    elif ! uv sync --check >/dev/null 2>&1; then
+      record_missing "Python environment is not synchronized with uv.lock. Run: uv sync"
     fi
   else
     echo "Syncing Python dependencies (uv sync)..."
