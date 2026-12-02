@@ -1,4 +1,68 @@
 {
   "version": 1,
-  "warnings": []
+  "warnings": [
+    {
+      "category": "skill_bytes",
+      "limit": 35000,
+      "lines": 47486,
+      "path": "skills/workflow-template",
+      "symbol": null
+    },
+    {
+      "category": "skill_long_lines",
+      "limit": 400,
+      "lines": 7,
+      "path": "skills/orchestune-dispatch/SKILL.md",
+      "symbol": null
+    },
+    {
+      "category": "skill_long_lines",
+      "limit": 400,
+      "lines": 6,
+      "path": "skills/orchestune-provision/SKILL.md",
+      "symbol": null
+    },
+    {
+      "category": "skill_long_lines",
+      "limit": 400,
+      "lines": 1,
+      "path": "skills/orchestune-readiness/SKILL.md",
+      "symbol": null
+    },
+    {
+      "category": "skill_long_lines",
+      "limit": 400,
+      "lines": 13,
+      "path": "skills/orchestune/SKILL.md",
+      "symbol": null
+    },
+    {
+      "category": "skill_long_lines",
+      "limit": 400,
+      "lines": 8,
+      "path": "skills/workflow-template/SKILL.md",
+      "symbol": null
+    },
+    {
+      "category": "skill_long_lines",
+      "limit": 400,
+      "lines": 21,
+      "path": "skills/workflow-template/references/review-loop.md",
+      "symbol": null
+    },
+    {
+      "category": "skill_long_lines",
+      "limit": 400,
+      "lines": 1,
+      "path": "skills/workflow-template/references/tdd.md",
+      "symbol": null
+    },
+    {
+      "category": "skill_long_lines",
+      "limit": 400,
+      "lines": 1,
+      "path": "skills/workflow-template/references/worktree.md",
+      "symbol": null
+    }
+  ]
 }

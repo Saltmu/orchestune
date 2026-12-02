@@ -461,12 +461,15 @@ def test_local_ci_developer_structure():
             forbidden_label not in skill_content
         ), f"SKILL.md must not contain direct label string {forbidden_label}"
 
-    total_lines = sum(
-        len(p.read_text(encoding="utf-8").splitlines()) for p in skill_dir.rglob("*.md")
-    )
+    md_files = list(skill_dir.rglob("*.md"))
+    total_lines = sum(len(p.read_text(encoding="utf-8").splitlines()) for p in md_files)
     assert (
-        total_lines <= 485
-    ), f"local-ci-developer must retain 15 lines below 500, got {total_lines}"
+        total_lines <= 350
+    ), f"local-ci-developer must stay at or below 350 lines, got {total_lines}"
+    total_bytes = sum(len(p.read_bytes()) for p in md_files)
+    assert (
+        total_bytes <= 30000
+    ), f"local-ci-developer must stay at or below 30000 bytes, got {total_bytes}"
 
 
 def test_workflow_template_structure():

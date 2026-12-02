@@ -431,3 +431,183 @@ def test_detect_bloat_scans_nested_subpackages(tmp_path: Path) -> None:
     ]
     assert ("code", "orchestune/forge/nested/large.py", 101) in report_summary
     assert ("test", "tests/unit/sub/test_nested.py", 101) in report_summary
+
+
+def test_skill_directory_bytes_exceeded_is_reported(tmp_path: Path) -> None:
+    detect_bloat = _load_script()
+    (tmp_path / "pyproject.toml").write_text(
+        """
+[tool.detect-bloat]
+code_paths = ["orchestune"]
+test_paths = ["tests"]
+skills_path = "skills"
+code_file_lines = 100
+test_file_lines = 100
+skill_directory_lines = 500
+skill_directory_bytes = 50
+function_lines = 10
+""".lstrip(),
+        encoding="utf-8",
+    )
+    skill_dir = tmp_path / "skills" / "sample"
+    skill_dir.mkdir(parents=True)
+    skill_dir.joinpath("SKILL.md").write_text("a" * 60 + "\n", encoding="utf-8")
+
+    reports = detect_bloat.scan_project(tmp_path)
+
+    assert [(r.category, r.path.name, r.lines, r.limit) for r in reports] == [
+        ("skill_bytes", "sample", 61, 50)
+    ]
+
+
+def test_skill_long_lines_excludes_code_fences(tmp_path: Path) -> None:
+    detect_bloat = _load_script()
+    (tmp_path / "pyproject.toml").write_text(
+        """
+[tool.detect-bloat]
+code_paths = ["orchestune"]
+test_paths = ["tests"]
+skills_path = "skills"
+code_file_lines = 100
+test_file_lines = 100
+skill_directory_lines = 500
+skill_line_max_chars = 20
+function_lines = 10
+""".lstrip(),
+        encoding="utf-8",
+    )
+    skill_dir = tmp_path / "skills" / "sample"
+    skill_dir.mkdir(parents=True)
+    content = "\n".join(
+        [
+            "short line",
+            "x" * 21,
+            "```python",
+            "y" * 50,
+            "```",
+            "````markdown",
+            "```",
+            "z" * 50,
+            "````",
+            "~~~bash",
+            "t" * 50,
+            "~~~",
+            "w" * 25,
+        ]
+    )
+    skill_dir.joinpath("SKILL.md").write_text(content + "\n", encoding="utf-8")
+
+    reports = detect_bloat.scan_project(tmp_path)
+
+    assert [(r.category, r.path.name, r.lines, r.limit) for r in reports] == [
+        ("skill_long_lines", "SKILL.md", 2, 20)
+    ]
+
+
+@pytest.mark.parametrize("category_mode", ["bytes", "long_lines"])
+def test_baseline_fails_when_skill_bytes_or_long_lines_worsen(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], category_mode: str
+) -> None:
+    detect_bloat = _load_script()
+    (tmp_path / "pyproject.toml").write_text(
+        """
+[tool.detect-bloat]
+code_paths = ["orchestune"]
+test_paths = ["tests"]
+skills_path = "skills"
+code_file_lines = 100
+test_file_lines = 100
+skill_directory_lines = 500
+skill_directory_bytes = 50
+skill_line_max_chars = 20
+function_lines = 10
+""".lstrip(),
+        encoding="utf-8",
+    )
+    skill_dir = tmp_path / "skills" / "sample"
+    skill_dir.mkdir(parents=True)
+    skill_md = skill_dir / "SKILL.md"
+    if category_mode == "bytes":
+        skill_md.write_text("a\n" * 30, encoding="utf-8")
+    else:
+        skill_md.write_text("x" * 21 + "\n", encoding="utf-8")
+
+    baseline = tmp_path / "bloat-baseline.json"
+    assert (
+        detect_bloat.main(["--root", str(tmp_path), "--record-baseline", str(baseline)])
+        == 0
+    )
+
+    if category_mode == "bytes":
+        skill_md.write_text("a\n" * 35, encoding="utf-8")
+        expected_tag = "[worsened] [skill_bytes]"
+    else:
+        skill_md.write_text(("x" * 21 + "\n") * 2, encoding="utf-8")
+        expected_tag = "[worsened] [skill_long_lines]"
+
+    assert (
+        detect_bloat.main(["--root", str(tmp_path), "--baseline", str(baseline)]) == 1
+    )
+    assert expected_tag in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("key", "bad_value"),
+    [
+        ("skill_directory_bytes", "0"),
+        ("skill_directory_bytes", "-1"),
+        ("skill_directory_bytes", "true"),
+        ("skill_line_max_chars", "0"),
+        ("skill_line_max_chars", "-5"),
+        ("skill_line_max_chars", "true"),
+    ],
+)
+def test_load_config_rejects_invalid_optional_skill_limits(
+    tmp_path: Path, key: str, bad_value: str
+) -> None:
+    detect_bloat = _load_script()
+    (tmp_path / "pyproject.toml").write_text(
+        f"""
+[tool.detect-bloat]
+code_paths = ["orchestune"]
+test_paths = ["tests"]
+skills_path = "skills"
+code_file_lines = 100
+test_file_lines = 100
+skill_directory_lines = 50
+function_lines = 10
+{key} = {bad_value}
+""".lstrip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match=f"{key} must be a positive integer"):
+        detect_bloat.load_config(tmp_path)
+
+
+def test_skill_directory_bytes_normalizes_crlf_line_endings(tmp_path: Path) -> None:
+    detect_bloat = _load_script()
+    (tmp_path / "pyproject.toml").write_text(
+        """
+[tool.detect-bloat]
+code_paths = ["orchestune"]
+test_paths = ["tests"]
+skills_path = "skills"
+code_file_lines = 100
+test_file_lines = 100
+skill_directory_lines = 500
+skill_directory_bytes = 20
+function_lines = 10
+""".lstrip(),
+        encoding="utf-8",
+    )
+    skill_dir = tmp_path / "skills" / "sample"
+    skill_dir.mkdir(parents=True)
+    # 5 lines x 5 bytes (4 chars + \n) = 25 normalized bytes, 30 raw CRLF bytes
+    (skill_dir / "SKILL.md").write_bytes(b"abcd\r\n" * 5)
+
+    reports = detect_bloat.scan_project(tmp_path)
+
+    assert [(r.category, r.path.name, r.lines, r.limit) for r in reports] == [
+        ("skill_bytes", "sample", 25, 20)
+    ]
