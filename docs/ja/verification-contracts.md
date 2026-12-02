@@ -226,7 +226,7 @@ verified は、上の表の誤動作を、記述した決定的なシナリオ�
 - **`fast` モード不変条件**: `ci_mode == "fast"` のときは `selection_basis`（全 5 キー）が必須。`validate_ci_evidence()` の既定（`allow_fast=False`）は `fast` 証跡を `CiEvidenceMismatchError` で拒否します。
 - **GitHub Actions・Integrator の強制契約**: `.github/workflows/ci.yml` は Linux で `./scripts/local-ci.sh --mode full`、Windows で `./scripts/local-ci.ps1 -Mode full` を明示強制します。また `orchestune/integrator/ci_execution.py` の `_CI_RESOURCE_ENV` は `ORCHESTUNE_LOCAL_CI_MODE` を意図的に除外しており、Integrator 実行へ `fast` モードが漏洩しません。
 
-| `ci_evidence_source` | ローカル `full` 証跡 | ローカル `fast` 証跡単独 | ローカル `fast` ＋ リモート Required Checks 通過 | オフライン／`required_ci_checks` 空 |
+| `ci_evidence_source` | ローカル `full` 証跡 | ローカル `fast` 証跡単独 | ローカル `fast` ＋ リモート Required Checks 通過 | オフライン／実効 Required Checks なし（設定・ブランチ保護とも空） |
 |---|---|---|---|---|
 | `local`（既定） | 受理 | 拒否（Fail-Closed） | 拒否（ローカル `full` 必須） | ローカル `full` のみ受理 |
 | `remote` | 参照しない | 参照しない | リモート Required Checks 通過で受理 | 拒否（Fail-Closed） |

@@ -226,7 +226,7 @@ Verified means the tests above fail for the injected faults listed, in the deter
 - **`fast` mode invariant**: `ci_mode == "fast"` requires a valid `selection_basis` object with all 5 keys. By default (`allow_fast=False`), `validate_ci_evidence()` rejects `fast` evidence with `CiEvidenceMismatchError`.
 - **GitHub Actions & Integrator enforcement**: `.github/workflows/ci.yml` explicitly forces `./scripts/local-ci.sh --mode full` on Linux and `./scripts/local-ci.ps1 -Mode full` on Windows. `orchestune/integrator/ci_execution.py` intentionally excludes `ORCHESTUNE_LOCAL_CI_MODE` from `_CI_RESOURCE_ENV` so `fast` mode never leaks into Integrator runs.
 
-| `ci_evidence_source` | Local `full` evidence | Local `fast` evidence alone | Local `fast` + remote Required Checks pass | Offline / empty `required_ci_checks` |
+| `ci_evidence_source` | Local `full` evidence | Local `fast` evidence alone | Local `fast` + remote Required Checks pass | Offline / no effective Required Checks (empty config & branch protection) |
 |---|---|---|---|---|
 | `local` (default) | Accepted | Rejected (fail-closed) | Rejected (local `full` required) | Local `full` only |
 | `remote` | Ignored | Ignored | Accepted when remote Required Checks pass | Rejected (fail-closed) |
