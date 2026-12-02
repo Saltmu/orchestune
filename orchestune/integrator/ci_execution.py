@@ -38,6 +38,7 @@ ENVIRONMENT_STAGE = "environment"
 # completion-context variable of the parent process is a valid input for it.
 _ORCHESTUNE_ENV_PREFIX = "ORCHESTUNE_"
 # Documented local-CI resource settings, not parent task state, so CI still sees them.
+# ORCHESTUNE_LOCAL_CI_MODE is intentionally excluded so Integrator always enforces full CI.
 _CI_RESOURCE_ENV = frozenset({"ORCHESTUNE_TEST_WORKERS"})
 
 

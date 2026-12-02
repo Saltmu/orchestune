@@ -21,6 +21,7 @@ _COMPLETION_CONTEXT = (
     "ORCHESTUNE_STATE_PATH",
     "ORCHESTUNE_ISSUE_NUMBER",
     "ORCHESTUNE_CI_EVIDENCE_PATH",
+    "ORCHESTUNE_LOCAL_CI_MODE",
     "PYTHONWARNDEFAULTENCODING",
 )
 _PHASES = (
@@ -52,6 +53,7 @@ NAMES = (
     "ORCHESTUNE_STATE_PATH",
     "ORCHESTUNE_ISSUE_NUMBER",
     "ORCHESTUNE_CI_EVIDENCE_PATH",
+    "ORCHESTUNE_LOCAL_CI_MODE",
     "PYTHONWARNDEFAULTENCODING",
 )
 
@@ -630,3 +632,20 @@ def test_posix_local_ci_splits_coverage_and_heavy_tests(
     assert "--ignore=tests/e2e" in calls[0]
     assert "--no-cov" in calls[1]
     assert "tests/e2e" in calls[1]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell CI path")
+def test_posix_local_ci_drops_local_ci_mode_and_rejects_invalid_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ORCHESTUNE_LOCAL_CI_MODE", "invalid")
+    bad = _run_ci(tmp_path / "invalid", "local-ci.sh", ["bash"])
+    assert bad.result.returncode == 2
+    assert "full" in bad.result.stderr and "fast" in bad.result.stderr
+
+    monkeypatch.setenv("ORCHESTUNE_LOCAL_CI_MODE", "full")
+    good = _run_ci(tmp_path / "full", "local-ci.sh", ["bash"])
+    assert good.result.returncode == 0, good.result.stderr
+    assert "ORCHESTUNE_LOCAL_CI_MODE" not in json.loads(
+        good.pytest_env.read_text(encoding="utf-8")
+    )

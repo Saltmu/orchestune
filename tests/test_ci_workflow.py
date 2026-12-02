@@ -239,9 +239,10 @@ def test_local_ci_scripts_split_coverage_and_heavy_tests_symmetrically():
             if "uv run pytest" in line and not line.strip().startswith("#")
         ]
         assert (
-            len(pytest_lines) == 2
-        ), f"{name}: expected 2 pytest phases, got {pytest_lines}"
-        cov_line, nocov_line = pytest_lines
+            len(pytest_lines) == 3
+        ), f"{name}: expected 3 pytest invocations (2 full + 1 fast), got {pytest_lines}"
+        cov_line, nocov_line, fast_line = pytest_lines
+        assert "--no-cov" in fast_line
         assert "--cov=orchestune" in cov_line
         assert "--cov-branch" in cov_line
         assert "--cov-fail-under=90" in cov_line
@@ -251,3 +252,31 @@ def test_local_ci_scripts_split_coverage_and_heavy_tests_symmetrically():
                 f"--ignore={target}" in cov_line
             ), f"{name}: missing --ignore={target}"
             assert target in nocov_line, f"{name}: missing {target} in --no-cov phase"
+
+
+def test_ci_workflow_forces_full_mode_on_linux_and_windows():
+    """Hosted Linux and Windows CI must explicitly force full mode."""
+    workflow_path = os.path.join(
+        os.path.dirname(__file__), "..", ".github", "workflows", "ci.yml"
+    )
+    with open(workflow_path, encoding="utf-8") as f:
+        workflow = yaml.safe_load(f)
+
+    steps = workflow["jobs"]["ci"]["steps"]
+    linux_step = next(s for s in steps if s["name"] == "Run CI checks (Linux)")
+    windows_step = next(s for s in steps if s["name"] == "Run CI checks (Windows)")
+    assert "./scripts/local-ci.sh --mode full" in linux_step["run"]
+    assert "./scripts/local-ci.ps1 -Mode full" in windows_step["run"]
+
+
+def test_local_ci_scripts_support_mode_flag_and_record_ci_mode():
+    """Both local-ci.sh and local-ci.ps1 must support mode selection and v2 evidence."""
+    root = os.path.join(os.path.dirname(__file__), "..")
+    for name, mode_token in (("local-ci.sh", "--mode"), ("local-ci.ps1", "$Mode")):
+        with open(os.path.join(root, "scripts", name), encoding="utf-8") as f:
+            content = f.read()
+        assert mode_token in content
+        assert "ORCHESTUNE_LOCAL_CI_MODE" in content
+        assert "select_impacted_tests.py" in content
+        assert "--ci-mode" in content
+        assert "--selection-basis-json" in content

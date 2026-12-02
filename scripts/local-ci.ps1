@@ -1,3 +1,5 @@
+param([string]$Mode = "")
+
 $ErrorActionPreference = "Stop"
 
 # Move to the project root directory
@@ -21,6 +23,13 @@ foreach ($var in $GitEnvVars) {
         Remove-Item "Env:$var"
     }
 }
+
+$RequestedMode = if ($Mode) { $Mode } elseif ($env:ORCHESTUNE_LOCAL_CI_MODE) { $env:ORCHESTUNE_LOCAL_CI_MODE } else { "full" }
+if ($RequestedMode -notin @("full", "fast")) {
+    Write-Host "ERROR: Invalid CI mode '$RequestedMode'. Expected 'full' or 'fast'." -ForegroundColor Red
+    exit 2
+}
+$EffectiveMode = $RequestedMode
 
 function Start-CiPhase {
     param([string]$Name)
@@ -51,13 +60,24 @@ function Stop-CiPhase {
     }
 }
 
+function Assert-NodeToolchain {
+    if (-not (Get-Command node -ErrorAction SilentlyContinue) -or -not (Get-Command npm -ErrorAction SilentlyContinue)) {
+        Write-Host "ERROR: Node.js and npm are required for local CI (the Quint dependency-liveness check)." -ForegroundColor Red
+        Write-Host 'Install the Node.js major version listed under "engines" in package.json; see CONTRIBUTING.md (Node.js and Quint).' -ForegroundColor Red
+        $script:CiExplicitExit = 2
+        exit 2
+    }
+}
+
 Write-Host "========================================="
-Write-Host "Running Orchestune Local CI Check (PowerShell)..."
+Write-Host "Running Orchestune Local CI Check (PowerShell, mode=$RequestedMode)..."
 Write-Host "========================================="
 
 $script:CiPhaseName = $null
 $script:CiPhaseWatch = $null
 $script:CiExplicitExit = $null
+$SelectionJsonFile = $null
+$SelectionBasisFile = $null
 try {
 Start-CiPhase "preflight"
 # Invalidate prior evidence before any prerequisite checks or setup
@@ -85,11 +105,8 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
     exit 2
 }
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue) -or -not (Get-Command npm -ErrorAction SilentlyContinue)) {
-    Write-Host "ERROR: Node.js and npm are required for local CI (the Quint dependency-liveness check)." -ForegroundColor Red
-    Write-Host 'Install the Node.js major version listed under "engines" in package.json; see CONTRIBUTING.md (Node.js and Quint).' -ForegroundColor Red
-    $script:CiExplicitExit = 2
-    exit 2
+if ($RequestedMode -eq "full") {
+    Assert-NodeToolchain
 }
 
 $CiStartTime = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
@@ -174,26 +191,70 @@ if ($LASTEXITCODE -ne 0) {
 }
 Stop-CiPhase 0
 
-Start-CiPhase "quint_toolchain"
-Write-Host "[4/7] Installing and verifying the pinned Quint toolchain (Node.js)..."
-& (Join-Path $PSScriptRoot "quint-check.ps1")
-if ($LASTEXITCODE -ne 0) {
-    $script:CiExplicitExit = $LASTEXITCODE
-    exit $LASTEXITCODE
+$QuintRequired = $true
+$SelectedTests = @()
+if ($RequestedMode -eq "fast") {
+    Start-CiPhase "select_tests"
+    $SelectionJsonFile = [System.IO.Path]::GetTempFileName()
+    $SelectionBasisFile = [System.IO.Path]::GetTempFileName()
+    $SelectionOutput = (uv run python scripts/select_impacted_tests.py --base-sha $CiStartBase --json)
+    if ($LASTEXITCODE -ne 0) {
+        $script:CiExplicitExit = $LASTEXITCODE
+        exit $LASTEXITCODE
+    }
+    [System.IO.File]::WriteAllText($SelectionJsonFile, ($SelectionOutput -join "`n"), [System.Text.UTF8Encoding]::new($false))
+    $SelectionData = $SelectionOutput | Out-String | ConvertFrom-Json
+    $BasisObject = [ordered]@{
+        base_sha = $SelectionData.base_sha
+        changed_files_digest = $SelectionData.changed_files_digest
+        fallback_to_full = [bool]$SelectionData.fallback_to_full
+        selected_test_count = @($SelectionData.selected_tests).Count
+        contract_suite_count = @($SelectionData.contract_tests).Count
+    }
+    $BasisJson = $BasisObject | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText($SelectionBasisFile, $BasisJson, [System.Text.UTF8Encoding]::new($false))
+    $QuintRequired = [bool]$SelectionData.quint_required
+    $SelectedTests = @($SelectionData.all_tests)
+    if ([bool]$SelectionData.fallback_to_full) {
+        $ReasonText = (@($SelectionData.fallback_reasons) -join "; ")
+        Write-Host "Fast mode promoting to full mode: $ReasonText"
+        $EffectiveMode = "full"
+        $QuintRequired = $true
+        Assert-NodeToolchain
+    }
+    Stop-CiPhase 0
 }
-Stop-CiPhase 0
+
+$QuintExecuted = $false
+$QuintReplayDir = $null
+if ($EffectiveMode -eq "full" -or $QuintRequired) {
+    Assert-NodeToolchain
+    Start-CiPhase "quint_toolchain"
+    Write-Host "[4/7] Installing and verifying the pinned Quint toolchain (Node.js)..."
+    & (Join-Path $PSScriptRoot "quint-check.ps1")
+    if ($LASTEXITCODE -ne 0) {
+        $script:CiExplicitExit = $LASTEXITCODE
+        exit $LASTEXITCODE
+    }
+    $QuintExecuted = $true
+    Stop-CiPhase 0
+} else {
+    Write-Host "[4/7] Skipping Quint toolchain check (fast mode; no Quint-triggering changes)."
+}
 
 Start-CiPhase "pytest"
-# One session directory per run: the bounded exploration writes its traces and
-# summary here and the replay reads them back (see tests/quint_replay.py).
-$QuintReplayDir = (& (Join-Path $PSScriptRoot "create-session-dir.ps1") "quint-replay" "1276")
-if ($LASTEXITCODE -ne 0 -or -not $QuintReplayDir) {
-    $script:CiExplicitExit = 1
-    exit 1
+if ($QuintExecuted) {
+    # One session directory per run: the bounded exploration writes its traces and
+    # summary here and the replay reads them back (see tests/quint_replay.py).
+    $QuintReplayDir = (& (Join-Path $PSScriptRoot "create-session-dir.ps1") "quint-replay" "1276")
+    if ($LASTEXITCODE -ne 0 -or -not $QuintReplayDir) {
+        $script:CiExplicitExit = 1
+        exit 1
+    }
+    $env:ORCHESTUNE_QUINT_REPLAY_DIR = "$QuintReplayDir"
 }
-$env:ORCHESTUNE_QUINT_REPLAY_DIR = "$QuintReplayDir"
 
-Write-Host "[5/7] Running tests with coverage (pytest)..."
+Write-Host "[5/7] Running tests (mode=$EffectiveMode)..."
 # Note: On Windows, pyproject.toml defaults to -n 2. Historically, -n auto caused ConPTY pipe leak crashes (#273).
 # We allow configuring workers via ORCHESTUNE_TEST_WORKERS or PYTEST_ADDOPTS, defaulting to -n 2.
 $PytestWorkerArgs = @()
@@ -207,7 +268,8 @@ if ($env:ORCHESTUNE_TEST_WORKERS) {
 $CiContextVars = @(
     "ORCHESTUNE_EXPECTED_HEAD", "ORCHESTUNE_EXPECTED_TREE",
     "ORCHESTUNE_BASE_SHA", "ORCHESTUNE_BASE_REF", "ORCHESTUNE_STATE_PATH",
-    "ORCHESTUNE_ISSUE_NUMBER", "ORCHESTUNE_CI_EVIDENCE_PATH"
+    "ORCHESTUNE_ISSUE_NUMBER", "ORCHESTUNE_CI_EVIDENCE_PATH",
+    "ORCHESTUNE_LOCAL_CI_MODE"
 )
 $SavedCiContext = @{}
 foreach ($var in $CiContextVars) {
@@ -217,12 +279,19 @@ foreach ($var in $CiContextVars) {
 }
 $HadEncodingWarningSetting = Test-Path "Env:PYTHONWARNDEFAULTENCODING"
 $SavedEncodingWarningSetting = $env:PYTHONWARNDEFAULTENCODING
+$CoverageEnforced = $false
 try {
     $env:PYTHONWARNDEFAULTENCODING = "1"
-    uv run pytest @PytestWorkerArgs --ignore=tests/e2e --ignore=tests/test_quint_dependency_replay.py --ignore=tests/test_dependency_liveness_stateful.py --ignore=tests/test_status_reconciliation_stateful.py --ignore=tests/test_status_events_stateful.py --ignore=tests/test_status_machine_stateful.py --cov=orchestune --cov-branch --cov-fail-under=90 --cov-report=term-missing:skip-covered
-    $PytestExitCode = $LASTEXITCODE
-    if ($PytestExitCode -eq 0) {
-        uv run pytest @PytestWorkerArgs --no-cov tests/test_quint_dependency_replay.py tests/test_dependency_liveness_stateful.py tests/test_status_reconciliation_stateful.py tests/test_status_events_stateful.py tests/test_status_machine_stateful.py tests/e2e
+    if ($EffectiveMode -eq "full") {
+        uv run pytest @PytestWorkerArgs --ignore=tests/e2e --ignore=tests/test_quint_dependency_replay.py --ignore=tests/test_dependency_liveness_stateful.py --ignore=tests/test_status_reconciliation_stateful.py --ignore=tests/test_status_events_stateful.py --ignore=tests/test_status_machine_stateful.py --cov=orchestune --cov-branch --cov-fail-under=90 --cov-report=term-missing:skip-covered
+        $PytestExitCode = $LASTEXITCODE
+        if ($PytestExitCode -eq 0) {
+            uv run pytest @PytestWorkerArgs --no-cov tests/test_quint_dependency_replay.py tests/test_dependency_liveness_stateful.py tests/test_status_reconciliation_stateful.py tests/test_status_events_stateful.py tests/test_status_machine_stateful.py tests/e2e
+            $PytestExitCode = $LASTEXITCODE
+        }
+        $CoverageEnforced = $true
+    } else {
+        uv run pytest @PytestWorkerArgs --no-cov @SelectedTests
         $PytestExitCode = $LASTEXITCODE
     }
 } finally {
@@ -240,14 +309,16 @@ if ($PytestExitCode -ne 0) {
     exit $PytestExitCode
 }
 
-$QuintSummary = Join-Path $QuintReplayDir "test_bounded_exploration_replays_on_production/exploration-summary.json"
-if (-not (Test-Path $QuintSummary) -or (Get-Item $QuintSummary).Length -eq 0) {
-    Write-Host "ERROR: the Quint exploration did not run (no $QuintSummary)." -ForegroundColor Red
-    $script:CiExplicitExit = 1
-    exit 1
+if ($QuintExecuted) {
+    $QuintSummary = Join-Path $QuintReplayDir "test_bounded_exploration_replays_on_production/exploration-summary.json"
+    if (-not (Test-Path $QuintSummary) -or (Get-Item $QuintSummary).Length -eq 0) {
+        Write-Host "ERROR: the Quint exploration did not run (no $QuintSummary)." -ForegroundColor Red
+        $script:CiExplicitExit = 1
+        exit 1
+    }
+    Write-Host "Quint exploration (seed, bounds, tool versions, replayed counts):"
+    Get-Content -Raw $QuintSummary
 }
-Write-Host "Quint exploration (seed, bounds, tool versions, replayed counts):"
-Get-Content -Raw $QuintSummary
 Stop-CiPhase 0
 
 Start-CiPhase "bloat"
@@ -288,7 +359,7 @@ if (Get-Command gitleaks -ErrorAction SilentlyContinue) {
 Stop-CiPhase 0
 
 Write-Host "========================================="
-Write-Host "✨ Local CI passed successfully!"
+Write-Host "✨ Local CI passed successfully (mode=$EffectiveMode)!"
 Write-Host "========================================="
 
 Start-CiPhase "evidence_record"
@@ -314,6 +385,20 @@ if ($env:ORCHESTUNE_STATE_PATH) {
 if ($env:ORCHESTUNE_ISSUE_NUMBER) {
     $RecordArgs += @("--issue", $env:ORCHESTUNE_ISSUE_NUMBER)
 }
+$RecordArgs += @("--ci-mode", $EffectiveMode)
+if ($CoverageEnforced) {
+    $RecordArgs += "--coverage-enforced"
+} else {
+    $RecordArgs += "--no-coverage-enforced"
+}
+if ($QuintExecuted) {
+    $RecordArgs += "--quint-executed"
+} else {
+    $RecordArgs += "--no-quint-executed"
+}
+if ($EffectiveMode -eq "fast" -and $SelectionBasisFile -and (Test-Path $SelectionBasisFile)) {
+    $RecordArgs += @("--selection-basis-json", "@$SelectionBasisFile")
+}
 uv run python -m orchestune.complete.ci_evidence record @RecordArgs
 if ($LASTEXITCODE -ne 0) {
     $script:CiExplicitExit = $LASTEXITCODE
@@ -321,6 +406,12 @@ if ($LASTEXITCODE -ne 0) {
 }
 Stop-CiPhase 0
 } finally {
+    if ($SelectionJsonFile -and (Test-Path $SelectionJsonFile)) {
+        Remove-Item -Force $SelectionJsonFile -ErrorAction SilentlyContinue
+    }
+    if ($SelectionBasisFile -and (Test-Path $SelectionBasisFile)) {
+        Remove-Item -Force $SelectionBasisFile -ErrorAction SilentlyContinue
+    }
     if ($script:CiPhaseName) {
         $code = 1
         if ($null -ne $script:CiExplicitExit) {
