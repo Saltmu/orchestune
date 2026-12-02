@@ -802,34 +802,51 @@ def test_worker_skills_plan_approval_and_reviewer_selection(skill_name: str):
     plan = next(
         line for line in skill.splitlines() if "**Plan Approval (Step 1)**" in line
     )
-    assert "right after the start request" in plan and "before claim" in plan
-    assert "resolve reviewer bot" in plan.lower()
-    assert "orchestune reviewer resolve --target" in plan
-    assert "prompt explicit" in plan.lower() and "overrides config" in plan.lower()
-    assert "reviewer-bot" in plan and "reviewer_by_target" in plan
-    assert "orchestune.toml" in plan and "pyproject.toml" in plan
+    if skill_name == "local-ci-developer":
+        reviewer_target = skill
+        review_target = skill
+        assert "Reviewer Resolution" in skill
+    else:
+        reviewer_target = plan
+        review_target = next(
+            line
+            for line in skill.splitlines()
+            if "**Review Execution (Step 11)**" in line
+        )
     assert (
-        "claude-cli" in plan
-        and "codex-cli" in plan
-        and "agy-cli" in plan
-        and "grok-cli" in plan
+        "right after the start request" in reviewer_target
+        and "before claim" in reviewer_target
     )
-    assert "claude code" in plan.lower() and "antigravity" in plan.lower()
-    assert "do not pass `auto`" in plan.lower()
-    assert "do not reimplement the mapping" in plan.lower()
-    assert "unresolved uses `--bot-name skip` without asking user" in plan
-    assert "cloud-routine` → `codex`" not in plan
-    assert "after PR creation" not in plan
+    assert "resolve reviewer bot" in reviewer_target.lower()
+    assert "orchestune reviewer resolve --target" in reviewer_target
+    assert (
+        "prompt explicit" in reviewer_target.lower()
+        and "overrides config" in reviewer_target.lower()
+    )
+    assert "reviewer-bot" in reviewer_target and "reviewer_by_target" in reviewer_target
+    assert "orchestune.toml" in reviewer_target and "pyproject.toml" in reviewer_target
+    assert (
+        "claude-cli" in reviewer_target
+        and "codex-cli" in reviewer_target
+        and "agy-cli" in reviewer_target
+        and "grok-cli" in reviewer_target
+    )
+    assert (
+        "claude code" in reviewer_target.lower()
+        and "antigravity" in reviewer_target.lower()
+    )
+    assert "do not pass `auto`" in reviewer_target.lower()
+    assert "do not reimplement the mapping" in reviewer_target.lower()
+    assert "unresolved uses `--bot-name skip` without asking user" in reviewer_target
+    assert "cloud-routine` → `codex`" not in reviewer_target
+    assert "after PR creation" not in reviewer_target
     assert "bypass user approval" in plan and "existing Issue" in plan
-    review = next(
-        line for line in skill.splitlines() if "**Review Execution (Step 11)**" in line
-    )
-    assert "without re-asking" in review
-    assert "After Step 10 creates the PR" not in review
-    assert "recorded" in review.lower()
-    assert "do not switch because config changed" in review
-    assert "--switch-reviewer" in review
-    assert "--bot-name skip" in review
+    assert "without re-asking" in review_target
+    assert "After Step 10 creates the PR" not in review_target
+    assert "recorded" in review_target.lower()
+    assert "do not switch because config changed" in review_target
+    assert "--switch-reviewer" in review_target
+    assert "--bot-name skip" in review_target
     loop = (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
         encoding="utf-8"
     )
