@@ -68,7 +68,7 @@ jobs:
           PYTEST_ADDOPTS: "--durations=30"
         run: |
           chmod +x scripts/local-ci.sh
-          ./scripts/local-ci.sh
+          ./scripts/local-ci.sh --mode full
 
       - name: Disable Defender real-time scanning (Windows runner)
         if: runner.os == 'Windows'
@@ -86,4 +86,4 @@ jobs:
           # runner.temp is on D:, which is faster than the default C: temp dir.
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-        run: ./scripts/local-ci.ps1
+        run: ./scripts/local-ci.ps1 -Mode full

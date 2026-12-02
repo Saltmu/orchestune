@@ -7,6 +7,45 @@ cd "$(dirname "$0")/.."
 # Unset Git internal environment variables that may leak from git hooks
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX GIT_GRAFT_FILE GIT_SUPER_PREFIX
 
+CLI_CI_MODE=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --mode)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "ERROR: --mode requires a value (full or fast)." >&2
+        exit 2
+      fi
+      CLI_CI_MODE="$2"
+      shift 2
+      ;;
+    --mode=*)
+      CLI_CI_MODE="${1#--mode=}"
+      shift
+      ;;
+    *)
+      echo "ERROR: Unknown argument '$1'. Supported: --mode full|fast." >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [ -n "${CLI_CI_MODE}" ]; then
+  REQUESTED_CI_MODE="${CLI_CI_MODE}"
+elif [ -n "${ORCHESTUNE_LOCAL_CI_MODE:-}" ]; then
+  REQUESTED_CI_MODE="${ORCHESTUNE_LOCAL_CI_MODE}"
+else
+  REQUESTED_CI_MODE="full"
+fi
+
+case "${REQUESTED_CI_MODE}" in
+  full|fast) ;;
+  *)
+    echo "ERROR: Invalid CI mode '${REQUESTED_CI_MODE}'. Expected 'full' or 'fast'." >&2
+    exit 2
+    ;;
+esac
+EFFECTIVE_CI_MODE="${REQUESTED_CI_MODE}"
+
 ci_phase=""
 ci_phase_mark=$SECONDS
 
@@ -29,17 +68,31 @@ ci_phase_end() {
 }
 
 PYTEST_SHM_TMPDIR=""
-cleanup_shm_tmpdir() {
+SELECTION_SESSION_DIR=""
+SELECTION_JSON_FILE=""
+SELECTION_BASIS_FILE=""
+cleanup_temp_artifacts() {
   if [ -n "${PYTEST_SHM_TMPDIR:-}" ] && [ -d "${PYTEST_SHM_TMPDIR}" ]; then
     rm -rf "${PYTEST_SHM_TMPDIR}" 2>/dev/null || true
+  fi
+  if [ -n "${SELECTION_SESSION_DIR:-}" ] && [ -d "${SELECTION_SESSION_DIR}" ]; then
+    rm -rf "${SELECTION_SESSION_DIR}" 2>/dev/null || true
+  fi
+}
+
+require_node_toolchain() {
+  if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+    echo "ERROR: Node.js and npm are required for local CI (the Quint dependency-liveness check)." >&2
+    echo "Install the Node.js major version listed under \"engines\" in package.json; see CONTRIBUTING.md (Node.js and Quint)." >&2
+    exit 2
   fi
 }
 
 # Save $? before any timing write, then keep that code if the write fails.
-trap 'ci_exit_code=$?; cleanup_shm_tmpdir; ci_phase_end "${ci_exit_code}" || true; exit "${ci_exit_code}"' EXIT
+trap 'ci_exit_code=$?; cleanup_temp_artifacts; ci_phase_end "${ci_exit_code}" || true; exit "${ci_exit_code}"' EXIT
 
 echo "========================================="
-echo "Running Orchestune Local CI Check..."
+echo "Running Orchestune Local CI Check (mode=${REQUESTED_CI_MODE})..."
 echo "========================================="
 
 ci_phase_begin preflight
@@ -66,10 +119,8 @@ if ! command -v uv >/dev/null 2>&1; then
   exit 2
 fi
 
-if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
-  echo "ERROR: Node.js and npm are required for local CI (the Quint dependency-liveness check)." >&2
-  echo "Install the Node.js major version listed under \"engines\" in package.json; see CONTRIBUTING.md (Node.js and Quint)." >&2
-  exit 2
+if [ "${REQUESTED_CI_MODE}" = "full" ]; then
+  require_node_toolchain
 fi
 
 CI_START_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -132,16 +183,72 @@ fi
 uv run mypy orchestune tests
 ci_phase_end 0
 
-ci_phase_begin quint_toolchain
-echo "[4/7] Installing and verifying the pinned Quint toolchain (Node.js)..."
-./scripts/quint-check.sh
-ci_phase_end 0
+QUINT_REQUIRED="true"
+QUINT_SUMMARY_REQUIRED="true"
+SELECTED_TEST_ARRAY=()
+if [ "${REQUESTED_CI_MODE}" = "fast" ]; then
+  ci_phase_begin select_tests
+  SELECTION_SESSION_DIR="$(./scripts/create-session-dir.sh local-ci-select "${ORCHESTUNE_ISSUE_NUMBER:-local}")"
+  SELECTION_JSON_FILE="${SELECTION_SESSION_DIR}/selection.json"
+  SELECTION_BASIS_FILE="${SELECTION_SESSION_DIR}/selection_basis.json"
+  uv run python scripts/select_impacted_tests.py --base-sha "${CI_START_BASE}" --json > "${SELECTION_JSON_FILE}"
+  FALLBACK_TO_FULL="false"
+  FALLBACK_REASONS=""
+  SELECTOR_EVAL="$(uv run --no-sync python -c '
+import json, shlex, sys
+from pathlib import Path
+data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+basis = {
+    "base_sha": data["base_sha"],
+    "changed_files_digest": data["changed_files_digest"],
+    "fallback_to_full": data["fallback_to_full"],
+    "selected_test_count": len(data["selected_tests"]),
+    "contract_suite_count": len(data["contract_tests"]),
+}
+Path(sys.argv[2]).write_text(json.dumps(basis), encoding="utf-8")
+fb = str(bool(data["fallback_to_full"])).lower()
+has_quint_test = any(Path(t).name.startswith("test_quint") for t in data["all_tests"])
+has_replay_test = any(Path(t).name == "test_quint_dependency_replay.py" for t in data["all_tests"])
+qr = str(bool(data["quint_required"]) or has_quint_test).lower()
+qsr = str(bool(data["quint_required"]) or has_replay_test).lower()
+print(f"FALLBACK_TO_FULL={fb}")
+print(f"QUINT_REQUIRED={qr}")
+print(f"QUINT_SUMMARY_REQUIRED={qsr}")
+print("FALLBACK_REASONS=" + shlex.quote("; ".join(data.get("fallback_reasons", []))))
+items = " ".join(shlex.quote(t) for t in data["all_tests"])
+print(f"SELECTED_TEST_ARRAY=({items})")
+' "${SELECTION_JSON_FILE}" "${SELECTION_BASIS_FILE}")"
+  eval "${SELECTOR_EVAL}"
+  if [ "${FALLBACK_TO_FULL}" = "true" ]; then
+    echo "Fast mode promoting to full mode: ${FALLBACK_REASONS}"
+    EFFECTIVE_CI_MODE="full"
+    QUINT_REQUIRED="true"
+    QUINT_SUMMARY_REQUIRED="true"
+    require_node_toolchain
+  fi
+  ci_phase_end 0
+fi
+
+QUINT_EXECUTED="false"
+QUINT_REPLAY_DIR=""
+if [ "${EFFECTIVE_CI_MODE}" = "full" ] || [ "${QUINT_REQUIRED}" = "true" ]; then
+  require_node_toolchain
+  ci_phase_begin quint_toolchain
+  echo "[4/7] Installing and verifying the pinned Quint toolchain (Node.js)..."
+  ./scripts/quint-check.sh
+  QUINT_EXECUTED="true"
+  ci_phase_end 0
+else
+  echo "[4/7] Skipping Quint toolchain check (fast mode; no Quint-triggering changes)."
+fi
 
 ci_phase_begin pytest
-# One session directory per run: the bounded exploration writes its traces and
-# summary here and the replay reads them back (see tests/quint_replay.py).
-QUINT_REPLAY_DIR="$(./scripts/create-session-dir.sh quint-replay 1276)"
-export ORCHESTUNE_QUINT_REPLAY_DIR="${QUINT_REPLAY_DIR}"
+if [ "${QUINT_EXECUTED}" = "true" ]; then
+  # One session directory per run: the bounded exploration writes its traces and
+  # summary here and the replay reads them back (see tests/quint_replay.py).
+  QUINT_REPLAY_DIR="$(./scripts/create-session-dir.sh quint-replay 1276)"
+  export ORCHESTUNE_QUINT_REPLAY_DIR="${QUINT_REPLAY_DIR}"
+fi
 
 if [ -z "${TMPDIR:-}" ] && [ -d "/dev/shm" ] && [ -w "/dev/shm" ]; then
   if PYTEST_SHM_TMPDIR=$(mktemp -d "/dev/shm/pytest_tmp.XXXXXX" 2>/dev/null); then
@@ -158,7 +265,8 @@ if [ -z "${TMPDIR:-}" ] && [ -d "/dev/shm" ] && [ -w "/dev/shm" ]; then
   fi
 fi
 
-echo "[5/7] Running tests with coverage (pytest)..."
+COVERAGE_ENFORCED="false"
+echo "[5/7] Running tests (mode=${EFFECTIVE_CI_MODE})..."
 (
   # Tests create independent Git repositories; completion's CI context belongs only
   # to this worktree and must not become those repositories' evidence defaults.
@@ -167,6 +275,7 @@ echo "[5/7] Running tests with coverage (pytest)..."
   unset ORCHESTUNE_EXPECTED_HEAD ORCHESTUNE_EXPECTED_TREE
   unset ORCHESTUNE_BASE_SHA ORCHESTUNE_BASE_REF ORCHESTUNE_STATE_PATH
   unset ORCHESTUNE_ISSUE_NUMBER ORCHESTUNE_CI_EVIDENCE_PATH
+  unset ORCHESTUNE_LOCAL_CI_MODE
   if [ -n "${PYTEST_SHM_TMPDIR:-}" ]; then
     export TMPDIR="${PYTEST_SHM_TMPDIR}"
   fi
@@ -174,17 +283,26 @@ echo "[5/7] Running tests with coverage (pytest)..."
   if [ -n "${ORCHESTUNE_TEST_WORKERS:-}" ]; then
     PYTEST_WORKER_ARGS+=("-n" "${ORCHESTUNE_TEST_WORKERS}")
   fi
-  PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --ignore=tests/e2e --ignore=tests/test_quint_dependency_replay.py --ignore=tests/test_dependency_liveness_stateful.py --ignore=tests/test_status_reconciliation_stateful.py --ignore=tests/test_status_events_stateful.py --ignore=tests/test_status_machine_stateful.py --cov=orchestune --cov-branch --cov-fail-under=90 --cov-report=term-missing
-  PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --no-cov tests/test_quint_dependency_replay.py tests/test_dependency_liveness_stateful.py tests/test_status_reconciliation_stateful.py tests/test_status_events_stateful.py tests/test_status_machine_stateful.py tests/e2e
+  if [ "${EFFECTIVE_CI_MODE}" = "full" ]; then
+    PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --ignore=tests/e2e --ignore=tests/test_quint_dependency_replay.py --ignore=tests/test_dependency_liveness_stateful.py --ignore=tests/test_status_reconciliation_stateful.py --ignore=tests/test_status_events_stateful.py --ignore=tests/test_status_machine_stateful.py --cov=orchestune --cov-branch --cov-fail-under=90 --cov-report=term-missing
+    PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --no-cov tests/test_quint_dependency_replay.py tests/test_dependency_liveness_stateful.py tests/test_status_reconciliation_stateful.py tests/test_status_events_stateful.py tests/test_status_machine_stateful.py tests/e2e
+  else
+    PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --no-cov "${SELECTED_TEST_ARRAY[@]}"
+  fi
 )
-
-QUINT_SUMMARY="${QUINT_REPLAY_DIR}/test_bounded_exploration_replays_on_production/exploration-summary.json"
-if [ ! -s "${QUINT_SUMMARY}" ]; then
-  echo "ERROR: the Quint exploration did not run (no ${QUINT_SUMMARY})." >&2
-  exit 1
+if [ "${EFFECTIVE_CI_MODE}" = "full" ]; then
+  COVERAGE_ENFORCED="true"
 fi
-echo "Quint exploration (seed, bounds, tool versions, replayed counts):"
-cat "${QUINT_SUMMARY}"
+
+if [ "${QUINT_EXECUTED}" = "true" ] && [ "${QUINT_SUMMARY_REQUIRED}" = "true" ]; then
+  QUINT_SUMMARY="${QUINT_REPLAY_DIR}/test_bounded_exploration_replays_on_production/exploration-summary.json"
+  if [ ! -s "${QUINT_SUMMARY}" ]; then
+    echo "ERROR: the Quint exploration did not run (no ${QUINT_SUMMARY})." >&2
+    exit 1
+  fi
+  echo "Quint exploration (seed, bounds, tool versions, replayed counts):"
+  cat "${QUINT_SUMMARY}"
+fi
 ci_phase_end 0
 
 ci_phase_begin bloat
@@ -212,7 +330,7 @@ fi
 ci_phase_end 0
 
 echo "========================================="
-echo "✨ Local CI passed successfully!"
+echo "✨ Local CI passed successfully (mode=${EFFECTIVE_CI_MODE})!"
 echo "========================================="
 
 ci_phase_begin evidence_record
@@ -237,6 +355,20 @@ if [ -n "${ORCHESTUNE_STATE_PATH:-}" ]; then
 fi
 if [ -n "${ORCHESTUNE_ISSUE_NUMBER:-}" ]; then
   RECORD_ARGS+=("--issue" "${ORCHESTUNE_ISSUE_NUMBER}")
+fi
+RECORD_ARGS+=("--ci-mode" "${EFFECTIVE_CI_MODE}")
+if [ "${COVERAGE_ENFORCED}" = "true" ]; then
+  RECORD_ARGS+=("--coverage-enforced")
+else
+  RECORD_ARGS+=("--no-coverage-enforced")
+fi
+if [ "${QUINT_EXECUTED}" = "true" ]; then
+  RECORD_ARGS+=("--quint-executed")
+else
+  RECORD_ARGS+=("--no-quint-executed")
+fi
+if [ "${EFFECTIVE_CI_MODE}" = "fast" ] && [ -n "${SELECTION_BASIS_FILE:-}" ] && [ -f "${SELECTION_BASIS_FILE}" ]; then
+  RECORD_ARGS+=("--selection-basis-json" "@${SELECTION_BASIS_FILE}")
 fi
 
 uv run python -m orchestune.complete.ci_evidence record ${RECORD_ARGS[@]+"${RECORD_ARGS[@]}"}
