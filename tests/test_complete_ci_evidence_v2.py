@@ -215,3 +215,16 @@ class TestCiEvidenceV2SchemaAndModes:
         assert d_before != d_after
         selector.write_text("print('v2')\n", encoding="utf-8")
         assert compute_ci_definition_digest(git_worktree) != d_after
+
+    def test_failed_record_overwrites_prior_passing_evidence(
+        self, git_worktree: Path
+    ) -> None:
+        record_ci_evidence(worktree_root=git_worktree, exit_code=0)
+        req = CompleteRequest(
+            issue_number=2012, result="done", worktree_root=git_worktree
+        )
+        assert validate_ci_evidence(req).succeeded is True
+
+        record_ci_evidence(worktree_root=git_worktree, exit_code=1)
+        with pytest.raises(CiEvidenceInvalidError, match="exit code"):
+            validate_ci_evidence(req)

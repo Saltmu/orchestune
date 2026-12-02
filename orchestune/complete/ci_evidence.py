@@ -521,7 +521,12 @@ def _build_ci_evidence(
         quint_executed=opts.quint_executed,
         selection_basis=opts.selection_basis,
     )
-    validate_raw_evidence_data(evidence.to_dict())
+    if opts.exit_code == 0:
+        try:
+            validate_raw_evidence_data(evidence.to_dict())
+        except CiEvidenceInvalidError:
+            invalidate_ci_evidence(root)
+            raise
     return evidence
 
 
