@@ -328,3 +328,46 @@ def test_conftest_pytest_plugin_change_triggers_full_fallback(
     assert result.fallback_reasons == (
         "fallback file modified: tests/global_plugin_support.py",
     )
+
+
+def test_literal_dynamic_import_selects_consuming_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_sample_repo(tmp_path)
+    _write_py(
+        tmp_path / "tests" / "test_dynamic.py",
+        'from importlib import import_module\n\ndef test_dyn() -> None:\n    import_module("orchestune.mod_c")\n',
+    )
+    _stub_changed_files(monkeypatch, ("orchestune/mod_c.py",))
+
+    result = select_impacted_tests(tmp_path, "HEAD")
+
+    assert "tests/test_dynamic.py" in result.selected_tests
+
+
+def test_fixture_change_selects_mapped_test_or_falls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_sample_repo(tmp_path)
+    _write_py(
+        tmp_path / "tests" / "test_ledger_state_compatibility.py",
+        "def test_compat() -> None:\n    pass\n",
+    )
+    fixture = tmp_path / "tests" / "fixtures" / "ledger_state" / "minimal.json"
+    fixture.parent.mkdir(parents=True, exist_ok=True)
+    fixture.write_text("{}\n", encoding="utf-8")
+    _stub_changed_files(monkeypatch, ("tests/fixtures/ledger_state/minimal.json",))
+
+    mapped = select_impacted_tests(tmp_path, "HEAD")
+    assert mapped.fallback_to_full is False
+    assert mapped.selected_tests == ("tests/test_ledger_state_compatibility.py",)
+
+    unmapped_fixture = tmp_path / "tests" / "fixtures" / "other.json"
+    unmapped_fixture.write_text("{}\n", encoding="utf-8")
+    _stub_changed_files(monkeypatch, ("tests/fixtures/other.json",))
+
+    unmapped = select_impacted_tests(tmp_path, "HEAD")
+    assert unmapped.fallback_to_full is True
+    assert unmapped.fallback_reasons == (
+        "unmapped test fixture modified: tests/fixtures/other.json",
+    )

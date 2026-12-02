@@ -87,6 +87,13 @@ SCRIPT_SKILL_TEST_GLOB_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("scripts/muse_bridge.py", ("tests/test_muse_bridge*.py",)),
     ("scripts/planning_history_poc.py", ("tests/test_planning_history*.py",)),
     ("orchestune/workflow/stages.toml", ("tests/test_workflow*.py",)),
+    ("tests/fixtures/ledger_state/", ("tests/test_ledger_state_compatibility.py",)),
+    ("tests/fixtures/active_worktree_compat/", ("tests/test_*worktree*compat*.py",)),
+    ("tests/fixtures/quint/", ("tests/test_quint*.py",)),
+    (
+        "tests/fixtures/planning_history_poc_cases.json",
+        ("tests/test_planning_history*.py",),
+    ),
     (
         "skills/",
         (
@@ -218,6 +225,19 @@ def _parse_python_imports(py_path: Path, current_module: str) -> frozenset[str]:
                 imports.add(alias.name)
         elif isinstance(node, ast.ImportFrom):
             imports.update(_resolve_import_from(node, current_module, is_package))
+        elif isinstance(node, ast.Call):
+            func = node.func
+            is_import_mod = (
+                isinstance(func, ast.Name) and func.id == "import_module"
+            ) or (isinstance(func, ast.Attribute) and func.attr == "import_module")
+            if (
+                is_import_mod
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+                and node.args[0].value.strip()
+            ):
+                imports.add(node.args[0].value.strip())
     return frozenset(imports)
 
 
@@ -350,6 +370,12 @@ def _collect_fallback_reasons(
     for rel in changed_files:
         if rel in FULL_FALLBACK_FILES or rel in plugin_files:
             reasons.append(f"fallback file modified: {rel}")
+        elif (
+            rel.startswith("tests/fixtures/")
+            and not rel.endswith(".md")
+            and not _collect_script_skill_tests(worktree_root, (rel,))
+        ):
+            reasons.append(f"unmapped test fixture modified: {rel}")
     return tuple(reasons)
 
 
