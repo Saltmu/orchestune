@@ -268,7 +268,11 @@ def _command_env(
 ) -> dict[str, str]:
     pytest_env, record_env, record_args = outputs
     env = base.copy()
-    env.update({name: "a" * 40 for name in _COMPLETION_CONTEXT[:-1]})
+    for name in _COMPLETION_CONTEXT[:-1]:
+        if name == "ORCHESTUNE_LOCAL_CI_MODE":
+            env.setdefault(name, "full")
+        else:
+            env[name] = "a" * 40
     env.pop("ORCHESTUNE_LOCAL_CI_TIMING", None)
     if options.timing is not None:
         env["ORCHESTUNE_LOCAL_CI_TIMING"] = options.timing
@@ -344,7 +348,10 @@ def _assert_isolation(run: _CiRun) -> None:
         "PYTHONWARNDEFAULTENCODING": "1"
     }
     assert json.loads(run.record_env.read_text(encoding="utf-8")) == {
-        **{name: "a" * 40 for name in _COMPLETION_CONTEXT[:-1]},
+        **{
+            name: ("full" if name == "ORCHESTUNE_LOCAL_CI_MODE" else "a" * 40)
+            for name in _COMPLETION_CONTEXT[:-1]
+        },
         "PYTHONWARNDEFAULTENCODING": "0",
     }
     args = json.loads(run.record_args.read_text(encoding="utf-8"))

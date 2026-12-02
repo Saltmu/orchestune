@@ -203,6 +203,7 @@ if ($RequestedMode -eq "fast") {
         $script:CiExplicitExit = 1
         exit 1
     }
+    $SelectionSessionDir = (Resolve-Path $SelectionSessionDir).Path
     $SelectionJsonFile = Join-Path $SelectionSessionDir "selection.json"
     $SelectionBasisFile = Join-Path $SelectionSessionDir "selection_basis.json"
     $SelectionOutput = (uv run python scripts/select_impacted_tests.py --base-sha $CiStartBase --json)
