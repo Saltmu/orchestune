@@ -835,23 +835,31 @@ def test_worker_skills_plan_approval_and_reviewer_selection(skill_name: str):
     )
     assert "right after the start request" in loop and "post-PR selection" not in loop
     assert "after PR creation require" not in loop
-    assert "orchestune reviewer resolve --target" in loop
-    assert "resolve reviewer bot" in loop.lower()
-    assert "prompt explicit" in loop.lower() and "overrides config" in loop.lower()
-    assert "reviewer-bot" in loop and "reviewer_by_target" in loop
-    assert "orchestune.toml" in loop and "pyproject.toml" in loop
-    assert (
-        "claude-cli" in loop
-        and "codex-cli" in loop
-        and "agy-cli" in loop
-        and "grok-cli" in loop
-    )
-    assert "claude code" in loop.lower() and "antigravity" in loop.lower()
-    assert "do not pass `auto`" in loop.lower()
-    assert "do not reimplement the mapping" in loop.lower()
-    assert "unresolved uses `--bot-name skip` without asking user" in loop
-    assert "does not re-resolve from config" in loop
-    assert "without re-asking" in loop
+    if skill_name == "local-ci-developer":
+        # The resolve specification is canonical in SKILL.md (asserted above);
+        # review-loop.md keeps only the reuse rules and the completion gate.
+        assert "without re-asking" in loop
+        assert "does not re-resolve from config" in loop
+        assert "--switch-reviewer" in loop
+        assert "--bot-name skip" in loop
+    else:
+        assert "orchestune reviewer resolve --target" in loop
+        assert "resolve reviewer bot" in loop.lower()
+        assert "prompt explicit" in loop.lower() and "overrides config" in loop.lower()
+        assert "reviewer-bot" in loop and "reviewer_by_target" in loop
+        assert "orchestune.toml" in loop and "pyproject.toml" in loop
+        assert (
+            "claude-cli" in loop
+            and "codex-cli" in loop
+            and "agy-cli" in loop
+            and "grok-cli" in loop
+        )
+        assert "claude code" in loop.lower() and "antigravity" in loop.lower()
+        assert "do not pass `auto`" in loop.lower()
+        assert "do not reimplement the mapping" in loop.lower()
+        assert "unresolved uses `--bot-name skip` without asking user" in loop
+        assert "does not re-resolve from config" in loop
+        assert "without re-asking" in loop
     assert (
         "Only per-finding procedure Step 5 with Step 6 satisfied permits Step 12"
         in loop
@@ -910,13 +918,65 @@ def test_worker_skills_require_posting_review_reply_as_pr_comment(skill_name: st
 _CI_ENTRYPOINT_LINE = "`./scripts/local-ci.sh` / `.\\\\scripts\\\\local-ci.ps1`"
 
 
-def _mcp_posting_section(skill_name: str) -> str:
-    loop = (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
+_REVIEW_PROTOCOLS_PATH = REPO_ROOT / "docs" / "en" / "review-protocols.md"
+_REVIEW_PROTOCOLS_LINK = "../../../docs/en/review-protocols.md"
+
+
+def _review_protocol_source(skill_name: str) -> str:
+    """Canonical source of the low-frequency review protocols for a skill.
+
+    local-ci-developer externalizes them to docs/en/review-protocols.md and
+    links it from review-loop.md; workflow-template stays self-contained in
+    its own review-loop.md.
+    """
+    if skill_name == "local-ci-developer":
+        loop = (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
+            encoding="utf-8"
+        )
+        assert (
+            _REVIEW_PROTOCOLS_LINK in loop
+        ), "local-ci-developer review-loop.md must link docs/en/review-protocols.md"
+        return _REVIEW_PROTOCOLS_PATH.read_text(encoding="utf-8")
+    return (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
         encoding="utf-8"
     )
-    heading = "### MCP posting (GitHub MCP / App)"
-    assert heading in loop, f"{skill_name} review-loop.md lacks the MCP posting section"
-    return loop.split(heading, 1)[1].split("\n### ", 1)[0]
+
+
+def _section_after_heading(text: str, heading_text: str) -> str:
+    """Text between a heading (## or ### level) and the next heading."""
+    lines = text.splitlines()
+    start = next(
+        (
+            i
+            for i, line in enumerate(lines)
+            if line.startswith("#") and heading_text in line
+        ),
+        None,
+    )
+    assert start is not None, f"missing section heading: {heading_text}"
+    body_lines = []
+    for line in lines[start + 1 :]:
+        if line.startswith("## ") or line.startswith("### "):
+            break
+        body_lines.append(line)
+    return "\n".join(body_lines)
+
+
+def _no_rereview_block(loop: str) -> str:
+    """The No re-review paragraph, which may span several wrapped lines."""
+    lines = loop.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("No re-review"))
+    block = [lines[start]]
+    for line in lines[start + 1 :]:
+        if line.startswith("## ") or line.startswith("### "):
+            break
+        block.append(line)
+    return "\n".join(block)
+
+
+def _mcp_posting_section(skill_name: str) -> str:
+    source = _review_protocol_source(skill_name)
+    return _section_after_heading(source, "MCP posting (GitHub MCP / App)")
 
 
 @pytest.mark.parametrize("skill_name", ["local-ci-developer", "workflow-template"])
@@ -1002,10 +1062,8 @@ def test_documented_offline_commands_are_accepted_by_the_real_parser(skill_name:
 
     from scripts.review_cli import parse_args
 
-    loop = (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
-        encoding="utf-8"
-    )
-    commands = [m["args"] for m in _DOC_COMMAND.finditer(loop)]
+    source = _review_protocol_source(skill_name)
+    commands = [m["args"] for m in _DOC_COMMAND.finditer(source)]
     assert len(commands) >= 2, "loop evaluation and --validate-request examples"
     for args in commands:
         text = (
@@ -1074,10 +1132,15 @@ def test_agents_rules_allow_single_mcp_combined_post_only():
     loop = (REPO_ROOT / ".agents" / canonical).resolve().read_text(encoding="utf-8")
     assert "single wait process" in loop
     assert "do not post a separate trigger comment" in loop
-    assert "MCP client, not the offline CLI" in loop
-    assert "one combined normal PR comment" in loop
-    assert "never resend while posting is unconfirmed" in loop
     assert "double-posting ban does not apply" in loop
+    # The MCP combined-post contract itself is externalized; the loop links it.
+    protocols = (REPO_ROOT / "docs" / "en" / "review-protocols.md").read_text(
+        encoding="utf-8"
+    )
+    assert "MCP client, not the offline CLI" in protocols
+    assert "one combined normal PR comment" in protocols
+    assert "never resend while posting is unconfirmed" in protocols
+    assert _REVIEW_PROTOCOLS_LINK in loop
     assert "file:///" not in rules
 
 
@@ -1174,9 +1237,7 @@ def test_review_loop_defines_review_reply_marker_contract(skill_name: str):
         encoding="utf-8"
     )
     marker = review_reply_marker()
-    no_rereview = next(
-        line for line in loop.splitlines() if line.startswith("No re-review")
-    )
+    no_rereview = _no_rereview_block(loop)
     # 先頭の非空行・投稿手順・complete への同一ファイル指定
     assert marker in no_rereview and "first non-blank line" in no_rereview
     assert "gh pr comment <PR_NUMBER> --body-file <session-dir>/review-reply.md" in (
@@ -1207,14 +1268,8 @@ def test_review_loop_defines_review_reply_marker_contract(skill_name: str):
 
 
 def _terminal_posting_section(skill_name: str) -> str:
-    loop = (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
-        encoding="utf-8"
-    )
-    heading = "### Terminal judgment posting (round limit)"
-    assert (
-        heading in loop
-    ), f"{skill_name} review-loop.md lacks the terminal posting section"
-    return loop.split(heading, 1)[1].split("\n### ", 1)[0]
+    source = _review_protocol_source(skill_name)
+    return _section_after_heading(source, "Terminal judgment posting (round limit)")
 
 
 @pytest.mark.parametrize("skill_name", ["local-ci-developer", "workflow-template"])
@@ -1281,11 +1336,9 @@ def test_review_loop_defines_terminal_judgment_posting_contract(skill_name: str)
     # 7. Bounded Exit 12, No re-review, MCP posting からの誘導
     heading = "Terminal judgment posting"
     assert heading in loop
-    bounded = loop.split("### Bounded review loop", 1)[1].split("### MCP posting", 1)[0]
+    bounded = _section_after_heading(loop, "Bounded review loop")
     assert 'Exit 12: see "Terminal judgment posting"' in bounded
-    no_rereview = next(
-        line for line in loop.splitlines() if line.startswith("No re-review")
-    )
+    no_rereview = _no_rereview_block(loop)
     assert 'see "Terminal judgment posting"' in no_rereview
     mcp_section = _mcp_posting_section(skill_name)
     assert 'Exit 12 beyond: see "Terminal judgment posting"' in mcp_section
@@ -1347,7 +1400,7 @@ def test_review_loop_wait_process_guidance_and_anti_patterns(skill_name: str):
     """単一プロセス待機・ツールyield/中断時の継続取得と終了確認後再開・pgrep自己マッチ禁止を検証 (#1481)。"""
     loop = (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
         encoding="utf-8"
-    )
+    ) + "\n" + _review_protocol_source(skill_name)
 
     # アンチパターン: pgrep -f / pkill -f による自己マッチとハングの禁止
     assert "`pgrep -f`" in loop and "`pkill -f`" in loop

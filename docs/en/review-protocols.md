@@ -1,0 +1,62 @@
+# Review Protocols
+
+Low-frequency and exception protocols for the Step 11 review loop, externalized from [review-loop.md](../skills/local-ci-developer/references/review-loop.md) so the routine path stays compact. The review loop is the entry point; this document is the canonical home of the protocols below.
+
+## Wait process anti-patterns and PID handling
+
+Anti-patterns: `pgrep -f` / `pkill -f` (e.g. `pgrep -f "wait_for_review.py"`) self-matches the caller's command line and hangs or terminates the shell; use the tool's session/task ID instead of shell process searches.
+If shell PID handling is unavoidable, store `$!` in the same parent shell and use `wait "$PID"` for exit status; `wait` cannot be used from another shell, and `kill -0` only checks liveness, not completion or success.
+
+## MCP posting (GitHub MCP / App)
+
+The MCP client, not the offline CLI, posts one combined normal PR comment (`issue_comments`): judgments for the previous round plus the next trigger. Never use an inline reply, a GitHub review, or two separate comments. The CLI validates and evaluates only: it never posts, polls or calls gh.
+
+1. Snapshot v1: set `snapshot_version` 1 (not the result's `schema_version`), `repository`, `pr_number` and `acquisition` (`started_at`, `observed_at`, `head_before`/`head_after` as `{sha, fetched_at}`);
+   fetch the PR HEAD, every page of `issue_comments`, `reviews` and `inline_comments` as raw MCP records, then the HEAD again, and declare each `completeness` section `complete` only when fully fetched.
+   Differing HEADs, partial sections or an age over `--max-snapshot-age` (default 300s) mean re-fetch; never substitute the local Git HEAD or a CLI SHA.
+   A snapshot without `snapshot_version` is legacy: it keeps its old reading but cannot prove round/trigger/HEAD, so `--round`, `--body-file` and `--validate-request` return Exit 30 for it.
+2. Before posting (after tests, local CI, commit and push), take a fresh snapshot and run `uv --cache-dir .orchestune/uv-cache run python scripts/wait_for_review.py --pr <PR_NUMBER> --bot-name <bot> --review-state-file <session-dir>/review-state.json --validate-request [--body-file <session-dir>/review-reply.md] --output-file <session-dir>/review-request.json`.
+   The next round n is the highest trigger round on the PR plus 1 (max 5; `--max-rounds` 1-5 cannot raise it; Exit 12 beyond: see "Terminal judgment posting"); the reviewer is inherited (`--switch-reviewer` only on explicit user instruction).
+   n = 1 needs no table; n >= 2 needs `review-reply.md` with exactly one `orchestune-review-judgments` table whose `round` is the judged previous round r and covers every current source of round r (up to its own boundary). Exit 2: fix the table, nothing is posted.
+   The receipt (`operation: validate_request`) is a permit only with `validation_status: valid`; `already_posted` means that trigger exists or has no acquired result yet, so it is outstanding: skip posting and resume with its round. Any other status: do not post.
+3. Post the receipt's `trigger_body` once as one normal comment: `@<bot> review`, the reply body (omitted when n = 1), then `<!-- orchestune:review-trigger bot=<bot> -->`, `<!-- orchestune:review-round <n> -->`, `<!-- orchestune:review-head <40-hex HEAD SHA> -->`.
+   Just before posting re-check the HEAD and the PR for a comment with the same bot and round n: if one exists do not repost (if its HEAD or body differs, investigate), and if the HEAD, snapshot or previous-round sources changed, re-validate.
+   Save the returned id, URL and created_at, then re-fetch and verify body, bot, round and HEAD. After an unknown failure, re-fetch first and never resend while posting is unconfirmed; resumes and retries use the same n.
+   This is not atomic across clients, and reposting does not fix authorization failures.
+4. Evaluate: re-fetch a fresh snapshot and run `uv run python scripts/wait_for_review.py --pr <PR_NUMBER> --bot-name <bot> --review-state-file <session-dir>/review-state.json --round <n> --output-file <session-dir>/review-result.json` (without `--round` the latest posted round is evaluated; re-running never posts or adds a round; do not pass `--no-post` or timeout options).
+   `repository`, `reviewer`, `round`, `trigger_id`, `triggered_at`, `requested_head_sha`, `current_head_sha`, `reviewed_head_sha` and `review_target_sha` come from the posted trigger and the MCP evidence with the online meanings (`review_commit`, `trigger_head_verified` only when the trigger head equals the fetched head, else `unknown`);
+   past rounds, later edits, inline comments of past reviews, trigger comments and telemetry are not this round's result. Round n >= 2 also validates the table inside the posted trigger body (`reply_validation`; an optional `--body-file` must match it).
+   Exit 0 is acquisition only; Exit 11/30: re-fetch and re-evaluate without another trigger; a past round is context, never for completion.
+   If Step 5/6 conditions are unmet or the PR HEAD changed after the snapshot, do not advance to done: `orchestune complete` re-verifies fresh evidence itself, so this JSON never passes the gate alone.
+
+## Terminal judgment posting (round limit)
+
+The judged round r is the final round when r >= `MAX_REVIEW_ROUNDS` (5): no further trigger is possible (Exit 12 beyond it; `--max-rounds` 1-5 can only lower the limit, never raise it to avoid this).
+At the final round, freeze the PR at the reviewed HEAD: do not commit or push, and do not fix adopted findings, so the done gate's HEAD check still passes. Review target round r is preserved (e.g. Round 5/5 with `round: 5`).
+
+1. File one independent follow-up Issue for every final-round row still open (`judgment: adopt` not fixed, `judgment: needs_information`, or `status: unresolved`); one Issue may group rows by footprint overlap. State each finding's source link, basis and fix plan.
+   Give it a new `subtask_id`, a Footprint limited to the remainder, `parent_issue_number: null`, and `depends_on: []`. Do not copy the source parent number, the source `subtask_id`, `owner_kind`, `claim_id`, or `reservation_kind`.
+   Record the link with `blocked-by #<source Issue>` and the source PR or finding URL even when the source has a `subtask_id`. A `depends_on` id names only another task in the same DAG.
+   Do not add a native sub-issue of the source parent EPIC or an entry in that parent's manifest; joining the parent plan is a separate explicit plan change.
+   A queued label does not decide parentage, and automatic dispatch is a separate explicit registration. Minimal Footprint:
+
+```yaml
+subtask_id: followup-unique-id
+footprint:
+  - path/to/affected-file.py
+symbols: []
+depends_on: []
+parent_issue_number: null
+```
+
+   After creation, read back the Issue body and the native parent. Use the Issue as `evidence` only when `parent_issue_number: null` and there is no native parent.
+   If that read fails, stop unverified: do not post the final judgment table or advance to done. If the create response is unknown, search again and do not file a duplicate.
+2. Table: set those rows to `status: deferred` with the follow-up in `evidence` (a `https://github.com/<owner>/<repo>/issues/<N>` URL of this repository, or `#<N>`): an open Issue, never a PR, a closed Issue, another repository, or the task's own Issue/PR.
+   `adopt` and `needs_information` rows may be deferred only in the final round; no `status: unresolved` row may remain.
+3. Comment: check existing PR comments across all pages first; if a reply for the final round exists, reuse it and do not repost.
+   Otherwise start `review-reply.md` with `<!-- orchestune:review-reply -->` as the first non-blank line, then `Round X/5` and the `orchestune-review-judgments` block for round r; never include `@<bot> review`, trigger, round, head or selection markers, preventing re-review.
+   Post once: CLI/gh via `gh pr comment <PR_NUMBER> --body-file <session-dir>/review-reply.md`; GitHub MCP backend via `issue_comments` with that file's body.
+4. Verify & complete: save the returned comment id and URL. If the posting response is unknown, re-fetch and check before any action; never resend without verification.
+   After confirming posting, run `orchestune complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> --review-reply <session-dir>/review-reply.md`; the gate re-validates each follow-up (a lookup failure is `evidence_missing`) and records `required_deferred`. If `complete` fails, do not repost.
+5. Fallback (blocked): when HEAD already differs from the reviewed HEAD after the final round (a skipped step, noticed via Exit 12, or a trigger beyond the limit), the done gate rejects it as head mismatch: post the final judgments as above, then run `orchestune complete --apply --issue <N> --result blocked --reason review-round-limit`.
+   A limit lowered with `--max-rounds` is not the final round: its exhaustion ends in this blocked escalation, never in deferred required findings.
