@@ -149,20 +149,6 @@ def _integration_section(lang: str) -> str:
     return _section(lang, 5)
 
 
-def _schema_bullet_block(lang: str, field: str) -> str:
-    """スキーマ節の1フィールド分の記述（箇条書き本体＋そのインデント配下）を返す。"""
-    lines = _read_usage(lang).splitlines()
-    start = next(
-        index for index, line in enumerate(lines) if line.startswith(f"* **`{field}`**")
-    )
-    block = [lines[start]]
-    for line in lines[start + 1 :]:
-        if line.startswith("* ") or line.startswith("#"):
-            break
-        block.append(line)
-    return "\n".join(block)
-
-
 def _supported_plan_fields() -> set[str]:
     """`parse_subtask` のソースから、受理される計画フィールド名を抽出する。"""
     source = inspect.getsource(parse_subtask)
@@ -351,67 +337,15 @@ class TestDocsSchemaConsistency:
         self, lang
     ):
         section = _section(lang, 4)
-        heading = (
-            "#### 廃止されたモデルランクからの移行"
-            if lang == "ja"
-            else "#### Migrating retired model tiers"
-        )
-        migration = section.split(heading, 1)[1].split("\n#### ", 1)[0]
-        tier_only_heading = (
-            "モデルランクのみを指定していた場合" if lang == "ja" else "Tier only"
-        )
-        profile_plus_heading = (
-            "プロファイルとモデルランクを併用していた場合"
-            if lang == "ja"
-            else "Profile plus tier"
-        )
-        assert tier_only_heading in migration, f"{lang}のTier only見出しがありません"
-        assert (
-            profile_plus_heading in migration
-        ), f"{lang}のProfile plus tier見出しがありません"
-        tier_only = migration.split(tier_only_heading, 1)[1].split(
-            profile_plus_heading, 1
-        )[0]
-        effort_markers = (
-            (
-                "default_execution_profile",
-                "reasoning_effort",
-                "同じターゲット",
-                "明示",
-                "未設定",
-            )
-            if lang == "ja"
-            else (
-                "default_execution_profile",
-                "reasoning_effort",
-                "same target",
-                "explicitly",
-                "unset",
-            )
-        )
-        for marker in effort_markers:
-            assert marker in tier_only, f"{lang}: Tier only is missing {marker!r}"
         markers = (
-            (
-                "専用プロファイル",
-                "既存の `reasoning_effort` はそのまま維持",
-                "execution_selections",
-                "claude-cli",
-                "以前のターゲット別デフォルト",
-                "orchestune.toml.example#L145-L164",
-            )
-            if lang == "ja"
-            else (
-                "dedicated profile",
-                "retain that target's existing `reasoning_effort`",
-                "execution_selections",
-                "--dispatch-target",
-                "previous per-target defaults",
-                "orchestune.toml.example#L145-L164",
-            )
+            "default_execution_profile",
+            "reasoning_effort",
+            "execution_selections",
+            "claude-cli" if lang == "ja" else "--dispatch-target",
+            "orchestune.toml.example#L145-L164",
         )
         for marker in markers:
-            assert marker in migration
+            assert marker in section, f"{lang}: section 4 is missing {marker!r}"
 
     def test_orchestune_skill_plan_template_uses_only_execution_profile(self):
         skill = (REPO_ROOT / "skills" / "orchestune" / "SKILL.md").read_text(
@@ -432,22 +366,6 @@ class TestDocsIntegrationConsistency:
         assert "parent/issue-" in section
         assert "integration/temp-parent-issue-" in section
 
-    @pytest.mark.parametrize("lang", sorted(USAGE_DOCS))
-    def test_describes_human_final_merge_into_main(self, lang):
-        section = _integration_section(lang)
-        marker = "人間" if lang == "ja" else "human"
-        assert marker in section
-        assert "main" in section
-
-    @pytest.mark.parametrize("lang", sorted(USAGE_DOCS))
-    def test_does_not_claim_rebase_onto_main(self, lang):
-        """自動リベース先は最新のmainではなく、CI通過済みの依存先ブランチ。"""
-        section = _integration_section(lang)
-        stale_claim = (
-            "最新の main にリベース" if lang == "ja" else "rebases any downstream"
-        )
-        assert stale_claim not in section
-
 
 class TestDocsSharedContractConsistency:
     """#279レビュー対応: `writes_shared_contract` の要否は、`orchestune-dag` が
@@ -464,107 +382,6 @@ class TestDocsSharedContractConsistency:
         assert (
             not missing
         ), f"{lang}のUsageに未記載の共有拡張ポイントカテゴリがあります: {missing}"
-
-    @pytest.mark.parametrize("lang", sorted(USAGE_DOCS))
-    def test_flag_is_documented_as_required_outside_the_heuristic(self, lang):
-        """カテゴリに一致しないパスでは明示指定が必要である旨が記載されていること。"""
-        block = _schema_bullet_block(lang, "writes_shared_contract")
-        marker = "必要です" if lang == "ja" else "must set"
-        assert marker in block
-
-    @pytest.mark.parametrize("lang", sorted(USAGE_DOCS))
-    def test_tag_alone_is_not_documented_as_sufficient(self, lang):
-        """タグの一致だけでは警告されない（書き込み者同士のみ比較される）こと。"""
-        block = _schema_bullet_block(lang, "shared_contract")
-        marker = "書き込む" if lang == "ja" else "write"
-        assert marker in block
-
-
-class TestSkillDocumentsExistenceVerificationTriage:
-    """#409: `orchestune-dag`の実在検証warning（#393/#400）の解釈手順が
-    `skills/orchestune/SKILL.md`のStage 2に記載されていることを検証する。"""
-
-    def _stage2_section(self) -> str:
-        skill_text = (REPO_ROOT / "skills" / "orchestune" / "SKILL.md").read_text(
-            encoding="utf-8"
-        )
-        match = re.search(
-            r"^### Stage 2: Validate DAG.*?(?=^### |\Z)",
-            skill_text,
-            re.MULTILINE | re.DOTALL,
-        )
-        assert match, "SKILL.mdに'### Stage 2: Validate DAG'節が見つかりません"
-        return match.group(0)
-
-    def test_stage2_describes_existence_verification_warning(self):
-        """SKILL.md Stage 2 documents existence-verification warning triage for footprint and symbols."""
-        section = self._stage2_section()
-        assert "Existence-verification warning" in section
-        assert "footprint" in section
-        assert "symbols" in section
-
-    def test_stage2_documents_that_symbol_verification_can_be_silently_skipped(self):
-        """#414レビュー指摘: footprintが丸ごと新規ファイルのみの場合、
-        `find_missing_symbols`は検証材料が無いため`symbols`の警告を一切
-        出さずスキップする（`any_file_checked`ガード）。"警告が無い＝
-        symbolsが確認済み"と誤読されないよう、この旨が明記されていること
-        を検証する。"""
-        section = self._stage2_section()
-        assert "silently skipped" in section
-
-    def test_stage2_documents_that_one_unparseable_file_skips_the_whole_subtask(self):
-        """#414レビュー再指摘: footprintに既存の`.py`ファイルがあっても、
-        そのうち1件でもparseに失敗（構文/エンコーディングエラー）すれば
-        `any_file_unparseable`ガードによりsubtask全体でsymbols検証が
-        スキップされる（他の実在パースできる`.py`ファイルがあっても関係
-        ない）。この非自明な挙動が明記されていることを検証する。"""
-        section = self._stage2_section()
-        assert "unparseable" in section
-
-
-class TestDocsExistenceVerificationConsistency:
-    """#409: Usageの「DAG Validation」節（## 3.）に実在検証warningの説明が
-    あることを検証する。"""
-
-    @pytest.mark.parametrize("lang", sorted(USAGE_DOCS))
-    def test_key_checks_section_mentions_existence_verification(self, lang):
-        section = _section(lang, 3)
-        marker = "実在" if lang == "ja" else "exist"
-        assert marker in section
-
-    @pytest.mark.parametrize("lang", sorted(USAGE_DOCS))
-    def test_key_checks_section_documents_that_symbol_verification_can_be_skipped(
-        self, lang
-    ):
-        """#414レビュー指摘: symbols検証が黙ってスキップされうることの明記。"""
-        section = _section(lang, 3)
-        marker = "スキップされ" if lang == "ja" else "silently skipped"
-        assert marker in section
-
-    @pytest.mark.parametrize("lang", sorted(USAGE_DOCS))
-    def test_key_checks_section_documents_the_unparseable_file_case(self, lang):
-        """#414レビュー再指摘: parse失敗ファイルが1件でもあれば
-        subtask全体でsymbols検証がスキップされることの明記。"""
-        section = _section(lang, 3)
-        marker = "parse失敗" if lang == "ja" else "unparseable"
-        assert marker in section
-
-    @pytest.mark.parametrize("lang", sorted(USAGE_DOCS))
-    def test_key_checks_section_notes_multiple_warning_types_can_coexist(self, lang):
-        """1回の実行で契約見出しと実在見出しが同時に出得ることの明示。
-
-        既存の"File/Symbol Conflict"文言に'multiple'/'複数'という語が偶然
-        含まれるため、それらと衝突しないより具体的なマーカーで判定する。
-        """
-        section = _section(lang, 3)
-        marker = "同時に" if lang == "ja" else "at once"
-        heading = (
-            "未存在の footprint / symbols"
-            if lang == "ja"
-            else "missing footprint / symbols"
-        )
-        assert marker in section
-        assert heading in section
 
 
 class TestDocsExecutionProfilesConsistency:

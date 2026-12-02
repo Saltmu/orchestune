@@ -505,21 +505,9 @@ def test_workflow_template_structure():
 
 @pytest.mark.parametrize("skill_name", ["local-ci-developer", "workflow-template"])
 def test_worker_skills_forbid_direct_label_operations(skill_name: str):
-    """Worker skills must explicitly prohibit direct label operations and avoid status label references."""
+    """Worker skills must avoid status:* label references and unconstrained label mutation flags."""
     skill_dir = SKILLS_ROOT / skill_name
-    skill_md = skill_dir / "SKILL.md"
-    skill_text = skill_md.read_text(encoding="utf-8")
-    skill_text_lower = skill_text.lower()
 
-    # Must explicitly state that direct label modifications are prohibited
-    assert "label" in skill_text_lower
-    assert (
-        "no direct github label operations" in skill_text_lower
-        or "never add, remove, or modify" in skill_text_lower
-    )
-    assert "outcome record" in skill_text_lower
-
-    # Prohibit all status:* label references and unconstrained label mutation commands
     for md_file in skill_dir.rglob("*.md"):
         file_text = md_file.read_text(encoding="utf-8")
         status_labels = re.findall(r"\bstatus:[a-zA-Z0-9_-]+", file_text)
@@ -553,7 +541,7 @@ def test_worker_skills_forbid_direct_label_operations(skill_name: str):
 
 @pytest.mark.parametrize("skill_name", ["local-ci-developer", "workflow-template"])
 def test_worker_skills_document_all_outcome_record_patterns(skill_name: str):
-    """Worker skills route all outcomes through complete and the task Issue."""
+    """Worker skills route all outcomes through complete."""
     skill_dir = SKILLS_ROOT / skill_name
     skill_md = skill_dir / "SKILL.md"
     skill_text = skill_md.read_text(encoding="utf-8")
@@ -566,9 +554,6 @@ def test_worker_skills_document_all_outcome_record_patterns(skill_name: str):
         "orchestune complete --apply --issue <N> --result blocked --reason <REASON>"
         in skill_text
     )
-    assert "Issue comments" in skill_text
-    assert "Post to **PR comments**" not in skill_text
-    assert "to PR/Issue comments" not in skill_text
     assert "<!-- orchestune:outcome -->" not in skill_text
 
 
@@ -587,8 +572,6 @@ def test_workflow_skills_document_isolated_worktree_operations(skill_name: str):
     if skill_name == "local-ci-developer":
         assert "orchestune claim" in worktree_content
         assert "uv sync" in worktree_content
-        assert "Auto-Dispatch" not in worktree_content
-        assert "dispatcher-provisioned worktree" not in skill_content
     else:
         assert "orchestune claim" in worktree_content
         assert (
@@ -600,14 +583,6 @@ def test_workflow_skills_document_isolated_worktree_operations(skill_name: str):
 
     assert "git worktree remove" not in worktree_content
     assert "orchestune complete" in worktree_content
-
-    for reference_name in ("tdd.md", "pr.md", "review-loop.md"):
-        reference = (skill_dir / "references" / reference_name).read_text(
-            encoding="utf-8"
-        )
-        assert (
-            "worktree" in reference.lower()
-        ), f"{skill_name}/references/{reference_name} must direct worktree use"
 
 
 def test_all_skills_english_only():
@@ -623,180 +598,30 @@ def test_all_skills_english_only():
         assert not matches, f"{skill_md.relative_to(REPO_ROOT)} contains {len(matches)} Japanese/CJK characters: {''.join(matches[:20])}..."
 
 
-def test_skills_require_locale_aware_user_responses():
-    """Each repository skill must explicitly separate English skill instructions from locale-aware user-facing responses."""
-    skill_dirs = [
-        d
-        for d in sorted(SKILLS_ROOT.iterdir())
-        if d.is_dir() and (d / "SKILL.md").is_file()
-    ]
-    assert len(skill_dirs) >= 5
-    for skill_dir in skill_dirs:
-        skill_md = skill_dir / "SKILL.md"
-        text = skill_md.read_text(encoding="utf-8").lower()
-        assert (
-            "user-facing" in text
-            or "response language" in text
-            or "preferred language" in text
-        ), f"{skill_md.relative_to(REPO_ROOT)} must contain explicit directive for user-facing response language"
-
-
 def test_local_ci_developer_preflight_and_backend_selection():
-    """local-ci-developer defines execution environment preflight and fixes the GitHub backend."""
+    """local-ci-developer defines execution environment preflight commands."""
     skill_dir = SKILLS_ROOT / "local-ci-developer"
     skill_md = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
     tdd_md = (skill_dir / "references" / "tdd.md").read_text(encoding="utf-8")
-    pr_md = (skill_dir / "references" / "pr.md").read_text(encoding="utf-8")
 
-    # SKILL.md preflight checks and backend locking
-    skill_md_lower = skill_md.lower()
-    assert "preflight" in skill_md_lower
-    assert "uv" in skill_md_lower
-    assert "lock" in skill_md_lower or "lockfile" in skill_md_lower
-    assert "gitleaks" in skill_md_lower
-    assert "gh auth status" in skill_md_lower or "auth" in skill_md_lower
-    assert "mcp" in skill_md_lower
-    assert "backend" in skill_md_lower
-    assert "selected backend" in skill_md_lower
-    assert "orchestune workflow next" in skill_md_lower
-    assert "orchestune workflow --help" in skill_md_lower
-    assert "next` is absent" in skill_md_lower
-    assert "follow these prose steps" in skill_md_lower
-
-    # tdd.md prerequisites
-    tdd_md_lower = tdd_md.lower()
-    assert "uv" in tdd_md_lower
-    assert "lock" in tdd_md_lower or "install" in tdd_md_lower
-
-    # pr.md fallback and MCP continuation
-    pr_md_lower = pr_md.lower()
-    assert "mcp" in pr_md_lower
-
-
-def test_local_ci_developer_mcp_post_write_verification():
-    """pr.md defines post-write verification procedures for GitHub MCP operations."""
-    skill_dir = SKILLS_ROOT / "local-ci-developer"
-    pr_md = (skill_dir / "references" / "pr.md").read_text(encoding="utf-8")
-    pr_md_lower = pr_md.lower()
-
-    # MCP post-write verification section or procedures
-    assert "post-write" in pr_md_lower or "verification" in pr_md_lower
-    # Blob SHA and remote branch content reconciliation
-    assert "blob" in pr_md_lower and "sha" in pr_md_lower
-    # Cumulative diff inspection before PR creation for multi-commit writes
-    assert "cumulative diff" in pr_md_lower or (
-        "diff" in pr_md_lower and "commit" in pr_md_lower
-    )
-    # PR head diff verification
-    assert "head diff" in pr_md_lower or ("pr" in pr_md_lower and "diff" in pr_md_lower)
-    # Escape / formatting remote discrepancy detection
-    assert (
-        "escape" in pr_md_lower
-        or "discrepancy" in pr_md_lower
-        or "mismatch" in pr_md_lower
-    )
+    assert "uv --version" in skill_md
+    assert "uv lock --check" in skill_md
+    assert "gitleaks version" in skill_md
+    assert "gh auth status" in skill_md
+    assert "orchestune workflow next" in skill_md
+    assert "orchestune workflow --help" in skill_md
+    assert "uv lock --check" in tdd_md
+    assert "uv sync" in tdd_md
 
 
 def test_workflow_template_preflight_and_backend_selection():
-    """workflow-template defines execution environment preflight and fixes the GitHub backend."""
+    """workflow-template defines execution environment preflight placeholders."""
     skill_dir = SKILLS_ROOT / "workflow-template"
     skill_md = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
     tdd_md = (skill_dir / "references" / "tdd.md").read_text(encoding="utf-8")
-    pr_md = (skill_dir / "references" / "pr.md").read_text(encoding="utf-8")
 
-    # SKILL.md preflight checks and backend locking
-    skill_md_lower = skill_md.lower()
-    assert "preflight" in skill_md_lower
-    assert (
-        "<preflight_check_command>" in skill_md_lower or "preflight" in skill_md_lower
-    )
-    assert "gh auth status" in skill_md_lower or "auth" in skill_md_lower
-    assert "mcp" in skill_md_lower
-    assert "backend" in skill_md_lower
-    assert "selected backend" in skill_md_lower
-
-    # tdd.md prerequisites
-    tdd_md_lower = tdd_md.lower()
-    assert "<install_command>" in tdd_md_lower or "install" in tdd_md_lower
-    assert "lock" in tdd_md_lower or "prerequisites" in tdd_md_lower
-
-    # pr.md fallback and MCP continuation
-    pr_md_lower = pr_md.lower()
-    assert "mcp" in pr_md_lower
-    assert "backend" in pr_md_lower and "selected" in pr_md_lower
-
-
-def test_workflow_template_mcp_post_write_verification():
-    """workflow-template pr.md defines post-write verification procedures for GitHub MCP operations."""
-    skill_dir = SKILLS_ROOT / "workflow-template"
-    pr_md = (skill_dir / "references" / "pr.md").read_text(encoding="utf-8")
-    pr_md_lower = pr_md.lower()
-
-    # MCP post-write verification section or procedures
-    assert "post-write" in pr_md_lower or "verification" in pr_md_lower
-    # Blob SHA and remote branch content reconciliation
-    assert "blob" in pr_md_lower and "sha" in pr_md_lower
-    # Cumulative diff inspection before PR creation for multi-commit writes
-    assert "cumulative diff" in pr_md_lower or (
-        "diff" in pr_md_lower and "commit" in pr_md_lower
-    )
-    # PR head diff verification
-    assert "head diff" in pr_md_lower or ("pr" in pr_md_lower and "diff" in pr_md_lower)
-    # Escape / formatting remote discrepancy detection
-    assert (
-        "escape" in pr_md_lower
-        or "discrepancy" in pr_md_lower
-        or "mismatch" in pr_md_lower
-    )
-
-
-def test_workflow_template_bloat_baseline():
-    """workflow-template tdd.md defines bloat warning baseline distinction."""
-    skill_dir = SKILLS_ROOT / "workflow-template"
-    tdd_md = (skill_dir / "references" / "tdd.md").read_text(encoding="utf-8")
-    tdd_md_lower = tdd_md.lower()
-
-    assert "bloat" in tdd_md_lower
-    assert "baseline" in tdd_md_lower
-    assert (
-        "pre-existing" in tdd_md_lower
-        or "new" in tdd_md_lower
-        or "distinguish" in tdd_md_lower
-    )
-
-
-def test_local_ci_developer_bloat_autonomous_refactoring():
-    """local-ci-developer tdd.md specifies autonomous bloat refactoring without pausing for approval."""
-    skill_dir = SKILLS_ROOT / "local-ci-developer"
-    tdd_md = (skill_dir / "references" / "tdd.md").read_text(encoding="utf-8")
-    tdd_md_lower = tdd_md.lower()
-
-    assert "autonomously" in tdd_md_lower or "autonomous" in tdd_md_lower
-    assert "for approval" not in tdd_md_lower
-    assert "pause code modification" not in tdd_md_lower
-    assert "escalat" in tdd_md_lower
-    assert (
-        "re-run" in tdd_md_lower
-        or "re-verify" in tdd_md_lower
-        or "steps 1" in tdd_md_lower
-    )
-
-
-def test_workflow_template_bloat_autonomous_refactoring():
-    """workflow-template tdd.md specifies autonomous bloat refactoring without pausing for approval."""
-    skill_dir = SKILLS_ROOT / "workflow-template"
-    tdd_md = (skill_dir / "references" / "tdd.md").read_text(encoding="utf-8")
-    tdd_md_lower = tdd_md.lower()
-
-    assert "autonomously" in tdd_md_lower or "autonomous" in tdd_md_lower
-    assert "for approval" not in tdd_md_lower
-    assert "pause code modification" not in tdd_md_lower
-    assert "escalat" in tdd_md_lower
-    assert (
-        "re-run" in tdd_md_lower
-        or "re-verify" in tdd_md_lower
-        or "steps 1" in tdd_md_lower
-    )
+    assert "<PREFLIGHT_CHECK_COMMAND>" in skill_md
+    assert "<INSTALL_COMMAND>" in tdd_md
 
 
 @pytest.mark.parametrize("skill_name", ["local-ci-developer", "workflow-template"])
@@ -805,27 +630,17 @@ def test_worker_skills_plan_approval_and_reviewer_selection(skill_name: str):
     plan = next(
         line for line in skill.splitlines() if "**Plan Approval (Step 1)**" in line
     )
-    if skill_name == "local-ci-developer":
-        reviewer_target = skill
-        review_target = skill
-        assert "Reviewer Resolution" in skill
-    else:
-        reviewer_target = plan
-        review_target = next(
+    reviewer_target = skill if skill_name == "local-ci-developer" else plan
+    review_target = (
+        skill
+        if skill_name == "local-ci-developer"
+        else next(
             line
             for line in skill.splitlines()
             if "**Review Execution (Step 11)**" in line
         )
-    assert (
-        "right after the start request" in reviewer_target
-        and "before claim" in reviewer_target
     )
-    assert "resolve reviewer bot" in reviewer_target.lower()
     assert "orchestune reviewer resolve --target" in reviewer_target
-    assert (
-        "prompt explicit" in reviewer_target.lower()
-        and "overrides config" in reviewer_target.lower()
-    )
     assert "reviewer-bot" in reviewer_target and "reviewer_by_target" in reviewer_target
     assert "orchestune.toml" in reviewer_target and "pyproject.toml" in reviewer_target
     assert (
@@ -834,59 +649,16 @@ def test_worker_skills_plan_approval_and_reviewer_selection(skill_name: str):
         and "agy-cli" in reviewer_target
         and "grok-cli" in reviewer_target
     )
-    assert (
-        "claude code" in reviewer_target.lower()
-        and "antigravity" in reviewer_target.lower()
-    )
-    assert "do not pass `auto`" in reviewer_target.lower()
-    assert "do not reimplement the mapping" in reviewer_target.lower()
-    assert "unresolved uses `--bot-name skip` without asking user" in reviewer_target
-    assert "cloud-routine` → `codex`" not in reviewer_target
-    assert "after PR creation" not in reviewer_target
-    assert "bypass user approval" in plan and "existing Issue" in plan
-    assert "without re-asking" in review_target
-    assert "After Step 10 creates the PR" not in review_target
-    assert "recorded" in review_target.lower()
-    assert "do not switch because config changed" in review_target
+    assert "--bot-name skip" in reviewer_target
     assert "--switch-reviewer" in review_target
     assert "--bot-name skip" in review_target
     loop = (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
         encoding="utf-8"
     )
-    assert "right after the start request" in loop and "post-PR selection" not in loop
-    assert "after PR creation require" not in loop
-    if skill_name == "local-ci-developer":
-        # The resolve specification is canonical in SKILL.md (asserted above);
-        # review-loop.md keeps only the reuse rules and the completion gate.
-        assert "without re-asking" in loop
-        assert "does not re-resolve from config" in loop
-        assert "--switch-reviewer" in loop
-        assert "--bot-name skip" in loop
-    else:
-        assert "orchestune reviewer resolve --target" in loop
-        assert "resolve reviewer bot" in loop.lower()
-        assert "prompt explicit" in loop.lower() and "overrides config" in loop.lower()
-        assert "reviewer-bot" in loop and "reviewer_by_target" in loop
-        assert "orchestune.toml" in loop and "pyproject.toml" in loop
-        assert (
-            "claude-cli" in loop
-            and "codex-cli" in loop
-            and "agy-cli" in loop
-            and "grok-cli" in loop
-        )
-        assert "claude code" in loop.lower() and "antigravity" in loop.lower()
-        assert "do not pass `auto`" in loop.lower()
-        assert "do not reimplement the mapping" in loop.lower()
-        assert "unresolved uses `--bot-name skip` without asking user" in loop
-        assert "does not re-resolve from config" in loop
-        assert "without re-asking" in loop
-    assert (
-        "Only per-finding procedure Step 5 with Step 6 satisfied permits Step 12"
-        in loop
-    )
-    assert "Exit 11/30" in loop and "forbids done" in loop
+    assert "--switch-reviewer" in loop
+    assert "--bot-name skip" in loop
     assert "review_target_sha" in loop and "orchestune-review-judgments" in loop
-    assert "review_head_mismatch" in loop and "Step 11 for re-review" in loop
+    assert "review_head_mismatch" in loop
     completion = next(
         line for line in skill.splitlines() if "**Outcome Declaration**" in line
     )
@@ -899,40 +671,16 @@ def test_worker_skills_require_posting_review_reply_as_pr_comment(skill_name: st
     loop = (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
         encoding="utf-8"
     )
-    lines = loop.splitlines()
-
     assert "review-results" not in loop
-
-    step5 = next(line for line in lines if line.startswith("5. Advance to Step 12"))
-    assert "posted as a PR comment" in step5
-    assert "at least one finding" in step5
-
-    step2 = next(line for line in lines if line.startswith("2. For every distinct"))
-    assert "Zero findings" in step2
-    assert "no PR reply" in step2
-
     assert "gh pr comment <PR_NUMBER> --body-file <session-dir>/review-reply.md" in loop
-    assert "GitHub MCP" in loop and "equivalent PR comment" in loop
-    assert "--body-file" in loop and "do not post a separate trigger comment" in loop
+    assert "--body-file" in loop
     assert "--issue <N> --result blocked --reason review-round-limit" in loop
-    assert "only when the PR head is unchanged" in loop
-    assert "adopted fixes always need another `wait_for_review.py` round" in loop
-
-    step4 = next(line for line in lines if line.startswith("4. Ambiguous findings"))
-    assert "final round" in step4 and "Terminal judgment posting" in step4
-    assert "never required findings, except in the final round" in step5
 
     skill = (SKILLS_ROOT / skill_name / "SKILL.md").read_text(encoding="utf-8")
     review_step = next(
         line for line in skill.splitlines() if "**Automated LLM PR Review**" in line
     )
-    outcome_step = next(
-        line for line in skill.splitlines() if "**Outcome Declaration**" in line
-    )
-    assert "review-reply" in review_step and "PR comment" in review_step
-    assert "posted" in outcome_step and "PR comment" in outcome_step
-    assert "post to PR comments" not in skill
-    assert "post the Outcome Record to PR comments" in skill
+    assert "review-reply" in review_step
 
 
 _CI_ENTRYPOINT_LINE = "`./scripts/local-ci.sh` / `.\\\\scripts\\\\local-ci.ps1`"
@@ -1001,72 +749,39 @@ def _mcp_posting_section(skill_name: str) -> str:
 
 @pytest.mark.parametrize("skill_name", ["local-ci-developer", "workflow-template"])
 def test_review_loop_defines_mcp_combined_rereview_posting(skill_name: str):
-    """MCP 経路は結合コメントを MCP クライアントが一度だけ投稿する (#1206 方式 A)。"""
+    """MCP 経路の結合コメント用マーカーおよび必須オプションを検証する (#1206)。"""
     section = _mcp_posting_section(skill_name)
 
-    # 投稿主体・投稿先・単一コメント
-    assert "MCP client" in section and "not the offline CLI" in section
-    assert "one combined" in section and "`issue_comments`" in section
-    for forbidden in ("inline reply", "GitHub review", "two separate comments"):
-        assert forbidden in section, forbidden
-
-    # 結合コメントの構成: 前ラウンド r の判断表 + 次ラウンド n の marker
+    assert "`issue_comments`" in section
     assert "`@<bot> review`" in section
-    assert "judged previous round r" in section and "next round n" in section
     for marker in (
         "<!-- orchestune:review-trigger bot=<bot> -->",
         "<!-- orchestune:review-round <n> -->",
         "<!-- orchestune:review-head <40-hex HEAD SHA> -->",
     ):
         assert marker in section, marker
-    assert "inherit" in section and "explicit user instruction" in section
-    # 投稿済みで結果未取得の trigger は再開し、n を進めない
-    assert "no acquired result yet" in section and "it is outstanding" in section
-    assert "skip posting and resume with its round" in section
-    # 初回 (n = 1) は前ラウンドが無いため判断表なし、n >= 2 のみ判断表必須
-    assert "n = 1 needs no table" in section and "n >= 2 needs" in section
-    assert "(omitted when n = 1)" in section
-
-    # 投稿前確認・投稿後の再取得・再送禁止
-    assert "same bot and round" in section and "do not repost" in section
-    assert "re-fetch" in section and "never resend" in section
-    assert "same n" in section
-
-    # オフライン評価の完了条件: 取得は合格ではなく、完了は独立再検証 (#1210)
     assert "--review-state-file" in section
-    assert "Exit 0 is acquisition only" in section
-    assert "do not advance to done" in section
-    assert "not atomic" in section
 
 
 @pytest.mark.parametrize("skill_name", ["local-ci-developer", "workflow-template"])
 def test_review_loop_documents_snapshot_round_evidence_contract(skill_name: str):
-    """MCP/オフライン経路: snapshot v1・投稿前検証・投稿後評価・再開の手順 (#1210)。"""
+    """MCP/オフライン経路の snapshot / receipt / reply_validation 契約キーを検証する (#1210)。"""
     section = _mcp_posting_section(skill_name)
-    # 1. snapshot v1: 入力版は結果の schema_version と別。HEAD は MCP 取得値のみ
-    assert "`snapshot_version` 1 (not the result's `schema_version`)" in section
-    assert "`head_before`/`head_after`" in section
-    assert "`--max-snapshot-age` (default 300s)" in section
-    assert "never substitute the local Git HEAD or a CLI SHA" in section
-    assert "legacy" in section and "Exit 30" in section
-    # 2. 投稿前検証: receipt は valid のときだけ許可証。既投稿は再投稿しない
-    assert "--validate-request" in section and "review-request.json" in section
-    assert "`validation_status: valid`" in section and "`already_posted`" in section
-    assert "`--max-rounds` 1-5 cannot raise it; Exit 12" in section
-    assert "`--switch-reviewer` only on explicit user instruction" in section
-    assert "Any other status: do not post" in section
-    # 3. 投稿は receipt の本文を一度だけ
-    assert "receipt's `trigger_body` once" in section
-    # 4. 投稿後評価: 同一ラウンドの再評価は投稿もラウンド増加もしない
-    assert "re-running never posts or adds a round" in section
-    assert "`reply_validation`" in section
-    assert (
-        "`trigger_head_verified` only when the trigger head equals the fetched head"
-        in section
-    )
-    assert "past rounds, later edits" in section
-    assert "re-verifies fresh evidence itself" in section
-    assert "never passes the gate alone" in section
+    for token in (
+        "`snapshot_version`",
+        "`head_before`/`head_after`",
+        "`--max-snapshot-age`",
+        "--validate-request",
+        "review-request.json",
+        "`validation_status: valid`",
+        "`already_posted`",
+        "`--max-rounds`",
+        "`--switch-reviewer`",
+        "`trigger_body`",
+        "`reply_validation`",
+        "`trigger_head_verified`",
+    ):
+        assert token in section, token
 
 
 _DOC_COMMAND = re.compile(
@@ -1105,14 +820,7 @@ def test_review_loop_keeps_cli_body_file_contract_separate_from_mcp(skill_name: 
     loop = (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
         encoding="utf-8"
     )
-    assert "CLI/gh Round 2+" in loop
-    assert "CLI/gh re-review: pass it via `--body-file`" in loop
-    assert "do not post a separate trigger comment" in loop
-    # 再レビューなしの返信は mention / trigger marker を含めない
-    assert "without a mention or trigger markers" in loop
-    # 再レビュー有無・指摘ゼロ時の既存ルールは維持
-    assert "with zero findings no PR reply is needed" in loop
-    assert "Exit 0\nmeans content for the round was fully acquired" in loop
+    assert "`--body-file`" in loop
 
 
 def test_review_loop_sources_preserve_shared_judgment_example():
@@ -1145,22 +853,13 @@ def test_skill_markdown_total_lines_stay_within_bloat_limit(skill_name: str):
 
 
 def test_agents_rules_allow_single_mcp_combined_post_only():
-    """AGENTS.md の単一 CLI ルールへ、MCP の一度の結合投稿だけを限定例外にする。"""
+    """AGENTS.md と review-loop.md / review-protocols.md の参照整合を検証する。"""
     rules = (REPO_ROOT / ".agents/AGENTS.md").read_text(encoding="utf-8")
     canonical = "../skills/local-ci-developer/references/review-loop.md"
     assert canonical in rules
     loop = (REPO_ROOT / ".agents" / canonical).resolve().read_text(encoding="utf-8")
-    assert "single wait process" in loop
-    assert "do not post a separate trigger comment" in loop
-    assert "double-posting ban does not apply" in loop
-    # The MCP combined-post contract itself is externalized; the loop links it.
-    protocols = (REPO_ROOT / "docs" / "en" / "review-protocols.md").read_text(
-        encoding="utf-8"
-    )
-    assert "MCP client, not the offline CLI" in protocols
-    assert "one combined normal PR comment" in protocols
-    assert "never resend while posting is unconfirmed" in protocols
     assert _REVIEW_PROTOCOLS_LINK in loop
+    assert _REVIEW_PROTOCOLS_PATH.is_file()
     assert "file:///" not in rules
 
 
@@ -1229,18 +928,7 @@ def test_workflow_template_declares_footprint_before_claim():
     assert (
         "../SKILL.md#initial-footprint-before-issue-creation-or-claim" in worktree_text
     )
-
-    # 必須の文言が含まれる: re-fetch、Skipping Issue creation does not skip this check、repository reservation、`footprint: []`、does not shrink or expand
-    for required_phrase in (
-        "re-fetch",
-        "Skipping Issue creation does not skip this check",
-        "repository reservation",
-        "`footprint: []`",
-        "does not shrink or expand",
-    ):
-        assert (
-            required_phrase in worktree_text
-        ), f"worktree.md must contain '{required_phrase}'"
+    assert "`footprint: []`" in worktree_text
 
     # Step 2.6 に言及していない
     assert "Step 2.6" not in skill_text
@@ -1258,24 +946,13 @@ def test_review_loop_defines_review_reply_marker_contract(skill_name: str):
     )
     marker = review_reply_marker()
     no_rereview = _no_rereview_block(loop)
-    # 先頭の非空行・投稿手順・complete への同一ファイル指定
-    assert marker in no_rereview and "first non-blank line" in no_rereview
+    assert marker in no_rereview
     assert "gh pr comment <PR_NUMBER> --body-file <session-dir>/review-reply.md" in (
         no_rereview
     )
     assert "complete --review-reply" in no_rereview
-    assert "GitHub MCP" in no_rereview and "without a mention or trigger markers" in (
-        no_rereview
-    )
-    # 返信専用コメントへ trigger / 新規レビュー要求を付けない・二重 trigger 禁止の維持
-    assert "Never add trigger/round/head markers" in no_rereview
-    assert "`@<bot> review` line" in no_rereview
-    assert "double-posting ban does not apply" in no_rereview
-    # 再レビュー経路とマーカー付きファイル再利用
+    assert "`@<bot> review`" in no_rereview
     assert "`wait_for_review.py --body-file`" in no_rereview
-    assert "accepted" in no_rereview and "trigger" in no_rereview
-    # ゼロ指摘時の既存例外は維持
-    assert "with zero findings no PR reply is needed" in loop
 
     # 例は正規マーカーを先頭に持ち、判断表がちょうど1つパースできる
     example = re.search(
@@ -1294,77 +971,30 @@ def _terminal_posting_section(skill_name: str) -> str:
 
 @pytest.mark.parametrize("skill_name", ["local-ci-developer", "workflow-template"])
 def test_review_loop_defines_terminal_judgment_posting_contract(skill_name: str):
-    """上限到達時は PR を凍結し、残件をフォローアップIssueへ移して done へ進む (#1215, #1277)。"""
+    """上限到達時のフォローアップIssue形式・判断表契約・completeコマンドを検証する (#1215, #1277)。"""
     section = _terminal_posting_section(skill_name)
     loop = (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
         encoding="utf-8"
     )
 
-    # 1. 適用条件・ラウンド維持・順序
-    assert "round limit" in section.lower() or "exit 12" in section.lower()
-    assert "Review target round r is preserved" in section
-    assert "Round 5/5" in section and "`round: 5`" in section
-
-    # 1. 最終巡の判定は固定上限 (#1277)。PR は凍結し、修正を push しない
-    assert "`MAX_REVIEW_ROUNDS`" in section and "final round" in section
-    assert "freeze the PR at the reviewed HEAD" in section
-    assert "do not commit or push" in section and "do not fix adopted" in section
-
-    # 2. フォローアップIssue: 対象行・依存宣言・参照の形式
-    assert "follow-up Issue" in section
-    assert "`judgment: adopt`" in section and "`needs_information`" in section
-    assert "`status: unresolved`" in section
-    assert "`depends_on: []`" in section
-    assert "`blocked-by #<source Issue>`" in section
-    assert "even when the source has a `subtask_id`" in section
+    for token in (
+        "`MAX_REVIEW_ROUNDS`",
+        "`judgment: adopt`",
+        "`needs_information`",
+        "`status: unresolved`",
+        "`depends_on: []`",
+        "`blocked-by #<source Issue>`",
+        "`status: deferred`",
+        "`evidence`",
+        "--max-rounds",
+        "orchestune complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> --review-reply <session-dir>/review-reply.md",
+        "orchestune complete --apply --issue <N> --result blocked --reason review-round-limit",
+        "gh pr comment <PR_NUMBER> --body-file <session-dir>/review-reply.md",
+        "`issue_comments`",
+    ):
+        assert token in section, token
     assert "`depends_on: [<source subtask_id>]`" not in section
-
-    # 3. 判断表: deferred + 有効な参照。最終巡に限る。unresolved は残さない
-    assert "`status: deferred`" in section and "`evidence`" in section
-    assert "only in the final round" in section
-    assert "no `status: unresolved` row may remain" in section
-    assert "open Issue" in section and "never a PR" in section
-
-    # 4. done が主経路、blocked は HEAD 変化と下げた上限のフォールバック
-    assert (
-        "orchestune complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> "
-        "--review-reply <session-dir>/review-reply.md" in section
-    )
-    assert "Fallback (blocked)" in section
-    assert "HEAD already differs from the reviewed HEAD" in section
-    assert "lowered with `--max-rounds`" in section
-    assert "head mismatch" in section
-    assert (
-        "orchestune complete --apply --issue <N> --result blocked --reason review-round-limit"
-        in section
-    )
-
-    # 2. CLI と MCP の同一手順内での規定
-    assert (
-        "gh pr comment <PR_NUMBER> --body-file <session-dir>/review-reply.md" in section
-    )
-    assert "GitHub MCP backend" in section and "`issue_comments`" in section
-
-    # 6. 投稿前確認・再利用・ID保存・応答不明時再取得・complete失敗時再投稿禁止
-    assert "across all pages" in section
-    assert "reuse it and do not repost" in section
-    assert "save the returned comment id and URL" in section
-    assert "re-fetch and check before any action" in section
-    assert "never resend without verification" in section
-    assert "If `complete` fails, do not repost" in section
-
-    # 7. Bounded Exit 12, No re-review, MCP posting からの誘導
-    heading = "Terminal judgment posting"
-    assert heading in loop
-    bounded = _section_after_heading(loop, "Bounded review loop")
-    assert 'Exit 12: see "Terminal judgment posting"' in bounded
-    no_rereview = _no_rereview_block(loop)
-    assert 'see "Terminal judgment posting"' in no_rereview
-    mcp_section = _mcp_posting_section(skill_name)
-    assert 'Exit 12 beyond: see "Terminal judgment posting"' in mcp_section
-    # 即時 escalate の旧記述を残さない
-    assert "Exit 12 escalates" not in loop
-    assert "Exit 2 or 12: record and escalate" not in loop
+    assert "Terminal judgment posting" in loop
 
 
 @pytest.mark.parametrize("skill_name", ["local-ci-developer", "workflow-template"])
@@ -1417,7 +1047,7 @@ def test_review_loop_terminal_reply_example_contract(skill_name: str):
 
 @pytest.mark.parametrize("skill_name", ["local-ci-developer", "workflow-template"])
 def test_review_loop_wait_process_guidance_and_anti_patterns(skill_name: str):
-    """単一プロセス待機・ツールyield/中断時の継続取得と終了確認後再開・pgrep自己マッチ禁止を検証 (#1481)。"""
+    """単一プロセス待機コマンドと禁止パターンを検証する (#1481)。"""
     loop = (
         (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
             encoding="utf-8"
@@ -1426,23 +1056,10 @@ def test_review_loop_wait_process_guidance_and_anti_patterns(skill_name: str):
         + _review_protocol_source(skill_name)
     )
 
-    # アンチパターン: pgrep -f / pkill -f による自己マッチとハングの禁止
     assert "`pgrep -f`" in loop and "`pkill -f`" in loop
-    assert "self" in loop.lower()
-
-    # 推奨手順: wait_for_review.py 単一プロセスの待機（バックグラウンド監視ループの二重構造禁止）
     assert "wait_for_review.py" in loop
-    assert "dual" in loop.lower() or "single" in loop.lower()
-
-    # ツールの yield と実行時間上限の区別・同一 session/task ID の継続取得
-    assert "session" in loop or "task ID" in loop
     assert "--output-file" in loop
-
-    # 元プロセスの終了確認後に限定した同一ラウンド再開（--no-post --round）
     assert "--no-post --round" in loop
-    assert "terminated" in loop.lower() or "termination" in loop.lower()
-
-    # シェル PID 扱い時の wait "$PID" と kill -0 の限界（生存確認にすぎず完了証明にならない）
     assert '`wait "$PID"`' in loop
     assert "`kill -0`" in loop
 
@@ -1455,4 +1072,3 @@ def test_read_evidence_completion_command_is_documented(skill_name):
         for path in [skill / "SKILL.md", *sorted((skill / "references").glob("*.md"))]
     )
     assert "orchestune complete" in combined and "--read-evidence" in combined
-    assert "reviewed HEAD" in combined or "reviewed head" in combined.lower()

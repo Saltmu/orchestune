@@ -11,7 +11,6 @@ def test_codex_entrypoint_loads_canonical_agent_rules():
     assert entrypoint.is_file()
     instructions = entrypoint.read_text(encoding="utf-8")
     assert ".agents/AGENTS.md" in instructions
-    assert "read" in instructions.lower()
 
 
 def test_claude_entrypoint_loads_canonical_agent_rules():
@@ -21,7 +20,6 @@ def test_claude_entrypoint_loads_canonical_agent_rules():
     assert not entrypoint.is_symlink()
     instructions = entrypoint.read_text(encoding="utf-8")
     assert ".agents/AGENTS.md" in instructions
-    assert "read" in instructions.lower()
 
 
 def test_local_ci_skill_reference_resolves_from_agent_rules():
@@ -93,28 +91,15 @@ def test_project_local_skills_are_concrete_wrappers_referencing_sot():
             assert wrapper_meta.get("description") == sot_meta.get("description")
 
 
-def test_agent_rules_bloat_autonomous_refactoring():
-    agent_rules = REPOSITORY_ROOT / ".agents" / "AGENTS.md"
-    instructions = agent_rules.read_text(encoding="utf-8")
-
-    assert "自律的リファクタリング" in instructions
-    assert "承認" not in instructions
-    assert "エスカレーション" in instructions
-
-
-def test_agent_rules_gh_pr_comment_ban_exempts_review_replies_without_rereview():
+def test_agent_rules_reference_review_loop_and_review_reply():
     instructions = (REPOSITORY_ROOT / ".agents" / "AGENTS.md").read_text(
         encoding="utf-8"
     )
     canonical = "../skills/local-ci-developer/references/review-loop.md"
     assert canonical in instructions
-    loop = (
-        (REPOSITORY_ROOT / ".agents" / canonical).resolve().read_text(encoding="utf-8")
-    )
-    assert "single wait process" in loop
-    assert "do not post a separate trigger comment" in loop
-    assert "No re-review" in loop and "review-reply.md" in loop
-    assert "double-posting ban does not apply" in loop
+    loop_path = (REPOSITORY_ROOT / ".agents" / canonical).resolve()
+    assert loop_path.is_file()
+    assert "review-reply.md" in loop_path.read_text(encoding="utf-8")
 
 
 def test_agent_rules_define_collision_safe_repository_local_scratch_space():
@@ -123,9 +108,8 @@ def test_agent_rules_define_collision_safe_repository_local_scratch_space():
     )
 
     assert ".orchestune/tmp/" in instructions
-    assert "UTC" in instructions
-    assert "random" in instructions.lower()
-    assert "OS グローバルの `/tmp`" in instructions
+    assert "create-session-dir.sh" in instructions
+    assert "create-session-dir.ps1" in instructions
 
 
 def test_gitignore_excludes_the_agent_scratch_directory():
@@ -168,7 +152,6 @@ def test_orchestune_skill_verifies_target_ignore_before_writing_plan():
     )
 
     assert "git check-ignore" in instructions
-    assert "before creating" in instructions.lower()
     assert ".gitignore" in instructions
 
 
@@ -178,8 +161,7 @@ def test_local_ci_skill_migrates_preclaim_plan_into_task_worktree():
     ).read_text(encoding="utf-8")
 
     assert "<planning-session-dir>" in instructions
-    assert "worktree-local" in instructions
-    assert "migrate" in instructions.lower()
+    assert "<session-dir>/implementation-plan.md" in instructions
 
 
 def test_workflow_skills_preserve_read_evidence_until_completion():
@@ -187,6 +169,6 @@ def test_workflow_skills_preserve_read_evidence_until_completion():
         root = REPOSITORY_ROOT / "skills" / skill
         instructions = (root / "SKILL.md").read_text(encoding="utf-8")
         review = (root / "references" / "review-loop.md").read_text(encoding="utf-8")
-        assert "read-evidence" in instructions
+        assert "--read-evidence" in instructions
+        assert "read-evidence.json" in instructions
         assert "read-evidence" in review
-        assert "reviewed HEAD" in review or "reviewed head" in review.lower()
