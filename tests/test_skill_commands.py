@@ -1398,9 +1398,13 @@ def test_review_loop_terminal_reply_example_contract(skill_name: str):
 @pytest.mark.parametrize("skill_name", ["local-ci-developer", "workflow-template"])
 def test_review_loop_wait_process_guidance_and_anti_patterns(skill_name: str):
     """単一プロセス待機・ツールyield/中断時の継続取得と終了確認後再開・pgrep自己マッチ禁止を検証 (#1481)。"""
-    loop = (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
-        encoding="utf-8"
-    ) + "\n" + _review_protocol_source(skill_name)
+    loop = (
+        (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
+            encoding="utf-8"
+        )
+        + "\n"
+        + _review_protocol_source(skill_name)
+    )
 
     # アンチパターン: pgrep -f / pkill -f による自己マッチとハングの禁止
     assert "`pgrep -f`" in loop and "`pkill -f`" in loop

@@ -57,8 +57,7 @@ def _section(skill_name: str) -> str:
             REPO_ROOT / "skills" / skill_name / "references" / "review-loop.md"
         ).read_text(encoding="utf-8")
         assert (
-            "docs/en/review-protocols.md#terminal-judgment-posting-round-limit"
-            in loop
+            "docs/en/review-protocols.md#terminal-judgment-posting-round-limit" in loop
         ), "local-ci-developer review-loop.md must link the terminal posting protocol"
         text = (REPO_ROOT / "docs" / "en" / "review-protocols.md").read_text(
             encoding="utf-8"
