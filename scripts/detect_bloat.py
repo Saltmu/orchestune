@@ -213,16 +213,21 @@ def _count_long_markdown_lines(path: Path, max_chars: int) -> int:
         print(f"[detect-bloat] Cannot read {path}: {exc}", file=sys.stderr)
         return 0
 
+    fence_char = ""
     fence_len = 0
     over = 0
     for line in lines:
         stripped = line.strip()
         if fence_len > 0:
-            if stripped.startswith("`" * fence_len) and not stripped.strip("`"):
+            if stripped.startswith(fence_char * fence_len) and not stripped.strip(
+                fence_char
+            ):
+                fence_char = ""
                 fence_len = 0
             continue
-        if stripped.startswith("```"):
-            fence_len = len(stripped) - len(stripped.lstrip("`"))
+        if stripped.startswith(("```", "~~~")):
+            fence_char = stripped[0]
+            fence_len = len(stripped) - len(stripped.lstrip(fence_char))
             continue
         if len(line) > max_chars:
             over += 1
