@@ -36,28 +36,27 @@ def test_ci_workflow_uses_setup_uv_and_frozen_sync():
     with open(ci_workflow_path, encoding="utf-8") as f:
         workflow = yaml.safe_load(f)
 
-    job = workflow["jobs"]["ci"]
-    steps = job["steps"]
+    # setup-uv / uv sync --frozen は Linux ゲートと Windows シャードの両方に必要
+    for job_name in ("ci", "ci-windows-shard"):
+        steps = workflow["jobs"][job_name]["steps"]
 
-    # setup-uv ステップの検証
-    setup_uv_steps = [
-        s
-        for s in steps
-        if isinstance(s, dict) and "astral-sh/setup-uv" in s.get("uses", "")
-    ]
-    assert setup_uv_steps, "expected astral-sh/setup-uv step in ci.yml"
-    setup_uv = setup_uv_steps[0]
-    assert (
-        setup_uv.get("with", {}).get("enable-cache") is True
-    ), "enable-cache must be set to true for setup-uv"
+        setup_uv_steps = [
+            s
+            for s in steps
+            if isinstance(s, dict) and "astral-sh/setup-uv" in s.get("uses", "")
+        ]
+        assert setup_uv_steps, f"expected astral-sh/setup-uv step in {job_name}"
+        setup_uv = setup_uv_steps[0]
+        assert (
+            setup_uv.get("with", {}).get("enable-cache") is True
+        ), f"enable-cache must be set to true for setup-uv in {job_name}"
 
-    # uv sync --frozen ステップの検証
-    uv_sync_steps = [
-        s
-        for s in steps
-        if isinstance(s, dict) and "uv sync --frozen" in s.get("run", "")
-    ]
-    assert uv_sync_steps, "expected uv sync --frozen step in ci.yml"
+        uv_sync_steps = [
+            s
+            for s in steps
+            if isinstance(s, dict) and "uv sync --frozen" in s.get("run", "")
+        ]
+        assert uv_sync_steps, f"expected uv sync --frozen step in {job_name}"
 
     # poetry への依存が残っていないことの検証
     with open(ci_workflow_path, encoding="utf-8") as f:
@@ -147,24 +146,28 @@ def test_local_ci_sh_inherits_pytest_default():
 
 
 def test_ci_workflow_disables_defender_only_on_windows_before_checks():
-    """Only disposable Windows runners disable scanning, before CI starts."""
+    """Only disposable Windows shard runners disable scanning, before CI starts."""
     workflow_path = os.path.join(
         os.path.dirname(__file__), "..", ".github", "workflows", "ci.yml"
     )
     with open(workflow_path, encoding="utf-8") as f:
         workflow = yaml.safe_load(f)
 
-    steps = workflow["jobs"]["ci"]["steps"]
+    steps = workflow["jobs"]["ci-windows-shard"]["steps"]
     defender_steps = [
         step for step in steps if "Set-MpPreference" in step.get("run", "")
     ]
     assert len(defender_steps) == 1
     defender_step = defender_steps[0]
-    assert defender_step["if"] == "runner.os == 'Windows'"
     assert defender_step["shell"] == "pwsh"
     assert "Set-MpPreference -DisableRealtimeMonitoring $true" in defender_step["run"]
     windows_step = next(s for s in steps if s["name"] == "Run CI checks (Windows)")
     assert steps.index(defender_step) < steps.index(windows_step)
+    for job_name in ("ci", "ci-windows"):
+        other_steps = workflow["jobs"][job_name]["steps"]
+        assert not any(
+            "Set-MpPreference" in s.get("run", "") for s in other_steps
+        ), f"Defender must only be disabled in ci-windows-shard, not {job_name}"
 
 
 def test_ci_workflow_scopes_four_workers_and_durations_to_ci_steps():
@@ -177,6 +180,11 @@ def test_ci_workflow_scopes_four_workers_and_durations_to_ci_steps():
 
     assert "ORCHESTUNE_TEST_WORKERS" not in workflow.get("env", {})
     assert "PYTEST_ADDOPTS" not in workflow.get("env", {})
+    expected_addopts = {
+        "Run CI checks (Linux)": "--durations=30",
+        # Linux enforces the coverage gate; Windows skips the tracing overhead.
+        "Run CI checks (Windows)": "--durations=30 --no-cov",
+    }
     configured_steps = set()
     for job in workflow["jobs"].values():
         assert "ORCHESTUNE_TEST_WORKERS" not in job.get("env", {})
@@ -184,21 +192,14 @@ def test_ci_workflow_scopes_four_workers_and_durations_to_ci_steps():
         for step in job["steps"]:
             env = step.get("env", {})
             name = step.get("name")
-            if name == "Run CI checks (Windows)":
-                assert step["if"] == "runner.os == 'Windows'"
+            if name in expected_addopts:
                 assert env["ORCHESTUNE_TEST_WORKERS"] == "4"
-                # Linux enforces the coverage gate; Windows skips the tracing overhead.
-                assert env["PYTEST_ADDOPTS"] == "--durations=30 --no-cov"
-                configured_steps.add(name)
-            elif name == "Run CI checks (Linux)":
-                assert step["if"] == "runner.os == 'Linux'"
-                assert env["ORCHESTUNE_TEST_WORKERS"] == "4"
-                assert env["PYTEST_ADDOPTS"] == "--durations=30"
+                assert env["PYTEST_ADDOPTS"] == expected_addopts[name]
                 configured_steps.add(name)
             else:
                 assert "ORCHESTUNE_TEST_WORKERS" not in env
                 assert "PYTEST_ADDOPTS" not in env
-    assert configured_steps == {"Run CI checks (Linux)", "Run CI checks (Windows)"}
+    assert configured_steps == set(expected_addopts)
 
 
 def test_ci_workflow_puts_windows_temp_on_the_runner_temp_drive():
@@ -209,14 +210,15 @@ def test_ci_workflow_puts_windows_temp_on_the_runner_temp_drive():
     with open(workflow_path, encoding="utf-8") as f:
         workflow = yaml.safe_load(f)
 
-    for step in workflow["jobs"]["ci"]["steps"]:
-        env = step.get("env", {})
-        if step.get("name") == "Run CI checks (Windows)":
-            assert env["TEMP"] == "${{ runner.temp }}"
-            assert env["TMP"] == "${{ runner.temp }}"
-        else:
-            assert "TEMP" not in env
-            assert "TMP" not in env
+    for job in workflow["jobs"].values():
+        for step in job["steps"]:
+            env = step.get("env", {})
+            if step.get("name") == "Run CI checks (Windows)":
+                assert env["TEMP"] == "${{ runner.temp }}"
+                assert env["TMP"] == "${{ runner.temp }}"
+            else:
+                assert "TEMP" not in env
+                assert "TMP" not in env
 
 
 def test_local_ci_scripts_split_coverage_and_heavy_tests_symmetrically():
@@ -254,19 +256,43 @@ def test_local_ci_scripts_split_coverage_and_heavy_tests_symmetrically():
             assert target in nocov_line, f"{name}: missing {target} in --no-cov phase"
 
 
-def test_ci_workflow_forces_full_mode_on_linux_and_windows():
-    """Hosted Linux and Windows CI must explicitly force full mode."""
+def test_ci_workflow_forces_full_mode_on_linux_and_shards_windows():
+    """Linux keeps the full gate; Windows runs sharded pytest behind an aggregator."""
     workflow_path = os.path.join(
         os.path.dirname(__file__), "..", ".github", "workflows", "ci.yml"
     )
     with open(workflow_path, encoding="utf-8") as f:
         workflow = yaml.safe_load(f)
 
-    steps = workflow["jobs"]["ci"]["steps"]
-    linux_step = next(s for s in steps if s["name"] == "Run CI checks (Linux)")
-    windows_step = next(s for s in steps if s["name"] == "Run CI checks (Windows)")
+    jobs = workflow["jobs"]
+    linux_job = jobs["ci"]
+    assert linux_job["strategy"]["matrix"]["os"] == ["ubuntu-latest"]
+    linux_step = next(
+        s for s in linux_job["steps"] if s["name"] == "Run CI checks (Linux)"
+    )
     assert "./scripts/local-ci.sh --mode full" in linux_step["run"]
-    assert "./scripts/local-ci.ps1 -Mode full" in windows_step["run"]
+
+    shard_job = jobs["ci-windows-shard"]
+    assert shard_job["strategy"]["matrix"]["shard"] == [1, 2, 3]
+    assert shard_job["runs-on"] == "windows-latest"
+    shard_runs = "\n".join(s.get("run", "") for s in shard_job["steps"])
+    assert "select_test_shard.py" in shard_runs
+    assert "--shard-count 3" in shard_runs
+    assert "tests/test_quint_dependency_replay.py" in shard_runs
+    assert "tests/test_quint_scenario_cache.py" in shard_runs
+    assert "local-ci.ps1" not in shard_runs
+    for step in shard_job["steps"]:
+        assert "setup-node" not in step.get("uses", "")
+        assert "gitleaks" not in step.get("uses", "")
+        assert "gitleaks" not in step.get("name", "").lower()
+
+    aggregator = jobs["ci-windows"]
+    assert aggregator["name"] == "ci (windows-latest)"
+    assert aggregator["needs"] == ["ci-windows-shard"]
+    assert aggregator["if"] == "always()"
+    aggregator_runs = "\n".join(s.get("run", "") for s in aggregator["steps"])
+    assert "needs.ci-windows-shard.result" in aggregator_runs
+    assert "exit 1" in aggregator_runs
 
 
 def test_local_ci_scripts_support_mode_flag_and_record_ci_mode():
