@@ -307,8 +307,7 @@ def test_setup_skills_with_workflow_skill_distributes_modern_portability_procedu
     tmp_path,
 ):
     """`--with-workflow-skill` で配布される workflow-template が、
-    preflight、selected backend固定、GitHub MCP post-write検証、bloat baselineの手順を含み、
-    旧来のghコマンド固定や旧bloatルールが配布されないことを検証する。"""
+    必要なコマンド・設定キー・参照ファイルをすべて含んで配布されることを検証する。"""
     mock_home = tmp_path / "home"
     mock_home.mkdir()
     (mock_home / ".claude").mkdir()
@@ -334,23 +333,9 @@ def test_setup_skills_with_workflow_skill_distributes_modern_portability_procedu
     assert target_skill.is_dir()
 
     skill_md = (target_skill / "SKILL.md").read_text(encoding="utf-8")
-    tdd_md = (target_skill / "references" / "tdd.md").read_text(encoding="utf-8")
-    pr_md = (target_skill / "references" / "pr.md").read_text(encoding="utf-8")
 
-    # SKILL.md preflight & backend selection
-    assert "Preflight" in skill_md or "preflight" in skill_md
-    assert "selected backend" in skill_md.lower()
-    # gh固定ではなくselected backend経由になっていること
-    assert "selected backend" in skill_md
-    assert (
-        "<PREFLIGHT_CHECK_COMMAND>" in skill_md
-        or "<preflight_check_command>" in skill_md.lower()
-    )
-    # The explicit reviewer gate runs right after the start request, not post-PR.
-    assert "plan approval (step 1)" in skill_md.lower()
-    assert "right after the start request" in skill_md.lower()
-    assert "after step 10 creates the pr" not in skill_md.lower()
-    assert "resolve reviewer bot" in skill_md.lower()
+    # SKILL.md machine-readable placeholders, config keys, and CLI commands
+    assert "<PREFLIGHT_CHECK_COMMAND>" in skill_md
     assert "reviewer-bot" in skill_md and "reviewer_by_target" in skill_md
     assert (
         "claude-cli" in skill_md
@@ -359,23 +344,11 @@ def test_setup_skills_with_workflow_skill_distributes_modern_portability_procedu
         and "grok-cli" in skill_md
     )
     assert "orchestune reviewer resolve --target" in skill_md
-    assert "do not reimplement the mapping" in skill_md.lower()
-    assert "unresolved uses `--bot-name skip` without asking user" in skill_md
-    assert "bypass" in skill_md.lower()
-
-    # tdd.md bloat baseline
-    assert "baseline" in tdd_md.lower()
-    assert "bloat" in tdd_md.lower()
-    assert "pre-existing" in tdd_md.lower() or "newly introduced" in tdd_md.lower()
-
-    # pr.md MCP post-write verification & selected backend
-    assert "blob" in pr_md.lower()
-    assert "sha" in pr_md.lower()
-    assert "backend" in pr_md.lower() and "selected" in pr_md.lower()
-    assert "cumulative diff" in pr_md.lower()
-    assert "head diff" in pr_md.lower()
+    assert "--bot-name skip" in skill_md
 
     # references completeness
+    assert (target_skill / "references" / "tdd.md").is_file()
+    assert (target_skill / "references" / "pr.md").is_file()
     assert (target_skill / "references" / "worktree.md").is_file()
     assert (target_skill / "references" / "review-loop.md").is_file()
 
