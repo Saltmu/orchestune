@@ -36,6 +36,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "recovery.service",
             "recovery.external_service",
             "recovery.blocked_restart",
+            "recovery.abandoned_in_progress",
             "complete.service",
             "complete.unclaimed",
             "dispatch.cycle.run",

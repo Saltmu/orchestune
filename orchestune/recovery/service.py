@@ -26,6 +26,7 @@ from orchestune.ledger.run_state import (
     RunState,
     load_run_state_readonly,
 )
+from orchestune.recovery.abandoned_in_progress import release_abandoned_in_progress
 from orchestune.recovery.blocked_restart import restart_blocked
 from orchestune.recovery.contracts import RecoveryRequest, RecoveryResult
 from orchestune.recovery.external_service import recover_external
@@ -217,6 +218,8 @@ def _recover(
     cwd: Path,
     forge: Forge | None = None,
 ) -> RecoveryResult:
+    if request.release_abandoned_in_progress:
+        return release_abandoned_in_progress(request, workspace, forge)
     if request.restart_blocked:
         return restart_blocked(request, workspace, cwd, forge)
     if request.confirm_external_stopped:

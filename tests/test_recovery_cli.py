@@ -185,3 +185,86 @@ def test_recovery_output_is_identical_on_tty(local_claim, monkeypatch, capsys):
     stream = patch_tty_stdout(monkeypatch)
     assert main(["--issue", "7", "--apply"]) == 43
     assert stream.getvalue() == failure_plain
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--release-abandoned-in-progress", "--claim-id", "claim-1"],
+        ["--release-abandoned-in-progress", "--release-to-review"],
+        ["--release-abandoned-in-progress", "--restore-marker"],
+        ["--release-abandoned-in-progress", "--restart-blocked", "--reason", "x"],
+        ["--release-abandoned-in-progress", "--target-status", "done"],
+        ["--target-status", "blocked-human-review"],
+        ["--release-abandoned-in-progress", "--apply"],
+        ["--release-abandoned-in-progress", "--apply", "--reason", "   "],
+    ],
+)
+def test_release_abandoned_in_progress_cli_validation_errors(args):
+    with pytest.raises(SystemExit) as error:
+        main(["--issue", "7", *args])
+    assert error.value.code == 2
+
+
+def test_release_abandoned_in_progress_cli_preview_and_next_action(monkeypatch, capsys):
+    from orchestune.recovery import cli
+    from orchestune.recovery.contracts import RecoveryResult
+
+    requests = []
+
+    def capture_preview(request, forge=None):
+        requests.append(request)
+        return RecoveryResult(
+            True,
+            request.issue_number,
+            "preview_release_abandoned_in_progress",
+            "preview",
+            diagnostics={"target_label": "status:queued"},
+        )
+
+    monkeypatch.setattr(cli, "recover_claim", capture_preview)
+    monkeypatch.setattr(cli, "GitHubForge", lambda: object())
+    assert (
+        cli.main(
+            [
+                "--issue",
+                "2025",
+                "--release-abandoned-in-progress",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert requests[0].release_abandoned_in_progress is True
+    assert requests[0].target_status == "queued"
+    assert requests[0].apply is False
+    out = json.loads(capsys.readouterr().out)
+    assert out["action"] == "preview_release_abandoned_in_progress"
+
+    def capture_held(request, forge=None):
+        return RecoveryResult(
+            False,
+            request.issue_number,
+            "held",
+            "open PR exists",
+            diagnostics={"next_action": "orchestune claim 2025 --adopt-pr 99 --apply"},
+        )
+
+    monkeypatch.setattr(cli, "recover_claim", capture_held)
+    assert (
+        cli.main(
+            [
+                "--issue",
+                "2025",
+                "--release-abandoned-in-progress",
+                "--target-status",
+                "blocked-human-review",
+            ]
+        )
+        == 43
+    )
+    failure_out = capsys.readouterr().out
+    assert (
+        failure_out.rstrip("\n").splitlines()[-1]
+        == "Next: orchestune claim 2025 --adopt-pr 99 --apply"
+    )

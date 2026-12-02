@@ -10,7 +10,7 @@ from pathlib import Path
 
 from orchestune.forge import Forge, GitHubForge
 from orchestune.infra.cli_output import make_output
-from orchestune.recovery.contracts import RecoveryRequest
+from orchestune.recovery.contracts import RecoveryRequest, RecoveryResult
 from orchestune.recovery.service import recover_claim
 
 
@@ -40,6 +40,7 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="release an abandoned interactive claim to human review and update status label",
     )
+    _add_abandoned_in_progress_args(parser)
     parser.add_argument(
         "--apply", action="store_true", help="apply the previewed recovery"
     )
@@ -53,10 +54,27 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None, *, forge: Forge | None = None) -> int:
-    parser = _parser()
-    args = parser.parse_args(argv)
-    request = RecoveryRequest(
+def _add_abandoned_in_progress_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--release-abandoned-in-progress",
+        action="store_true",
+        help="safely release an orphaned status:in-progress issue with no local claim, worktree, remote branch, or open PR",
+    )
+    parser.add_argument(
+        "--target-status",
+        default="queued",
+        choices=("queued", "blocked-human-review"),
+        help="target status for --release-abandoned-in-progress (default: queued)",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit JSON output (default)",
+    )
+
+
+def _build_request(args: argparse.Namespace) -> RecoveryRequest:
+    return RecoveryRequest(
         args.issue,
         args.claim_id,
         args.reason,
@@ -70,33 +88,57 @@ def main(argv: Sequence[str] | None = None, *, forge: Forge | None = None) -> in
         restart_blocked=args.restart_blocked,
         takeover_dispatch=args.takeover_dispatch,
         release_to_review=args.release_to_review,
+        release_abandoned_in_progress=args.release_abandoned_in_progress,
+        target_status=args.target_status,
     )
-    if (
+
+
+def _requires_validation(args: argparse.Namespace) -> bool:
+    return bool(
         args.confirm_external_stopped
         or args.restart_blocked
         or args.takeover_dispatch
         or args.release_to_review
+        or args.release_abandoned_in_progress
+        or args.target_status != "queued"
         or args.external_id is not None
         or args.launch_attempt_id is not None
-    ):
-        try:
-            request.validate()
-        except ValueError as error:
-            parser.error(str(error))
-    active_forge = forge
-    if request.release_to_review and active_forge is None:
-        active_forge = GitHubForge()
-    if active_forge is not None:
-        result = recover_claim(request, forge=active_forge)
-    else:
-        result = recover_claim(request)
+    )
+
+
+def _emit_result(result: RecoveryResult) -> int:
     # The default output is JSON even without --json, and the failure note joins
     # that same stream. A machine stream never goes through Rich, so the bytes are
     # identical on a TTY and in a pipe.
     output = make_output(machine=True)
     output.payload(json.dumps(asdict(result), ensure_ascii=False, indent=2))
     if not result.success:
-        output.payload(
-            "Next: stop/reconcile the agent, or restore the marker and resume complete with its saved ID."
-        )
+        next_action = result.diagnostics.get("next_action")
+        if isinstance(next_action, str) and next_action.strip():
+            output.payload(f"Next: {next_action}")
+        else:
+            output.payload(
+                "Next: stop/reconcile the agent, or restore the marker and resume complete with its saved ID."
+            )
     return 0 if result.success else 43
+
+
+def main(argv: Sequence[str] | None = None, *, forge: Forge | None = None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    request = _build_request(args)
+    if _requires_validation(args):
+        try:
+            request.validate()
+        except ValueError as error:
+            parser.error(str(error))
+    active_forge = forge
+    if (
+        request.release_to_review or request.release_abandoned_in_progress
+    ) and active_forge is None:
+        active_forge = GitHubForge()
+    if active_forge is not None:
+        result = recover_claim(request, forge=active_forge)
+    else:
+        result = recover_claim(request)
+    return _emit_result(result)
