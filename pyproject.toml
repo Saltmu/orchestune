@@ -124,3 +124,6 @@ function_lines = 50
 [tool.coverage.run]
 branch = true
 source = ["orchestune"]
+
+[tool.orchestune]
+reviewer-bot = "codex"
