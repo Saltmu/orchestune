@@ -26,6 +26,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--launch-attempt-id")
     parser.add_argument("--confirm-external-stopped", action="store_true")
     parser.add_argument(
+        "--allow-repo-mismatch",
+        action="store_true",
+        help="allow ledger-only release of a stopped local claim with an absent worktree",
+    )
+    parser.add_argument(
         "--restart-blocked",
         action="store_true",
         help="restart a handed-off blocked local claim with a new generation",
@@ -90,12 +95,14 @@ def _build_request(args: argparse.Namespace) -> RecoveryRequest:
         release_to_review=args.release_to_review,
         release_abandoned_in_progress=args.release_abandoned_in_progress,
         target_status=args.target_status,
+        allow_repo_mismatch=args.allow_repo_mismatch,
     )
 
 
 def _requires_validation(args: argparse.Namespace) -> bool:
     return bool(
-        args.confirm_external_stopped
+        args.allow_repo_mismatch
+        or args.confirm_external_stopped
         or args.restart_blocked
         or args.takeover_dispatch
         or args.release_to_review

@@ -10,6 +10,23 @@ from tests.cli_tty_support import patch_tty_stdout
 pytest_plugins = ["tests.test_local_claim_identity"]
 
 
+@pytest.mark.parametrize(
+    "other_mode",
+    [
+        "--restore-marker",
+        "--restart-blocked",
+        "--confirm-external-stopped",
+        "--release-to-review",
+        "--release-abandoned-in-progress",
+    ],
+)
+def test_allow_repo_mismatch_rejects_other_modes(other_mode, capsys):
+    with pytest.raises(SystemExit) as error:
+        main(["--issue", "7", "--allow-repo-mismatch", other_mode])
+    assert error.value.code == 2
+    assert "--allow-repo-mismatch cannot mix recovery modes" in capsys.readouterr().err
+
+
 def test_preview_and_apply_require_generation_and_reason(
     local_claim, monkeypatch, capsys
 ):

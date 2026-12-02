@@ -4,16 +4,95 @@ import json
 import os
 from dataclasses import replace
 
+import pytest
+
 from orchestune.infra.process_utils import run_state_lock
 from orchestune.ledger.run_state import (
     TaskReclaimRecord,
     load_run_state_readonly,
     save_run_state,
 )
+from orchestune.recovery.contracts import RecoveryRequest
+from orchestune.recovery.service import recover_claim
 from orchestune.worktree_ops.claim_marker import claim_marker_path
 from tests.dispatch_test_support import replace_flat
 
 pytest_plugins = ["tests.test_local_claim_identity"]
+
+
+@pytest.mark.parametrize("target_exists", [False, True])
+def test_cross_vm_claim_release(local_claim, target_exists):
+    workspace, active, worktree = local_claim
+    missing = worktree / "missing-parent" / "worktree"
+    target = worktree if target_exists else missing
+    recorded_id = "/previous-vm/repository/.git"
+    state = load_run_state_readonly(workspace.run_state_path)
+    state.active_worktrees["7"] = replace_flat(
+        active, repository_id=recorded_id, worktree_path=str(target)
+    )
+    with run_state_lock(workspace.lock_path):
+        save_run_state(state, workspace.run_state_path)
+
+    before = workspace.run_state_path.read_bytes()
+    cwd = workspace.repository_root
+    assert (
+        recover_claim(RecoveryRequest(7), cwd=cwd).reason
+        == "repository identity differs"
+    )
+    request = RecoveryRequest(
+        7, claim_id=active.claim.claim_id, reason="VM moved", allow_repo_mismatch=True
+    )
+    preview = recover_claim(request, cwd=cwd)
+    assert workspace.run_state_path.read_bytes() == before
+    result = recover_claim(replace(request, apply=True), cwd=cwd)
+    if target_exists:
+        assert preview.action == result.action == "held"
+        assert (
+            result.reason
+            == "repository identity differs and worktree exists; refusing to release"
+        )
+        assert workspace.run_state_path.read_bytes() == before
+        assert target.is_dir()
+    else:
+        assert preview.action == "would_release"
+        assert result.action == "released"
+        assert result.diagnostics["repository_identity_mismatch"] is True
+        assert result.diagnostics["recorded_repository_id"] == recorded_id
+        assert result.diagnostics["worktree_action"] == "retain"
+        assert not target.parent.exists()
+        assert recover_claim(request, cwd=cwd).action == "already_released"
+
+
+@pytest.mark.parametrize(
+    ("values", "reason"),
+    [
+        ({"pid": os.getpid()}, "agent is still running"),
+        ({"launch_phase": "unknown"}, "launch status is uncertain or external"),
+        ({"external_id": "run"}, "launch status is uncertain or external"),
+        ({"completion_id": "pending"}, "completion publication is unfinished"),
+    ],
+)
+def test_cross_vm_release_still_checks_lifecycle(local_claim, values, reason):
+    workspace, active, worktree = local_claim
+    state = load_run_state_readonly(workspace.run_state_path)
+    state.active_worktrees["7"] = replace_flat(
+        active,
+        repository_id="/previous-vm/repository/.git",
+        worktree_path=str(worktree / "missing-parent" / "worktree"),
+        **values,
+    )
+    with run_state_lock(workspace.lock_path):
+        save_run_state(state, workspace.run_state_path)
+    before = workspace.run_state_path.read_bytes()
+    result = recover_claim(
+        RecoveryRequest(
+            7, active.claim.claim_id, "VM moved", apply=True, allow_repo_mismatch=True
+        ),
+        cwd=workspace.repository_root,
+    )
+    assert result.action == "held"
+    assert reason in result.reason
+    assert workspace.run_state_path.read_bytes() == before
 
 
 def test_preview_release_and_replay_preserve_work(local_claim):

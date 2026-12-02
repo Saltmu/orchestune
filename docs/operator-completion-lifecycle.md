@@ -47,6 +47,24 @@ manual review; do not rewrite the marker by hand. Released generations, includin
 GC-released ones, are never restored from launch journals or labels.
 
 
+## Releasing orphaned claims after moving a repository
+
+Moving a checkout or copying its run state to another VM can leave claims held
+with `repository identity differs`. For a closed or merged issue, preview
+`orchestune gc` and apply the release with `orchestune gc --apply`.
+
+For an open issue, preview the explicit ledger release with the following command.
+Add `--apply` when ready to release the claim.
+
+```bash
+orchestune recover --issue <N> --claim-id <ID> --reason "moved to another VM" --allow-repo-mismatch
+```
+
+Both paths require the recorded worktree to be absent when the repository
+identity differs. They retain any existing worktree and hold claims with a
+running process, uncertain or external execution, or unfinished completion.
+A successful release records a receipt and leaves branches and markers intact.
+
 ## Restarting a completed blocked local task
 
 For an interactive local task whose `blocked` Outcome is already handed off, a human

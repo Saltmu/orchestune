@@ -24,6 +24,7 @@ class RecoveryRequest:
     release_to_review: bool = False
     release_abandoned_in_progress: bool = False
     target_status: str = "queued"
+    allow_repo_mismatch: bool = field(default=False, kw_only=True)
 
     def _validate_abandoned_in_progress(self) -> None:
         if self.target_status not in {"queued", "blocked-human-review"}:
@@ -54,6 +55,14 @@ class RecoveryRequest:
             )
 
     def _validate_modes(self) -> None:
+        if self.allow_repo_mismatch and (
+            self.restore_marker
+            or self.restart_blocked
+            or self.confirm_external_stopped
+            or self.release_to_review
+            or self.release_abandoned_in_progress
+        ):
+            raise ValueError("--allow-repo-mismatch cannot mix recovery modes")
         self._validate_abandoned_in_progress()
         if self.takeover_dispatch and not self.restart_blocked:
             raise ValueError("--takeover-dispatch requires --restart-blocked")

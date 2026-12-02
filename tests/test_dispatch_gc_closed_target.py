@@ -97,6 +97,41 @@ def test_open_target_is_not_released(local_claim):
     assert (decision.action, decision.reason) == ("skip", "target_open")
 
 
+@pytest.mark.parametrize(
+    ("target_state", "target_exists", "preview_action", "apply_action"),
+    [
+        ("CLOSED", False, "would_release", "released"),
+        ("MERGED", False, "would_release", "released"),
+        ("MERGED", True, "held", "held"),
+    ],
+)
+def test_gc_cross_vm_claim(
+    local_claim, target_state, target_exists, preview_action, apply_action
+):
+    workspace, active, worktree = local_claim
+    target = worktree if target_exists else worktree / "missing-parent" / "worktree"
+    _replace_active(
+        workspace,
+        repository_id="/previous-vm/repository/.git",
+        worktree_path=str(target),
+    )
+    forge = _StateForge(target_state)
+    state = load_run_state_readonly(workspace.run_state_path)
+    preview = closed_target.preview_closed_target_items(state, workspace, forge)
+    assert [item.action for item in preview] == [preview_action]
+    with run_state_lock(workspace.lock_path):
+        applied = closed_target.apply_closed_target_items(workspace, forge, 0)
+    assert [item.action for item in applied] == [apply_action]
+    persisted = load_run_state_readonly(workspace.run_state_path)
+    if target_exists:
+        assert "7" in persisted.active_worktrees
+        assert target.is_dir()
+    else:
+        assert "7" not in persisted.active_worktrees
+        assert claim_was_released(persisted, 7, active.claim.claim_id)
+        assert not target.parent.exists()
+
+
 def test_forge_failure_or_absence_holds(local_claim):
     workspace, _, _ = local_claim
     failed = _decide(workspace, _StateForge(RuntimeError("gh down")))

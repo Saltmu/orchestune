@@ -231,7 +231,12 @@ def _recover(
     key, active = active_result
 
     diagnostics, problem = inspect_claim(
-        active, state, workspace, cwd, restore_marker=request.restore_marker
+        active,
+        state,
+        workspace,
+        cwd,
+        restore_marker=request.restore_marker,
+        allow_repo_mismatch=request.allow_repo_mismatch,
     )
     if problem:
         return RecoveryResult(False, request.issue_number, "held", problem, diagnostics)
@@ -296,11 +301,16 @@ def _apply_recovery(
     target = registered_claim_path(active, workspace.run_state_path)
     with (
         FileLock(claim_lock_path(target), timeout=request.timeout_seconds)
-        if active.core.worktree_path
+        if active.core.worktree_path and target.exists()
         else nullcontext()
     ):
         diagnostics, problem = inspect_claim(
-            active, state, workspace, cwd, restore_marker=request.restore_marker
+            active,
+            state,
+            workspace,
+            cwd,
+            restore_marker=request.restore_marker,
+            allow_repo_mismatch=request.allow_repo_mismatch,
         )
         if problem:
             return RecoveryResult(
