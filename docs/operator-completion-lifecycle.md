@@ -46,3 +46,50 @@ with the same old and new generations. Without that evidence claim stops with
 manual review; do not rewrite the marker by hand. Released generations, including
 GC-released ones, are never restored from launch journals or labels.
 
+
+## Restarting a completed blocked local task
+
+For an interactive local task whose `blocked` Outcome is already handed off, a human
+must first resolve its blocker and set the open Issue to the in-progress state. From
+the primary checkout, preview the explicit restart with
+`orchestune recover --issue <N> --claim-id <old-claim-id> --reason "blocker resolved" --restart-blocked`,
+then apply the same request with `--apply`.
+
+Applying `--restart-blocked` preserves the old Outcome, journal, and replay receipt,
+keeps the branch, worktree, and footprint, and assigns a new generation so work
+continues in the reported worktree without a separate claim. Retry the same old claim
+ID and reason to reconcile interrupted publication without rotating again; an old
+`--completion-id` still replays its immutable result.
+
+For a stopped local `dispatch` claim whose `blocked` Outcome is handed off, pass
+`--takeover-dispatch` with `--restart-blocked` to take over as `interactive` (or
+release with `orchestune recover --apply`, requeue, and run
+`orchestune claim <N> --apply`). Pending publication, live workers, external/cloud
+claims, and out-of-footprint changes are rejected. CI/review gates still apply:
+require successful CI for the current clean HEAD before `done`.
+
+When resuming after an interruption, re-read the explicit session, claim/Issue, Git
+status, PR, and evidence before continuing. A stage printed before interruption cannot
+establish current readiness; a changed generation or worktree requires reconciliation.
+
+## Amending a held footprint reservation
+
+Editing an Issue body does not shrink or expand an already acquired reservation. For
+an already claimed task, proceed to Step 2.6 and reconcile the declaration with the
+held reservation; do not release other tasks' reservations or write outside the held
+scope. If additional files are needed beyond a file reservation, stop editing them:
+
+- **Interactive claim**: Add the needed files to the Issue `footprint` and run
+  `orchestune claim <issue_number> --apply --amend-footprint` (omit `--apply` to
+  preview). It widens the held reservation to the Issue footprint plus files already
+  changed in the worktree, or reports the conflicting task and changes nothing. On
+  conflict, revert the overlapping changes or wait for that task; an overlap with
+  another interactive reservation only warns, as for a new claim. Never use it to
+  shrink scope or take files another task holds.
+- **Local dispatcher-launched task**: Before modifying files outside the reservation,
+  run `orchestune claim <issue_number> --apply --amend-footprint --add-path <path>...`
+  (do not edit the Issue footprint directly; amend updates it automatically). If
+  rejected due to conflicts with another dispatch reservation, or when running in the
+  cloud where local claims are unavailable, run
+  `orchestune complete --apply --issue <issue_number> --result blocked --reason footprint-expansion-required`
+  instead.
