@@ -580,3 +580,31 @@ function_lines = 10
 
     with pytest.raises(ValueError, match=f"{key} must be a positive integer"):
         detect_bloat.load_config(tmp_path)
+
+
+def test_skill_directory_bytes_normalizes_crlf_line_endings(tmp_path: Path) -> None:
+    detect_bloat = _load_script()
+    (tmp_path / "pyproject.toml").write_text(
+        """
+[tool.detect-bloat]
+code_paths = ["orchestune"]
+test_paths = ["tests"]
+skills_path = "skills"
+code_file_lines = 100
+test_file_lines = 100
+skill_directory_lines = 500
+skill_directory_bytes = 20
+function_lines = 10
+""".lstrip(),
+        encoding="utf-8",
+    )
+    skill_dir = tmp_path / "skills" / "sample"
+    skill_dir.mkdir(parents=True)
+    # 5 lines x 5 bytes (4 chars + \n) = 25 normalized bytes, 30 raw CRLF bytes
+    (skill_dir / "SKILL.md").write_bytes(b"abcd\r\n" * 5)
+
+    reports = detect_bloat.scan_project(tmp_path)
+
+    assert [(r.category, r.path.name, r.lines, r.limit) for r in reports] == [
+        ("skill_bytes", "sample", 25, 20)
+    ]

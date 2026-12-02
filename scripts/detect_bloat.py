@@ -200,7 +200,7 @@ def _line_count(path: Path) -> int:
 
 def _byte_count(path: Path) -> int:
     try:
-        return len(path.read_bytes())
+        return len(path.read_bytes().replace(b"\r\n", b"\n"))
     except OSError as exc:
         print(f"[detect-bloat] Cannot read {path}: {exc}", file=sys.stderr)
         return 0
