@@ -51,11 +51,38 @@ ISOLATION_PHRASES = (
 
 
 def _section(skill_name: str) -> str:
-    text = (
-        REPO_ROOT / "skills" / skill_name / "references" / "review-loop.md"
-    ).read_text(encoding="utf-8")
-    assert HEADING in text
-    return text.split(HEADING, 1)[1].split("\n### ", 1)[0]
+    if skill_name == "local-ci-developer":
+        # The terminal posting protocol is externalized; the loop links it.
+        loop = (
+            REPO_ROOT / "skills" / skill_name / "references" / "review-loop.md"
+        ).read_text(encoding="utf-8")
+        assert (
+            "docs/en/review-protocols.md#terminal-judgment-posting-round-limit" in loop
+        ), "local-ci-developer review-loop.md must link the terminal posting protocol"
+        text = (REPO_ROOT / "docs" / "en" / "review-protocols.md").read_text(
+            encoding="utf-8"
+        )
+    else:
+        text = (
+            REPO_ROOT / "skills" / skill_name / "references" / "review-loop.md"
+        ).read_text(encoding="utf-8")
+    heading_text = "Terminal judgment posting (round limit)"
+    lines = text.splitlines()
+    start = next(
+        (
+            i
+            for i, line in enumerate(lines)
+            if line.startswith("#") and heading_text in line
+        ),
+        None,
+    )
+    assert start is not None, f"missing section heading: {heading_text}"
+    body_lines = []
+    for line in lines[start + 1 :]:
+        if line.startswith("## ") or line.startswith("### "):
+            break
+        body_lines.append(line)
+    return "\n".join(body_lines)
 
 
 def _issue(
