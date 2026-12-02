@@ -158,6 +158,15 @@ Stop-CiPhase 0
 
 Start-CiPhase "mypy"
 Write-Host "[3/7] Checking types (mypy)..."
+if (-not $env:MYPY_CACHE_DIR -and ($env:ORCHESTUNE_SHARED_MYPY_CACHE -ne "0")) {
+    $GitCommonDir = (git rev-parse --git-common-dir 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $GitCommonDir) {
+        $GitCommonDir = $GitCommonDir.Trim()
+        if ($GitCommonDir -and (Test-Path $GitCommonDir)) {
+            $env:MYPY_CACHE_DIR = Join-Path (Resolve-Path $GitCommonDir).Path "mypy_cache"
+        }
+    }
+}
 uv run mypy orchestune tests
 if ($LASTEXITCODE -ne 0) {
     $script:CiExplicitExit = $LASTEXITCODE
@@ -210,8 +219,12 @@ $HadEncodingWarningSetting = Test-Path "Env:PYTHONWARNDEFAULTENCODING"
 $SavedEncodingWarningSetting = $env:PYTHONWARNDEFAULTENCODING
 try {
     $env:PYTHONWARNDEFAULTENCODING = "1"
-    uv run pytest @PytestWorkerArgs --cov=orchestune --cov-branch --cov-fail-under=90 --cov-report=term-missing:skip-covered
+    uv run pytest @PytestWorkerArgs --ignore=tests/e2e --ignore=tests/test_quint_dependency_replay.py --ignore=tests/test_dependency_liveness_stateful.py --ignore=tests/test_status_reconciliation_stateful.py --ignore=tests/test_status_events_stateful.py --ignore=tests/test_status_machine_stateful.py --cov=orchestune --cov-branch --cov-fail-under=90 --cov-report=term-missing:skip-covered
     $PytestExitCode = $LASTEXITCODE
+    if ($PytestExitCode -eq 0) {
+        uv run pytest @PytestWorkerArgs --no-cov tests/test_quint_dependency_replay.py tests/test_dependency_liveness_stateful.py tests/test_status_reconciliation_stateful.py tests/test_status_events_stateful.py tests/test_status_machine_stateful.py tests/e2e
+        $PytestExitCode = $LASTEXITCODE
+    }
 } finally {
     if ($HadEncodingWarningSetting) {
         $env:PYTHONWARNDEFAULTENCODING = $SavedEncodingWarningSetting
