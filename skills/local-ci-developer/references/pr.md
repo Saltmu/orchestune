@@ -12,9 +12,6 @@ Copy `.github/pull_request_template.md` to `<session-dir>/pr-body.md` and comple
 - Baseline Diff: comparison and pre-existing failures; N/A due to minor change if skipped.
 - Verification Evidence: local CI results; docs-only changes still require local CI.
 
-During #822 observation, add the [measurement record](measurement.md) and capture initial
-review conditions before requesting review. Preserve initial values after later pushes.
-
 ## Pre-PR verification (MCP writes)
 Re-fetch each file and blob SHA; reconcile against the verified worktree.
 Check the cumulative diff across commits for missing content, escape errors, and partial/duplicate/unrelated writes before PR creation.

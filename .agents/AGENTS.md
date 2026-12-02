@@ -12,7 +12,7 @@
 | TDD、コミット・push 前の OS 別 local CI、自律的リファクタリング、3回失敗時のエスカレーション | [tdd.md](../skills/local-ci-developer/references/tdd.md)（入口: [local-ci.sh](../scripts/local-ci.sh) / [local-ci.ps1](../scripts/local-ci.ps1)） |
 | PR 作成・ベース選択・リモート差分確認 | [pr.md](../skills/local-ci-developer/references/pr.md) |
 | 外部CI・PRレビュー待機、単一プロセス、再依頼と返信、全指摘判断、対象 SHA、上限 | [review-loop.md](../skills/local-ci-developer/references/review-loop.md) |
-| #822 の観測と初版 snapshot | [measurement.md](../skills/local-ci-developer/references/measurement.md) |
+| #822 の観測と初版 snapshot | [code-analysis-observation-822.md](../docs/plans/code-analysis-observation-822.md) |
 
 ## セキュリティ & リソース制限
 

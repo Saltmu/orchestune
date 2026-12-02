@@ -32,7 +32,7 @@ order = 30
 gate = "pre-edit"
 entry_conditions = ["claim_current"]
 exit_conditions = ["claim_current", "impact_initial"]
-references = ["skills/local-ci-developer/references/impact-scope.md", "skills/local-ci-developer/references/measurement.md"]
+references = ["skills/local-ci-developer/references/impact-scope.md", "docs/plans/code-analysis-observation-822.md"]
 artifacts = ["impact_initial", "plan", "state"]
 branches = { mode = ["interactive", "auto"], change_kind = ["code", "docs"], backend = ["gh", "mcp"] }
 actions = [{ id = "scope", description = "Enumerate and classify references before edits, reconcile the held footprint, and preserve the initial table and digest.", references = ["skills/local-ci-developer/references/impact-scope.md"] }]
