@@ -289,7 +289,7 @@ class TestClaimPreflightAndConflictRejections:
         assert outcome.failure is not None
         assert outcome.failure.reason == ClaimFailureReason.ALREADY_IN_PROGRESS
         assert outcome.failure.next_actions == (
-            "orchestune claim 103 --resume",
+            "orchestune claim 103 --apply --resume claim-103",
             'orchestune recover --issue 103 --claim-id claim-103 --release-to-review --reason "<reason>"',
         )
 

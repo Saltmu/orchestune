@@ -145,7 +145,7 @@ def _enrich_already_in_progress_failure(
     if active is not None:
         claim_id = active.claim.claim_id or "<claim_id>"
         next_actions: tuple[str, ...] = (
-            f"orchestune claim {issue_number} --resume",
+            f"orchestune claim {issue_number} --apply --resume {claim_id}",
             f'orchestune recover --issue {issue_number} --claim-id {claim_id} --release-to-review --reason "<reason>"',
         )
         return dataclasses.replace(failure, next_actions=next_actions)
