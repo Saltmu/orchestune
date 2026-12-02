@@ -143,6 +143,25 @@ def test_changed_test_support_module_selects_importing_tests(
     assert result.selected_tests == ("tests/test_helper_consumer.py",)
 
 
+def test_changed_test_prefixed_helper_selects_importing_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_sample_repo(tmp_path)
+    _write_py(tmp_path / "tests" / "test_shared_helper.py", "SHARED = 99\n")
+    _write_py(
+        tmp_path / "tests" / "test_shared_consumer.py",
+        "from test_shared_helper import SHARED\n\ndef test_shared() -> None:\n    assert SHARED == 99\n",
+    )
+    _stub_changed_files(monkeypatch, ("tests/test_shared_helper.py",))
+
+    result = select_impacted_tests(tmp_path, "HEAD")
+
+    assert result.selected_tests == (
+        "tests/test_shared_consumer.py",
+        "tests/test_shared_helper.py",
+    )
+
+
 def test_stages_toml_change_selects_workflow_tests(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

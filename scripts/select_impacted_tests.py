@@ -236,16 +236,19 @@ def _scan_dir_imports(
 
 
 def _build_reverse_import_graph(
-    worktree_root: Path,
+    worktree_root: Path, *, scan_orchestune: bool = True
 ) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
     """Build 1-hop reverse dependency graph and module-to-tests map."""
     reverse_graph: dict[str, set[str]] = {}
-    for py_root in (worktree_root / "orchestune", worktree_root / "tests"):
+    roots = (
+        (worktree_root / "orchestune", worktree_root / "tests")
+        if scan_orchestune
+        else (worktree_root / "tests",)
+    )
+    for py_root in roots:
         if not py_root.is_dir():
             continue
         for py_path in sorted(py_root.rglob("*.py")):
-            if py_path.name.startswith("test_"):
-                continue
             rel = py_path.relative_to(worktree_root).as_posix()
             mod = _path_to_module(rel)
             for imported in _parse_python_imports(py_path, mod):
@@ -267,7 +270,7 @@ def _expand_impacted_modules(
             mod = _path_to_module(rel)
             impacted.add(mod)
             impacted.update(reverse_graph.get(mod, ()))
-        elif rel.startswith("tests/") and not Path(rel).name.startswith("test_"):
+        elif rel.startswith("tests/"):
             mod = _path_to_module(rel)
             for candidate in (mod, mod.removeprefix("tests.")):
                 impacted.add(candidate)
@@ -318,15 +321,14 @@ def _collect_fallback_reasons(
     return tuple(reasons)
 
 
-def _needs_ast_scan(changed_files: Sequence[str]) -> bool:
-    return any(
-        rel.endswith(".py")
-        and (
-            rel.startswith("orchestune/")
-            or (rel.startswith("tests/") and not Path(rel).name.startswith("test_"))
-        )
-        for rel in changed_files
+def _needs_ast_scan(changed_files: Sequence[str]) -> tuple[bool, bool]:
+    has_pkg = any(
+        rel.startswith("orchestune/") and rel.endswith(".py") for rel in changed_files
     )
+    has_tests = any(
+        rel.startswith("tests/") and rel.endswith(".py") for rel in changed_files
+    )
+    return has_pkg or has_tests, has_pkg
 
 
 def select_impacted_tests(worktree_root: Path, base_sha: str) -> SelectionResult:
@@ -341,8 +343,11 @@ def select_impacted_tests(worktree_root: Path, base_sha: str) -> SelectionResult
     quint_required = _is_quint_triggered(changed_files)
 
     selected: set[str] = _collect_script_skill_tests(worktree_root, changed_files)
-    if _needs_ast_scan(changed_files):
-        reverse_graph, test_graph = _build_reverse_import_graph(worktree_root)
+    needs_scan, scan_orchestune = _needs_ast_scan(changed_files)
+    if needs_scan:
+        reverse_graph, test_graph = _build_reverse_import_graph(
+            worktree_root, scan_orchestune=scan_orchestune
+        )
         for mod in _expand_impacted_modules(changed_files, reverse_graph):
             selected.update(test_graph.get(mod, ()))
     for rel in changed_files:
