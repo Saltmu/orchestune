@@ -26,7 +26,7 @@ Add boundary/error scenarios (run targeted `--no-cov` during iteration, then ins
 ## 9. Mandatory local CI
 Determine the execution OS. Before committing or pushing, run local CI and confirm zero errors:
 - Default / offline or without remote CI gate: run `full` mode (`./scripts/local-ci.sh` or `./scripts/local-ci.sh --mode full`; Windows `.\\scripts\\local-ci.ps1` or `.\\scripts\\local-ci.ps1 -Mode full`).
-- With remote CI gate enabled (`ci-evidence-source = "local-fast-and-remote"`): run `./scripts/local-ci.sh --mode fast` (Windows `.\\scripts\\local-ci.ps1 -Mode fast`) once right before commit/PR, then wait for GitHub Actions `full` Required Checks to pass on the PR before running `orchestune complete`. Offline or when remote CI is disabled, `full` mode remains mandatory.
+- With remote CI gate enabled (`ci-evidence-source = "local-fast-and-remote"`): run `./scripts/local-ci.sh --mode fast` (Windows `.\\scripts\\local-ci.ps1 -Mode fast`) on the clean final committed HEAD before pushing/completing so `ci_evidence.json` binds to that HEAD, then wait for GitHub Actions `full` Required Checks to pass on the PR before running `orchestune complete`. Offline or when remote CI is disabled, `full` mode remains mandatory.
 Baseline-aware equivalent: `uv run python scripts/ci_baseline.py check`; on Windows append `--ci-command "powershell -ExecutionPolicy Bypass -File .\\scripts\\local-ci.ps1"`.
 Resolve regressions and record baseline failures; baseline classification never waives required quality gates.
 - Format/lint: `uv run ruff format`, `uv run ruff check --fix`.
