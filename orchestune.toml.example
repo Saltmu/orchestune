@@ -77,9 +77,11 @@ reviewer-bot = "auto"                       # per-target vendor mapping: see [re
 # Integrator fallback: "./scripts/local-ci.sh". Set the command used by the
 # repository receiving this template (for example, "make ci" or "npm run ci").
 # ci-command = "./scripts/local-ci.sh"
-# Completion CI evidence source: "local" (default), "remote", or "local-or-remote".
+# Completion CI evidence source: "local" (default), "remote", "local-or-remote", or "local-fast-and-remote".
+# For 2-CPU / remote VMs with GitHub Actions enabled, "local-fast-and-remote" lets you run
+# `./scripts/local-ci.sh --mode fast` locally while enforcing remote full Required Checks at complete time.
 # ci-evidence-source = "local"
-# Required remote check names for "remote" / "local-or-remote" (unset = branch protection required checks).
+# Required remote check names for "remote" / "local-or-remote" / "local-fast-and-remote" (unset = branch protection required checks).
 # required-ci-checks = ["ci (ubuntu-latest)", "ci (windows-latest)"]
 
 # Child sub-issue review gate: "required" (default) or "off".

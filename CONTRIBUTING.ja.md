@@ -25,13 +25,39 @@ uv sync
 
 `setup-git-hooks`は、[gitleaks](https://github.com/gitleaks/gitleaks#installing)がまだ`PATH`上に無ければ`~/.local/bin`へ自動インストールします（`scripts/install-gitleaks.sh` / `.ps1`を参照）。`local-ci.sh` / `.ps1`側でも同様の自動リトライを行うため、新規環境で`gitleaks`が未インストールであることがローカルCI実行の妨げにはなりません。自動インストールに失敗した場合（ネットワーク未接続、未対応のOS/アーキテクチャ等）は、上記リンクから手動でインストールしてください。
 
+### リモート Linux VM（Ubuntu 24.04 / AI エージェント実行環境）
+
+Ubuntu 24.04 等のリモート Linux VM（Antigravity VM 等）では初期状態の Node.js が v22 であり、本リポジトリが要求する Node.js 24（[`package.json`](package.json) `engines.node`）やキャッシュ類が未整備の場合があります。以下の冪等スクリプトで Python 依存関係・SHA-256 検証付き Node.js 24・ロック済み Quint・Git フック・`gitleaks` をまとめてセットアップできます：
+
+```bash
+./scripts/setup-vm-env.sh
+```
+
+- **事前診断のみ（変更なし）**: `./scripts/setup-vm-env.sh --check-only`
+- **新規シェルでの `PATH` 反映**: 非 root 環境で Node.js 24 / `gitleaks` を `~/.local/bin` へ導入した場合は、ログインシェルで `export PATH="$HOME/.local/bin:$PATH"` を反映してください。
+- **`nvm` 導入済み環境での代替手順**:
+  ```bash
+  nvm install 24 && nvm use 24 && uv sync && ./scripts/quint-check.sh && ./scripts/setup-git-hooks.sh
+  ```
+
+#### `ci-evidence-source` 推奨方針と 600s タイムアウト対策
+
+初回キャッシュ空の状態で `./scripts/local-ci.sh`（`full` モード）を実行すると約 10 分かかり、VM のコマンドタイムアウト（600s）に抵触しやすくなります。実行環境に応じて以下を選択してください：
+
+| 実行環境 | 推奨 `ci-evidence-source` | ローカル CI 実行コマンド | 備考 |
+| :--- | :--- | :--- | :--- |
+| **リモート VM（GitHub Actions 有効・推奨）** | `"local-fast-and-remote"` | `./scripts/local-ci.sh --mode fast` | ローカル `orchestune.toml`（git-ignored）に `ci-evidence-source = "local-fast-and-remote"` と `required-ci-checks = ["ci (ubuntu-latest)", "ci (windows-latest)"]` を設定。ローカル検証を 2 分以内に抑えつつ、GitHub Actions `full` 通過を `orchestune complete` で Fail-Closed 検証。 |
+| **オフライン / Actions 無効 VM（既定）** | `"local"`（既定） | `./scripts/local-ci.sh --mode full` | 事前に `./scripts/setup-vm-env.sh` で `uv sync`・`quint-check.sh` をウォームアップし、`ORCHESTUNE_TEST_WORKERS=2`・共有 `MYPY_CACHE_DIR`（既定有効）で実行。初回は 600s を超えうるためコマンドタイムアウトに余裕を持たせる。 |
+
+2 CPU VM 向け環境変数プロファイルの詳細は [`docs/ja/usage.md`（ローカル CI モードと 2 CPU VM 推奨プロファイル）](docs/ja/usage.md#ローカル-ci-モードfast--fullと-2-cpu-vm-推奨プロファイル) を参照してください。
+
 ## Node.js と Quint
 
 Node.js は **local CI の必須依存**です。依存解決の Quint チェック（モデルのサンプリング探索と、生成したトレースの本番ハーネスでの再生。[verification-contracts.md](docs/ja/verification-contracts.md#quint-model) を参照）を実行するためです。Node.js がないと `./scripts/local-ci.sh` / `.\scripts\local-ci.ps1` は Exit 2 で止まり、この手順を表示します。チェックを skip することはありません。
 
 [`package.json`](package.json) の `engines` に書かれた **Node.js の major 版**（現在は LTS の 24）を、npm とともに導入してください。
 
-* **Linux**: パッケージマネージャーまたは公式ビルドを使い、リリースの `SHASUMS256.txt`（https://nodejs.org/dist/）に載っている SHA-256 を確認します。たとえばアーカイブを `~/.local` に展開し、`node`・`npm`・`npx` を `PATH` の通ったディレクトリへリンクします。
+* **Linux**: パッケージマネージャーまたは公式ビルドを使い、リリースの `SHASUMS256.txt`（https://nodejs.org/dist/）に載っている SHA-256 を確認します。たとえばアーカイブを `~/.local` に展開し、`node`・`npm`・`npx` を `PATH` の通ったディレクトリへリンクします。リモート Linux VM では `./scripts/setup-vm-env.sh` を使って SHA-256 検証付き導入と Quint 事前構築を一括実行できます。
 * **macOS**: `brew install node@24`、または https://nodejs.org/ のインストーラー。
 * **Windows**: `winget install OpenJS.NodeJS.LTS`、または https://nodejs.org/ のインストーラー。導入後に PowerShell を開き直してください。
 * **WSL**: WSL の中に導入します。`/mnt/c/...` 経由で見える Windows の Node.js は Linux の Node.js ではなく、当てにしないでください。
