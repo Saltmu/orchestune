@@ -571,6 +571,7 @@ For tasks intended to use high reasoning with `Luna` or `HIGH` with Gemini Flash
 | :--- | :--- | :--- |
 | `reviewer-bot` | `"auto"` | Reviewer requested after implementation (`"auto"`, `"claude"`, `"codex"`). `auto` uses the sole review CLI on PATH when exactly one is installed; otherwise it maps Claude targets to Codex, and Codex/agy/Grok targets to Claude. Override the mapping per target with `[reviewer_by_target]` (below); an explicit `"claude"`/`"codex"` always wins. |
 | `ci-command` | `"./scripts/local-ci.sh"` | The CI command the Integrator runs on the integration branch (a shell-like string parsed with shlex or string list, e.g. `"make ci"`). Set this explicitly when the platform default script is absent; apply dispatch otherwise exits with code 2 before reserving reports. |
+| `ci-evidence-source` | `"local"` | CI evidence source accepted by `orchestune complete` (`"local"`, `"remote"`, `"local-or-remote"`, `"local-fast-and-remote"`). `"local-fast-and-remote"` accepts local `fast` evidence only when remote Required Checks (`full`) also pass during `orchestune complete` (falling back fail-closed to local `full` when offline or remote checks are unavailable). |
 | `child-review-gate` | `"required"` | Child sub-issue review gate mode (`"required"`, `"off"`). Verifies review evidence (`verdict=pass`, SHA match) before merging to parent branch. `"off"` skips verification with a warning. |
 | `final-acceptance-review` | `"advisory"` | One request per final PR/head, posted after that head's CI has finished; `"off"` disables it. CLI > TOML > `ORCHESTUNE_FINAL_ACCEPTANCE_REVIEW` > default. |
 | `semantic-review-mode` | `"required"` | Layer-2 integration-PR semantic review mode (`"required"`, `"advisory"`, `"off"`). Default is `"required"`. |
@@ -1179,6 +1180,20 @@ Run `orchestune complete --apply --issue <N> --pr <PR> --result done` from the c
 - **Environment Override**: Setting `ORCHESTUNE_CI_EVIDENCE_PATH` allows specifying a custom evidence file location.
 - **Permission Isolation & Sandbox Support**: Even in restricted sandbox environments or linked worktrees where the Git metadata directory (`.git` or `.git/worktrees/<name>`) is read-only, evidence invalidation, recording, and verification succeed as long as the worktree itself is writable.
 - **Migration Note**: Legacy evidence previously recorded under `.git` is not reused by the new default path. After migrating, rerun local CI (`./scripts/local-ci.sh` or `.\scripts\local-ci.ps1`) to record fresh evidence.
+
+### Local CI Modes (fast / full) and 2-CPU VM Profile
+
+`scripts/local-ci.sh` (Linux/macOS) and `scripts/local-ci.ps1` (Windows) support `--mode full|fast` (PowerShell: `-Mode full|fast`, or environment variable `ORCHESTUNE_LOCAL_CI_MODE`). The CLI flag takes precedence over the environment variable, and omitting both defaults to `full` (any value other than `full` or `fast` fails closed with exit code `2`).
+
+- **`full` mode (default)**: Runs the full test suite (unit/integration tests with `--cov=orchestune --cov-branch --cov-fail-under=90` plus a `--no-cov` phase for heavy Quint, Hypothesis stateful, and `tests/e2e` suites), Quint toolchain verification, `detect_bloat.py`, and `gitleaks`, recording `ci_mode: "full"`, `coverage_enforced: true`, and `quint_executed: true` in `ci_evidence.json` (v2). Required when offline or when remote CI is disabled.
+- **`fast` mode**: Runs deterministic change-impacted tests selected by `scripts/select_impacted_tests.py` plus contract-core tests under `--no-cov`, recording `ci_mode: "fast"`, `coverage_enforced: false`, and `selection_basis`. It automatically promotes to `full` mode when:
+  - Any fallback-triggering file changes (`pyproject.toml`, `uv.lock`, `tests/conftest.py` and modules listed in its `pytest_plugins`, `tests/suite_collection_support.py`, `scripts/local-ci.sh`, `scripts/local-ci.ps1`, `.github/workflows/ci.yml`, `scripts/select_impacted_tests.py`, or unmapped files under `tests/fixtures/`), or `git diff` fails.
+  - Quint verification runs conditionally only when `specs/`, `orchestune/dag/`, `orchestune/dependencies/`, `orchestune/dispatch/`, `orchestune/ledger/`, `scripts/quint-check.*`, `package.json`, `package-lock.json`, `tests/test_quint*.py`, or `tests/*stateful*.py` change, or when selected tests include `test_quint*`.
+- **Recommended 2-CPU VM profile (e.g. Antigravity VM)**:
+  - `ORCHESTUNE_TEST_WORKERS=2`: Caps pytest-xdist workers to 2 to avoid oversubscription on 2-CPU hosts.
+  - `ORCHESTUNE_SHARED_MYPY_CACHE=1`: Shares `<git-common-dir>/mypy_cache` across worktrees (enabled by default; set `ORCHESTUNE_SHARED_MYPY_CACHE=0` to opt out).
+  - `ORCHESTUNE_LOCAL_CI_TIMING=1`: Emits per-phase `[local-ci-timing]` durations to stderr.
+  - When `TMPDIR` is unset on Linux, `local-ci.sh` automatically probes executable `/dev/shm` for pytest temporary directories and cleans them up on exit.
 
 ## 9. Garbage Collecting Handoff-Ready Tasks (`orchestune gc`)
 

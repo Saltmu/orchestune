@@ -217,6 +217,22 @@ Issue の当初の読みは、同じcycleの中で証拠が入る経路（`recor
 
 verified は、上の表の誤動作を、記述した決定的なシナリオで検出できることを意味します。ほかの誤動作がないこと、任意のグラフや無限の外乱列を網羅していること、ランダム探索が全状態に届くことは意味しません。監査で見つかった本番の欠陥は、反例付きの別Issueへ切り出し、strict xfail で固定します。監査を通すために期待値・公平性・上限を弱めることはしません。
 
+### ローカル CI 証跡契約（`ci_evidence` v2 と `fast`/`full` ゲート）
+
+`orchestune/complete/ci_evidence_models.py` / `ci_evidence.py` および `service.py` は、`ci_evidence.json` を `schema_version = 2`（旧 `schema_version = 1` は `CiEvidenceInvalidError` で拒否）として検証し、以下の不変条件を Fail-Closed で強制します：
+
+- **v2 必須フィールド**: `ci_mode`（`"full"` / `"fast"`）、`coverage_enforced`（bool）、`quint_executed`（bool）、`selection_basis`（`base_sha`, `changed_files_digest`, `fallback_to_full`, `selected_test_count`, `contract_suite_count` または `null`）。
+- **`full` モード不変条件**: `ci_mode == "full"` のときは `coverage_enforced == true` かつ `quint_executed == true` でなければ無効。
+- **`fast` モード不変条件**: `ci_mode == "fast"` のときは `selection_basis`（全 5 キー）が必須。`validate_ci_evidence()` の既定（`allow_fast=False`）は `fast` 証跡を `CiEvidenceMismatchError` で拒否します。
+- **GitHub Actions・Integrator の強制契約**: `.github/workflows/ci.yml` は Linux で `./scripts/local-ci.sh --mode full`、Windows で `./scripts/local-ci.ps1 -Mode full` を明示強制します。また `orchestune/integrator/ci_execution.py` の `_CI_RESOURCE_ENV` は `ORCHESTUNE_LOCAL_CI_MODE` を意図的に除外しており、Integrator 実行へ `fast` モードが漏洩しません。
+
+| `ci_evidence_source` | ローカル `full` 証跡 | ローカル `fast` 証跡単独 | ローカル `fast` ＋ リモート Required Checks 通過 | オフライン／`required_ci_checks` 空 |
+|---|---|---|---|---|
+| `local`（既定） | 受理 | 拒否（Fail-Closed） | 拒否（ローカル `full` 必須） | ローカル `full` のみ受理 |
+| `remote` | 参照しない | 参照しない | リモート Required Checks 通過で受理 | 拒否（Fail-Closed） |
+| `local-or-remote` | 受理 | 拒否（リモートへフォールバック） | リモート Required Checks 通過で受理 | ローカル `full` のみ受理 |
+| `local-fast-and-remote` | 受理（リモート不要） | 拒否（Fail-Closed） | 受理（リモート `full` 必須検証） | ローカル `full` のみ受理（`fast` 単独は拒否） |
+
 ## 再現
 
 ```bash

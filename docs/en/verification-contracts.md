@@ -217,6 +217,22 @@ Static coverage for `P3A-ROUTE-COVERAGE` is established through a chain of two v
 
 Verified means the tests above fail for the injected faults listed, in the deterministic scenarios described. It does not mean that no other fault exists, that arbitrary graphs or unbounded disturbance sequences are covered, or that the random exploration reaches every state. Production defects found while auditing are split into their own Issues with a counterexample and pinned with a strict xfail; expectations, fairness and bounds are not weakened to make an audit pass.
 
+### Local CI evidence contract (`ci_evidence` v2 and `fast`/`full` gate)
+
+`orchestune/complete/ci_evidence_models.py`, `ci_evidence.py`, and `service.py` validate `ci_evidence.json` at `schema_version = 2` (legacy `schema_version = 1` is rejected with `CiEvidenceInvalidError`) and enforce the following invariants fail-closed:
+
+- **Required v2 fields**: `ci_mode` (`"full"` or `"fast"`), `coverage_enforced` (bool), `quint_executed` (bool), and `selection_basis` (`base_sha`, `changed_files_digest`, `fallback_to_full`, `selected_test_count`, `contract_suite_count`, or `null`).
+- **`full` mode invariant**: `ci_mode == "full"` requires both `coverage_enforced == true` and `quint_executed == true`.
+- **`fast` mode invariant**: `ci_mode == "fast"` requires a valid `selection_basis` object with all 5 keys. By default (`allow_fast=False`), `validate_ci_evidence()` rejects `fast` evidence with `CiEvidenceMismatchError`.
+- **GitHub Actions & Integrator enforcement**: `.github/workflows/ci.yml` explicitly forces `./scripts/local-ci.sh --mode full` on Linux and `./scripts/local-ci.ps1 -Mode full` on Windows. `orchestune/integrator/ci_execution.py` intentionally excludes `ORCHESTUNE_LOCAL_CI_MODE` from `_CI_RESOURCE_ENV` so `fast` mode never leaks into Integrator runs.
+
+| `ci_evidence_source` | Local `full` evidence | Local `fast` evidence alone | Local `fast` + remote Required Checks pass | Offline / empty `required_ci_checks` |
+|---|---|---|---|---|
+| `local` (default) | Accepted | Rejected (fail-closed) | Rejected (local `full` required) | Local `full` only |
+| `remote` | Ignored | Ignored | Accepted when remote Required Checks pass | Rejected (fail-closed) |
+| `local-or-remote` | Accepted | Rejected (falls back to remote) | Accepted when remote Required Checks pass | Local `full` only |
+| `local-fast-and-remote` | Accepted (no remote needed) | Rejected (fail-closed) | Accepted (remote `full` required) | Local `full` only (`fast` alone rejected) |
+
 ## Reproduction
 
 ```bash
