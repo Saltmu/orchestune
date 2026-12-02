@@ -25,13 +25,39 @@ Then install the local Git pre-commit hook to prevent force-added `.gitignore` f
 
 `setup-git-hooks` also installs [gitleaks](https://github.com/gitleaks/gitleaks#installing) to `~/.local/bin` if it isn't already on your `PATH` (see `scripts/install-gitleaks.sh` / `.ps1`). `local-ci.sh` / `.ps1` retry this automatically too, so a missing `gitleaks` binary shouldn't block local CI execution in a fresh environment. If automatic installation fails (e.g. no network access, unsupported OS/architecture), install it manually from the link above.
 
+### Remote Linux VM (Ubuntu 24.04 / AI Agent Environments)
+
+On remote Linux VMs such as Ubuntu 24.04 (including Antigravity VMs), the default Node.js is often v22 and caches are cold, while this repository requires Node.js 24 (`engines.node` in [`package.json`](package.json)). Run the idempotent setup script below to provision Python dependencies, SHA-256 verified Node.js 24, the pinned Quint toolchain, Git hooks, and `gitleaks`:
+
+```bash
+./scripts/setup-vm-env.sh
+```
+
+- **Read-only diagnostic check**: `./scripts/setup-vm-env.sh --check-only`
+- **Updating `PATH` in new shells**: When Node.js 24 or `gitleaks` is installed under `~/.local/bin` as a non-root user, ensure `export PATH="$HOME/.local/bin:$PATH"` is active in your shell.
+- **Alternative when `nvm` is already installed**:
+  ```bash
+  nvm install 24 && nvm use 24 && uv sync && ./scripts/quint-check.sh && ./scripts/setup-git-hooks.sh
+  ```
+
+#### Recommended `ci-evidence-source` Policy and Avoiding 600s Timeouts
+
+Running `./scripts/local-ci.sh` (`--mode full`) with cold caches takes ~10 minutes and can hit 600s VM command timeouts. Choose the mode suited to your environment:
+
+| Environment | Recommended `ci-evidence-source` | Local CI command | Notes |
+| :--- | :--- | :--- | :--- |
+| **Remote VM (GitHub Actions enabled, recommended)** | `"local-fast-and-remote"` | `./scripts/local-ci.sh --mode fast` | Set `ci-evidence-source = "local-fast-and-remote"` and `required-ci-checks = ["ci (ubuntu-latest)", "ci (windows-latest)"]` in your local `orchestune.toml` (git-ignored). Keeps local verification under 2 minutes while `orchestune complete` still fail-closed verifies remote `full` Required Checks. |
+| **Offline / Actions-disabled VM (default)** | `"local"` (default) | `./scripts/local-ci.sh --mode full` | Warm up `uv sync` and `quint-check.sh` via `./scripts/setup-vm-env.sh` beforehand, and run with `ORCHESTUNE_TEST_WORKERS=2` and shared `MYPY_CACHE_DIR` (enabled by default). Allow >600s command timeout on the initial cold run. |
+
+For details on the 2-CPU VM environment variable profile, see [`docs/en/usage.md` (Local CI Modes and 2-CPU VM Profile)](docs/en/usage.md#local-ci-modes-fast--full-and-2-cpu-vm-profile).
+
 ## Node.js and Quint
 
 Node.js is a **required dependency of the local CI**: it runs the Quint check of dependency resolution (a sampled exploration of the model, whose traces are replayed on the production harness; see [verification-contracts.md](docs/en/verification-contracts.md#quint-model)). Without Node.js, `./scripts/local-ci.sh` / `.\scripts\local-ci.ps1` stop with exit 2 and these steps; the check is never skipped.
 
 Install the Node.js **major version listed under `engines` in [`package.json`](package.json)** (currently 24, an LTS line), together with npm:
 
-* **Linux**: use your package manager or an official build, verifying the SHA-256 listed in `SHASUMS256.txt` of the release (https://nodejs.org/dist/). For example, unpack the archive under `~/.local` and link `node`, `npm` and `npx` into a directory on your `PATH`.
+* **Linux**: use your package manager or an official build, verifying the SHA-256 listed in `SHASUMS256.txt` of the release (https://nodejs.org/dist/). For example, unpack the archive under `~/.local` and link `node`, `npm` and `npx` into a directory on your `PATH`. On remote Linux VMs, you can run `./scripts/setup-vm-env.sh` to perform SHA-256 verified installation and Quint pre-warming in one step.
 * **macOS**: `brew install node@24`, or the installer from https://nodejs.org/.
 * **Windows**: `winget install OpenJS.NodeJS.LTS`, or the installer from https://nodejs.org/. Open a new PowerShell afterwards.
 * **WSL**: install it inside WSL. A Windows Node.js reached through `/mnt/c/...` is not a Linux Node.js and must not be relied on.
