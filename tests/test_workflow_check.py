@@ -1,12 +1,14 @@
 """Advisory checks must fail closed without invoking lifecycle services."""
 
 import json
+import subprocess
 from dataclasses import replace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from orchestune.exit_codes import TaskExitCode
+from orchestune.models import CommitCheck
 from orchestune.workflow.check import check_gate
 from orchestune.workflow.contracts import WorkflowExitCode
 from orchestune.workflow.stages import load_stage_definitions
@@ -418,3 +420,127 @@ def test_non_matching_branches_retains_gate_not_applicable_when_state_is_valid(
     result = check_gate(c, "pre-edit", stages=stages)
     assert result.status == "unmet"
     assert "gate_not_applicable" in result.reason_codes
+
+
+def _enable_remote_ci_config(root, *, required: list[str] | None = None) -> str:
+    checks = (
+        ["ci (ubuntu-latest)", "ci (windows-latest)"] if required is None else required
+    )
+    (root / "pyproject.toml").write_text(
+        '[tool.orchestune]\nci-evidence-source = "remote"\n'
+        f"required-ci-checks = {json.dumps(checks)}\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "pyproject.toml"], cwd=root, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "configure remote ci"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _green_checks() -> list[CommitCheck]:
+    return [
+        CommitCheck(
+            name="ci (ubuntu-latest)",
+            kind="check_run",
+            completed=True,
+            conclusion="success",
+            url="",
+        ),
+        CommitCheck(
+            name="ci (windows-latest)",
+            kind="check_run",
+            completed=True,
+            conclusion="success",
+            url="",
+        ),
+    ]
+
+
+def test_workflow_check_remote_ci_defers_until_pr(tmp_path):
+    c = ready_context(tmp_path)
+    (c.root / ".orchestune/ci/ci_evidence.json").unlink()
+    head = _enable_remote_ci_config(c.root)
+    c.head_sha = head
+    c.pr_number = None
+    c.pr = None
+    result = check_gate(c, "pre-pr")
+    assert result.status == "ready", result.to_dict()
+    ci_check = next(ch for ch in result.checks if ch.id == "ci_current")
+    assert ci_check.evidence == (
+        {
+            "source": "remote-ci-policy",
+            "value": {"ci_evidence_source": "remote", "status": "deferred_until_pr"},
+        },
+    )
+
+
+def test_workflow_check_remote_ci_passes_with_green_pr_checks(tmp_path):
+    c = ready_context(tmp_path)
+    (c.root / ".orchestune/ci/ci_evidence.json").unlink()
+    head = _enable_remote_ci_config(c.root)
+    c.head_sha = head
+    c.pr = replace(c.pr, head_sha=head)
+    forge = MagicMock()
+    forge.list_commit_checks.return_value = _green_checks()
+    c.forge = forge
+    result = check_gate(c, "pre-pr")
+    assert result.status == "ready", result.to_dict()
+    ci_check = next(ch for ch in result.checks if ch.id == "ci_current")
+    assert ci_check.status == "ready"
+    assert ci_check.evidence[0]["source"] == "remote-ci-checks"
+
+
+@pytest.mark.parametrize(
+    "fault,expected_code",
+    [
+        ("missing_check", "ci_missing"),
+        ("failed_check", "ci_stale"),
+        ("in_progress_check", "ci_stale"),
+        ("head_mismatch", "ci_stale"),
+        ("dirty_worktree", "ci_stale"),
+        ("api_error", "ci_missing"),
+        ("missing_pr", "ci_missing"),
+    ],
+)
+def test_workflow_check_remote_ci_fails_closed(tmp_path, fault, expected_code):
+    c = ready_context(tmp_path)
+    (c.root / ".orchestune/ci/ci_evidence.json").unlink()
+    head = _enable_remote_ci_config(c.root)
+    c.head_sha = head
+    c.pr = replace(c.pr, head_sha=head)
+    forge = MagicMock()
+    forge.list_commit_checks.return_value = _green_checks()
+    c.forge = forge
+    if fault == "missing_check":
+        forge.list_commit_checks.return_value = _green_checks()[:1]
+    elif fault == "failed_check":
+        forge.list_commit_checks.return_value = [
+            _green_checks()[0],
+            CommitCheck("ci (windows-latest)", "check_run", True, "failure", ""),
+        ]
+    elif fault == "in_progress_check":
+        forge.list_commit_checks.return_value = [
+            _green_checks()[0],
+            CommitCheck("ci (windows-latest)", "check_run", False, "", ""),
+        ]
+    elif fault == "head_mismatch":
+        c.pr = replace(c.pr, head_sha="0" * 40)
+    elif fault == "dirty_worktree":
+        (c.root / "dirty.txt").write_text("dirty\n", encoding="utf-8")
+    elif fault == "api_error":
+        forge.list_commit_checks.side_effect = RuntimeError("github api down")
+    elif fault == "missing_pr":
+        c.pr = None
+    result = check_gate(c, "pre-pr")
+    assert result.status == "unmet"
+    assert expected_code in result.reason_codes

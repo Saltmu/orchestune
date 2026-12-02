@@ -127,3 +127,5 @@ source = ["orchestune"]
 
 [tool.orchestune]
 reviewer-bot = "codex"
+ci-evidence-source = "remote"
+required-ci-checks = ["ci (ubuntu-latest)", "ci (windows-latest)"]

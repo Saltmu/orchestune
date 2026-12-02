@@ -554,3 +554,108 @@ class TestLocalFastAndRemotePolicy:
         forge = TestServiceCiEvidenceRouting()._mock_forge(head, ())
         with pytest.raises(CiEvidenceError):
             _resolve_ci_evidence(_request(tmp_path, dry_run=True), forge, pending=None)
+
+
+class TestRepositoryRemoteCiAdoption:
+    """Verify repository-wide remote CI adoption and pending/replay parity (#2055)."""
+
+    def test_repo_pyproject_configures_remote_ci_evidence(self, tmp_path: Path) -> None:
+        repo_pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+        _init_git_repo(tmp_path)
+        (tmp_path / "pyproject.toml").write_text(
+            repo_pyproject.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        source, required = complete_service._configured_ci_evidence_policy(tmp_path)
+        assert source == "remote"
+        assert required == ("ci (ubuntu-latest)", "ci (windows-latest)")
+
+    def test_pyproject_toml_config_loads_without_orchestune_toml(
+        self, tmp_path: Path
+    ) -> None:
+        _init_git_repo(tmp_path)
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.orchestune]\nci-evidence-source = "remote"\n'
+            'required-ci-checks = ["ci (ubuntu-latest)", "ci (windows-latest)"]\n',
+            encoding="utf-8",
+        )
+        source, required = complete_service._configured_ci_evidence_policy(tmp_path)
+        assert source == "remote"
+        assert required == ("ci (ubuntu-latest)", "ci (windows-latest)")
+
+    @pytest.mark.parametrize("with_pending", [False, True])
+    def test_remote_policy_succeeds_without_local_evidence_on_pending_replay(
+        self, tmp_path: Path, with_pending: bool
+    ) -> None:
+        head = _init_git_repo(tmp_path)
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.orchestune]\nci-evidence-source = "remote"\n'
+            'required-ci-checks = ["ci (ubuntu-latest)", "ci (windows-latest)"]\n',
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "add", "pyproject.toml"], cwd=tmp_path, check=True)
+        subprocess.run(
+            ["git", "commit", "-m", "add pyproject"],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        forge = TestServiceCiEvidenceRouting()._mock_forge(
+            head,
+            (
+                _check("ci (ubuntu-latest)", completed=True, conclusion="success"),
+                _check("ci (windows-latest)", completed=True, conclusion="success"),
+            ),
+        )
+        pending = MagicMock() if with_pending else None
+        ev = _resolve_ci_evidence(_request(tmp_path), forge, pending=pending)
+        assert ev.succeeded is True
+        assert ev.head_sha == head
+        assert ev.os == "remote"
+        assert not (tmp_path / ".orchestune" / "ci" / "ci_evidence.json").exists()
+
+    def test_remote_policy_fails_closed_on_pending_replay_when_invalid(
+        self, tmp_path: Path
+    ) -> None:
+        head = _init_git_repo(
+            tmp_path,
+            'ci-evidence-source = "remote"\n'
+            'required-ci-checks = ["ci (ubuntu-latest)", "ci (windows-latest)"]\n',
+        )
+        pending = MagicMock()
+        forge_missing = TestServiceCiEvidenceRouting()._mock_forge(
+            head, (_check("ci (ubuntu-latest)"),)
+        )
+        with pytest.raises(CiEvidenceMissingError):
+            _resolve_ci_evidence(_request(tmp_path), forge_missing, pending=pending)
+
+        forge_failed = TestServiceCiEvidenceRouting()._mock_forge(
+            head,
+            (
+                _check("ci (ubuntu-latest)"),
+                _check("ci (windows-latest)", conclusion="failure"),
+            ),
+        )
+        with pytest.raises(CiEvidenceInvalidError):
+            _resolve_ci_evidence(_request(tmp_path), forge_failed, pending=pending)
+
+        forge_mismatch = TestServiceCiEvidenceRouting()._mock_forge(
+            "0" * 40,
+            (_check("ci (ubuntu-latest)"), _check("ci (windows-latest)")),
+        )
+        with pytest.raises(CiEvidenceMismatchError):
+            _resolve_ci_evidence(_request(tmp_path), forge_mismatch, pending=pending)
+
+        (tmp_path / "README.md").write_text("dirty\n", encoding="utf-8")
+        forge_ok = TestServiceCiEvidenceRouting()._mock_forge(
+            head, (_check("ci (ubuntu-latest)"), _check("ci (windows-latest)"))
+        )
+        with pytest.raises(CiEvidenceInvalidError, match="not clean"):
+            _resolve_ci_evidence(_request(tmp_path), forge_ok, pending=pending)

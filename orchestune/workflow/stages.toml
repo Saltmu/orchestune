@@ -47,8 +47,8 @@ exit_conditions = ["implementation_ready", "ci_current", "worktree_clean", "pr_b
 references = ["skills/local-ci-developer/references/tdd.md", "skills/local-ci-developer/references/pr.md"]
 artifacts = ["baseline", "reproducer", "ci", "pr_body"]
 branches = { mode = ["interactive", "auto"], change_kind = ["code", "docs"], backend = ["gh", "mcp"] }
-actions = [{ id = "implement", description = "Apply the code Red/Green path or docs fast path, run mandatory local CI before commit/push, commit and refresh clean-HEAD CI evidence, then prepare the PR body and base.", references = ["skills/local-ci-developer/references/tdd.md", "skills/local-ci-developer/references/pr.md"] }]
-on_failure = [{ id = "rerun_ci", description = "A fix, amend or rebase invalidates CI bindings: repair and run local CI for the current clean HEAD. Apply the bounded failure-analysis and bloat recovery procedure.", reason_codes = ["ci_missing", "ci_stale", "ci_failed", "worktree_dirty", "pr_body_missing", "base_mismatch"], references = ["skills/local-ci-developer/references/tdd.md"] }]
+actions = [{ id = "implement", description = "Apply the code Red/Green path or docs fast path, verify according to the configured CI evidence source (local, local-fast-and-remote, or remote), commit on a clean HEAD, then prepare the PR body and base.", references = ["skills/local-ci-developer/references/tdd.md", "skills/local-ci-developer/references/pr.md"] }]
+on_failure = [{ id = "rerun_ci", description = "A fix, amend or rebase invalidates CI bindings: repair and re-verify for the current clean HEAD under the configured CI evidence source (re-run local CI or re-push for remote checks). Apply the bounded failure-analysis and bloat recovery procedure.", reason_codes = ["ci_missing", "ci_stale", "ci_failed", "worktree_dirty", "pr_body_missing", "base_mismatch"], references = ["skills/local-ci-developer/references/tdd.md"] }]
 
 [[stage]]
 id = "pr"
