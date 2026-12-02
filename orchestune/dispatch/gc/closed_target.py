@@ -21,7 +21,11 @@ from typing import Literal, Protocol
 
 from orchestune.claim.inspection import inspect_claim
 from orchestune.claim.local_identity import registered_claim_path
-from orchestune.claim.workspace import ClaimWorkspace, resolve_claim_workspace
+from orchestune.claim.workspace import (
+    ClaimWorkspace,
+    repository_identities_equal,
+    resolve_claim_workspace,
+)
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import (
     InteractiveClosedTargetHeld,
@@ -124,6 +128,7 @@ def decide_closed_target(
         workspace,
         (cwd or workspace.repository_root).resolve(),
         restore_marker=False,
+        allow_repo_mismatch=True,
     )
     if problem:
         return ClosedTargetDecision(key, active, "hold", problem, target_state)
@@ -341,12 +346,17 @@ def apply_closed_target_items(
     state = load_run_state_readonly(workspace.run_state_path)
     for key, initial in closed_target_candidates(state):
         target = registered_claim_path(initial, workspace.run_state_path)
-        lock = (
-            file_lock(claim_lock_path(target), timeout=timeout_seconds)
-            if initial.core.worktree_path.strip()
-            else nullcontext()
+        same_repository = repository_identities_equal(
+            workspace.repository_identity, initial.claim.repository_id
         )
         try:
+            lock = (
+                file_lock(claim_lock_path(target), timeout=timeout_seconds)
+                if same_repository
+                and initial.core.worktree_path.strip()
+                and target.exists()
+                else nullcontext()
+            )
             with lock:
                 item = _apply_one_locked(key, initial, workspace, forge, cwd)
         except FileLockContentionError:

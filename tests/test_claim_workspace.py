@@ -480,6 +480,12 @@ class TestRepositoryIdentityValidation:
         assert normalize_repository_identity(None) is None
 
     def test_repository_identities_equal(self) -> None:
+        assert repository_identities_equal("/a/repo/.git/", "/a/repo/") is True
+        assert repository_identities_equal("C:\\repo\\.git", "c:/repo") is True
+        assert repository_identities_equal("/a/repo/.git", "/b/repo") is False
+        assert repository_identities_equal("owner/repo", "owner/repo/.git") is False
+        assert repository_identities_equal("C:/", "C:/.git") is True
+        assert repository_identities_equal("C:", "C:/.git") is False
         assert repository_identities_equal("D:/repo/.git", "D:\\repo\\.git") is True
         assert repository_identities_equal("C:/repo/.git", "c:/repo/.git") is True
         assert repository_identities_equal("D:/repo/.git", "D:/other/.git") is False
