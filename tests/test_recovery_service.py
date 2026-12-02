@@ -583,3 +583,55 @@ def test_release_abandoned_in_progress_holds_on_worktree_pr_remote_and_failures(
     )
     assert held_git.success is False
     assert held_git.action == "held"
+
+
+def test_release_abandoned_in_progress_holds_on_forge_called_process_error(
+    tmp_path, monkeypatch
+):
+    # GitHubForge propagates subprocess.CalledProcessError from gh CLI calls;
+    # the recovery boundary must convert it to a held result, not a traceback.
+    import subprocess
+
+    from orchestune.labels import StatusLabel
+    from orchestune.recovery.contracts import RecoveryRequest
+    from orchestune.recovery.service import recover_claim
+    from tests.conftest import FakeForge, make_issue
+
+    _ws, repo, _remote, state_file = _setup_abandoned_repo(tmp_path)
+    forge = FakeForge()
+    forge.issues[2025] = make_issue(2025, labels=(StatusLabel.IN_PROGRESS,))
+
+    def boom_prs():
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(forge, "list_open_prs", boom_prs)
+    held_lookup = recover_claim(
+        RecoveryRequest(
+            2025, release_abandoned_in_progress=True, state_path=state_file
+        ),
+        cwd=repo,
+        forge=forge,
+    )
+    assert held_lookup.success is False
+    assert held_lookup.action == "held"
+    monkeypatch.undo()
+
+    def boom_comment(issue_number, body):
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(forge, "add_comment", boom_comment)
+    held_comment = recover_claim(
+        RecoveryRequest(
+            2025,
+            reason="other session vanished",
+            apply=True,
+            release_abandoned_in_progress=True,
+            state_path=state_file,
+        ),
+        cwd=repo,
+        forge=forge,
+    )
+    assert held_comment.success is False
+    assert held_comment.action == "held"
+    assert "label transitioned to status:queued" in held_comment.reason
+    assert held_comment.diagnostics["target_label"] == "status:queued"

@@ -31,7 +31,13 @@ _TARGET_LABELS: dict[str, StatusLabel] = {
     "blocked-human-review": StatusLabel.BLOCKED_HUMAN_REVIEW,
 }
 
-_FORGE_ERRORS = (ForgeError, RuntimeError, OSError, ValueError)
+_FORGE_ERRORS = (
+    ForgeError,
+    RuntimeError,
+    OSError,
+    ValueError,
+    subprocess.CalledProcessError,
+)
 
 
 def _held(
