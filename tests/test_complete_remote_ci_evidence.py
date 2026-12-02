@@ -13,9 +13,12 @@ import pytest
 
 from orchestune.complete import service as complete_service
 from orchestune.complete.ci_evidence import (
+    CI_MODE_FAST,
+    CiEvidenceError,
     CiEvidenceInvalidError,
     CiEvidenceMismatchError,
     CiEvidenceMissingError,
+    CiRecordOptions,
     record_ci_evidence,
     validate_remote_ci_evidence,
 )
@@ -372,7 +375,7 @@ class TestRemoteCiEvidenceRetryStability:
             "head_sha": "abc123",
             "base_sha": "base00",
             "succeeded": True,
-            "schema_version": 1,
+            "schema_version": 2,
             "ci_definition_digest": "d1",
             "lockfile_digest": "l1",
             "os": "remote",
@@ -382,6 +385,10 @@ class TestRemoteCiEvidenceRetryStability:
             "status": "passed",
             "worktree_clean": True,
             "tree_sha": "t1",
+            "ci_mode": "full",
+            "coverage_enforced": True,
+            "quint_executed": True,
+            "selection_basis": None,
         }
         previous = {
             "validation": {
@@ -459,3 +466,91 @@ class TestRemoteCiEvidenceRetryStability:
             )
             is False
         )
+
+
+class TestLocalFastAndRemotePolicy:
+    """Fail-closed tests for ci_evidence_source = 'local-fast-and-remote'."""
+
+    @staticmethod
+    def _write_local_evidence(repo: Path, *, ci_mode: str) -> None:
+        if ci_mode == CI_MODE_FAST:
+            opts = CiRecordOptions(
+                ci_mode=CI_MODE_FAST,
+                coverage_enforced=False,
+                quint_executed=False,
+                selection_basis={
+                    "base_sha": "0" * 40,
+                    "changed_files_digest": "1" * 64,
+                    "fallback_to_full": False,
+                    "selected_test_count": 2,
+                    "contract_suite_count": 4,
+                },
+            )
+        else:
+            opts = CiRecordOptions()
+        record_ci_evidence(worktree_root=repo, options=opts)
+
+    def test_local_full_passes_without_remote_checks(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _init_git_repo(
+            tmp_path,
+            'ci-evidence-source = "local-fast-and-remote"\nrequired-ci-checks = ["ci (ubuntu-latest)"]\n',
+        )
+        self._write_local_evidence(tmp_path, ci_mode="full")
+        forge = MagicMock()
+        ev = _resolve_ci_evidence(_request(tmp_path), forge, pending=None)
+        assert ev.ci_mode == "full"
+        forge.get_pr.assert_not_called()
+
+    def test_local_fast_with_passing_remote_checks_succeeds(
+        self, tmp_path: Path
+    ) -> None:
+        head = _init_git_repo(
+            tmp_path,
+            'ci-evidence-source = "local-fast-and-remote"\nrequired-ci-checks = ["ci (ubuntu-latest)"]\n',
+        )
+        self._write_local_evidence(tmp_path, ci_mode="fast")
+        forge = TestServiceCiEvidenceRouting()._mock_forge(
+            head, (_check("ci (ubuntu-latest)", completed=True, conclusion="success"),)
+        )
+        ev = _resolve_ci_evidence(_request(tmp_path), forge, pending=None)
+        assert ev.ci_mode == "full"
+        assert ev.os == "remote"
+
+    def test_local_fast_fails_closed_when_remote_unavailable_or_unconfigured(
+        self, tmp_path: Path
+    ) -> None:
+        head = _init_git_repo(
+            tmp_path,
+            'ci-evidence-source = "local-fast-and-remote"\n',
+        )
+        self._write_local_evidence(tmp_path, ci_mode="fast")
+        forge = TestServiceCiEvidenceRouting()._mock_forge(head, ())
+        with pytest.raises(
+            CiEvidenceMissingError, match="No required remote CI checks"
+        ):
+            _resolve_ci_evidence(_request(tmp_path), forge, pending=None)
+
+        head = _init_git_repo(
+            tmp_path,
+            'ci-evidence-source = "local-fast-and-remote"\nrequired-ci-checks = ["ci (ubuntu-latest)"]\n',
+        )
+        self._write_local_evidence(tmp_path, ci_mode="fast")
+        forge_err = TestServiceCiEvidenceRouting()._mock_forge(head, ())
+        forge_err.list_commit_checks.side_effect = RuntimeError("offline")
+        with pytest.raises(CiEvidenceMissingError, match="offline"):
+            _resolve_ci_evidence(_request(tmp_path), forge_err, pending=None)
+
+    @pytest.mark.parametrize("source", ["local", "local-or-remote"])
+    def test_local_and_local_or_remote_reject_fast_only(
+        self, tmp_path: Path, source: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        head = _init_git_repo(
+            tmp_path,
+            f'ci-evidence-source = "{source}"\nrequired-ci-checks = ["ci (ubuntu-latest)"]\n',
+        )
+        self._write_local_evidence(tmp_path, ci_mode="fast")
+        forge = TestServiceCiEvidenceRouting()._mock_forge(head, ())
+        with pytest.raises(CiEvidenceError):
+            _resolve_ci_evidence(_request(tmp_path, dry_run=True), forge, pending=None)
