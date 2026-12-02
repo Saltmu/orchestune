@@ -117,6 +117,8 @@ skills_path = "skills"
 code_file_lines = 1000
 test_file_lines = 1000
 skill_directory_lines = 500
+skill_directory_bytes = 35000
+skill_line_max_chars = 400
 function_lines = 50
 
 [tool.coverage.run]
