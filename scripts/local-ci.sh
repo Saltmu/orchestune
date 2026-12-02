@@ -184,6 +184,7 @@ uv run mypy orchestune tests
 ci_phase_end 0
 
 QUINT_REQUIRED="true"
+QUINT_SUMMARY_REQUIRED="true"
 SELECTED_TEST_ARRAY=()
 if [ "${REQUESTED_CI_MODE}" = "fast" ]; then
   ci_phase_begin select_tests
@@ -206,9 +207,13 @@ basis = {
 }
 Path(sys.argv[2]).write_text(json.dumps(basis), encoding="utf-8")
 fb = str(bool(data["fallback_to_full"])).lower()
-qr = str(bool(data["quint_required"])).lower()
+has_quint_test = any(Path(t).name.startswith("test_quint") for t in data["all_tests"])
+has_replay_test = any(Path(t).name == "test_quint_dependency_replay.py" for t in data["all_tests"])
+qr = str(bool(data["quint_required"]) or has_quint_test).lower()
+qsr = str(bool(data["quint_required"]) or has_replay_test).lower()
 print(f"FALLBACK_TO_FULL={fb}")
 print(f"QUINT_REQUIRED={qr}")
+print(f"QUINT_SUMMARY_REQUIRED={qsr}")
 print("FALLBACK_REASONS=" + shlex.quote("; ".join(data.get("fallback_reasons", []))))
 items = " ".join(shlex.quote(t) for t in data["all_tests"])
 print(f"SELECTED_TEST_ARRAY=({items})")
@@ -218,6 +223,7 @@ print(f"SELECTED_TEST_ARRAY=({items})")
     echo "Fast mode promoting to full mode: ${FALLBACK_REASONS}"
     EFFECTIVE_CI_MODE="full"
     QUINT_REQUIRED="true"
+    QUINT_SUMMARY_REQUIRED="true"
     require_node_toolchain
   fi
   ci_phase_end 0
@@ -288,7 +294,7 @@ if [ "${EFFECTIVE_CI_MODE}" = "full" ]; then
   COVERAGE_ENFORCED="true"
 fi
 
-if [ "${QUINT_EXECUTED}" = "true" ]; then
+if [ "${QUINT_EXECUTED}" = "true" ] && [ "${QUINT_SUMMARY_REQUIRED}" = "true" ]; then
   QUINT_SUMMARY="${QUINT_REPLAY_DIR}/test_bounded_exploration_replays_on_production/exploration-summary.json"
   if [ ! -s "${QUINT_SUMMARY}" ]; then
     echo "ERROR: the Quint exploration did not run (no ${QUINT_SUMMARY})." >&2

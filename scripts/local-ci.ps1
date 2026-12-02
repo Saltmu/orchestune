@@ -193,6 +193,7 @@ if ($LASTEXITCODE -ne 0) {
 Stop-CiPhase 0
 
 $QuintRequired = $true
+$QuintSummaryRequired = $true
 $SelectedTests = @()
 if ($RequestedMode -eq "fast") {
     Start-CiPhase "select_tests"
@@ -220,13 +221,17 @@ if ($RequestedMode -eq "fast") {
     }
     $BasisJson = $BasisObject | ConvertTo-Json -Compress
     [System.IO.File]::WriteAllText($SelectionBasisFile, $BasisJson, [System.Text.UTF8Encoding]::new($false))
-    $QuintRequired = [bool]$SelectionData.quint_required
     $SelectedTests = @($SelectionData.all_tests)
+    $HasQuintTest = (@($SelectedTests | Where-Object { [System.IO.Path]::GetFileName($_) -like "test_quint*" }).Count -gt 0)
+    $HasReplayTest = (@($SelectedTests | Where-Object { [System.IO.Path]::GetFileName($_) -eq "test_quint_dependency_replay.py" }).Count -gt 0)
+    $QuintRequired = ([bool]$SelectionData.quint_required) -or $HasQuintTest
+    $QuintSummaryRequired = ([bool]$SelectionData.quint_required) -or $HasReplayTest
     if ([bool]$SelectionData.fallback_to_full) {
         $ReasonText = (@($SelectionData.fallback_reasons) -join "; ")
         Write-Host "Fast mode promoting to full mode: $ReasonText"
         $EffectiveMode = "full"
         $QuintRequired = $true
+        $QuintSummaryRequired = $true
         Assert-NodeToolchain
     }
     Stop-CiPhase 0
@@ -316,7 +321,7 @@ if ($PytestExitCode -ne 0) {
     exit $PytestExitCode
 }
 
-if ($QuintExecuted) {
+if ($QuintExecuted -and $QuintSummaryRequired) {
     $QuintSummary = Join-Path $QuintReplayDir "test_bounded_exploration_replays_on_production/exploration-summary.json"
     if (-not (Test-Path $QuintSummary) -or (Get-Item $QuintSummary).Length -eq 0) {
         Write-Host "ERROR: the Quint exploration did not run (no $QuintSummary)." -ForegroundColor Red
