@@ -26,6 +26,8 @@ class BloatConfig:
     test_file_lines: int
     skill_directory_lines: int
     function_lines: int
+    skill_directory_bytes: int | None = None
+    skill_line_max_chars: int | None = None
 
 
 @dataclass(frozen=True)
@@ -129,9 +131,15 @@ class FunctionLineCounter(ast.NodeVisitor):
 
 def _read_required_int(config: dict[str, Any], name: str) -> int:
     value = config.get(name)
-    if not isinstance(value, int) or value <= 0:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(f"tool.{CONFIG_SECTION}.{name} must be a positive integer")
     return value
+
+
+def _read_optional_int(config: dict[str, Any], name: str) -> int | None:
+    if name not in config or config[name] is None:
+        return None
+    return _read_required_int(config, name)
 
 
 def _read_paths(config: dict[str, Any], name: str) -> tuple[Path, ...]:
@@ -176,6 +184,8 @@ def load_config(root_dir: Path) -> BloatConfig:
         test_file_lines=_read_required_int(section, "test_file_lines"),
         skill_directory_lines=_read_required_int(section, "skill_directory_lines"),
         function_lines=_read_required_int(section, "function_lines"),
+        skill_directory_bytes=_read_optional_int(section, "skill_directory_bytes"),
+        skill_line_max_chars=_read_optional_int(section, "skill_line_max_chars"),
     )
 
 
@@ -186,6 +196,65 @@ def _line_count(path: Path) -> int:
     except (OSError, UnicodeDecodeError) as exc:
         print(f"[detect-bloat] Cannot read {path}: {exc}", file=sys.stderr)
         return 0
+
+
+def _byte_count(path: Path) -> int:
+    try:
+        return len(path.read_bytes())
+    except OSError as exc:
+        print(f"[detect-bloat] Cannot read {path}: {exc}", file=sys.stderr)
+        return 0
+
+
+def _count_long_markdown_lines(path: Path, max_chars: int) -> int:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"[detect-bloat] Cannot read {path}: {exc}", file=sys.stderr)
+        return 0
+
+    fence_len = 0
+    over = 0
+    for line in lines:
+        stripped = line.strip()
+        if fence_len > 0:
+            if stripped.startswith("`" * fence_len) and not stripped.strip("`"):
+                fence_len = 0
+            continue
+        if stripped.startswith("```"):
+            fence_len = len(stripped) - len(stripped.lstrip("`"))
+            continue
+        if len(line) > max_chars:
+            over += 1
+    return over
+
+
+def _scan_skill_directory(skill_dir: Path, config: BloatConfig) -> list[BloatReport]:
+    md_files = sorted(skill_dir.rglob("*.md"))
+    reports: list[BloatReport] = []
+    lines = sum(_line_count(path) for path in md_files)
+    if lines > config.skill_directory_lines:
+        reports.append(
+            BloatReport("skill", skill_dir, lines, config.skill_directory_lines)
+        )
+    if config.skill_directory_bytes is not None:
+        total_bytes = sum(_byte_count(path) for path in md_files)
+        if total_bytes > config.skill_directory_bytes:
+            reports.append(
+                BloatReport(
+                    "skill_bytes", skill_dir, total_bytes, config.skill_directory_bytes
+                )
+            )
+    if config.skill_line_max_chars is not None:
+        for md_file in md_files:
+            over = _count_long_markdown_lines(md_file, config.skill_line_max_chars)
+            if over > 0:
+                reports.append(
+                    BloatReport(
+                        "skill_long_lines", md_file, over, config.skill_line_max_chars
+                    )
+                )
+    return reports
 
 
 def _iter_python_files(
@@ -272,11 +341,7 @@ def scan_project(
     if skills_dir.is_dir():
         # Stable report ordering keeps CLI output and tests deterministic.
         for skill_dir in sorted(path for path in skills_dir.iterdir() if path.is_dir()):
-            lines = sum(_line_count(path) for path in skill_dir.rglob("*.md"))
-            if lines > config.skill_directory_lines:
-                reports.append(
-                    BloatReport("skill", skill_dir, lines, config.skill_directory_lines)
-                )
+            reports.extend(_scan_skill_directory(skill_dir, config))
 
     return reports
 
@@ -290,6 +355,13 @@ def _render_report(
         return (
             f"[function] {path}:{report.symbol} has {report.lines} lines "
             f"{previous}limit: {report.limit})"
+        )
+    if report.category == "skill_bytes":
+        return f"[skill_bytes] {path} has {report.lines} bytes{previous}limit: {report.limit})"
+    if report.category == "skill_long_lines":
+        return (
+            f"[skill_long_lines] {path} has {report.lines} long lines"
+            f"{previous}max chars: {report.limit})"
         )
     return f"[{report.category}] {path} has {report.lines} lines{previous}limit: {report.limit})"
 
