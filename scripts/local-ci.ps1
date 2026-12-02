@@ -76,6 +76,7 @@ Write-Host "========================================="
 $script:CiPhaseName = $null
 $script:CiPhaseWatch = $null
 $script:CiExplicitExit = $null
+$SelectionSessionDir = $null
 $SelectionJsonFile = $null
 $SelectionBasisFile = $null
 try {
@@ -195,8 +196,14 @@ $QuintRequired = $true
 $SelectedTests = @()
 if ($RequestedMode -eq "fast") {
     Start-CiPhase "select_tests"
-    $SelectionJsonFile = [System.IO.Path]::GetTempFileName()
-    $SelectionBasisFile = [System.IO.Path]::GetTempFileName()
+    $SessionTask = if ($env:ORCHESTUNE_ISSUE_NUMBER) { $env:ORCHESTUNE_ISSUE_NUMBER } else { "local" }
+    $SelectionSessionDir = (& (Join-Path $PSScriptRoot "create-session-dir.ps1") "local-ci-select" "$SessionTask")
+    if ($LASTEXITCODE -ne 0 -or -not $SelectionSessionDir) {
+        $script:CiExplicitExit = 1
+        exit 1
+    }
+    $SelectionJsonFile = Join-Path $SelectionSessionDir "selection.json"
+    $SelectionBasisFile = Join-Path $SelectionSessionDir "selection_basis.json"
     $SelectionOutput = (uv run python scripts/select_impacted_tests.py --base-sha $CiStartBase --json)
     if ($LASTEXITCODE -ne 0) {
         $script:CiExplicitExit = $LASTEXITCODE
@@ -406,11 +413,8 @@ if ($LASTEXITCODE -ne 0) {
 }
 Stop-CiPhase 0
 } finally {
-    if ($SelectionJsonFile -and (Test-Path $SelectionJsonFile)) {
-        Remove-Item -Force $SelectionJsonFile -ErrorAction SilentlyContinue
-    }
-    if ($SelectionBasisFile -and (Test-Path $SelectionBasisFile)) {
-        Remove-Item -Force $SelectionBasisFile -ErrorAction SilentlyContinue
+    if ($SelectionSessionDir -and (Test-Path $SelectionSessionDir)) {
+        Remove-Item -Recurse -Force $SelectionSessionDir -ErrorAction SilentlyContinue
     }
     if ($script:CiPhaseName) {
         $code = 1

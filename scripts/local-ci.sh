@@ -68,17 +68,15 @@ ci_phase_end() {
 }
 
 PYTEST_SHM_TMPDIR=""
+SELECTION_SESSION_DIR=""
 SELECTION_JSON_FILE=""
 SELECTION_BASIS_FILE=""
 cleanup_temp_artifacts() {
   if [ -n "${PYTEST_SHM_TMPDIR:-}" ] && [ -d "${PYTEST_SHM_TMPDIR}" ]; then
     rm -rf "${PYTEST_SHM_TMPDIR}" 2>/dev/null || true
   fi
-  if [ -n "${SELECTION_JSON_FILE:-}" ] && [ -f "${SELECTION_JSON_FILE}" ]; then
-    rm -f "${SELECTION_JSON_FILE}" 2>/dev/null || true
-  fi
-  if [ -n "${SELECTION_BASIS_FILE:-}" ] && [ -f "${SELECTION_BASIS_FILE}" ]; then
-    rm -f "${SELECTION_BASIS_FILE}" 2>/dev/null || true
+  if [ -n "${SELECTION_SESSION_DIR:-}" ] && [ -d "${SELECTION_SESSION_DIR}" ]; then
+    rm -rf "${SELECTION_SESSION_DIR}" 2>/dev/null || true
   fi
 }
 
@@ -189,12 +187,13 @@ QUINT_REQUIRED="true"
 SELECTED_TEST_ARRAY=()
 if [ "${REQUESTED_CI_MODE}" = "fast" ]; then
   ci_phase_begin select_tests
-  SELECTION_JSON_FILE=$(mktemp)
-  SELECTION_BASIS_FILE=$(mktemp)
+  SELECTION_SESSION_DIR="$(./scripts/create-session-dir.sh local-ci-select "${ORCHESTUNE_ISSUE_NUMBER:-local}")"
+  SELECTION_JSON_FILE="${SELECTION_SESSION_DIR}/selection.json"
+  SELECTION_BASIS_FILE="${SELECTION_SESSION_DIR}/selection_basis.json"
   uv run python scripts/select_impacted_tests.py --base-sha "${CI_START_BASE}" --json > "${SELECTION_JSON_FILE}"
   FALLBACK_TO_FULL="false"
   FALLBACK_REASONS=""
-  eval "$(uv run --no-sync python -c '
+  SELECTOR_EVAL="$(uv run --no-sync python -c '
 import json, shlex, sys
 from pathlib import Path
 data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
@@ -206,12 +205,15 @@ basis = {
     "contract_suite_count": len(data["contract_tests"]),
 }
 Path(sys.argv[2]).write_text(json.dumps(basis), encoding="utf-8")
-print(f"FALLBACK_TO_FULL={str(bool(data[\"fallback_to_full\"])).lower()}")
-print(f"QUINT_REQUIRED={str(bool(data[\"quint_required\"])).lower()}")
+fb = str(bool(data["fallback_to_full"])).lower()
+qr = str(bool(data["quint_required"])).lower()
+print(f"FALLBACK_TO_FULL={fb}")
+print(f"QUINT_REQUIRED={qr}")
 print("FALLBACK_REASONS=" + shlex.quote("; ".join(data.get("fallback_reasons", []))))
 items = " ".join(shlex.quote(t) for t in data["all_tests"])
 print(f"SELECTED_TEST_ARRAY=({items})")
 ' "${SELECTION_JSON_FILE}" "${SELECTION_BASIS_FILE}")"
+  eval "${SELECTOR_EVAL}"
   if [ "${FALLBACK_TO_FULL}" = "true" ]; then
     echo "Fast mode promoting to full mode: ${FALLBACK_REASONS}"
     EFFECTIVE_CI_MODE="full"
