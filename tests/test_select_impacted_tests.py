@@ -286,3 +286,45 @@ def test_cli_json_output_contains_all_expected_keys(
     assert set(payload.keys()) == expected_keys
     assert payload["base_sha"] == "HEAD"
     assert payload["selected_tests"] == ["tests/test_a.py", "tests/test_b.py"]
+
+
+def test_orchestune_change_selects_consumers_importing_test_support_without_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_sample_repo(tmp_path)
+    _write_py(
+        tmp_path / "tests" / "helper_without_prefix.py",
+        "from orchestune.mod_c import val\nHELPER = val\n",
+    )
+    _write_py(
+        tmp_path / "tests" / "test_uses_helper.py",
+        "from helper_without_prefix import HELPER\n\ndef test_helper() -> None:\n    assert HELPER\n",
+    )
+    _stub_changed_files(monkeypatch, ("orchestune/mod_c.py",))
+
+    result = select_impacted_tests(tmp_path, "HEAD")
+
+    assert "tests/test_uses_helper.py" in result.selected_tests
+    assert "tests/test_c.py" in result.selected_tests
+
+
+def test_conftest_pytest_plugin_change_triggers_full_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_sample_repo(tmp_path)
+    _write_py(
+        tmp_path / "tests" / "conftest.py",
+        'pytest_plugins = ["tests.global_plugin_support"]\n',
+    )
+    _write_py(
+        tmp_path / "tests" / "global_plugin_support.py",
+        "VALUE = 1\n",
+    )
+    _stub_changed_files(monkeypatch, ("tests/global_plugin_support.py",))
+
+    result = select_impacted_tests(tmp_path, "HEAD")
+
+    assert result.fallback_to_full is True
+    assert result.fallback_reasons == (
+        "fallback file modified: tests/global_plugin_support.py",
+    )

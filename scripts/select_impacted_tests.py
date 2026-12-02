@@ -275,7 +275,12 @@ def _expand_impacted_modules(
             for candidate in (mod, mod.removeprefix("tests.")):
                 impacted.add(candidate)
                 impacted.update(reverse_graph.get(candidate, ()))
-    return impacted
+    expanded: set[str] = set()
+    for mod in impacted:
+        expanded.add(mod)
+        if mod.startswith("tests."):
+            expanded.add(mod.removeprefix("tests."))
+    return expanded
 
 
 def _is_quint_triggered(changed_files: Sequence[str]) -> bool:
@@ -309,14 +314,41 @@ def _collect_script_skill_tests(
     return matched
 
 
+def _conftest_plugin_files(worktree_root: Path) -> frozenset[str]:
+    """Return repository-relative paths for modules listed in tests/conftest.py pytest_plugins."""
+    conftest = worktree_root / "tests" / "conftest.py"
+    if not conftest.is_file():
+        return frozenset()
+    try:
+        tree = ast.parse(conftest.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return frozenset()
+    plugins: set[str] = set()
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        if not any(
+            isinstance(t, ast.Name) and t.id == "pytest_plugins" for t in node.targets
+        ):
+            continue
+        if not isinstance(node.value, ast.List | ast.Tuple):
+            continue
+        for elt in node.value.elts:
+            if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                rel = elt.value.replace(".", "/") + ".py"
+                plugins.add(rel)
+    return frozenset(plugins)
+
+
 def _collect_fallback_reasons(
-    changed_files: Sequence[str], git_error: str | None
+    worktree_root: Path, changed_files: Sequence[str], git_error: str | None
 ) -> tuple[str, ...]:
     reasons: list[str] = []
     if git_error is not None:
         reasons.append(f"git diff failed: {git_error}")
+    plugin_files = _conftest_plugin_files(worktree_root)
     for rel in changed_files:
-        if rel in FULL_FALLBACK_FILES:
+        if rel in FULL_FALLBACK_FILES or rel in plugin_files:
             reasons.append(f"fallback file modified: {rel}")
     return tuple(reasons)
 
@@ -338,7 +370,9 @@ def select_impacted_tests(worktree_root: Path, base_sha: str) -> SelectionResult
     )
     changed_files, git_error = collect_changed_files(worktree_root, base_sha)
     digest = compute_changed_files_digest(changed_files)
-    fallback_reasons = _collect_fallback_reasons(changed_files, git_error)
+    fallback_reasons = _collect_fallback_reasons(
+        worktree_root, changed_files, git_error
+    )
     fallback_to_full = bool(fallback_reasons)
     quint_required = _is_quint_triggered(changed_files)
 
