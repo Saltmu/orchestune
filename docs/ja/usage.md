@@ -553,7 +553,7 @@ dry-run dispatchを使って各ターゲットの解決結果を確認します�
 | :--- | :--- | :--- |
 | `reviewer-bot` | `"auto"` | 実装後に依頼するレビュアー（`"auto"`, `"claude"`, `"codex"`）。`auto`はレビュー用CLIがPATHに片方だけあればその担当を使い、それ以外はClaude系にCodex、Codex/agy/Grok系にClaudeを割り当てます。割り当ては`[reviewer_by_target]`でターゲットごとに上書きできます（下記）。`"claude"`/`"codex"`の固定指定が常に優先されます。 |
 | `ci-command` | `"./scripts/local-ci.sh"` | Integratorが統合ブランチ上で実行するCIコマンド（shlex構文の文字列または文字列リスト。例: `"make ci"`）。プラットフォームの既定スクリプトが無い場合は設定が必要です。未設定のapply dispatchはレポート予約前に終了コード2で停止します。 |
-| `ci-evidence-source` | `"local"` | `orchestune complete` が受け入れるCI証跡ソース（`"local"`, `"remote"`, `"local-or-remote"`, `"local-fast-and-remote"`）。`"local-fast-and-remote"` はローカル `fast` 証跡を前提としつつ `orchestune complete` でリモート Required Checks（`full`）通過を必須検証します（オフライン・リモート未設定時はローカル `full` 必須へ Fail-Closed フォールバック）。 |
+| `ci-evidence-source` | `"local"` | `orchestune complete` が受け入れるCI証跡ソース（`"local"`, `"remote"`, `"local-or-remote"`, `"local-fast-and-remote"`）。`"local-fast-and-remote"` はローカル `fast` 証跡を前提としつつ `orchestune complete` でリモート Required Checks（`full`）通過を必須検証します（オフライン・リモート未設定時はローカル `full` 必須へ Fail-Closed フォールバック。なお Branch Protection がない `parent/**` 向け子 PR では `required-ci-checks` の明示指定が必要）。 |
 | `child-review-gate` | `"required"` | 子タスクのレビュー合格証跡（`verdict=pass`、SHA一致）を検証するゲート（`"required"`, `"off"`）。`"off"`で検証をスキップし警告を出力。 |
 | `final-acceptance-review` | `"advisory"` | 最終PR/headごとに、そのheadのCI完了後に1件依頼。`"off"` で無効。CLI > TOML > `ORCHESTUNE_FINAL_ACCEPTANCE_REVIEW` > 既定。 |
 | `semantic-review-mode` | `"required"` | 統合PRの第2層セマンティックレビューモード（`"required"`, `"advisory"`, `"off"`）。既定値は`"required"`。 |
