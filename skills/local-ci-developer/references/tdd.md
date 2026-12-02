@@ -13,16 +13,15 @@ then add boundary/error cases (check branch coverage via `--cov=orchestune --cov
 If the same failure persists twice, record cause and alternative; `ci_baseline.py` tracks failures and escalates after
 three unsuccessful analysis attempts.
 
-## 9. Mandatory local CI
-Before committing or pushing, run local CI and confirm zero errors:
-- Default / offline / no remote gate: `./scripts/local-ci.sh` (`--mode full`, Windows `.\\scripts\\local-ci.ps1`).
-- Remote CI gate enabled (`ci-evidence-source = "local-fast-and-remote"`): run `./scripts/local-ci.sh --mode fast`
-  (Windows `.\\scripts\\local-ci.ps1 -Mode fast`) on the clean final committed HEAD before pushing/completing, then
-  wait for GitHub Actions `full` Required Checks before `orchestune complete`. Offline, `full` mode remains mandatory.
+## 9. Mandatory CI verification
+Before committing or pushing, verify according to the configured `ci-evidence-source`:
+- `ci-evidence-source = "remote"`: run targeted `pytest`, `ruff`, `mypy`, and `detect_bloat.py` locally (no local full CI / `ci_evidence.json` needed), push the clean committed HEAD, and wait for GitHub Actions Required Checks on the PR to pass before `orchestune complete`.
+- `ci-evidence-source = "local-fast-and-remote"`: run `./scripts/local-ci.sh --mode fast` (Windows `.\\scripts\\local-ci.ps1 -Mode fast`) on the clean final committed HEAD, then wait for remote Required Checks before `orchestune complete`.
+- `ci-evidence-source = "local"` (default / offline): run `./scripts/local-ci.sh` (`--mode full`, Windows `.\\scripts\\local-ci.ps1`) and confirm zero errors.
 - Baseline-aware check: `uv run python scripts/ci_baseline.py check` (append `--ci-command ...` on Windows).
 - Quality gates: `uv run ruff format`, `uv run ruff check --fix`, `uv run mypy orchestune tests`, and
   `uv run python scripts/detect_bloat.py --warn-only` (autonomously split modules/prompts on bloat warnings: code 1000
   lines, skill Markdown total 500, function 50; re-run checks, escalate after three unsuccessful refactoring attempts).
 
 ## Evidence recovery
-Any fix, commit/amend, or rebase after CI makes prior CI bindings stale; refresh local CI on the resulting clean HEAD.
+Any fix, commit/amend, or rebase invalidates prior CI bindings: refresh local CI on the clean HEAD, or for `remote` push the new HEAD and wait for green remote Required Checks.

@@ -26,7 +26,7 @@ Stage data is guidance, never approval or executable state.
 - **Worktree (Step 2.5)**: Check initial footprint, then run `orchestune claim <issue_number> --apply` (proceed if already inside it).
 - **Review Execution (Step 11)**: Reuse the Step 1 recorded reviewer without re-asking or re-running resolve; later rounds inherit the trigger and do not switch because config changed (`--switch-reviewer` requires user instruction). Unresolved uses `--bot-name skip` and stops for human review.
 - **Interactive context read**: Read `orchestune context export --issue <issue_number>` (separate from `context.json` dispatch writes; does not replace `orchestune claim` or stale-read checks).
-- **Minor Changes Fast-Path (Typo / Docs)**: Docs/typos without logic changes skip **Steps 3–8 (TDD)**; **Step 9 Local CI** (`./scripts/local-ci.sh` / `.\\scripts\\local-ci.ps1`) stays mandatory.
+- **Minor Changes Fast-Path (Typo / Docs)**: Docs/typos without logic changes skip **Steps 3–8 (TDD)**; **Step 9 CI** stays mandatory (`ci-evidence-source = "remote"` waits for remote Required Checks on the PR instead of local full CI).
 
 ## Reviewer Resolution
 

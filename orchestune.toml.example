@@ -78,9 +78,10 @@ reviewer-bot = "auto"                       # per-target vendor mapping: see [re
 # repository receiving this template (for example, "make ci" or "npm run ci").
 # ci-command = "./scripts/local-ci.sh"
 # Completion CI evidence source: "local" (default), "remote", "local-or-remote", or "local-fast-and-remote".
-# For 2-CPU / remote VMs with GitHub Actions enabled, "local-fast-and-remote" lets you run
-# `./scripts/local-ci.sh --mode fast` locally while enforcing remote full Required Checks at complete time.
-# ci-evidence-source = "local"
+# - "local": require local full CI evidence (`ci_evidence.json`).
+# - "remote": verify GitHub Actions Required Checks on the PR HEAD without local `ci_evidence.json`.
+# - "local-fast-and-remote": run `./scripts/local-ci.sh --mode fast` locally and enforce remote Required Checks at complete time.
+# ci-evidence-source = "remote"
 # Required remote check names for "remote" / "local-or-remote" / "local-fast-and-remote" (unset = branch protection required checks).
 # For child PRs targeting unprotected parent/** branches, explicitly set required-ci-checks below.
 # required-ci-checks = ["ci (ubuntu-latest)", "ci (windows-latest)"]

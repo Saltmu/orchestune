@@ -12,17 +12,23 @@ from typing import Any
 import yaml
 
 from orchestune.claim.preflight import evaluate_claim_preflight
+from orchestune.claim.workspace import resolve_checkout_roots
 from orchestune.complete.ci_evidence import (
+    CI_MODE_FULL,
     CiEvidenceError,
     CiEvidenceMissingError,
     resolve_evidence_path,
     validate_ci_evidence,
+    validate_remote_ci_evidence,
 )
 from orchestune.complete.contracts import CompleteRequest, CompleteStage
 from orchestune.complete.journal import CompletionJournalError
 from orchestune.complete.journal_models import CompletionJournalRecord
 from orchestune.complete.preflight import evaluate_complete_preflight
 from orchestune.complete.review_evidence import verify_review_evidence
+from orchestune.config_contracts import ConfigError
+from orchestune.config_schema import parse_required_ci_checks, validate_toml_config
+from orchestune.infra.repository_config import find_and_load_config_file
 from orchestune.issue_parsing import FOOTPRINT_BLOCK_PATTERN, parse_task_from_issue
 from orchestune.labels import StatusLabel
 from orchestune.ledger.completion_records import (
@@ -312,12 +318,23 @@ def _request(c: WorkflowContext) -> CompleteRequest:
     )
 
 
-def _ci(c: WorkflowContext) -> _Observation:
+def _ci_evidence_policy(root: Path) -> tuple[str, tuple[str, ...]]:
+    primary, _ = resolve_checkout_roots(root)
+    config = validate_toml_config(find_and_load_config_file(primary))
+    source = str(config.get("ci_evidence_source", "local"))
+    raw_required = config.get("required_ci_checks")
+    required = (
+        parse_required_ci_checks(raw_required) if raw_required is not None else ()
+    )
+    return source, required
+
+
+def _local_ci(c: WorkflowContext, *, allow_fast: bool = False) -> _Observation:
     path = resolve_evidence_path(c.root)
     if not path.resolve().is_relative_to(c.root.resolve()):
         return _unmet("ci_stale", "CI evidence path belongs to another worktree")
     try:
-        evidence = validate_ci_evidence(_request(c))
+        evidence = validate_ci_evidence(_request(c), allow_fast=allow_fast)
         if not evidence.tree_sha or not evidence.base_sha:
             return _unmet("ci_stale", "CI evidence lacks tree/base binding")
     except CiEvidenceMissingError as error:
@@ -325,6 +342,82 @@ def _ci(c: WorkflowContext) -> _Observation:
     except (CiEvidenceError, OSError, UnicodeError) as error:
         return _unmet("ci_stale", str(error), "ci_evidence.json")
     return _Observation(source="ci_evidence.json", value=evidence.to_dict())
+
+
+def _remote_ci(
+    c: WorkflowContext, configured_required: tuple[str, ...]
+) -> _Observation:
+    if c.pr is None or c.forge is None:
+        return _unmet(
+            "ci_missing",
+            "PR evidence is unavailable for remote CI check",
+            "remote-ci-checks",
+        )
+    try:
+        checks = tuple(c.forge.list_commit_checks(c.pr.head_sha))
+    except Exception as error:  # noqa: BLE001 - fail-closed on remote API errors
+        return _unmet(
+            "ci_missing",
+            f"Failed to fetch remote CI checks for {c.pr.head_sha}: {error}",
+            "remote-ci-checks",
+        )
+    required = configured_required
+    if not required:
+        fetcher = getattr(c.forge, "list_required_status_checks", None)
+        if callable(fetcher) and getattr(c.pr, "base_ref", None):
+            try:
+                required = tuple(fetcher(c.pr.base_ref))
+            except Exception as error:  # noqa: BLE001 - fail-closed on protection API errors
+                return _unmet(
+                    "ci_missing",
+                    f"Failed to fetch required status checks for {c.pr.base_ref}: {error}",
+                    "remote-ci-checks",
+                )
+    try:
+        evidence = validate_remote_ci_evidence(
+            _request(c),
+            pr_head_sha=c.pr.head_sha,
+            commit_checks=checks,
+            required_checks=required,
+        )
+    except CiEvidenceMissingError as error:
+        return _unmet("ci_missing", str(error), "remote-ci-checks")
+    except (CiEvidenceError, OSError, UnicodeError) as error:
+        return _unmet("ci_stale", str(error), "remote-ci-checks")
+    return _Observation(source="remote-ci-checks", value=evidence.to_dict())
+
+
+def _ci(c: WorkflowContext) -> _Observation:
+    try:
+        source, required = _ci_evidence_policy(c.root)
+    except (ConfigError, OSError, ValueError) as error:
+        return _unmet(
+            "ci_stale",
+            f"Invalid CI evidence configuration: {error}",
+            "ci_evidence_policy",
+        )
+    if source == "local":
+        return _local_ci(c)
+    if source == "remote":
+        if c.pr_number is None:
+            return _Observation(
+                source="remote-ci-policy",
+                value={"ci_evidence_source": "remote", "status": "deferred_until_pr"},
+            )
+        return _remote_ci(c, required)
+    if source == "local-fast-and-remote":
+        local_obs = _local_ci(c, allow_fast=True)
+        if (
+            local_obs.status != "ready"
+            or local_obs.value.get("ci_mode") == CI_MODE_FULL
+            or c.pr_number is None
+        ):
+            return local_obs
+        return _remote_ci(c, required)
+    local_obs = _local_ci(c)
+    if local_obs.status == "ready" or c.pr_number is None:
+        return local_obs
+    return _remote_ci(c, required)
 
 
 def _clean(c: WorkflowContext) -> _Observation:
