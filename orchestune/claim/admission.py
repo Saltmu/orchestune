@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from orchestune.branch_naming import branch_matches_task
 from orchestune.claim.contracts import (
     ClaimFailure,
     ClaimFailureReason,
@@ -46,6 +47,7 @@ from orchestune.ledger.run_state import (
     RunState,
 )
 from orchestune.models import IssueRecord
+from orchestune.pr_link_notice import pr_matches_issue
 from orchestune.task_metadata import TaskMetadata
 
 
@@ -126,6 +128,66 @@ def _claim_failure(issue_number: int, failure: ClaimFailure | None) -> ClaimOutc
     return ClaimOutcome(success=False, issue_number=issue_number, failure=failure)
 
 
+def _enrich_already_in_progress_failure(
+    failure: ClaimFailure,
+    issue_number: int,
+    run_state: RunState,
+    forge: Forge,
+) -> ClaimFailure:
+    active = run_state.active_worktrees.get(str(issue_number)) or next(
+        (
+            item
+            for item in run_state.active_worktrees.values()
+            if item.core.issue_number == issue_number
+        ),
+        None,
+    )
+    if active is not None:
+        claim_id = active.claim.claim_id or "<claim_id>"
+        next_actions: tuple[str, ...] = (
+            f"orchestune claim {issue_number} --apply --resume {claim_id}",
+            f'orchestune recover --issue {issue_number} --claim-id {claim_id} --release-to-review --reason "<reason>"',
+        )
+        return dataclasses.replace(failure, next_actions=next_actions)
+
+    try:
+        open_prs = forge.list_open_prs()
+    except (
+        ForgeError,
+        RuntimeError,
+        OSError,
+        ValueError,
+        subprocess.CalledProcessError,
+    ):
+        open_prs = []
+    matching_prs = [
+        pr.number
+        for pr in open_prs
+        if pr_matches_issue(pr, issue_number)
+        or branch_matches_task(pr.head_ref or "", issue_number)
+    ]
+    if matching_prs:
+        next_actions = (
+            f"orchestune claim {issue_number} --adopt-pr {matching_prs[0]} --apply",
+        )
+    else:
+        next_actions = (
+            f'orchestune recover --issue {issue_number} --release-abandoned-in-progress --reason "<reason>"',
+        )
+    return dataclasses.replace(failure, next_actions=next_actions)
+
+
+def _enrich_if_already_in_progress(
+    failure: ClaimFailure | None,
+    issue_number: int,
+    run_state: RunState,
+    forge: Forge,
+) -> ClaimFailure | None:
+    if failure is None or failure.reason != ClaimFailureReason.ALREADY_IN_PROGRESS:
+        return failure
+    return _enrich_already_in_progress_failure(failure, issue_number, run_state, forge)
+
+
 def _validate_preflight_and_conflict(
     request: ClaimRequest,
     run_state: RunState,
@@ -157,7 +219,10 @@ def _validate_preflight_and_conflict(
         forge=forge,
     )
     if not preflight.allowed:
-        return None, issue, _claim_failure(request.issue_number, preflight.failure), ()
+        enriched_failure = _enrich_if_already_in_progress(
+            preflight.failure, request.issue_number, run_state, forge
+        )
+        return None, issue, _claim_failure(request.issue_number, enriched_failure), ()
 
     task_meta = preflight.task or parse_task_from_issue(issue)
     reservation = build_reservation(request, task_meta)

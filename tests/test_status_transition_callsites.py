@@ -105,6 +105,7 @@ CALL_SITES: dict[str, int] = {
     "dispatch/status_repair.py::_apply_command": 1,
     "dispatch/recovery/service.py::execute_recovery_requeue_command": 1,
     "recovery/release_review.py::apply_release_review_label": 1,
+    "recovery/release_review.py::apply_abandoned_in_progress_label": 1,
     "ledger/escalation.py::apply_human_review_escalation": 1,
     "integrator/steps.py::AutoMergeChildIntegrationStep._restore_blocked_label": 1,
 }
@@ -423,6 +424,10 @@ def _repair_recovery_escalation() -> list[Case]:
         "recovery/release_review.py::apply_release_review_label",
         "recovery_release_review",
     )
+    abandoned_in_progress = _for(
+        "recovery/release_review.py::apply_abandoned_in_progress_label",
+        "recovery_abandoned_in_progress",
+    )
     restore = _for(
         "integrator/steps.py::AutoMergeChildIntegrationStep._restore_blocked_label",
         "integrator_restore_blocked_label",
@@ -447,6 +452,26 @@ def _repair_recovery_escalation() -> list[Case]:
         release("in-progress", (P,), H, (P,), NRM, {H}, current=(P,)),
         release("replay", (H,), H, (), SLF, {H}, current=()),
         release("in-progress-and-blocked", (P, B), H, (P, B), REP, {H}, current=(P, B)),
+        abandoned_in_progress(
+            "in-progress-to-queued",
+            (P,),
+            Q,
+            (P,),
+            NRM,
+            {Q},
+            target_label=Q,
+            current=(P,),
+        ),
+        abandoned_in_progress(
+            "in-progress-to-human-review",
+            (P,),
+            H,
+            (P,),
+            NRM,
+            {H},
+            target_label=H,
+            current=(P,),
+        ),
         restore("in-progress", (P,), H, (P,), NRM, {H}, current=(P,)),
         restore("queued-and-blocked", (Q, B), H, (Q, B), REP, {H}, current=(Q, B)),
     ]

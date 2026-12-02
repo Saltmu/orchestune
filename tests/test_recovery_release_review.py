@@ -19,7 +19,9 @@ from orchestune.ledger.run_state import ActiveWorktree, RunState, save_run_state
 from orchestune.models import IssueRecord
 from orchestune.recovery.contracts import RecoveryRequest
 from orchestune.recovery.release_review import (
+    apply_abandoned_in_progress_label,
     apply_release_review_label,
+    verify_abandoned_in_progress_target,
     verify_release_review_target,
 )
 from orchestune.recovery.service import recover_claim
@@ -324,3 +326,59 @@ def test_recovery_request_validate_rejects_release_to_review_with_external_id() 
     )
     with pytest.raises(ValueError, match="cannot mix recovery modes"):
         req2.validate()
+
+
+def test_verify_abandoned_in_progress_target_checks_state_and_labels() -> None:
+    open_in_progress = _issue(2025, [StatusLabel.IN_PROGRESS], state="OPEN")
+    closed_issue = _issue(2026, [StatusLabel.IN_PROGRESS], state="CLOSED")
+    done_issue = _issue(2027, [StatusLabel.DONE], state="OPEN")
+    not_needed_issue = _issue(2028, [StatusLabel.NOT_NEEDED], state="OPEN")
+    human_review_issue = _issue(
+        2029, [StatusLabel.IN_PROGRESS, StatusLabel.BLOCKED_HUMAN_REVIEW], state="OPEN"
+    )
+    queued_issue = _issue(2030, [StatusLabel.QUEUED], state="OPEN")
+    forge = MockForge(
+        {
+            2025: open_in_progress,
+            2026: closed_issue,
+            2027: done_issue,
+            2028: not_needed_issue,
+            2029: human_review_issue,
+            2030: queued_issue,
+        }
+    )
+
+    verified, old_labels = verify_abandoned_in_progress_target(forge, 2025)
+    assert verified.number == 2025
+    assert old_labels == (StatusLabel.IN_PROGRESS,)
+
+    with pytest.raises(ValueError, match="OPEN"):
+        verify_abandoned_in_progress_target(forge, 2026)
+    with pytest.raises(ValueError, match="done"):
+        verify_abandoned_in_progress_target(forge, 2027)
+    with pytest.raises(ValueError, match="not-needed"):
+        verify_abandoned_in_progress_target(forge, 2028)
+    with pytest.raises(ValueError, match="terminal escalation"):
+        verify_abandoned_in_progress_target(forge, 2029)
+    with pytest.raises(ValueError, match="status:in-progress"):
+        verify_abandoned_in_progress_target(forge, 2030)
+
+
+def test_apply_abandoned_in_progress_label_transitions_to_queued_and_human_review() -> (
+    None
+):
+    forge = MockForge(
+        {
+            2025: _issue(2025, [StatusLabel.IN_PROGRESS]),
+            2026: _issue(2026, [StatusLabel.IN_PROGRESS]),
+        }
+    )
+    apply_abandoned_in_progress_label(
+        forge, 2025, StatusLabel.QUEUED, (StatusLabel.IN_PROGRESS,)
+    )
+    assert list(forge.get_issue_labels(2025)) == [StatusLabel.QUEUED]
+
+    apply_abandoned_in_progress_label(
+        forge, 2026, StatusLabel.BLOCKED_HUMAN_REVIEW, (StatusLabel.IN_PROGRESS,)
+    )
+    assert list(forge.get_issue_labels(2026)) == [StatusLabel.BLOCKED_HUMAN_REVIEW]

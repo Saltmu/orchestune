@@ -484,6 +484,10 @@ EVENT_BY_SOURCE: dict[str, tuple[Route, ...]] = {
     "recovery/release_review.py::apply_release_review_label": (
         _r(_E.ESCALATE, _K.PLAIN, "in-progress", "replay", "in-progress-and-blocked"),
     ),
+    "recovery/release_review.py::apply_abandoned_in_progress_label": (
+        _r(_E.REQUEUE, _K.RECOVERY, "in-progress-to-queued"),
+        _r(_E.ESCALATE, _K.PLAIN, "in-progress-to-human-review"),
+    ),
     "integrator/steps.py::AutoMergeChildIntegrationStep._restore_blocked_label": (
         _r(_E.ESCALATE, _K.PLAIN, "in-progress", "queued-and-blocked"),
     ),

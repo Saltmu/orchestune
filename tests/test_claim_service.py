@@ -230,6 +230,95 @@ class TestClaimPreflightAndConflictRejections:
         assert outcome.success is False
         assert outcome.failure is not None
         assert outcome.failure.reason == ClaimFailureReason.ALREADY_IN_PROGRESS
+        assert outcome.failure.next_actions == (
+            'orchestune recover --issue 103 --release-abandoned-in-progress --reason "<reason>"',
+        )
+
+    def test_issue_already_in_progress_pr_lookup_failure_keeps_guidance(
+        self, claim_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # GitHubForge propagates subprocess.CalledProcessError from gh calls;
+        # the optional guidance lookup must degrade to the recover suggestion
+        # instead of discarding the ALREADY_IN_PROGRESS outcome.
+        import subprocess
+
+        repo_root = claim_env["repo_root"]
+        state_path = claim_env["state_path"]
+        issue = _make_issue(number=103, labels=(StatusLabel.IN_PROGRESS,))
+        forge = MockForge({103: issue})
+
+        def boom_prs():
+            raise subprocess.CalledProcessError(1, "gh")
+
+        monkeypatch.setattr(forge, "list_open_prs", boom_prs)
+        request = ClaimRequest(issue_number=103, state_path=state_path)
+        outcome = claim_task(request, forge=forge, cwd=repo_root)
+
+        assert outcome.success is False
+        assert outcome.failure is not None
+        assert outcome.failure.reason == ClaimFailureReason.ALREADY_IN_PROGRESS
+        assert outcome.failure.next_actions == (
+            'orchestune recover --issue 103 --release-abandoned-in-progress --reason "<reason>"',
+        )
+
+    def test_issue_already_in_progress_with_open_pr_suggests_adopt(
+        self, claim_env: dict[str, Path]
+    ) -> None:
+        from orchestune.models import PrRecord
+
+        repo_root = claim_env["repo_root"]
+        state_path = claim_env["state_path"]
+        issue = _make_issue(number=103, labels=(StatusLabel.IN_PROGRESS,))
+        forge = MockForge({103: issue})
+        forge.prs[55] = PrRecord(
+            number=55,
+            title="Work #103",
+            body="",
+            head_ref="claude/issue-103-task",
+            base_ref="main",
+            state="OPEN",
+            changed_files=(),
+        )
+
+        outcome = claim_task(
+            ClaimRequest(issue_number=103, state_path=state_path),
+            forge=forge,
+            cwd=repo_root,
+        )
+        assert outcome.success is False
+        assert outcome.failure is not None
+        assert outcome.failure.reason == ClaimFailureReason.ALREADY_IN_PROGRESS
+        assert outcome.failure.next_actions == (
+            "orchestune claim 103 --adopt-pr 55 --apply",
+        )
+
+    def test_issue_already_in_progress_with_local_claim_suggests_resume_and_release(
+        self, claim_env: dict[str, Path]
+    ) -> None:
+        repo_root = claim_env["repo_root"]
+        state_path = claim_env["state_path"]
+        issue = _make_issue(number=103, labels=(StatusLabel.IN_PROGRESS,))
+        forge = MockForge({103: issue})
+        existing = make_test_active_worktree(
+            issue_number=103,
+            branch="claude/issue-103-task",
+            worktree_path="/tmp/worktree",
+            claim_id="claim-103",
+        )
+        save_run_state(RunState(active_worktrees={"103": existing}), state_path)
+
+        outcome = claim_task(
+            ClaimRequest(issue_number=103, state_path=state_path),
+            forge=forge,
+            cwd=repo_root,
+        )
+        assert outcome.success is False
+        assert outcome.failure is not None
+        assert outcome.failure.reason == ClaimFailureReason.ALREADY_IN_PROGRESS
+        assert outcome.failure.next_actions == (
+            "orchestune claim 103 --apply --resume claim-103",
+            'orchestune recover --issue 103 --claim-id claim-103 --release-to-review --reason "<reason>"',
+        )
 
     def test_conflict_with_existing_active_reservation(
         self, claim_env: dict[str, Path]

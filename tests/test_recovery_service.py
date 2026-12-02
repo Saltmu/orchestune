@@ -296,3 +296,342 @@ def test_replay_resolves_relative_receipt_path_from_ledger(local_claim):
     replay = recover_claim(request, cwd=workspace.repository_root)
     assert replay.diagnostics["worktree"] == relative
     assert replay.diagnostics["worktree_status"] in ("clean", "dirty")
+
+
+def _setup_abandoned_repo(tmp_path):
+    import subprocess
+
+    from orchestune.claim.workspace import resolve_claim_workspace
+    from orchestune.ledger.run_state import RunState, save_run_state
+
+    repo = tmp_path / "repo"
+    remote = tmp_path / "remote.git"
+    subprocess.run(
+        ["git", "init", "--bare", str(remote)], check=True, capture_output=True
+    )
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True
+    )
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"], cwd=repo, check=True
+    )
+    (repo / "README.md").write_text("init\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "remote", "add", "origin", str(remote)], cwd=repo, check=True
+    )
+    subprocess.run(
+        ["git", "push", "-u", "origin", "main"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    state_file = repo / ".orchestune" / "run_state.json"
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    ws = resolve_claim_workspace(repo, explicit_state_path=state_file)
+    save_run_state(RunState(active_worktrees={}), state_file)
+    return ws, repo, remote, state_file
+
+
+def test_release_abandoned_in_progress_preview_and_apply(tmp_path):
+    from orchestune.labels import StatusLabel
+    from orchestune.recovery.contracts import RecoveryRequest
+    from orchestune.recovery.service import recover_claim
+    from tests.conftest import FakeForge, make_issue
+
+    _ws, repo, _remote, state_file = _setup_abandoned_repo(tmp_path)
+    forge = FakeForge()
+    forge.issues[2025] = make_issue(2025, labels=(StatusLabel.IN_PROGRESS,))
+
+    preview = recover_claim(
+        RecoveryRequest(
+            2025,
+            release_abandoned_in_progress=True,
+            state_path=state_file,
+        ),
+        cwd=repo,
+        forge=forge,
+    )
+    assert preview.success is True
+    assert preview.action == "preview_release_abandoned_in_progress"
+    assert preview.diagnostics["target_label"] == "status:queued"
+    assert preview.diagnostics["checks"] == {
+        "local_active_claim": "none",
+        "local_worktrees": 0,
+        "open_prs": 0,
+        "remote_task_branches": 0,
+    }
+    assert list(forge.get_issue_labels(2025)) == [StatusLabel.IN_PROGRESS]
+    assert forge.comments == {}
+
+    applied = recover_claim(
+        RecoveryRequest(
+            2025,
+            reason="other session vanished",
+            apply=True,
+            release_abandoned_in_progress=True,
+            target_status="blocked-human-review",
+            state_path=state_file,
+        ),
+        cwd=repo,
+        forge=forge,
+    )
+    assert applied.success is True
+    assert applied.action == "released_abandoned_in_progress"
+    assert list(forge.get_issue_labels(2025)) == [StatusLabel.BLOCKED_HUMAN_REVIEW]
+    assert len(forge.comments[2025]) == 1
+    comment = forge.comments[2025][0]["body"]
+    assert "<!-- orchestune:abandoned-in-progress-recovery -->" in comment
+    assert "other session vanished" in comment
+    assert "status:blocked-human-review" in comment
+
+
+def test_release_abandoned_in_progress_holds_on_local_claim_or_reservation(tmp_path):
+    from orchestune.labels import StatusLabel
+    from orchestune.ledger.completion_records import CompletionReservation
+    from orchestune.ledger.run_state import RunState, save_run_state
+    from orchestune.recovery.contracts import RecoveryRequest
+    from orchestune.recovery.service import recover_claim
+    from tests.conftest import FakeForge, make_issue
+    from tests.dispatch_test_support import make_test_active_worktree
+
+    ws, repo, _remote, state_file = _setup_abandoned_repo(tmp_path)
+    forge = FakeForge()
+    forge.issues[2025] = make_issue(2025, labels=(StatusLabel.IN_PROGRESS,))
+
+    active = make_test_active_worktree(
+        issue_number=2025,
+        claim_id="claim-2025",
+        repository_id=ws.repository_identity,
+    )
+    save_run_state(RunState(active_worktrees={"2025": active}), state_file)
+    held_claim = recover_claim(
+        RecoveryRequest(
+            2025, release_abandoned_in_progress=True, state_path=state_file
+        ),
+        cwd=repo,
+        forge=forge,
+    )
+    assert held_claim.success is False
+    assert held_claim.action == "held"
+    assert (
+        "--claim-id claim-2025 --release-to-review"
+        in held_claim.diagnostics["next_action"]
+    )
+
+    res = CompletionReservation(
+        schema_version=1,
+        repository_id=ws.repository_identity,
+        issue_number=2025,
+        generation_id="claim-2025",
+        completion_id="comp-1",
+        owner_token_digest="a" * 64,
+        request_fingerprint="b" * 64,
+        result="done",
+        target_label="status:done",
+        outcome_payload={"issue_number": 2025, "result": "done"},
+    )
+    save_run_state(
+        RunState(
+            active_worktrees={},
+            completion_reservations={res.reservation_key: res},
+        ),
+        state_file,
+    )
+    held_res = recover_claim(
+        RecoveryRequest(
+            2025, release_abandoned_in_progress=True, state_path=state_file
+        ),
+        cwd=repo,
+        forge=forge,
+    )
+    assert held_res.success is False
+    assert held_res.action == "held"
+
+
+def test_release_abandoned_in_progress_holds_on_worktree_pr_remote_and_failures(
+    tmp_path, monkeypatch
+):
+    import subprocess
+
+    from orchestune.labels import StatusLabel
+    from orchestune.models import PrRecord
+    from orchestune.recovery import abandoned_in_progress
+    from orchestune.recovery.contracts import RecoveryRequest
+    from orchestune.recovery.service import recover_claim
+    from tests.conftest import FakeForge, make_issue
+
+    _ws, repo, _remote, state_file = _setup_abandoned_repo(tmp_path)
+    forge = FakeForge()
+    forge.issues[2025] = make_issue(2025, labels=(StatusLabel.IN_PROGRESS,))
+
+    # 1. Local worktree with matching task branch
+    wt = tmp_path / "wt-2025"
+    subprocess.run(
+        ["git", "worktree", "add", "-b", "claude/issue-2025-task", str(wt)],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    held_wt = recover_claim(
+        RecoveryRequest(
+            2025, release_abandoned_in_progress=True, state_path=state_file
+        ),
+        cwd=repo,
+        forge=forge,
+    )
+    assert held_wt.success is False
+    assert held_wt.diagnostics["local_worktrees"] == ["claude/issue-2025-task"]
+    subprocess.run(
+        ["git", "worktree", "remove", "--force", str(wt)],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+
+    # 2. Open PR matching issue
+    forge.prs[42] = PrRecord(
+        number=42,
+        title="Fix #2025",
+        body="",
+        head_ref="claude/issue-2025-task",
+        base_ref="main",
+        state="OPEN",
+        changed_files=(),
+    )
+    held_pr = recover_claim(
+        RecoveryRequest(
+            2025, release_abandoned_in_progress=True, state_path=state_file
+        ),
+        cwd=repo,
+        forge=forge,
+    )
+    assert held_pr.success is False
+    assert held_pr.diagnostics["open_prs"] == [42]
+    assert (
+        held_pr.diagnostics["next_action"]
+        == "orchestune claim 2025 --adopt-pr 42 --apply"
+    )
+    forge.prs.clear()
+
+    # 3. Remote parent/issue-2025 is ignored, but task branch on origin holds
+    subprocess.run(
+        ["git", "push", "origin", "HEAD:refs/heads/parent/issue-2025"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    ok_with_parent = recover_claim(
+        RecoveryRequest(
+            2025, release_abandoned_in_progress=True, state_path=state_file
+        ),
+        cwd=repo,
+        forge=forge,
+    )
+    assert ok_with_parent.success is True
+
+    subprocess.run(
+        ["git", "push", "origin", "HEAD:refs/heads/claude/issue-2025-subtask"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    held_remote = recover_claim(
+        RecoveryRequest(
+            2025, release_abandoned_in_progress=True, state_path=state_file
+        ),
+        cwd=repo,
+        forge=forge,
+    )
+    assert held_remote.success is False
+    assert held_remote.diagnostics["remote_task_branches"] == [
+        "claude/issue-2025-subtask"
+    ]
+
+    # 4. Forge list_open_prs failure is fail-closed
+    def boom_prs():
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(forge, "list_open_prs", boom_prs)
+    held_err = recover_claim(
+        RecoveryRequest(
+            2025, release_abandoned_in_progress=True, state_path=state_file
+        ),
+        cwd=repo,
+        forge=forge,
+    )
+    assert held_err.success is False
+    assert held_err.action == "held"
+
+    # 5. git ls-remote failure is fail-closed
+    monkeypatch.setattr(
+        abandoned_in_progress,
+        "run_git",
+        lambda *a, **k: (_ for _ in ()).throw(OSError("git failed")),
+    )
+    held_git = recover_claim(
+        RecoveryRequest(
+            2025, release_abandoned_in_progress=True, state_path=state_file
+        ),
+        cwd=repo,
+        forge=forge,
+    )
+    assert held_git.success is False
+    assert held_git.action == "held"
+
+
+def test_release_abandoned_in_progress_holds_on_forge_called_process_error(
+    tmp_path, monkeypatch
+):
+    # GitHubForge propagates subprocess.CalledProcessError from gh CLI calls;
+    # the recovery boundary must convert it to a held result, not a traceback.
+    import subprocess
+
+    from orchestune.labels import StatusLabel
+    from orchestune.recovery.contracts import RecoveryRequest
+    from orchestune.recovery.service import recover_claim
+    from tests.conftest import FakeForge, make_issue
+
+    _ws, repo, _remote, state_file = _setup_abandoned_repo(tmp_path)
+    forge = FakeForge()
+    forge.issues[2025] = make_issue(2025, labels=(StatusLabel.IN_PROGRESS,))
+
+    def boom_prs():
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(forge, "list_open_prs", boom_prs)
+    held_lookup = recover_claim(
+        RecoveryRequest(
+            2025, release_abandoned_in_progress=True, state_path=state_file
+        ),
+        cwd=repo,
+        forge=forge,
+    )
+    assert held_lookup.success is False
+    assert held_lookup.action == "held"
+    monkeypatch.undo()
+
+    def boom_comment(issue_number, body):
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(forge, "add_comment", boom_comment)
+    held_comment = recover_claim(
+        RecoveryRequest(
+            2025,
+            reason="other session vanished",
+            apply=True,
+            release_abandoned_in_progress=True,
+            state_path=state_file,
+        ),
+        cwd=repo,
+        forge=forge,
+    )
+    assert held_comment.success is False
+    assert held_comment.action == "held"
+    assert "label transitioned to status:queued" in held_comment.reason
+    assert held_comment.diagnostics["target_label"] == "status:queued"

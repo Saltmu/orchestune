@@ -412,6 +412,14 @@ def recovery_release_review(env: Env) -> None:
     apply_release_review_label(env.forge, ISSUE, current)
 
 
+def recovery_abandoned_in_progress(env: Env) -> None:
+    from orchestune.recovery.release_review import apply_abandoned_in_progress_label
+
+    target = env.params["target_label"]
+    current = env.params.get("current", env.held)
+    apply_abandoned_in_progress_label(env.forge, ISSUE, target, current)
+
+
 DRIVERS: dict[str, Driver] = {
     "remediation_init": remediation_init,
     "claim_apply_status_label": claim_apply_status_label,
@@ -437,6 +445,7 @@ DRIVERS: dict[str, Driver] = {
     "status_repair_command": status_repair_command,
     "recovery_requeue": recovery_requeue,
     "recovery_release_review": recovery_release_review,
+    "recovery_abandoned_in_progress": recovery_abandoned_in_progress,
     "escalation": escalation,
     "integrator_restore_blocked_label": integrator_restore_blocked_label,
 }

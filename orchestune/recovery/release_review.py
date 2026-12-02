@@ -96,7 +96,61 @@ def apply_release_review_label(
     )
 
 
+def _check_abandoned_in_progress_labels(labels: tuple[str, ...]) -> None:
+    if StatusLabel.DONE in labels:
+        raise ValueError("Cannot release completed issue (has status:done)")
+    if StatusLabel.NOT_NEEDED in labels:
+        raise ValueError("Cannot release cancelled issue (has status:not-needed)")
+    terminal = [label for label in TERMINAL_ESCALATION_LABELS if label in labels]
+    if terminal:
+        raise ValueError(
+            f"Cannot overwrite existing terminal escalation: {terminal[0]}"
+        )
+    if StatusLabel.IN_PROGRESS not in labels:
+        raise ValueError("Issue must have status:in-progress")
+
+
+def verify_abandoned_in_progress_target(
+    forge: Forge | None, issue_number: int
+) -> tuple[Any, tuple[str, ...]]:
+    """Validate that the Issue is an OPEN status:in-progress target for abandoned release."""
+    if forge is None:
+        raise ValueError("Forge is required for release-abandoned-in-progress")
+    issue = forge.get_issue(issue_number)
+    if issue is None:
+        raise ValueError(f"Issue #{issue_number} not found")
+
+    state = forge.get_issue_state(issue_number)
+    if str(state).upper() != "OPEN":
+        raise ValueError(
+            f"Release abandoned in-progress requires an OPEN issue, got {state}"
+        )
+
+    labels = tuple(forge.get_issue_labels(issue_number))
+    _check_abandoned_in_progress_labels(labels)
+
+    old_labels = tuple(label for label in labels if label in PRIMARY_STATUS_LABELS)
+    return issue, old_labels
+
+
+def apply_abandoned_in_progress_label(
+    forge: Forge,
+    issue_number: int,
+    target_label: StatusLabel | str,
+    old_labels: Iterable[str],
+) -> None:
+    """Transition an abandoned status:in-progress issue to target_label."""
+    transition_status_label(
+        forge,
+        issue_number,
+        target_label,
+        old_labels,
+    )
+
+
 __all__ = [
+    "apply_abandoned_in_progress_label",
     "apply_release_review_label",
+    "verify_abandoned_in_progress_target",
     "verify_release_review_target",
 ]
