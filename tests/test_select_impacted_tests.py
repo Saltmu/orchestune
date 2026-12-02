@@ -12,6 +12,7 @@ import pytest
 import scripts.select_impacted_tests as select_impacted_tests_mod
 from scripts.select_impacted_tests import (
     SelectionResult,
+    _normalize_rel_path,
     collect_changed_files,
     compute_changed_files_digest,
     main,
@@ -99,7 +100,12 @@ def test_docs_only_change_runs_only_contract_tests(
 
 @pytest.mark.parametrize(
     "fallback_file",
-    ["pyproject.toml", "tests/conftest.py", "scripts/local-ci.sh"],
+    [
+        "pyproject.toml",
+        "tests/conftest.py",
+        "scripts/local-ci.sh",
+        ".github/workflows/ci.yml",
+    ],
 )
 def test_fallback_files_trigger_full_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fallback_file: str
@@ -112,6 +118,44 @@ def test_fallback_files_trigger_full_mode(
     assert result.fallback_to_full is True
     assert len(result.fallback_reasons) >= 1
     assert any(fallback_file in reason for reason in result.fallback_reasons)
+
+
+def test_normalize_rel_path_preserves_leading_dot() -> None:
+    assert (
+        _normalize_rel_path("./.github/workflows/ci.yml") == ".github/workflows/ci.yml"
+    )
+    assert _normalize_rel_path("orchestune\\mod_a.py") == "orchestune/mod_a.py"
+
+
+def test_changed_test_support_module_selects_importing_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_sample_repo(tmp_path)
+    _write_py(tmp_path / "tests" / "helper_support.py", "VALUE = 42\n")
+    _write_py(
+        tmp_path / "tests" / "test_helper_consumer.py",
+        "from helper_support import VALUE\n\ndef test_val() -> None:\n    assert VALUE == 42\n",
+    )
+    _stub_changed_files(monkeypatch, ("tests/helper_support.py",))
+
+    result = select_impacted_tests(tmp_path, "HEAD")
+
+    assert result.selected_tests == ("tests/test_helper_consumer.py",)
+
+
+def test_stages_toml_change_selects_workflow_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_sample_repo(tmp_path)
+    _write_py(
+        tmp_path / "tests" / "test_workflow_stages.py",
+        "def test_stages() -> None:\n    pass\n",
+    )
+    _stub_changed_files(monkeypatch, ("orchestune/workflow/stages.toml",))
+
+    result = select_impacted_tests(tmp_path, "HEAD")
+
+    assert result.selected_tests == ("tests/test_workflow_stages.py",)
 
 
 def test_git_failure_fails_closed_to_full(

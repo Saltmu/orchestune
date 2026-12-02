@@ -81,6 +81,7 @@ SCRIPT_SKILL_TEST_GLOB_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("scripts/jev_", ("tests/test_jev_*.py",)),
     ("scripts/review_", ("tests/test_review_*.py",)),
     ("scripts/wait_for_review.py", ("tests/test_wait_for_review*.py",)),
+    ("orchestune/workflow/stages.toml", ("tests/test_workflow*.py",)),
     (
         "skills/",
         (
@@ -119,7 +120,10 @@ class SelectionResult:
 
 
 def _normalize_rel_path(raw: str) -> str:
-    return raw.strip().replace("\\", "/").lstrip("./")
+    path = raw.strip().replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    return path.lstrip("/")
 
 
 def collect_changed_files(
@@ -194,7 +198,7 @@ def _resolve_import_from(
 
 
 def _parse_python_imports(py_path: Path, current_module: str) -> frozenset[str]:
-    """Parse orchestune.* imports from a Python file using AST."""
+    """Parse module imports from a Python file using AST."""
     try:
         source = py_path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(py_path))
@@ -206,13 +210,24 @@ def _parse_python_imports(py_path: Path, current_module: str) -> frozenset[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name.startswith("orchestune"):
-                    imports.add(alias.name)
+                imports.add(alias.name)
         elif isinstance(node, ast.ImportFrom):
-            for target in _resolve_import_from(node, current_module, is_package):
-                if target.startswith("orchestune"):
-                    imports.add(target)
+            imports.update(_resolve_import_from(node, current_module, is_package))
     return frozenset(imports)
+
+
+def _scan_dir_imports(
+    base_dir: Path, worktree_root: Path, pattern: str
+) -> dict[str, set[str]]:
+    graph: dict[str, set[str]] = {}
+    if not base_dir.is_dir():
+        return graph
+    for py_path in sorted(base_dir.rglob(pattern)):
+        rel = py_path.relative_to(worktree_root).as_posix()
+        mod = _path_to_module(rel)
+        for imported in _parse_python_imports(py_path, mod):
+            graph.setdefault(imported, set()).add(rel)
+    return graph
 
 
 def _build_reverse_import_graph(
@@ -220,36 +235,38 @@ def _build_reverse_import_graph(
 ) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
     """Build 1-hop reverse dependency graph and module-to-tests map."""
     reverse_graph: dict[str, set[str]] = {}
-    test_graph: dict[str, set[str]] = {}
-
-    pkg_dir = worktree_root / "orchestune"
-    if pkg_dir.is_dir():
-        for py_path in sorted(pkg_dir.rglob("*.py")):
+    for py_root in (worktree_root / "orchestune", worktree_root / "tests"):
+        if not py_root.is_dir():
+            continue
+        for py_path in sorted(py_root.rglob("*.py")):
+            if py_path.name.startswith("test_"):
+                continue
             rel = py_path.relative_to(worktree_root).as_posix()
             mod = _path_to_module(rel)
             for imported in _parse_python_imports(py_path, mod):
                 reverse_graph.setdefault(imported, set()).add(mod)
 
-    tests_dir = worktree_root / "tests"
-    if tests_dir.is_dir():
-        for test_path in sorted(tests_dir.rglob("test_*.py")):
-            rel = test_path.relative_to(worktree_root).as_posix()
-            for imported in _parse_python_imports(test_path, "tests"):
-                test_graph.setdefault(imported, set()).add(rel)
-
+    test_graph = _scan_dir_imports(worktree_root / "tests", worktree_root, "test_*.py")
     return reverse_graph, test_graph
 
 
 def _expand_impacted_modules(
     changed_files: Sequence[str], reverse_graph: Mapping[str, set[str]]
 ) -> set[str]:
-    """Map changed orchestune/*.py files to direct and 1-hop reverse modules."""
+    """Map changed Python modules to direct and 1-hop reverse modules."""
     impacted: set[str] = set()
     for rel in changed_files:
-        if rel.startswith("orchestune/") and rel.endswith(".py"):
+        if not rel.endswith(".py"):
+            continue
+        if rel.startswith("orchestune/"):
             mod = _path_to_module(rel)
             impacted.add(mod)
             impacted.update(reverse_graph.get(mod, ()))
+        elif rel.startswith("tests/") and not Path(rel).name.startswith("test_"):
+            mod = _path_to_module(rel)
+            for candidate in (mod, mod.removeprefix("tests.")):
+                impacted.add(candidate)
+                impacted.update(reverse_graph.get(candidate, ()))
     return impacted
 
 
@@ -291,6 +308,17 @@ def _collect_fallback_reasons(
     return tuple(reasons)
 
 
+def _needs_ast_scan(changed_files: Sequence[str]) -> bool:
+    return any(
+        rel.endswith(".py")
+        and (
+            rel.startswith("orchestune/")
+            or (rel.startswith("tests/") and not Path(rel).name.startswith("test_"))
+        )
+        for rel in changed_files
+    )
+
+
 def select_impacted_tests(worktree_root: Path, base_sha: str) -> SelectionResult:
     """Select deterministic impacted tests and Quint/full-fallback flags."""
     contract_tests = tuple(
@@ -303,9 +331,7 @@ def select_impacted_tests(worktree_root: Path, base_sha: str) -> SelectionResult
     quint_required = _is_quint_triggered(changed_files)
 
     selected: set[str] = _collect_script_skill_tests(worktree_root, changed_files)
-    if any(
-        rel.startswith("orchestune/") and rel.endswith(".py") for rel in changed_files
-    ):
+    if _needs_ast_scan(changed_files):
         reverse_graph, test_graph = _build_reverse_import_graph(worktree_root)
         for mod in _expand_impacted_modules(changed_files, reverse_graph):
             selected.update(test_graph.get(mod, ()))
