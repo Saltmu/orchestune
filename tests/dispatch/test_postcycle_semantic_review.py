@@ -11,7 +11,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from orchestune.branch_naming import build_task_branch_name
+from orchestune.branch_naming import (
+    CLOUD_ROUTINE_TASK_BRANCH_PREFIX,
+    build_task_branch_name,
+)
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.pre_scheduling_integration import (
     _INTEGRATOR_SUCCESS_STATUSES,
@@ -792,6 +795,42 @@ class TestInvalidationOverrideAndRetry:
         world.refs[f"parent/issue-{PARENT}"] = "9" * 40
         assert world.cycle()["next_phase"] == "invalidated"
         assert world.deleted == [ATTEMPT]
+
+    def test_legacy_child_branch_change_invalidates(self, world: World) -> None:
+        """#2065 Round 4: canonical名が存在しない子は、旧名ブランチの先端で
+        attempt同一性を判定する（凍結SHAのまま見逃さない）。"""
+        world.seed(
+            phase=P.REVIEW_PENDING,
+            round=1,
+            attempt_started_at=T0.isoformat(),
+            phase_started_at=T0.isoformat(),
+        )
+        del world.refs[build_task_branch_name(1101, "task-a")]
+        world.refs[
+            build_task_branch_name(
+                1101, "task-a", prefix=CLOUD_ROUTINE_TASK_BRANCH_PREFIX
+            )
+        ] = "8" * 40
+        assert world.cycle()["next_phase"] == "invalidated"
+        assert world.deleted == [ATTEMPT]
+
+    def test_canonical_child_branch_wins_over_legacy(self, world: World) -> None:
+        """#2065 Round 4: canonicalが実在する子では旧名ブランチの移動は
+        同一性に影響しない（canonicalを優先して探す）。"""
+        world.seed(
+            phase=P.REVIEW_PENDING,
+            round=1,
+            attempt_started_at=T0.isoformat(),
+            phase_started_at=T0.isoformat(),
+        )
+        world.refs[
+            build_task_branch_name(
+                1101, "task-a", prefix=CLOUD_ROUTINE_TASK_BRANCH_PREFIX
+            )
+        ] = "8" * 40
+        report = world.cycle()
+        assert report["next_phase"] != "invalidated"
+        assert world.deleted == []
 
     def test_dropped_child_invalidates(self, world: World) -> None:
         world.seed()
