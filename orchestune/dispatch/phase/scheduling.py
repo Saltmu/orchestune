@@ -57,7 +57,10 @@ from orchestune.dispatch.launch.service import (
     _is_task_stack_eligible,
 )
 from orchestune.dispatch.locks import ExternalLockScanResult, describe_conflict
-from orchestune.dispatch.phase.gc import has_origin_remote
+from orchestune.dispatch.phase.gc import (
+    has_origin_remote,
+    resolve_dispatch_repo_root,
+)
 from orchestune.dispatch.reporting.summary import (
     REASON_ACTOR_UNVERIFIED,
     REASON_DEPENDENCY,
@@ -569,7 +572,7 @@ def _filter_distributed_conflicts(
     candidates: list[TaskMetadata],
     skips: list[SkipRecord],
 ) -> tuple[list[TaskMetadata], str | None]:
-    repo_root = ctx.config.run_state_path.parent
+    repo_root = resolve_dispatch_repo_root(ctx.config.run_state_path)
     remote_leases, read_err = _read_remote_leases_safe(repo_root)
     if read_err is not None:
         return [], read_err
@@ -603,7 +606,7 @@ def _acquire_push_leases(
     selected: Sequence[TaskMetadata],
     skips: list[SkipRecord],
 ) -> tuple[list[TaskMetadata], dict[int, str]]:
-    repo_root = ctx.config.run_state_path.parent
+    repo_root = resolve_dispatch_repo_root(ctx.config.run_state_path)
     ttl = ctx.config.remote_lease_ttl_seconds
     now = datetime.now(UTC)
     acquired_claims: dict[int, str] = {}
@@ -683,7 +686,9 @@ def _execute_scheduling_launches(
     selected = list(launch_result)
     if acquired_claims:
         _release_unlaunched_leases(
-            ctx.config.run_state_path.parent, acquired_claims, selected
+            resolve_dispatch_repo_root(ctx.config.run_state_path),
+            acquired_claims,
+            selected,
         )
     return selected, acquired_claims, getattr(launch_result, "failure_reasons", None)
 

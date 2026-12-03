@@ -14,6 +14,7 @@ from typing import Any
 
 from orchestune.claim.lease_contracts import RemoteLeaseEntry
 from orchestune.claim.remote_lease import list_remote_leases, release_remote_lease
+from orchestune.claim.workspace import resolve_claim_workspace
 from orchestune.consistency.engine import ConsistencyEngine
 from orchestune.consistency.invariants.execution import (
     RUN_STATE_STALE,
@@ -412,6 +413,16 @@ def has_origin_remote(repo_root: Path) -> bool:
         return False
 
 
+def resolve_dispatch_repo_root(run_state_path: Path) -> Path:
+    """Resolve the git repository root independently of external run_state_path."""
+    try:
+        return resolve_claim_workspace(
+            explicit_state_path=run_state_path
+        ).repository_root
+    except Exception:  # noqa: BLE001 - isolated tmp_path tests without a git repo
+        return run_state_path.parent
+
+
 def _pr_activity_timestamp(pr: PrRecord, repo_root: Path) -> datetime | None:
     created_dt = _parse_iso_utc(pr.created_at)
     if not pr.head_sha:
@@ -426,7 +437,8 @@ def _pr_activity_timestamp(pr: PrRecord, repo_root: Path) -> datetime | None:
                 return max(commit_dt, created_dt) if created_dt else commit_dt
     except (subprocess.SubprocessError, OSError):
         pass
-    return created_dt
+    # Fail-closed: if head_sha cannot be resolved locally, treat activity as unknown.
+    return None
 
 
 def _has_recent_open_pr_activity(
@@ -462,7 +474,11 @@ def _is_expired_lease_reclaimable(
     except Exception:  # noqa: BLE001 - fail-closed when Forge state cannot be verified
         return False
     labels = set(issue.labels)
-    if issue.state.upper() == "CLOSED" or StatusLabel.DONE.value in labels:
+    if (
+        issue.state.upper() == "CLOSED"
+        or StatusLabel.DONE.value in labels
+        or StatusLabel.QUEUED.value in labels
+    ):
         return True
     if StatusLabel.IN_PROGRESS.value in labels:
         return not _has_recent_open_pr_activity(
@@ -535,31 +551,43 @@ def collect_expired_remote_leases(
     return results
 
 
-def run_gc_phase(
+def _release_retired_dispatch_leases(
+    repo_root: Path,
+    before_issues: set[int],
+    run_state: RunState,
+) -> None:
+    after_issues = {wt.core.issue_number for wt in run_state.active_worktrees.values()}
+    retired = before_issues - after_issues
+    if not retired or not has_origin_remote(repo_root):
+        return
+    try:
+        entries = list_remote_leases(repo_root)
+    except RemoteRefReadError:
+        return
+    for entry in entries:
+        rec = entry.record
+        if (
+            rec is not None
+            and rec.issue_number in retired
+            and rec.owner_kind == "dispatch"
+        ):
+            release_remote_lease(
+                repo_root,
+                issue_number=rec.issue_number,
+                claim_id=rec.claim_id,
+                expected_sha=entry.commit_sha,
+            )
+
+
+def _run_gc_reclaim_repair(
     run_state: RunState,
     tasks_by_issue: Mapping[int, TaskMetadata],
     config: DispatcherConfig,
     completion_events: list[CompletionEvent],
-    open_prs: Sequence[PrRecord] | None = None,
-    *,
-    now: float | None = None,
-) -> GcPhaseResult:
-    observed_now = time.time() if now is None else now
-    prs = tuple(open_prs or ())
-    collect_expired_remote_leases(
-        config.run_state_path.parent,
-        config.resolved_forge,
-        prs,
-        apply=config.apply,
-        ttl_seconds=config.remote_lease_ttl_seconds,
-        now=observed_now,
-    )
-    events: list[CompletionEvent] = list(
-        release_closed_target_claims(run_state, config, now=observed_now, open_prs=prs)
-    )
-    events.extend(
-        diagnose_unattended_interactive_claims(run_state, config, open_prs=prs)
-    )
+    prs: tuple[PrRecord, ...],
+    events: list[CompletionEvent],
+    observed_now: float,
+) -> Any:
     adapter = _GcReclaimAdapter(run_state, tasks_by_issue, config, prs, observed_now)
     supervisor = _gc_supervisor()
     initial_scan = supervisor.full_scan("gc-reclaim", observer=adapter, deriver=adapter)
@@ -581,9 +609,44 @@ def run_gc_phase(
         allowlist=DEFAULT_SELF_HEALING_REPAIR_ALLOWLIST & {COMMAND_RECLAIM},
         max_passes=1,
     )
+    return supervisor.cycle_report(mode=ConsistencyMode.REPAIR)
+
+
+def run_gc_phase(
+    run_state: RunState,
+    tasks_by_issue: Mapping[int, TaskMetadata],
+    config: DispatcherConfig,
+    completion_events: list[CompletionEvent],
+    open_prs: Sequence[PrRecord] | None = None,
+    *,
+    now: float | None = None,
+) -> GcPhaseResult:
+    observed_now = time.time() if now is None else now
+    prs = tuple(open_prs or ())
+    repo_root = resolve_dispatch_repo_root(config.run_state_path)
+    before_issues = {wt.core.issue_number for wt in run_state.active_worktrees.values()}
+    collect_expired_remote_leases(
+        repo_root,
+        config.resolved_forge,
+        prs,
+        apply=config.apply,
+        ttl_seconds=config.remote_lease_ttl_seconds,
+        now=observed_now,
+    )
+    events: list[CompletionEvent] = list(
+        release_closed_target_claims(run_state, config, now=observed_now, open_prs=prs)
+    )
+    events.extend(
+        diagnose_unattended_interactive_claims(run_state, config, open_prs=prs)
+    )
+    consistency = _run_gc_reclaim_repair(
+        run_state, tasks_by_issue, config, completion_events, prs, events, observed_now
+    )
+    if config.apply:
+        _release_retired_dispatch_leases(repo_root, before_issues, run_state)
     return GcPhaseResult(
         completion_events=tuple([*completion_events, *events]),
-        consistency=supervisor.cycle_report(mode=ConsistencyMode.REPAIR),
+        consistency=consistency,
     )
 
 
@@ -591,5 +654,7 @@ __all__ = [
     "GcPhaseResult",
     "build_gc_reclaim_handler",
     "collect_expired_remote_leases",
+    "has_origin_remote",
+    "resolve_dispatch_repo_root",
     "run_gc_phase",
 ]

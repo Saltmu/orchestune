@@ -497,3 +497,101 @@ def test_gc_expired_remote_leases_fail_closed(
     assert json is not None
     assert run_handoff_gc is not None
     assert GcRequest is not None
+
+
+def test_gc_preserves_expired_lease_when_pr_head_sha_unreadable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    stale_iso = (
+        (datetime.now(UTC) - timedelta(hours=10)).isoformat().replace("+00:00", "Z")
+    )
+    entry = _lease_entry(406, ("f.py",), expired=True)
+    issue = IssueRecord(
+        number=406,
+        title="Unreadable head",
+        body="",
+        state="OPEN",
+        labels=(StatusLabel.IN_PROGRESS.value,),
+        created_at=stale_iso,
+    )
+    pr = PrRecord(
+        number=1406,
+        head_ref="claude/issue-406-x",
+        changed_files=(),
+        created_at=stale_iso,
+        closes_issue_numbers=(406,),
+        base_ref="parent/issue-1952",
+        state="OPEN",
+        title="PR 406",
+        head_sha="deadbeef" * 5,
+    )
+
+    class _FakeForge:
+        def get_issue(self, _n: int) -> IssueRecord:
+            return issue
+
+    monkeypatch.setattr(gc_phase_mod, "has_origin_remote", lambda _r: True)
+    monkeypatch.setattr(gc_phase_mod, "list_remote_leases", lambda _r: (entry,))
+    released: list[int] = []
+
+    def _fake_rel(
+        _r: str | Path, *, issue_number: int, **_kw: Any
+    ) -> LeaseOperationResult:
+        released.append(issue_number)
+        return LeaseOperationResult(
+            status=LeaseOpStatus.RELEASED, ref=lease_ref_for_issue(issue_number)
+        )
+
+    monkeypatch.setattr(gc_phase_mod, "release_remote_lease", _fake_rel)
+
+    res = gc_phase_mod.collect_expired_remote_leases(
+        tmp_path, _FakeForge(), (pr,), apply=True
+    )
+    assert res == []
+    assert released == []
+
+
+def test_release_retired_dispatch_leases_on_requeue_or_retire(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    base_rec = _lease_entry(501, ("g.py",)).record
+    assert base_rec is not None
+    dispatch_entry = RemoteLeaseEntry(
+        ref=lease_ref_for_issue(501),
+        commit_sha="e" * 40,
+        record=replace(base_rec, owner_kind="dispatch"),
+    )
+    monkeypatch.setattr(gc_phase_mod, "has_origin_remote", lambda _r: True)
+    monkeypatch.setattr(
+        gc_phase_mod, "list_remote_leases", lambda _r: (dispatch_entry,)
+    )
+    released: list[tuple[int, str]] = []
+
+    def _fake_rel(
+        _r: str | Path, *, issue_number: int, claim_id: str, **_kw: Any
+    ) -> LeaseOperationResult:
+        released.append((issue_number, claim_id))
+        return LeaseOperationResult(
+            status=LeaseOpStatus.RELEASED, ref=lease_ref_for_issue(issue_number)
+        )
+
+    monkeypatch.setattr(gc_phase_mod, "release_remote_lease", _fake_rel)
+    gc_phase_mod._release_retired_dispatch_leases(tmp_path, {501}, RunState())
+    assert released == [(501, "claim-501")]
+
+
+def test_resolve_dispatch_repo_root_uses_claim_workspace_for_external_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    expected_repo = tmp_path / "repo"
+    external_state = tmp_path / "external" / "run_state.json"
+
+    class _Ws:
+        repository_root = expected_repo
+
+    monkeypatch.setattr(
+        gc_phase_mod,
+        "resolve_claim_workspace",
+        lambda *, explicit_state_path: _Ws(),
+    )
+    assert gc_phase_mod.resolve_dispatch_repo_root(external_state) == expected_repo
