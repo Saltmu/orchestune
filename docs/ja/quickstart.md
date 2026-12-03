@@ -43,7 +43,11 @@ orchestune trial resume <TRIAL_ID> --approve-plan <DIGEST>
 
 # 5. 差分・レビュー結果を確認し、取り込むか保持してクローズ
 orchestune trial result <TRIAL_ID>
-orchestune trial result <TRIAL_ID> --decision adopted   # または --decision keep
+# 採用する場合: 元のブランチへ試行ブランチを fast-forward マージしてから記録
+git merge --ff-only "trial/<TRIAL_ID>"
+orchestune trial result <TRIAL_ID> --decision adopted
+# マージせず成果物だけ保持してクローズする場合:
+# orchestune trial result <TRIAL_ID> --decision keep
 ```
 
 サンプルリポジトリの作成手順は [セットアップガイド: ローカル初回体験のセットアップ](setup.md#ローカル初回体験のセットアップ)、終了コードや中断復旧の詳細は [利用手引き §10 ローカル自律試行](usage.md#10-ローカル自律試行-orchestune-trial) を参照してください。
@@ -77,7 +81,8 @@ orchestune skills install --target all --scope project
 # プロジェクトルートの orchestune.toml（Git 管理外）
 dispatch-target = "auto"
 reviewer-bot = "auto"
-ci-command = "./scripts/local-ci.sh"
+# 対象リポジトリ自身の CI コマンドを設定（例: "make ci"、"npm run ci"、Orchestune 本体開発なら "./scripts/local-ci.sh"）
+ci-command = "<YOUR_CI_COMMAND>"
 ci-evidence-source = "remote"
 ```
 
@@ -104,14 +109,16 @@ orchestune claim <ISSUE_NUMBER> --apply
 orchestune claim --next -p <EPIC_NUMBER> --apply --json
 ```
 
-2. **確保した worktree 内で実装・ローカル CI を実行する**
+2. **確保した worktree 内で実装・対象リポジトリの CI を実行する**
 
 ```bash
 cd <WORKTREE_PATH>
-uv sync
-# 実装とテストを追加後、ローカル CI を実行
-./scripts/local-ci.sh --mode pre-push   # ci-evidence-source = "remote" の場合
-# ローカル完全 CI が必要な場合: ./scripts/local-ci.sh
+# 対象プロジェクトの依存同期・実装・テスト後に、対象リポジトリの CI コマンドを実行（例: make ci / npm run ci）
+<YOUR_CI_COMMAND>
+# Orchestune 本体開発での例:
+#   uv sync
+#   ./scripts/local-ci.sh --mode pre-push  # ci-evidence-source = "remote" の場合
+#   ./scripts/local-ci.sh                  # ローカル完全 CI 証跡が必要な場合
 ```
 
 3. **PR を作成し、レビュー対応後に完了報告する**

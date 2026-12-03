@@ -43,7 +43,11 @@ orchestune trial resume <TRIAL_ID> --approve-plan <DIGEST>
 
 # 5. Inspect the diff and review result, then record your decision to close
 orchestune trial result <TRIAL_ID>
-orchestune trial result <TRIAL_ID> --decision adopted   # or --decision keep
+# To adopt: fast-forward merge the trial branch into your starting branch first
+git merge --ff-only "trial/<TRIAL_ID>"
+orchestune trial result <TRIAL_ID> --decision adopted
+# Or close without merging while keeping artifacts:
+# orchestune trial result <TRIAL_ID> --decision keep
 ```
 
 For sample repository creation steps, see [Setup Guide: Local Trial Setup](setup.md#local-trial-setup). For exit codes and interruption recovery, see [Usage Reference §10 Local autonomous trial](usage.md#10-local-autonomous-trial-orchestune-trial).
@@ -77,7 +81,8 @@ orchestune skills install --target all --scope project
 # Project-root orchestune.toml (Git-ignored)
 dispatch-target = "auto"
 reviewer-bot = "auto"
-ci-command = "./scripts/local-ci.sh"
+# Set the target repository's own CI command (e.g., "make ci", "npm run ci", or "./scripts/local-ci.sh" when developing Orchestune itself)
+ci-command = "<YOUR_CI_COMMAND>"
 ci-evidence-source = "remote"
 ```
 
@@ -104,14 +109,16 @@ orchestune claim <ISSUE_NUMBER> --apply
 orchestune claim --next -p <EPIC_NUMBER> --apply --json
 ```
 
-2. **Implement and verify inside the claimed worktree**
+2. **Implement and run the target repository's CI inside the claimed worktree**
 
 ```bash
 cd <WORKTREE_PATH>
-uv sync
-# Add your changes and tests, then run local CI
-./scripts/local-ci.sh --mode pre-push   # when ci-evidence-source = "remote"
-# When full local CI evidence is required: ./scripts/local-ci.sh
+# Sync project dependencies, implement changes and tests, then run the target repo's CI command (e.g., make ci / npm run ci)
+<YOUR_CI_COMMAND>
+# Example when developing Orchestune itself:
+#   uv sync
+#   ./scripts/local-ci.sh --mode pre-push  # when ci-evidence-source = "remote"
+#   ./scripts/local-ci.sh                  # when full local CI evidence is required
 ```
 
 3. **Open a PR, complete review, and report completion**
