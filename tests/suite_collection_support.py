@@ -25,7 +25,6 @@ _HEAVY_TEST_MODULE_PRIORITY: dict[str, int] = {
     "tests/test_integrator_git_ops.py": 13,
     "tests/test_dispatch_cycle_execution_typing.py": 14,
     "tests/test_dispatch_cycle_port_contracts.py": 15,
-    "tests/test_quint_dispatch_loop_replay.py": 16,
 }
 
 _AST_SCAN_TEST_MODULES: tuple[str, ...] = (
