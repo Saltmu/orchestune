@@ -349,3 +349,43 @@ def test_claim_next_skips_more_than_five_parents_without_exhausting_cas_budget(
     )
     assert applied.success is True
     assert applied.issue_number == 930
+
+
+def test_parent_scoped_preview_skips_intermediate_parent_with_sub_issues(
+    claim_env: dict[str, Path],
+) -> None:
+    repo_root = claim_env["repo_root"]
+    intermediate = _make_issue(
+        number=941,
+        title="[企画] Intermediate Parent",
+        body="```yaml\nsubtask_id: mid\nfootprint: [a.py]\nparent_issue_number: 940\n```",
+    )
+    leaf = _make_issue(
+        number=942,
+        title="[FEAT] Leaf Sibling",
+        body="```yaml\nsubtask_id: leaf\nfootprint: [b.py]\nparent_issue_number: 940\n```",
+    )
+    grandchild = _make_issue(number=943, title="[FEAT] Grandchild")
+    forge = _SubIssueForge(
+        {941: intermediate, 942: leaf, 943: grandchild},
+        sub_issues_by_parent={
+            940: [intermediate, leaf],
+            941: [grandchild],
+            942: [],
+        },
+    )
+    preview = run_claim_next_for_workspace(
+        repository_root=repo_root,
+        run_state=RunState(),
+        forge=forge,
+        parent_issue_number=940,
+        apply=False,
+        ttl_seconds=3600,
+        claim_fn=lambda req: claim_task(req, forge=forge, cwd=repo_root),
+    )
+    assert preview.success is True
+    assert preview.issue_number == 942
+    assert any(
+        s.issue_number == 941 and s.reason == "parent_issue_not_claimable"
+        for s in preview.skips
+    )

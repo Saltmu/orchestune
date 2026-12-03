@@ -600,8 +600,7 @@ def test_workspace_fetches_cross_parent_native_depends_on(
 
     class _FakeForge:
         def list_sub_issues(self, parent_issue_number: int) -> list[IssueRecord]:
-            assert parent_issue_number == 1952
-            return [candidate]
+            return [candidate] if parent_issue_number == 1952 else []
 
         def list_issues_by_label(self, _label: str) -> list[IssueRecord]:
             return []

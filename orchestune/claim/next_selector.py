@@ -59,7 +59,7 @@ from orchestune.infra.git_cli import (
     list_remote_refs,
     run_git,
 )
-from orchestune.issue_parsing import is_epic_issue, parse_task_from_issue
+from orchestune.issue_parsing import parse_task_from_issue
 from orchestune.labels import StatusLabel
 from orchestune.ledger.run_state import RunState, load_run_state
 from orchestune.models import Task
@@ -707,11 +707,7 @@ def _preview_non_parent_outcome(
                 ),
             )
         issue = candidate_by_number.get(selection.selected.issue_number)
-        if issue is not None and (
-            _detect_parent_issue_failure(issue, forge) is not None
-            if ctx.parent_issue_number is None
-            else is_epic_issue(issue)
-        ):
+        if issue is not None and _detect_parent_issue_failure(issue, forge) is not None:
             excluded.add(selection.selected.issue_number)
             parent_skips.append(
                 SkipSummaryEntry(
