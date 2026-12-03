@@ -12,8 +12,8 @@ from typing import Protocol
 from orchestune.branch_naming import build_task_branch_name
 from orchestune.claim.distributed_footprint import (
     DistributedOccupancySnapshot,
-    OccupancySource,
     find_distributed_conflicts,
+    remote_only_occupancies,
 )
 from orchestune.dependencies.assessment import (
     DependencyAssessment,
@@ -357,15 +357,7 @@ def _distributed_conflicts(
         return ()
     if distributed.read_error is not None:
         return (ExternalLockConflict(KIND_REMOTE_LEASE, "remote-lease(read-error)"),)
-    remote_only = DistributedOccupancySnapshot(
-        occupancies=tuple(
-            occ
-            for occ in distributed.occupancies
-            if occ.is_unparseable_lease
-            or occ.source is not OccupancySource.LOCAL_ACTIVE
-        ),
-        read_error=None,
-    )
+    remote_only = remote_only_occupancies(distributed)
     matched = find_distributed_conflicts(
         task, remote_only, candidate_owner_kind="dispatch"
     )

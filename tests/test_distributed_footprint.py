@@ -380,3 +380,62 @@ def test_find_distributed_conflicts_boundaries() -> None:
         )
         == ()
     )
+
+
+def test_merged_local_and_remote_retains_remote_additions() -> None:
+    run_state = RunState(
+        active_worktrees={
+            "700": _local_active(700, ("local.py",), owner_kind="interactive")
+        }
+    )
+    remote_leases = (
+        _lease_entry(700, ("local.py", "remote.py"), owner_kind="interactive"),
+    )
+    snap = collect_distributed_occupancies(
+        run_state=run_state, remote_leases=remote_leases
+    )
+
+    # Touching only local.py remains warning-only for interactive claims
+    cand_local = _task(701, ("local.py",))
+    res_local = build_reservation(
+        ClaimRequest(701, OwnerKind.INTERACTIVE, "user-1", owner_token="tok-701"),
+        cand_local,
+    )
+    assess_local = assess_claim_conflicts(
+        res_local, run_state, _StubConflictView({701: cand_local}), distributed=snap
+    )
+    assert assess_local.conflict is None
+    assert len(assess_local.warnings) == 1
+
+    # Touching remote.py (added only in remote lease) MUST block in ownership, preflight, and dispatch
+    cand_remote = _task(702, ("remote.py",))
+    res_remote = build_reservation(
+        ClaimRequest(702, OwnerKind.INTERACTIVE, "user-1", owner_token="tok-702"),
+        cand_remote,
+    )
+    assess_remote = assess_claim_conflicts(
+        res_remote, run_state, _StubConflictView({702: cand_remote}), distributed=snap
+    )
+    assert assess_remote.conflict is not None
+    assert assess_remote.conflict.reason is ClaimConflictReason.FOOTPRINT_OVERLAP
+
+    issue_702 = IssueRecord(
+        number=702,
+        title="Task 702",
+        body="```yaml\nsubtask_id: t702\nfootprint: [remote.py]\n```",
+        state="OPEN",
+        labels=(StatusLabel.QUEUED.value,),
+        created_at="2026-12-03T00:00:00Z",
+    )
+    preflight_remote = evaluate_claim_preflight(issue_702, distributed=snap)
+    assert preflight_remote.allowed is False
+
+    lock_scan = scan_external_locks(
+        [cand_remote],
+        [],
+        [],
+        [],
+        _StubLockView({702: cand_remote}),
+        distributed_occupancies=snap,
+    )
+    assert cand_remote in lock_scan.to_lock

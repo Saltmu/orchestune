@@ -21,6 +21,7 @@ from orchestune.claim.distributed_footprint import (
     ActiveOccupancy,
     DistributedOccupancySnapshot,
     OccupancySource,
+    remote_only_occupancies,
 )
 from orchestune.dag.contracts import is_contract_writer
 from orchestune.ledger.active_lifecycle import (
@@ -269,9 +270,7 @@ def _check_distributed_conflicts(
                 )
             ),
         )
-    for occ in distributed.occupancies:
-        if not occ.is_unparseable_lease and occ.source is OccupancySource.LOCAL_ACTIVE:
-            continue
+    for occ in remote_only_occupancies(distributed).occupancies:
         conflict = _conflict_with_distributed_occupancy(
             reservation, reservation_task, occ
         )

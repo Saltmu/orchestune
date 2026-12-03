@@ -40,6 +40,11 @@ class ActiveOccupancy:
     is_repository_reservation: bool = False
     is_unparseable_lease: bool = False
     writes_shared_contract: bool = True
+    has_remote_backing: bool = False
+    remote_footprint: tuple[str, ...] = ()
+    remote_repository_reservation: bool = False
+    remote_shared_contract: str | None = None
+    remote_writes_shared_contract: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,7 +65,12 @@ class _MergedIssueBuilder:
     shared_contract: str | None = None
     writes_shared_contract: bool = False
     force_repo_reservation: bool = False
-    paths: list[str] = field(default_factory=list)
+    has_remote_backing: bool = False
+    remote_repo_reservation: bool = False
+    remote_shared_contract: str | None = None
+    remote_writes_shared_contract: bool = False
+    local_paths: list[str] = field(default_factory=list)
+    remote_paths: list[str] = field(default_factory=list)
 
     def add_local(self, active: ActiveWorktree) -> None:
         self.source = OccupancySource.LOCAL_ACTIVE
@@ -68,35 +78,49 @@ class _MergedIssueBuilder:
         self.claim_id = active.claim.claim_id or None
         if active.claim.reservation_kind == ReservationKind.REPOSITORY.value:
             self.force_repo_reservation = True
-        self.paths.extend(active.core.declared_footprint)
+        self.local_paths.extend(active.core.declared_footprint)
 
     def add_remote_lease(self, entry: RemoteLeaseEntry) -> None:
         if entry.record is None:
             return
         rec = entry.record
+        self.has_remote_backing = True
         if self.source is OccupancySource.GITHUB_IN_PROGRESS:
             self.source = OccupancySource.REMOTE_LEASE
             self.owner_kind = rec.owner_kind
             self.claim_id = rec.claim_id
         if self.worker_id is None:
             self.worker_id = rec.worker_id
-        if self.shared_contract is None and rec.shared_contract is not None:
-            self.shared_contract = rec.shared_contract
-            self.writes_shared_contract = True
+        if rec.shared_contract is not None:
+            if self.shared_contract is None:
+                self.shared_contract = rec.shared_contract
+                self.writes_shared_contract = True
+            if self.remote_shared_contract is None:
+                self.remote_shared_contract = rec.shared_contract
+                self.remote_writes_shared_contract = True
         if not rec.footprint:
             self.force_repo_reservation = True
-        self.paths.extend(rec.footprint)
+            self.remote_repo_reservation = True
+        self.remote_paths.extend(rec.footprint)
 
     def add_in_progress_task(self, task: TaskMetadata) -> None:
+        self.has_remote_backing = True
         if task.shared_contract is not None and is_contract_writer(task):
             self.shared_contract = task.shared_contract
             self.writes_shared_contract = True
+            self.remote_shared_contract = task.shared_contract
+            self.remote_writes_shared_contract = True
         if not task.footprint:
             self.force_repo_reservation = True
-        self.paths.extend(task.footprint)
+            self.remote_repo_reservation = True
+        self.remote_paths.extend(task.footprint)
 
     def build(self) -> ActiveOccupancy:
-        normalized = canonicalize_footprint(self.paths)
+        local_norm = canonicalize_footprint(self.local_paths)
+        remote_norm = canonicalize_footprint(self.remote_paths)
+        normalized = canonicalize_footprint([*local_norm, *remote_norm])
+        local_set = set(local_norm)
+        remote_additions = tuple(p for p in remote_norm if p not in local_set)
         return ActiveOccupancy(
             issue_number=self.issue_number,
             owner_kind=self.owner_kind,
@@ -108,6 +132,11 @@ class _MergedIssueBuilder:
             is_repository_reservation=self.force_repo_reservation or not normalized,
             is_unparseable_lease=False,
             writes_shared_contract=self.writes_shared_contract,
+            has_remote_backing=self.has_remote_backing,
+            remote_footprint=remote_additions,
+            remote_repository_reservation=self.remote_repo_reservation,
+            remote_shared_contract=self.remote_shared_contract,
+            remote_writes_shared_contract=self.remote_writes_shared_contract,
         )
 
 
@@ -217,3 +246,39 @@ def find_distributed_conflicts(
         ):
             conflicts.append(occ)
     return tuple(conflicts)
+
+
+def remote_only_occupancies(
+    snapshot: DistributedOccupancySnapshot,
+) -> DistributedOccupancySnapshot:
+    """Return remote-backed occupancies, retaining remote additions on local issues."""
+    items: list[ActiveOccupancy] = []
+    for occ in snapshot.occupancies:
+        if occ.is_unparseable_lease or occ.source is not OccupancySource.LOCAL_ACTIVE:
+            items.append(occ)
+            continue
+        if not occ.has_remote_backing:
+            continue
+        if (
+            not occ.remote_footprint
+            and not occ.remote_repository_reservation
+            and occ.remote_shared_contract is None
+        ):
+            continue
+        items.append(
+            ActiveOccupancy(
+                issue_number=occ.issue_number,
+                owner_kind=occ.owner_kind,
+                footprint=occ.remote_footprint,
+                shared_contract=occ.remote_shared_contract,
+                source=OccupancySource.REMOTE_LEASE,
+                claim_id=occ.claim_id,
+                worker_id=occ.worker_id,
+                is_repository_reservation=occ.remote_repository_reservation,
+                is_unparseable_lease=False,
+                writes_shared_contract=occ.remote_writes_shared_contract,
+            )
+        )
+    return DistributedOccupancySnapshot(
+        occupancies=tuple(items), read_error=snapshot.read_error
+    )

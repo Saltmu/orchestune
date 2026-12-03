@@ -14,8 +14,8 @@ from orchestune.claim.contracts import (
 )
 from orchestune.claim.distributed_footprint import (
     DistributedOccupancySnapshot,
-    OccupancySource,
     find_distributed_conflicts,
+    remote_only_occupancies,
 )
 from orchestune.dependencies.assessment import (
     DependencyAssessment,
@@ -363,15 +363,7 @@ def _check_distributed_preflight(
             reason=ClaimFailureReason.GIT_FETCH_FAILED,
             message=f"Failed to read remote lease state: {distributed.read_error}",
         )
-    remote_only = DistributedOccupancySnapshot(
-        occupancies=tuple(
-            occ
-            for occ in distributed.occupancies
-            if occ.is_unparseable_lease
-            or occ.source is not OccupancySource.LOCAL_ACTIVE
-        ),
-        read_error=None,
-    )
+    remote_only = remote_only_occupancies(distributed)
     conflicts = find_distributed_conflicts(
         task, remote_only, candidate_owner_kind="unknown"
     )
