@@ -18,12 +18,8 @@ permissions:
 
 
 jobs:
-  ci:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+  ci-ubuntu-static:
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout code
@@ -32,7 +28,6 @@ jobs:
           fetch-depth: 0
 
       - name: Scan for secrets and local paths (gitleaks)
-        if: runner.os == 'Linux'
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -58,22 +53,146 @@ jobs:
         run: |
           uv sync --frozen
 
-      - name: Cache gitleaks binary
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.local/bin/gitleaks
-            ~/.local/bin/gitleaks.exe
-          key: ${{ runner.os }}-gitleaks-${{ hashFiles('scripts/install-gitleaks.*') }}
-
-      - name: Run CI checks (Linux)
-        if: runner.os == 'Linux'
+      - name: Run static checks, Quint, and non-coverage tests (Linux)
         env:
           ORCHESTUNE_TEST_WORKERS: "4"
           PYTEST_ADDOPTS: "--durations=30"
+          PYTHONWARNDEFAULTENCODING: "1"
         run: |
-          chmod +x scripts/local-ci.sh
-          ./scripts/local-ci.sh --mode full
+          uv run ruff format --check
+          uv run ruff check
+          uv run mypy orchestune tests
+          chmod +x scripts/quint-check.sh scripts/create-session-dir.sh
+          ./scripts/quint-check.sh
+          QUINT_REPLAY_DIR="$(./scripts/create-session-dir.sh quint-replay 1276)"
+          export ORCHESTUNE_QUINT_REPLAY_DIR="${QUINT_REPLAY_DIR}"
+          uv run pytest -n "${ORCHESTUNE_TEST_WORKERS}" --no-cov \
+            tests/test_quint_dependency_replay.py \
+            tests/test_dependency_liveness_stateful.py \
+            tests/test_status_reconciliation_stateful.py \
+            tests/test_status_events_stateful.py \
+            tests/test_status_machine_stateful.py \
+            tests/e2e
+          QUINT_SUMMARY="${QUINT_REPLAY_DIR}/test_bounded_exploration_replays_on_production/exploration-summary.json"
+          if [ ! -s "${QUINT_SUMMARY}" ]; then
+            echo "ERROR: the Quint exploration did not run (no ${QUINT_SUMMARY})." >&2
+            exit 1
+          fi
+          cat "${QUINT_SUMMARY}"
+          uv run python scripts/detect_bloat.py --baseline .orchestune/bloat-baseline.json
+
+  ci-ubuntu-shard:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          uv sync --frozen
+
+      - name: Run coverage test shard (Linux)
+        env:
+          ORCHESTUNE_TEST_WORKERS: "4"
+          PYTEST_ADDOPTS: "--durations=30"
+          PYTHONWARNDEFAULTENCODING: "1"
+          COVERAGE_FILE: ".coverage.shard-${{ matrix.shard }}"
+        run: |
+          mapfile -t SHARD_TESTS < <(uv run python scripts/select_test_shard.py \
+            --shard-index ${{ matrix.shard }} \
+            --shard-count 2 \
+            --exclude tests/e2e \
+            --exclude tests/test_quint_dependency_replay.py \
+            --exclude tests/test_dependency_liveness_stateful.py \
+            --exclude tests/test_status_reconciliation_stateful.py \
+            --exclude tests/test_status_events_stateful.py \
+            --exclude tests/test_status_machine_stateful.py)
+          if [ "${#SHARD_TESTS[@]}" -eq 0 ]; then
+            echo "ERROR: select_test_shard.py selected no tests for shard ${{ matrix.shard }}" >&2
+            exit 1
+          fi
+          uv run pytest -n "${ORCHESTUNE_TEST_WORKERS}" \
+            --cov=orchestune --cov-branch --cov-fail-under=0 --cov-report= \
+            "${SHARD_TESTS[@]}"
+
+      - name: Upload shard coverage data
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-coverage-shard-${{ matrix.shard }}
+          path: .coverage.shard-${{ matrix.shard }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  ci:
+    name: ci (ubuntu-latest)
+    runs-on: ubuntu-latest
+    needs: [ci-ubuntu-static, ci-ubuntu-shard]
+    if: always()
+
+    steps:
+      - name: Verify Ubuntu static and shard results
+        run: |
+          if [ "${{ needs.ci-ubuntu-static.result }}" != "success" ]; then
+            echo "Ubuntu static job did not succeed: ${{ needs.ci-ubuntu-static.result }}"
+            exit 1
+          fi
+          if [ "${{ needs.ci-ubuntu-shard.result }}" != "success" ]; then
+            echo "Ubuntu shard jobs did not succeed: ${{ needs.ci-ubuntu-shard.result }}"
+            exit 1
+          fi
+
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          uv sync --frozen
+
+      - name: Download shard coverage data
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ubuntu-coverage-shard-*
+          path: .coverage-artifacts
+          merge-multiple: true
+
+      - name: Combine coverage and enforce 90% gate
+        run: |
+          for shard in 1 2; do
+            if [ ! -f ".coverage-artifacts/.coverage.shard-${shard}" ]; then
+              echo "ERROR: missing coverage data for shard ${shard}" >&2
+              exit 1
+            fi
+          done
+          uv run coverage combine .coverage-artifacts/.coverage.shard-*
+          uv run coverage report --fail-under=90 --skip-covered
 
   ci-windows-shard:
     strategy:

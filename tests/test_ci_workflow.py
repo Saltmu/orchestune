@@ -66,7 +66,7 @@ def test_ci_workflow_uses_setup_uv_and_frozen_sync():
     ), "ci.yml must not contain any reference to poetry"
 
 
-def test_ci_workflow_caches_gitleaks_binary():
+def test_ci_workflow_runs_gitleaks_only_in_static_job():
     ci_workflow_path = os.path.join(
         os.path.dirname(__file__), "..", ".github", "workflows", "ci.yml"
     )
@@ -75,27 +75,16 @@ def test_ci_workflow_caches_gitleaks_binary():
     with open(ci_workflow_path, encoding="utf-8") as f:
         workflow = yaml.safe_load(f)
 
-    job = workflow["jobs"]["ci"]
-    steps = job["steps"]
-
-    cache_steps = [
-        s
-        for s in steps
-        if isinstance(s, dict)
-        and "actions/cache" in s.get("uses", "")
-        and "gitleaks" in s.get("name", "").lower()
-    ]
-    assert cache_steps, "expected actions/cache step for gitleaks in ci.yml"
-    cache_step = cache_steps[0]
-    with_block = cache_step.get("with", {})
-    path = with_block.get("path", "")
-    assert (
-        ".local" in path and "gitleaks" in path
-    ), f"cache path should target .local/bin/gitleaks*: {path}"
-    key = with_block.get("key", "")
-    assert (
-        "runner.os" in key and "gitleaks" in key
-    ), f"cache key should reference runner.os and gitleaks: {key}"
+    jobs = workflow["jobs"]
+    static_steps = jobs["ci-ubuntu-static"]["steps"]
+    assert any(
+        isinstance(s, dict) and "gitleaks/gitleaks-action" in s.get("uses", "")
+        for s in static_steps
+    ), "expected gitleaks/gitleaks-action step in ci-ubuntu-static"
+    for shard_job_name in ("ci-ubuntu-shard", "ci-windows-shard"):
+        for step in jobs[shard_job_name]["steps"]:
+            assert "gitleaks" not in step.get("uses", "")
+            assert "gitleaks" not in step.get("name", "").lower()
 
 
 def test_pytest_addopts_uses_two_workers():
@@ -181,7 +170,8 @@ def test_ci_workflow_scopes_four_workers_and_durations_to_ci_steps():
     assert "ORCHESTUNE_TEST_WORKERS" not in workflow.get("env", {})
     assert "PYTEST_ADDOPTS" not in workflow.get("env", {})
     expected_addopts = {
-        "Run CI checks (Linux)": "--durations=30",
+        "Run static checks, Quint, and non-coverage tests (Linux)": "--durations=30",
+        "Run coverage test shard (Linux)": "--durations=30",
         # Linux enforces the coverage gate; Windows skips the tracing overhead.
         "Run CI checks (Windows)": "--durations=30 --no-cov",
     }
@@ -256,8 +246,8 @@ def test_local_ci_scripts_split_coverage_and_heavy_tests_symmetrically():
             assert target in nocov_line, f"{name}: missing {target} in --no-cov phase"
 
 
-def test_ci_workflow_forces_full_mode_on_linux_and_shards_windows():
-    """Linux keeps the full gate; Windows runs sharded pytest behind an aggregator."""
+def test_ci_workflow_shards_ubuntu_and_combines_coverage():
+    """Linux runs static/Quint + 2 coverage shards behind ci (ubuntu-latest) aggregator."""
     workflow_path = os.path.join(
         os.path.dirname(__file__), "..", ".github", "workflows", "ci.yml"
     )
@@ -265,13 +255,62 @@ def test_ci_workflow_forces_full_mode_on_linux_and_shards_windows():
         workflow = yaml.safe_load(f)
 
     jobs = workflow["jobs"]
-    linux_job = jobs["ci"]
-    assert linux_job["strategy"]["matrix"]["os"] == ["ubuntu-latest"]
-    linux_step = next(
-        s for s in linux_job["steps"] if s["name"] == "Run CI checks (Linux)"
-    )
-    assert "./scripts/local-ci.sh --mode full" in linux_step["run"]
+    static_job = jobs["ci-ubuntu-static"]
+    assert static_job["runs-on"] == "ubuntu-latest"
+    static_runs = "\n".join(s.get("run", "") for s in static_job["steps"])
+    for token in (
+        "ruff format --check",
+        "ruff check",
+        "mypy orchestune tests",
+        "./scripts/quint-check.sh",
+        "tests/test_quint_dependency_replay.py",
+        "tests/e2e",
+        "detect_bloat.py --baseline .orchestune/bloat-baseline.json",
+    ):
+        assert token in static_runs
 
+    shard_job = jobs["ci-ubuntu-shard"]
+    assert shard_job["runs-on"] == "ubuntu-latest"
+    assert shard_job["strategy"]["matrix"]["shard"] == [1, 2]
+    shard_runs = "\n".join(s.get("run", "") for s in shard_job["steps"])
+    for token in (
+        "select_test_shard.py",
+        "--shard-count 2",
+        "--exclude tests/e2e",
+        "--cov=orchestune",
+        "--cov-branch",
+        "--cov-fail-under=0",
+    ):
+        assert token in shard_runs
+    assert any(
+        "actions/upload-artifact" in s.get("uses", "") for s in shard_job["steps"]
+    )
+    for step in shard_job["steps"]:
+        assert "setup-node" not in step.get("uses", "")
+
+    aggregator = jobs["ci"]
+    assert aggregator["name"] == "ci (ubuntu-latest)"
+    assert aggregator["needs"] == ["ci-ubuntu-static", "ci-ubuntu-shard"]
+    assert aggregator["if"] == "always()"
+    agg_runs = "\n".join(s.get("run", "") for s in aggregator["steps"])
+    for token in (
+        "needs.ci-ubuntu-static.result",
+        "needs.ci-ubuntu-shard.result",
+        "coverage combine",
+        "coverage report --fail-under=90",
+    ):
+        assert token in agg_runs
+
+
+def test_ci_workflow_shards_windows_behind_aggregator():
+    """Windows runs 3 sharded pytest jobs behind the ci (windows-latest) aggregator."""
+    workflow_path = os.path.join(
+        os.path.dirname(__file__), "..", ".github", "workflows", "ci.yml"
+    )
+    with open(workflow_path, encoding="utf-8") as f:
+        workflow = yaml.safe_load(f)
+
+    jobs = workflow["jobs"]
     shard_job = jobs["ci-windows-shard"]
     assert shard_job["strategy"]["matrix"]["shard"] == [1, 2, 3]
     assert shard_job["runs-on"] == "windows-latest"
