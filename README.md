@@ -6,6 +6,14 @@
 
 Orchestune turns an approved decomposition plan into dependency-aware GitHub Issues, coordinates agents in isolated worktrees, and links their branches, pull requests, and CI results back to the original task. It runs as a skill for AI coding assistants such as Claude Code, Codex CLI, and Antigravity.
 
+## Documentation
+
+| Layer | Purpose | Documents |
+| :--- | :--- | :--- |
+| **1. Quickstart** | Try Orchestune in 5 minutes (`orchestune trial` or your first Issue task) | [Quickstart Guide](docs/en/quickstart.md) |
+| **2. Operator Guide** | Daily command cheatsheet, `blocked-human-review` triage, recovery guide | [Operator Guide](docs/en/operator-guide.md) |
+| **3. Reference** | Canonical detailed specifications, CLI options, and contracts | [Setup Guide](docs/en/setup.md), [Usage & Command Reference](docs/en/usage.md), [status:* Label Lifecycle](docs/en/status-labels.md), [Verification Contracts](docs/en/verification-contracts.md), [Architecture & Design](docs/en/architecture.md) |
+
 ## Is it for you?
 
 Use Orchestune for features spanning multiple modules, changes with shared interfaces or dependencies, or development of the agent skills themselves. It suits individual developers and small teams who want substantial work to continue while they are away.
