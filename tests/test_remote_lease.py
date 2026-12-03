@@ -287,8 +287,12 @@ def test_list_remote_leases_valid_expired_corrupt_and_filtered(tmp_path: Path) -
     assert e103.parse_error is not None
 
     filtered = list_remote_leases(clone_a, parent_issue_number=1952)
-    assert len(filtered) == 1
-    assert filtered[0].ref == lease_ref_for_issue(101)
+    filtered_by_ref = {entry.ref: entry for entry in filtered}
+    assert set(filtered_by_ref) == {
+        lease_ref_for_issue(101),
+        lease_ref_for_issue(103),
+    }
+    assert filtered_by_ref[lease_ref_for_issue(103)].parse_error is not None
 
 
 def test_lease_contracts_boundary_validation() -> None:

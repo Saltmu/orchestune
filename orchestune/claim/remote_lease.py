@@ -268,8 +268,10 @@ def list_remote_leases(
             record = RemoteLeaseRecord.from_json_text(text)
         except (subprocess.CalledProcessError, OSError, ValueError) as exc:
             parse_error = str(exc)
-        if parent_issue_number is not None and (
-            record is None or record.parent_issue_number != parent_issue_number
+        if (
+            parent_issue_number is not None
+            and record is not None
+            and record.parent_issue_number != parent_issue_number
         ):
             continue
         entries.append(
