@@ -228,6 +228,8 @@ class DispatcherConfig:
     consistency_max_repair_passes: int = 1
 
     installed_review_vendors: frozenset[str] | None = None
+    remote_lease_ttl_seconds: int = 14400
+    integrate_only: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -239,6 +241,14 @@ class DispatcherConfig:
             raise ValueError(
                 f"child_review_gate must be 'required' or 'off', got {self.child_review_gate!r}"
             )
+        if (
+            not isinstance(self.remote_lease_ttl_seconds, int)
+            or isinstance(self.remote_lease_ttl_seconds, bool)
+            or self.remote_lease_ttl_seconds < 60
+        ):
+            raise ValueError("remote_lease_ttl_seconds must be an integer >= 60")
+        if not isinstance(self.integrate_only, bool):
+            raise ValueError("integrate_only must be a boolean")
         self._validate_semantic_review_settings()
         self._validate_stale_read_gate()
         _ = self.integration_execution_policy  # validates the seven #820 settings

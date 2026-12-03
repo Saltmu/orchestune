@@ -528,7 +528,7 @@ def _apply_auto_rebase(ctx: RebaseContext, parent_branch: str) -> None:
     active_task = ctx.active_task
     assert active_task is not None
     config = ctx.config
-    if not config.apply:
+    if not config.apply or config.integrate_only:
         return
 
     if not _prepare_wip_backup_for_rebase(active, config, ctx):

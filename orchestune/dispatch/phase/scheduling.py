@@ -7,10 +7,29 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
+from orchestune.claim.contracts import OwnerKind
+from orchestune.claim.distributed_footprint import (
+    collect_distributed_occupancies,
+    find_distributed_conflicts,
+)
+from orchestune.claim.lease_contracts import (
+    LEASE_SCHEMA_VERSION,
+    LeaseOpStatus,
+    RemoteLeaseEntry,
+    RemoteLeaseRecord,
+)
+from orchestune.claim.ownership import new_claim_id
+from orchestune.claim.remote_lease import (
+    acquire_remote_lease,
+    default_worker_id,
+    list_remote_leases,
+    release_remote_lease,
+)
 from orchestune.dependencies.assessment import (
     DependencyAssessment,
     DependencyState,
@@ -38,6 +57,11 @@ from orchestune.dispatch.launch.service import (
     _is_task_stack_eligible,
 )
 from orchestune.dispatch.locks import ExternalLockScanResult, describe_conflict
+from orchestune.dispatch.phase.gc import (
+    has_origin_remote,
+    record_push_leases,
+    resolve_dispatch_repo_root,
+)
 from orchestune.dispatch.reporting.summary import (
     REASON_ACTOR_UNVERIFIED,
     REASON_DEPENDENCY,
@@ -59,6 +83,7 @@ from orchestune.dispatch.scoring import (
     reconcile_decisions_with_launches,
 )
 from orchestune.execution_profiles import extract_target_name
+from orchestune.infra.git_cli import RemoteRefReadError
 from orchestune.labels import StatusLabel
 from orchestune.ledger.run_state import RunState
 from orchestune.task_metadata import TaskMetadata
@@ -532,36 +557,128 @@ def _filter_deviated_candidates(
     return undeviated
 
 
-def run_scheduling_phase(
+def _read_remote_leases_safe(
+    repo_root: Path,
+) -> tuple[tuple[RemoteLeaseEntry, ...], str | None]:
+    if not has_origin_remote(repo_root):
+        return (), None
+    try:
+        return list_remote_leases(repo_root), None
+    except RemoteRefReadError as exc:
+        return (), str(exc)
+
+
+def _filter_distributed_conflicts(
     ctx: CycleContext,
-    lock_result: ExternalLockScanResult,
-    deviation_events: list[DeviationEvent],
-) -> SchedulingPhaseResult:
-    """起動候補の確定からクオータ判定・実起動までの一連を行う。
-
-    `_filter_deviation_blocked_candidates`（deviation_eventsによる絞り込み）
-    はdispatch_filtersに定義済みのため、ここではそれを呼び出す。
-    """
-    candidate_tasks, task_to_base_branch, skips = _determine_candidate_tasks(
-        ctx, lock_result
+    candidates: list[TaskMetadata],
+    skips: list[SkipRecord],
+) -> tuple[list[TaskMetadata], str | None]:
+    repo_root = resolve_dispatch_repo_root(ctx.config.run_state_path)
+    remote_leases, read_err = _read_remote_leases_safe(repo_root)
+    if read_err is not None:
+        return [], read_err
+    run_state = getattr(ctx, "_completion_reservation_state", RunState())
+    in_progress_tasks = tuple(
+        t for t in ctx.tasks() if StatusLabel.IN_PROGRESS in t.status_labels
     )
-
-    candidate_tasks = _filter_deviated_candidates(
-        ctx, candidate_tasks, deviation_events, skips
+    snapshot = collect_distributed_occupancies(
+        run_state=run_state,
+        remote_leases=remote_leases,
+        in_progress_tasks=in_progress_tasks,
     )
+    kept: list[TaskMetadata] = []
+    for task in candidates:
+        conflicts = find_distributed_conflicts(
+            task,
+            snapshot,
+            candidate_owner_kind=OwnerKind.DISPATCH.value,
+            ignore_issue_numbers=frozenset({task.issue_number}),
+        )
+        if conflicts:
+            detail = ", ".join(f"#{c.issue_number}" for c in conflicts[:3])
+            skips.append(_skip_record(task, "footprint_conflict", detail))
+            continue
+        kept.append(task)
+    return kept, None
 
-    scheduling = ctx.select_tasks(tuple(candidate_tasks))
-    decisions = _collect_selection_skips(ctx, candidate_tasks, scheduling, skips)
+
+def _acquire_push_leases(
+    ctx: CycleContext,
+    selected: Sequence[TaskMetadata],
+    skips: list[SkipRecord],
+) -> tuple[list[TaskMetadata], dict[int, str]]:
+    repo_root = resolve_dispatch_repo_root(ctx.config.run_state_path)
+    if not has_origin_remote(repo_root):
+        return list(selected), {}
+    ttl = ctx.config.remote_lease_ttl_seconds
+    now = datetime.now(UTC)
+    acquired_claims: dict[int, str] = {}
+    launch_ready: list[TaskMetadata] = []
+    for task in selected:
+        claim_id = new_claim_id()
+        rec = RemoteLeaseRecord(
+            schema_version=LEASE_SCHEMA_VERSION,
+            issue_number=task.issue_number,
+            parent_issue_number=getattr(
+                task, "parent_number", ctx.config.parent_issue_number
+            ),
+            owner_kind=OwnerKind.DISPATCH.value,
+            claim_id=claim_id,
+            worker_id=default_worker_id(),
+            footprint=tuple(task.footprint),
+            shared_contract=task.shared_contract,
+            acquired_at=now.isoformat().replace("+00:00", "Z"),
+            expires_at=(now + timedelta(seconds=ttl))
+            .isoformat()
+            .replace("+00:00", "Z"),
+        )
+        res = acquire_remote_lease(repo_root, rec)
+        if res.status is LeaseOpStatus.CONFLICT:
+            skips.append(
+                _skip_record(task, "remote_lease_conflict", "remote lease held")
+            )
+            continue
+        if res.status is not LeaseOpStatus.ACQUIRED:
+            skips.append(_skip_record(task, "remote_lease_error", res.detail))
+            continue
+        acquired_claims[task.issue_number] = claim_id
+        launch_ready.append(task)
+    return launch_ready, acquired_claims
+
+
+def _release_unlaunched_leases(
+    repo_root: Path,
+    acquired_claims: dict[int, str],
+    retained_ids: set[int],
+) -> None:
+    for issue_num, claim_id in acquired_claims.items():
+        if issue_num not in retained_ids:
+            release_remote_lease(repo_root, issue_number=issue_num, claim_id=claim_id)
+
+
+def _emit_dry_run_progress(ctx: CycleContext, selected: Sequence[TaskMetadata]) -> None:
+    for task in selected:
+        ctx.config.progress.emit("task_launch", "planned", task_issue=task.issue_number)
+        ctx.config.progress.emit(
+            "task_launch", "skipped", task_issue=task.issue_number, reason="dry_run"
+        )
+
+
+def _execute_scheduling_launches(
+    ctx: CycleContext,
+    scheduling: SchedulingResult,
+    task_to_base_branch: dict[int, str],
+    candidate_tasks: list[TaskMetadata],
+    skips: list[SkipRecord],
+) -> tuple[list[TaskMetadata], dict[int, str], Mapping[int, str] | None]:
+    to_launch = list(scheduling.selected)
+    acquired_claims: dict[int, str] = {}
     if not ctx.config.apply:
-        for task in scheduling.selected:
-            ctx.config.progress.emit(
-                "task_launch", "planned", task_issue=task.issue_number
-            )
-            ctx.config.progress.emit(
-                "task_launch", "skipped", task_issue=task.issue_number, reason="dry_run"
-            )
+        _emit_dry_run_progress(ctx, to_launch)
+    elif to_launch:
+        to_launch, acquired_claims = _acquire_push_leases(ctx, to_launch, skips)
     launch_result = ctx.launch_tasks(
-        tuple(scheduling.selected),
+        tuple(to_launch),
         tuple(
             StackBase(issue_number, branch)
             for issue_number, branch in sorted(task_to_base_branch.items())
@@ -569,23 +686,68 @@ def run_scheduling_phase(
         tuple(candidate_tasks),
     )
     selected = list(launch_result)
-    failure_reasons = getattr(launch_result, "failure_reasons", None)
+    if acquired_claims:
+        run_state = getattr(ctx, "_completion_reservation_state", None)
+        active_ids = (
+            {wt.core.issue_number for wt in run_state.active_worktrees.values()}
+            if run_state is not None
+            else set()
+        )
+        retained_ids = {t.issue_number for t in selected} | active_ids
+        _release_unlaunched_leases(
+            resolve_dispatch_repo_root(ctx.config.run_state_path),
+            acquired_claims,
+            retained_ids,
+        )
+        retained_claims = {
+            num: cid for num, cid in acquired_claims.items() if num in retained_ids
+        }
+        record_push_leases(ctx.config.run_state_path, retained_claims)
+    return selected, acquired_claims, getattr(launch_result, "failure_reasons", None)
 
+
+def run_scheduling_phase(
+    ctx: CycleContext,
+    lock_result: ExternalLockScanResult,
+    deviation_events: list[DeviationEvent],
+) -> SchedulingPhaseResult:
+    """起動候補の確定からクオータ判定・実起動までの一連を行う。"""
+    if ctx.config.integrate_only:
+        skips = [
+            _skip_record(t, "integrate_only", "integrate_only=true")
+            for t in ctx.queued_tasks()
+        ]
+        return SchedulingPhaseResult([], 0, [], skips=skips)
+    candidate_tasks, task_to_base_branch, skips = _determine_candidate_tasks(
+        ctx, lock_result
+    )
+    candidate_tasks = _filter_deviated_candidates(
+        ctx, candidate_tasks, deviation_events, skips
+    )
+    candidate_tasks, read_err = _filter_distributed_conflicts(
+        ctx, candidate_tasks, skips
+    )
+    if read_err is not None:
+        return SchedulingPhaseResult([], 0, [], skips=skips)
+    scheduling = ctx.select_tasks(tuple(candidate_tasks))
+    decisions = _collect_selection_skips(ctx, candidate_tasks, scheduling, skips)
+    raw_slots = scheduling.quota_slots_available
+    slots = raw_slots or 0
+    if raw_slots is not None and raw_slots <= 0:
+        scheduling = SchedulingResult([], scheduling.decisions, raw_slots)
+    selected, _, failure_reasons = _execute_scheduling_launches(
+        ctx, scheduling, task_to_base_branch, candidate_tasks, skips
+    )
     execution_selections = {
         task.issue_number: resolve_task_execution_selection(task, ctx.config)
         for task in selected
     }
     return SchedulingPhaseResult(
         selected=selected,
-        quota_slots_available=scheduling.quota_slots_available or 0,
-        # 実起動は選出の部分集合になり得る（起動枠の予約失敗・起動失敗）。
-        # レポートが実態と食い違わないよう、起動結果で判定を突き合わせる。
+        quota_slots_available=slots,
         decisions=reconcile_decisions_with_launches(
             decisions, selected, failure_reasons=failure_reasons
         ),
         execution_selections=execution_selections,
-        skips=sorted(
-            skips,
-            key=lambda record: (record.issue_number, record.reason, record.detail),
-        ),
+        skips=sorted(skips, key=lambda r: (r.issue_number, r.reason, r.detail)),
     )
