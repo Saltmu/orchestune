@@ -55,6 +55,7 @@ def test_resolve_payload_from_source_dir(tmp_path: Path):
     assert payload.package_version == current_version
     assert payload.source_kind == "source_directory"
     assert set(payload.skills.keys()) == set(STANDARD_SKILLS)
+    assert "orchestune-worker" in payload.skills
     assert "local-ci-developer" not in payload.skills
     assert "issue-design-review" not in payload.skills
     assert "workflow-template" not in payload.skills

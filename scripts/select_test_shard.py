@@ -40,7 +40,11 @@ def _normalize_rel_path(raw: str) -> str:
     path = raw.strip().replace("\\", "/")
     while path.startswith("./"):
         path = path[2:]
-    return path.lstrip("/")
+    return path.strip("/")
+
+
+def _is_excluded(rel: str, excluded: set[str]) -> bool:
+    return rel in excluded or any(rel.startswith(f"{entry}/") for entry in excluded)
 
 
 def collect_test_files(worktree_root: Path, excludes: Sequence[str]) -> tuple[str, ...]:
@@ -48,13 +52,13 @@ def collect_test_files(worktree_root: Path, excludes: Sequence[str]) -> tuple[st
     tests_dir = worktree_root / "tests"
     if not tests_dir.is_dir():
         return ()
-    excluded = {_normalize_rel_path(entry) for entry in excludes}
+    excluded = {norm for entry in excludes if (norm := _normalize_rel_path(entry))}
     collected = []
     for path in tests_dir.rglob("test_*.py"):
         if not path.is_file():
             continue
         rel = path.relative_to(worktree_root).as_posix()
-        if rel not in excluded:
+        if not _is_excluded(rel, excluded):
             collected.append(rel)
     return tuple(sorted(collected))
 

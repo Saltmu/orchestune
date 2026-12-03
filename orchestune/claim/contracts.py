@@ -14,6 +14,7 @@ from orchestune.exit_codes import TaskExitCode, claim_failure_exit_code
 from orchestune.ownership_contracts import ClaimStage as ClaimStage
 from orchestune.ownership_contracts import OwnerKind as OwnerKind
 from orchestune.ownership_contracts import ReservationKind as ReservationKind
+from orchestune.task_metadata import TaskMetadata
 
 ClaimExitCode = TaskExitCode
 
@@ -40,6 +41,8 @@ class ClaimFailureReason(str, Enum):
     LABEL_UPDATE_FAILED = "label_update_failed"
     FORGE_UNAVAILABLE = "forge_unavailable"
     NOT_AN_ISSUE = "not_an_issue"
+    NO_ELIGIBLE_TASK = "no_eligible_task"
+    REMOTE_LEASE_CONFLICT = "remote_lease_conflict"
 
 
 class ClaimConflictReason(str, Enum):
@@ -109,6 +112,7 @@ class ClaimRequest:
     # 場合は既定（`task`）。`cloud-routine`ターゲットでは計画側が`claude`を
     # 渡し、claimが作成するブランチを計画・ジャーナルと一致させる。
     branch_prefix: str | None = None
+    claim_id: str | None = None
 
     def canonical_branch(self, issue_number: int, subtask_id: str | None) -> str:
         """このリクエストでclaimが作成するタスクブランチ名（#2065）。"""
@@ -117,6 +121,25 @@ class ClaimRequest:
             subtask_id,
             prefix=self.branch_prefix or DEFAULT_TASK_BRANCH_PREFIX,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class SkipSummaryEntry:
+    """Reason why a candidate task was excluded from `claim --next` selection."""
+
+    issue_number: int
+    reason: str
+    detail: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class NextClaimSelection:
+    """Ranked candidate selection result from `select_next_claim_candidate`."""
+
+    selected: TaskMetadata | None
+    ranked_candidates: tuple[TaskMetadata, ...]
+    skips: tuple[SkipSummaryEntry, ...]
+    selection_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -135,3 +158,6 @@ class ClaimOutcome:
     failure: ClaimFailure | None = None
     owner_token: str | None = field(default=None, repr=False)
     warnings: tuple[ClaimOverlapWarning, ...] = ()
+    lease_ref: str | None = None
+    selection_reason: str | None = None
+    skips: tuple[SkipSummaryEntry, ...] = ()

@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
+import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
+from orchestune.claim.lease_contracts import LeaseOpStatus, RemoteLeaseEntry
+from orchestune.claim.remote_lease import list_remote_leases, release_remote_lease
+from orchestune.claim.workspace import resolve_claim_workspace
 from orchestune.consistency.engine import ConsistencyEngine
 from orchestune.consistency.invariants.execution import (
     RUN_STATE_STALE,
@@ -62,6 +70,7 @@ from orchestune.dispatch.gc.zombies import (
     build_interactive_exclusion_event,
     execute_reclaim_repair_command,
 )
+from orchestune.infra.git_cli import RemoteRefReadError, run_git
 from orchestune.labels import StatusLabel
 from orchestune.ledger.run_state import ActiveWorktree, RunState
 from orchestune.models import PrRecord
@@ -383,6 +392,285 @@ def build_gc_reclaim_handler(
     return execute
 
 
+_gc_logger = logging.getLogger(__name__)
+
+
+def _parse_iso_utc(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def has_origin_remote(repo_root: Path) -> bool:
+    """Return True if `origin` remote is configured for `repo_root`."""
+    if not (repo_root / ".git").exists():
+        return False
+    try:
+        res = run_git(["remote", "get-url", "origin"], cwd=repo_root, check=False)
+        if (
+            res.returncode != 0
+            or not isinstance(res.stdout, str)
+            or not res.stdout.strip()
+        ):
+            return False
+        gd = run_git(["rev-parse", "--git-common-dir"], cwd=repo_root, check=False)
+        return (
+            gd.returncode == 0
+            and isinstance(gd.stdout, str)
+            and bool(gd.stdout.strip())
+        )
+    except (subprocess.SubprocessError, OSError):
+        return False
+
+
+def resolve_dispatch_repo_root(run_state_path: Path) -> Path:
+    """Resolve the git repository root when run_state_path belongs to it or its claim workspace."""
+    try:
+        ws = resolve_claim_workspace(explicit_state_path=run_state_path)
+        if getattr(ws, "run_state_path", None) is None:
+            return ws.repository_root
+        default_ws = resolve_claim_workspace()
+        resolved_state = run_state_path.resolve()
+        if (
+            resolved_state == default_ws.run_state_path.resolve()
+            or resolved_state.is_relative_to(ws.repository_root.resolve())
+        ):
+            return ws.repository_root
+    except Exception:  # noqa: BLE001 - isolated tmp_path tests without a git repo
+        pass
+    return run_state_path.parent
+
+
+def _pr_activity_timestamp(pr: PrRecord, repo_root: Path) -> datetime | None:
+    created_dt = _parse_iso_utc(pr.created_at)
+    if not pr.head_sha:
+        return created_dt
+    try:
+        res = run_git(
+            ["log", "-1", "--format=%cI", pr.head_sha], cwd=repo_root, check=False
+        )
+        if res.returncode == 0:
+            commit_dt = _parse_iso_utc(res.stdout.strip())
+            if commit_dt is not None:
+                return max(commit_dt, created_dt) if created_dt else commit_dt
+    except (subprocess.SubprocessError, OSError):
+        pass
+    # Fail-closed: if head_sha cannot be resolved locally, treat activity as unknown.
+    return None
+
+
+def _has_recent_open_pr_activity(
+    issue_number: int,
+    open_prs: Sequence[PrRecord],
+    repo_root: Path,
+    now_dt: datetime,
+    ttl_seconds: int,
+) -> bool:
+    for pr in open_prs:
+        if issue_number not in pr.closes_issue_numbers:
+            continue
+        activity_dt = _pr_activity_timestamp(pr, repo_root)
+        if activity_dt is None:
+            return True
+        if (now_dt - activity_dt).total_seconds() <= ttl_seconds:
+            return True
+    return False
+
+
+def _is_expired_lease_reclaimable(
+    entry: RemoteLeaseEntry,
+    repo_root: Path,
+    forge: Any,
+    open_prs: Sequence[PrRecord],
+    now_dt: datetime,
+    ttl_seconds: int,
+) -> bool:
+    if entry.record is None or not entry.record.is_expired(now=now_dt):
+        return False
+    try:
+        issue = forge.get_issue(entry.record.issue_number)
+    except Exception:  # noqa: BLE001 - fail-closed when Forge state cannot be verified
+        return False
+    if issue is None:
+        return False
+    labels = set(issue.labels)
+    if (
+        issue.state.upper() == "CLOSED"
+        or StatusLabel.DONE.value in labels
+        or StatusLabel.QUEUED.value in labels
+    ):
+        return True
+    if StatusLabel.IN_PROGRESS.value in labels:
+        return not _has_recent_open_pr_activity(
+            issue.number, open_prs, repo_root, now_dt, ttl_seconds
+        )
+    return False
+
+
+def _process_lease_entry(
+    entry: RemoteLeaseEntry,
+    repo_root: Path,
+    forge: Any,
+    prs: Sequence[PrRecord],
+    now_dt: datetime,
+    ttl_seconds: int,
+    *,
+    apply: bool,
+) -> dict[str, Any] | None:
+    if entry.record is None or entry.parse_error is not None:
+        _gc_logger.warning("Corrupt remote lease %s: %s", entry.ref, entry.parse_error)
+        return {
+            "ref": entry.ref,
+            "action": "corrupt_lease_warning",
+            "error": entry.parse_error or "missing_record",
+        }
+    if not _is_expired_lease_reclaimable(
+        entry, repo_root, forge, prs, now_dt, ttl_seconds
+    ):
+        return None
+    if apply:
+        release_remote_lease(
+            repo_root,
+            issue_number=entry.record.issue_number,
+            claim_id=entry.record.claim_id,
+            expected_sha=entry.commit_sha,
+        )
+    return {
+        "issue_number": entry.record.issue_number,
+        "ref": entry.ref,
+        "action": "released" if apply else "preview_release",
+    }
+
+
+def collect_expired_remote_leases(
+    repo_root: Path,
+    forge: Any,
+    open_prs: Sequence[PrRecord],
+    *,
+    apply: bool,
+    ttl_seconds: int = 14400,
+    now: float | None = None,
+) -> list[dict[str, Any]]:
+    """Fail-closed collection of expired remote leases."""
+    if not has_origin_remote(repo_root):
+        return []
+    try:
+        entries = list_remote_leases(repo_root)
+    except RemoteRefReadError as exc:
+        _gc_logger.warning("Failed to list remote leases: %s", exc)
+        return []
+    if not entries:
+        return []
+    now_dt = datetime.now(UTC) if now is None else datetime.fromtimestamp(now, UTC)
+    prs = open_prs or (forge.list_open_prs() if hasattr(forge, "list_open_prs") else ())
+    results: list[dict[str, Any]] = []
+    for entry in entries:
+        item = _process_lease_entry(
+            entry, repo_root, forge, prs, now_dt, ttl_seconds, apply=apply
+        )
+        if item is not None:
+            results.append(item)
+    return results
+
+
+def _push_lease_map_path(run_state_path: Path) -> Path:
+    return run_state_path.with_suffix(".push_leases.json")
+
+
+def _load_push_leases(run_state_path: Path) -> dict[int, str]:
+    path = _push_lease_map_path(run_state_path)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {int(k): str(v) for k, v in data.items() if str(v).strip()}
+    except (OSError, ValueError, TypeError):
+        return {}
+    return {}
+
+
+def _save_push_leases(run_state_path: Path, mapping: dict[int, str]) -> None:
+    path = _push_lease_map_path(run_state_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {str(k): v for k, v in sorted(mapping.items())}
+    path.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+
+
+def record_push_leases(run_state_path: Path, claims: Mapping[int, str]) -> None:
+    """Persist acquired Push lease claim_ids keyed by issue number."""
+    if not claims:
+        return
+    mapping = _load_push_leases(run_state_path)
+    mapping.update(claims)
+    _save_push_leases(run_state_path, mapping)
+
+
+def _release_retired_dispatch_leases(
+    repo_root: Path,
+    before_issues: set[int],
+    run_state: RunState,
+    run_state_path: Path,
+) -> None:
+    if not has_origin_remote(repo_root):
+        return
+    lease_map = _load_push_leases(run_state_path)
+    after_issues = {wt.core.issue_number for wt in run_state.active_worktrees.values()}
+    retired = (before_issues | set(lease_map)) - after_issues
+    if not retired:
+        return
+    changed = False
+    for issue_num in sorted(retired):
+        expected_claim_id = lease_map.get(issue_num)
+        if expected_claim_id is None:
+            continue
+        res = release_remote_lease(
+            repo_root, issue_number=issue_num, claim_id=expected_claim_id
+        )
+        if res.status != LeaseOpStatus.FAILED:
+            lease_map.pop(issue_num, None)
+            changed = True
+    if changed:
+        _save_push_leases(run_state_path, lease_map)
+
+
+def _run_gc_reclaim_repair(
+    run_state: RunState,
+    tasks_by_issue: Mapping[int, TaskMetadata],
+    config: DispatcherConfig,
+    completion_events: list[CompletionEvent],
+    prs: tuple[PrRecord, ...],
+    events: list[CompletionEvent],
+    observed_now: float,
+) -> Any:
+    adapter = _GcReclaimAdapter(run_state, tasks_by_issue, config, prs, observed_now)
+    supervisor = _gc_supervisor()
+    initial_scan = supervisor.full_scan("gc-reclaim", observer=adapter, deriver=adapter)
+    reclaim = build_gc_reclaim_handler(
+        run_state,
+        tasks_by_issue,
+        config,
+        completion_events,
+        prs,
+        event_sink=events,
+        now=observed_now,
+    )
+    executor = DispatchRepairExecutorAdapter({COMMAND_RECLAIM: reclaim})
+    supervisor.repair_until_stable(
+        initial_scan,
+        observer=adapter,
+        deriver=adapter,
+        executor=executor,
+        allowlist=DEFAULT_SELF_HEALING_REPAIR_ALLOWLIST & {COMMAND_RECLAIM},
+        max_passes=1,
+    )
+    return supervisor.cycle_report(mode=ConsistencyMode.REPAIR)
+
+
 def run_gc_phase(
     run_state: RunState,
     tasks_by_issue: Mapping[int, TaskMetadata],
@@ -394,42 +682,41 @@ def run_gc_phase(
 ) -> GcPhaseResult:
     observed_now = time.time() if now is None else now
     prs = tuple(open_prs or ())
-    # #1526: release closed-target interactive claims before reclaim and launch,
-    # so a task that only overlaps a merged PR's leftover claim starts this cycle.
+    repo_root = resolve_dispatch_repo_root(config.run_state_path)
+    before_issues = {wt.core.issue_number for wt in run_state.active_worktrees.values()}
+    collect_expired_remote_leases(
+        repo_root,
+        config.resolved_forge,
+        prs,
+        apply=config.apply,
+        ttl_seconds=config.remote_lease_ttl_seconds,
+        now=observed_now,
+    )
     events: list[CompletionEvent] = list(
         release_closed_target_claims(run_state, config, now=observed_now, open_prs=prs)
     )
     events.extend(
         diagnose_unattended_interactive_claims(run_state, config, open_prs=prs)
     )
-    adapter = _GcReclaimAdapter(run_state, tasks_by_issue, config, prs, observed_now)
-    supervisor = _gc_supervisor()
-    initial_scan = supervisor.full_scan("gc-reclaim", observer=adapter, deriver=adapter)
-    executor = DispatchRepairExecutorAdapter(
-        {
-            COMMAND_RECLAIM: build_gc_reclaim_handler(
-                run_state,
-                tasks_by_issue,
-                config,
-                completion_events,
-                prs,
-                event_sink=events,
-                now=observed_now,
-            )
-        }
+    consistency = _run_gc_reclaim_repair(
+        run_state, tasks_by_issue, config, completion_events, prs, events, observed_now
     )
-    supervisor.repair_until_stable(
-        initial_scan,
-        observer=adapter,
-        deriver=adapter,
-        executor=executor,
-        allowlist=DEFAULT_SELF_HEALING_REPAIR_ALLOWLIST & {COMMAND_RECLAIM},
-        max_passes=1,
-    )
+    if config.apply:
+        _release_retired_dispatch_leases(
+            repo_root, before_issues, run_state, config.run_state_path
+        )
     return GcPhaseResult(
         completion_events=tuple([*completion_events, *events]),
-        consistency=supervisor.cycle_report(mode=ConsistencyMode.REPAIR),
+        consistency=consistency,
     )
 
 
-__all__ = ["GcPhaseResult", "build_gc_reclaim_handler", "run_gc_phase"]
+__all__ = [
+    "GcPhaseResult",
+    "build_gc_reclaim_handler",
+    "collect_expired_remote_leases",
+    "has_origin_remote",
+    "record_push_leases",
+    "resolve_dispatch_repo_root",
+    "run_gc_phase",
+]

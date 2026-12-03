@@ -17,6 +17,12 @@ from orchestune.claim.contracts import (
     OwnerKind,
     ReservationKind,
 )
+from orchestune.claim.distributed_footprint import (
+    ActiveOccupancy,
+    DistributedOccupancySnapshot,
+    OccupancySource,
+    remote_only_occupancies,
+)
 from orchestune.dag.contracts import is_contract_writer
 from orchestune.ledger.active_lifecycle import (
     has_completion_reservation as has_completion_reservation,
@@ -108,9 +114,14 @@ def build_claim_info(request: ClaimRequest, task_metadata: TaskMetadata) -> Clai
     reservation_kind = (
         ReservationKind.FOOTPRINT if footprint else ReservationKind.REPOSITORY
     )
+    claim_id = (
+        request.claim_id.strip()
+        if request.claim_id and request.claim_id.strip()
+        else new_claim_id()
+    )
     return ClaimInfo(
         owner_kind=request.owner_kind.value,
-        claim_id=new_claim_id(),
+        claim_id=claim_id,
         claim_stage=ClaimStage.RESERVED.value,
         reservation_kind=reservation_kind.value,
         owner_token_digest=owner_token_digest(token),
@@ -180,8 +191,105 @@ def _overlap_warning(
     )
 
 
+def _synthetic_active_from_occupancy(occ: ActiveOccupancy) -> ActiveWorktree:
+    reservation_kind = (
+        ReservationKind.REPOSITORY.value
+        if occ.is_repository_reservation
+        else ReservationKind.FOOTPRINT.value
+    )
+    valid_owner = (
+        occ.owner_kind if occ.owner_kind in ("dispatch", "interactive") else "dispatch"
+    )
+    return ActiveWorktree.from_records(
+        core=ActiveWorktreeCore(occ.issue_number, "", "", occ.footprint),
+        launch=LaunchInfo(),
+        claim=ClaimInfo(
+            owner_kind=valid_owner,
+            claim_id=occ.claim_id or "",
+            reservation_kind=reservation_kind,
+        ),
+        completion=ActiveCompletionJournal(),
+    )
+
+
+def _conflict_with_distributed_occupancy(
+    reservation: ActiveWorktree,
+    reservation_task: TaskMetadata | None,
+    occ: ActiveOccupancy,
+) -> ClaimConflict | None:
+    if occ.is_unparseable_lease:
+        return ClaimConflict(
+            ClaimConflictReason.REPOSITORY_RESERVATION,
+            _synthetic_active_from_occupancy(occ),
+        )
+    if occ.issue_number == reservation.core.issue_number:
+        return ClaimConflict(
+            ClaimConflictReason.SAME_ISSUE,
+            _synthetic_active_from_occupancy(occ),
+        )
+    if _is_repository_reservation(reservation) or occ.is_repository_reservation:
+        return ClaimConflict(
+            ClaimConflictReason.REPOSITORY_RESERVATION,
+            _synthetic_active_from_occupancy(occ),
+        )
+    if set(reservation.core.declared_footprint) & set(occ.footprint):
+        return ClaimConflict(
+            ClaimConflictReason.FOOTPRINT_OVERLAP,
+            _synthetic_active_from_occupancy(occ),
+        )
+    if (
+        reservation_task is not None
+        and is_contract_writer(reservation_task)
+        and occ.writes_shared_contract
+        and reservation_task.shared_contract is not None
+        and reservation_task.shared_contract in occ.all_shared_contracts()
+    ):
+        return ClaimConflict(
+            ClaimConflictReason.SHARED_CONTRACT,
+            _synthetic_active_from_occupancy(occ),
+        )
+    return None
+
+
+def _check_distributed_conflicts(
+    reservation: ActiveWorktree,
+    reservation_task: TaskMetadata | None,
+    run_state: RunState,
+    distributed: DistributedOccupancySnapshot,
+) -> ClaimConflict | None:
+    del (
+        run_state
+    )  # Local active_worktrees are already evaluated with warning semantics.
+    if distributed.read_error is not None:
+        return ClaimConflict(
+            ClaimConflictReason.REPOSITORY_RESERVATION,
+            _synthetic_active_from_occupancy(
+                ActiveOccupancy(
+                    issue_number=0,
+                    owner_kind="unknown",
+                    footprint=(),
+                    shared_contract=None,
+                    source=OccupancySource.REMOTE_LEASE,
+                    is_repository_reservation=True,
+                    is_unparseable_lease=True,
+                )
+            ),
+        )
+    for occ in remote_only_occupancies(distributed).occupancies:
+        conflict = _conflict_with_distributed_occupancy(
+            reservation, reservation_task, occ
+        )
+        if conflict is not None:
+            return conflict
+    return None
+
+
 def assess_claim_conflicts(
-    reservation: ActiveWorktree, run_state: RunState, view: ClaimConflictView
+    reservation: ActiveWorktree,
+    run_state: RunState,
+    view: ClaimConflictView,
+    *,
+    distributed: DistributedOccupancySnapshot | None = None,
 ) -> ClaimConflictAssessment:
     """Scan every active reservation for a blocking conflict and overlap warnings.
 
@@ -204,6 +312,12 @@ def assess_claim_conflicts(
             return ClaimConflictAssessment(conflict, tuple(warnings))
         if overlap:
             warnings.append(_overlap_warning(active, overlap))
+    if distributed is not None:
+        dist_conflict = _check_distributed_conflicts(
+            reservation, reservation_task, run_state, distributed
+        )
+        if dist_conflict is not None:
+            return ClaimConflictAssessment(dist_conflict, tuple(warnings))
     return ClaimConflictAssessment(None, tuple(warnings))
 
 

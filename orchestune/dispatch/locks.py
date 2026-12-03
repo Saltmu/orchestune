@@ -10,6 +10,11 @@ from pathlib import Path
 from typing import Protocol
 
 from orchestune.branch_naming import build_task_branch_name
+from orchestune.claim.distributed_footprint import (
+    DistributedOccupancySnapshot,
+    find_distributed_conflicts,
+    remote_only_occupancies,
+)
 from orchestune.dependencies.assessment import (
     DependencyAssessment,
     DependencyState,
@@ -53,6 +58,7 @@ def _is_hotspot(path: str) -> bool:
 
 KIND_BRANCH_DIFF_UNKNOWN = "branch-diff-unknown"
 KIND_PR_FILES_TRUNCATED = "pr-files-truncated"
+KIND_REMOTE_LEASE = "remote-lease"
 
 
 def _collect_branch_footprints(
@@ -343,6 +349,64 @@ def _escalated_issue_numbers(tasks: Iterable[TaskMetadata]) -> frozenset[int]:
     )
 
 
+def _distributed_conflicts(
+    task: TaskMetadata,
+    distributed: DistributedOccupancySnapshot | None,
+) -> tuple[ExternalLockConflict, ...]:
+    if distributed is None:
+        return ()
+    if distributed.read_error is not None:
+        return (ExternalLockConflict(KIND_REMOTE_LEASE, "remote-lease(read-error)"),)
+    remote_only = remote_only_occupancies(distributed)
+    matched = find_distributed_conflicts(
+        task, remote_only, candidate_owner_kind="dispatch"
+    )
+    task_footprint = {path for path in task.footprint if not _is_hotspot(path)}
+    results: list[ExternalLockConflict] = []
+    for occ in matched:
+        source = (
+            f"remote-lease(#{occ.issue_number})"
+            if occ.issue_number > 0
+            else "remote-lease(unparseable)"
+        )
+        files = (
+            ()
+            if occ.is_unparseable_lease or occ.is_repository_reservation
+            else _overlapping_files(task_footprint, occ.footprint)
+        )
+        results.append(ExternalLockConflict(KIND_REMOTE_LEASE, source, files))
+    return tuple(results)
+
+
+def _scan_single_task_conflicts(
+    task: TaskMetadata,
+    *,
+    active_set: set[str],
+    prs: list[PrRecord],
+    branch_footprints: list[tuple[str, set[str]]],
+    unknown_branches: list[str],
+    view: LockDependencyView,
+    completed_dependency_evidence: Mapping[
+        tuple[int, int], CompletedDependencyBranchEvidence
+    ],
+    distributed_occupancies: DistributedOccupancySnapshot | None,
+) -> tuple[ExternalLockConflict, ...]:
+    dependency_branches = _direct_dependency_canonical_branches(task, view)
+    evidence = _validated_completed_dependency_evidence(
+        task, view, completed_dependency_evidence
+    )
+    local_conflicts = _collect_task_conflicts(
+        task,
+        active_set,
+        prs,
+        branch_footprints,
+        unknown_branches,
+        dependency_branches,
+        evidence,
+    )
+    return (*local_conflicts, *_distributed_conflicts(task, distributed_occupancies))
+
+
 def scan_external_locks(
     queued_tasks: list[TaskMetadata],
     remote_branches: Iterable[tuple[str, tuple[str, ...] | None]],
@@ -354,6 +418,7 @@ def scan_external_locks(
         tuple[int, int], CompletedDependencyBranchEvidence
     ]
     | None = None,
+    distributed_occupancies: DistributedOccupancySnapshot | None = None,
 ) -> ExternalLockScanResult:
     """`view`(#869)は`depends_on`の依存識別・実効状態(`DependencyAssessment`)・
     正規branchの参照に使う。実運用(`phase.rebase._decide_external_lock_sync`)
@@ -378,18 +443,15 @@ def scan_external_locks(
             if currently_locked:
                 to_unlock.append(task)
             continue
-
-        dependency_branches = _direct_dependency_canonical_branches(task, view)
-        conflicts = _collect_task_conflicts(
+        conflicts = _scan_single_task_conflicts(
             task,
-            active_set,
-            prs,
-            branch_footprints,
-            unknown_branches,
-            dependency_branches,
-            _validated_completed_dependency_evidence(
-                task, view, completed_dependency_evidence or {}
-            ),
+            active_set=active_set,
+            prs=prs,
+            branch_footprints=branch_footprints,
+            unknown_branches=unknown_branches,
+            view=view,
+            completed_dependency_evidence=completed_dependency_evidence or {},
+            distributed_occupancies=distributed_occupancies,
         )
         if conflicts:
             conflicts_by_issue[task.issue_number] = conflicts
@@ -398,13 +460,15 @@ def scan_external_locks(
         elif currently_locked:
             to_unlock.append(task)
 
-    escalated = _escalated_issue_numbers(queued_tasks)
-    return ExternalLockScanResult(to_lock, to_unlock, conflicts_by_issue, escalated)
+    return ExternalLockScanResult(
+        to_lock, to_unlock, conflicts_by_issue, _escalated_issue_numbers(queued_tasks)
+    )
 
 
 _CONFLICT_KIND_LABELS = {
     KIND_BRANCH: "リモートブランチ",
     KIND_PR: "PR",
+    KIND_REMOTE_LEASE: "リモートリース",
 }
 
 NOTICE_KIND_EXTERNAL_LOCK = "external-lock"
@@ -444,6 +508,8 @@ def describe_conflict(conflict: ExternalLockConflict) -> str:
         return f"{conflict.source} (diff unavailable)"
     if conflict.kind == KIND_PR_FILES_TRUNCATED:
         return f"{conflict.source} (file list truncated)"
+    if conflict.kind == KIND_REMOTE_LEASE and not conflict.files:
+        return f"{conflict.source} (fail-closed)"
     return f"{conflict.source} [{', '.join(conflict.files)}]"
 
 

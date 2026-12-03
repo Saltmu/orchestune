@@ -540,7 +540,8 @@ def _after_cycle(
     wait = options.interval
     cooldown = None
     if (
-        state is not None
+        not config.integrate_only
+        and state is not None
         and not state.active_worktrees
         and not pending
         and not outcome.exit_code

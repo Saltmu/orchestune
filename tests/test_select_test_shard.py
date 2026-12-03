@@ -122,3 +122,13 @@ def test_cli_json_output_is_deterministic() -> None:
     assert payload["shard_count"] == 3
     assert payload["excluded"] == sorted(QUINT_EXCLUDES)
     assert payload["tests"] == list(select_test_shard(ROOT, 1, 3, QUINT_EXCLUDES))
+
+
+def test_collect_test_files_excludes_directory_prefix(tmp_path: Path) -> None:
+    tests_dir = tmp_path / "tests"
+    (tests_dir / "e2e").mkdir(parents=True)
+    (tests_dir / "e2e_extra").mkdir(parents=True)
+    for rel in ("test_a.py", "e2e/test_b.py", "e2e/test_c.py", "e2e_extra/test_d.py"):
+        (tests_dir / rel).write_text("", encoding="utf-8")
+    collected = collect_test_files(tmp_path, ("tests/e2e",))
+    assert collected == ("tests/e2e_extra/test_d.py", "tests/test_a.py")

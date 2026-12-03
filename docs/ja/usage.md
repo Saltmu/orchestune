@@ -1145,6 +1145,26 @@ MCP の `--validate-request` は、`request_operation: replace`、置換元の i
 
 待機プロセスは `wait_for_review.py` の1本のみとし、バックグラウンド実行をポーリングループで監視する二重構造や、コマンドライン文字列に自己一致してハング・異常終了を引き起こす `pgrep -f` / `pkill -f` は厳禁です。ツール呼び出しが yield した場合は新しいプロセスを起動せず、同一 session/task ID への再接続や完了通知を利用してください。ツールの実行上限を設定できる場合は、polling や最終 HEAD 取得の余裕を `--timeout` に加算して強制終了を防ぎます。`--no-post --round <n>` による再開は必ず元の待機プロセスの終了を確認後に行い、終了確認不能時の多重起動や内部投稿制御を根拠にした並行待機は行わないでください。
 
+### Pull 型参加ワーカー（`orchestune claim --next` と `orchestune-worker`）
+
+別マシン・別 clone・対話セッションから実行ワーカーとして参加する場合は、`orchestune claim --next` で次の着手可能タスクを取得できます。制御・統合側は単一所有者を維持したまま、タスク実行だけを複数マシンへ分散できます（Push / Pull ハイブリッド運用）。
+
+```bash
+# プレビュー（候補・スキップ理由のみ確認し、状態やリースは変更しない）
+orchestune claim --next -p <parent_issue_number> --json
+
+# 次の着手可能タスクを取得し、リモート CAS リースと worktree を確保
+orchestune claim --next -p <parent_issue_number> --apply --json
+```
+
+主な終了コードは次のとおりです。
+
+- `0`: 選出成功。`issue_number` / `claim_id` / `branch` / `worktree_path` / `base_ref` が出力されます。該当 `worktree_path` へ移動して実装・CI・PR・レビューを進め、完了時は `orchestune complete --apply` で Outcome Record 投稿とリモートリース解放を行います。
+- `23` (`NO_ELIGIBLE_TASK`): 依存関係・3 層分散 Footprint 競合・既存リモートリース等により着手可能なタスクがない場合の正常終了です（`skips` にスキップ理由が含まれます）。
+- `24` (`REMOTE_LEASE_CONFLICT`): 同一タスクのリモートリース取得で他者と競合した場合の安全停止です（手動でのラベル操作やリース削除は行いません）。
+
+参加マシン向けの薄いラッパースキルとして `skills/orchestune-worker/SKILL.md` が提供されており、制御側の親マシンが `orchestune-dispatch --apply --integrate-only -p <parent_issue_number>`（必要に応じて `--loop` を併用）で統合と GC に専念する構成と組み合わせて運用できます。
+
 ## 8. ローカルCI証跡の保存と完了処理 (`orchestune complete`)
 
 `orchestune complete` の成功は、固定したOutcome Recordの投稿、結果に対応するIssueラベル（`status:done` / `status:blocked` / `status:not-needed`）の確認、および共有台帳へのhandoffとreplay receiptの永続保存が成立したことを意味します。PRマージ、対応不要の独立レビュー承認、worktree回収の完了までは意味しません。`done` は公開前にローカルCI、PR/head、子レビュー証跡（[§4.5](#45-子レビュー証跡ゲートと第2層セマンティックレビューゲート)）、トークン上限の証跡を検証し、GCはその証跡を消費します。予約なしの旧完了経路ではGC側のトークン上限判定を維持します。

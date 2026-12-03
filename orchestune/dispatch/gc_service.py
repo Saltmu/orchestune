@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
+from orchestune.claim.remote_lease import list_remote_leases
 from orchestune.claim.workspace import ClaimWorkspace, resolve_claim_workspace
 from orchestune.dispatch.cycle.events import TokenHoldCompletion
 from orchestune.dispatch.cycle.records import CompletionReceipt
@@ -37,7 +38,12 @@ from orchestune.dispatch.gc.policy_discovery import (
     reclaim_completed_tokens,
 )
 from orchestune.dispatch.gc.unclaimed import unclaimed_completion_events
+from orchestune.dispatch.phase.gc import (
+    collect_expired_remote_leases,
+    has_origin_remote,
+)
 from orchestune.forge import GitHubForge
+from orchestune.infra.git_cli import RemoteRefReadError
 from orchestune.infra.process_utils import (
     FileLockContentionError,
     run_state_lock,
@@ -158,7 +164,39 @@ def _preview(
         items.append(
             _make_item(key, item, action, plan.reason, plan.worktree_action, workspace)
         )
+    items.extend(_remote_lease_gc_items(workspace, forge, forge_factory, apply=False))
     return GcRunResult(tuple(items), skipped, (), 0)
+
+
+def _remote_lease_gc_items(
+    workspace: ClaimWorkspace,
+    forge: HandoffForge | None,
+    forge_factory: Callable[[], HandoffForge],
+    *,
+    apply: bool,
+) -> list[GcItemResult]:
+    repo_root = getattr(workspace, "repository_root", None)
+    if repo_root is None or not has_origin_remote(repo_root):
+        return []
+    try:
+        if not list_remote_leases(repo_root):
+            return []
+    except RemoteRefReadError:
+        return []
+    active_forge = forge if forge is not None else forge_factory()
+    events = collect_expired_remote_leases(repo_root, active_forge, (), apply=apply)
+    return [
+        GcItemResult(
+            key=str(ev.get("issue_number") or ev.get("ref") or "remote_lease"),
+            issue_number=int(ev.get("issue_number") or 0),
+            result=None,
+            action=str(ev["action"]),
+            reason=str(ev.get("error") or "expired_remote_lease"),
+            worktree_path="",
+            worktree_action="none",
+        )
+        for ev in events
+    ]
 
 
 def _run_state_lock_error(exc: RuntimeError) -> bool:
@@ -195,6 +233,7 @@ def _apply_locked(
         [e for e in policy_events if str(e["issue_number"]) not in active]
     )
     items.extend(closed_items)
+    items.extend(_remote_lease_gc_items(workspace, forge, forge_factory, apply=True))
     receipts: list[CompletionReceipt] = []
     result = _run_candidates(
         candidates, held_issues, request, workspace, forge, items, receipts, skipped

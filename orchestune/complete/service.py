@@ -12,6 +12,7 @@ from typing import Any, Protocol, TypedDict, cast
 from uuid import uuid4
 
 from orchestune.claim.local_identity import validate_local_claim
+from orchestune.claim.next_selector import release_lease_on_complete
 from orchestune.claim.ownership import owner_token_digest
 from orchestune.claim.workspace import (
     ClaimWorkspace,
@@ -844,7 +845,13 @@ def _publish_request(
         context = PublicationContext(request, state_path, worktree, forge, active)
         record = _select_record(context, state, repository, policy, progress)
         _reject_policy(context, record)
-        return publish_reserved_completion_locked(context, record)
+        result = publish_reserved_completion_locked(context, record)
+        release_lease_on_complete(
+            worktree,
+            issue_number=request.issue_number,
+            claim_id=active.claim.claim_id or "",
+        )
+        return result
 
 
 def _request_worktree(request: CompleteRequest, workspace: ClaimWorkspace) -> Path:
