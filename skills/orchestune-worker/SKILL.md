@@ -35,6 +35,7 @@ Use it from any participating machine, separate clone, or interactive coding ses
 ## Scope & Delegation
 
 This skill is a **thin Pull wrapper**. It does **not** redefine coding, TDD, CI, PR, or review rules.
+It also serves as the entry point when a direct implementation request (such as `impl #<parent>`) targets a parent EPIC issue and automatically falls back to Pull mode.
 Once a task worktree is claimed, delegate all development steps to the target repository's `AGENTS.md` and development workflow skill (such as `local-ci-developer` or `workflow-template`).
 
 ## Guardrails
@@ -84,6 +85,9 @@ Branch strictly on the exit code and JSON payload:
 Inside `worktree_path`:
 
 1. Read and follow the target repository's `AGENTS.md` and development workflow skill (`local-ci-developer`, `workflow-template`, etc.).
+   Because `claim --next` has already secured the issue, `worktree_path`, and remote lease, when delegating to `local-ci-developer`,
+   skip **Step 2** (issue creation) and **Step 2.5** (re-running `orchestune claim <N>`), and execute **Step 1** (plan creation and reviewer resolution)
+   and **Step 2.6** (impact scope determination) onward.
 2. Complete TDD/implementation, local or remote CI verification, PR creation targeting `base_ref` (`parent/issue-<N>`), and the required PR review loop.
 3. If you need to touch files outside the declared Footprint during implementation, expand the held reservation and remote lease safely before committing:
 
@@ -93,7 +97,7 @@ orchestune claim <issue_number> --apply --amend-footprint --add-path <path>
 
 ### Step 4: Report Completion and Release Lease
 
-From inside `worktree_path`, finalize the task via `orchestune complete --apply` (passing `--pr`, `--reviewer`, `--review-reply`, and `--read-evidence` as required by the repository's workflow skill):
+From inside `worktree_path`, finalize the task via `orchestune complete --apply` (see `local-ci-developer` [Completion commands](../local-ci-developer/SKILL.md#completion-commands) for the canonical option contract such as `--pr`, `--reviewer`, `--review-reply`, and `--read-evidence`):
 
 ```bash
 orchestune complete --apply --issue <issue_number> --pr <pr_number> --result done --reviewer <bot> --review-reply <session-dir>/review-reply.md
