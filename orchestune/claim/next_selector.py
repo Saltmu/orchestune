@@ -217,14 +217,32 @@ def _preview_outcome(selection: NextClaimSelection) -> ClaimOutcome:
     )
 
 
+def _has_precedence_conflict(
+    task: TaskMetadata, snapshot: DistributedOccupancySnapshot
+) -> bool:
+    conflicts = find_distributed_conflicts(
+        task,
+        snapshot,
+        candidate_owner_kind=OwnerKind.INTERACTIVE.value,
+        ignore_issue_numbers=frozenset({task.issue_number}),
+    )
+    return any(
+        occ.source is not OccupancySource.REMOTE_LEASE
+        or occ.issue_number < task.issue_number
+        for occ in conflicts
+    )
+
+
 def _try_acquire_and_claim(
     repository_root: str | Path,
     selection: NextClaimSelection,
     *,
     ttl_seconds: int,
     claim_fn: Callable[[ClaimRequest], ClaimOutcome],
-) -> tuple[bool, ClaimOutcome]:
-    """Return `(cas_conflict, outcome)` for the selected candidate."""
+    refresh_distributed: Callable[[], DistributedOccupancySnapshot | ClaimOutcome]
+    | None = None,
+) -> tuple[bool, ClaimOutcome, DistributedOccupancySnapshot | None]:
+    """Return `(cas_conflict, outcome, refreshed_snapshot)` for the selected candidate."""
     assert selection.selected is not None
     task = selection.selected
     lease_claim_id = new_claim_id()
@@ -233,17 +251,51 @@ def _try_acquire_and_claim(
     )
     lease_res = acquire_remote_lease(repository_root, lease_rec)
     if lease_res.status is LeaseOpStatus.CONFLICT:
-        return True, ClaimOutcome(success=False, issue_number=task.issue_number)
+        return True, ClaimOutcome(success=False, issue_number=task.issue_number), None
     if lease_res.status is not LeaseOpStatus.ACQUIRED:
-        return False, ClaimOutcome(
-            success=False,
-            issue_number=task.issue_number,
-            skips=selection.skips,
-            failure=ClaimFailure(
-                ClaimFailureReason.GIT_FETCH_FAILED,
-                f"Failed to acquire remote lease: {lease_res.detail}",
+        return (
+            False,
+            ClaimOutcome(
+                success=False,
+                issue_number=task.issue_number,
+                skips=selection.skips,
+                failure=ClaimFailure(
+                    ClaimFailureReason.GIT_FETCH_FAILED,
+                    f"Failed to acquire remote lease: {lease_res.detail}",
+                ),
             ),
+            None,
         )
+    if refresh_distributed is not None:
+        post_acq = refresh_distributed()
+        if isinstance(post_acq, ClaimOutcome):
+            release_remote_lease(
+                repository_root, issue_number=task.issue_number, claim_id=lease_claim_id
+            )
+            return False, post_acq, None
+        if _has_precedence_conflict(task, post_acq):
+            release_remote_lease(
+                repository_root, issue_number=task.issue_number, claim_id=lease_claim_id
+            )
+            return (
+                True,
+                ClaimOutcome(success=False, issue_number=task.issue_number),
+                post_acq,
+            )
+    return _invoke_claim_with_rollback(
+        repository_root, selection, lease_claim_id, lease_res.ref, claim_fn
+    )
+
+
+def _invoke_claim_with_rollback(
+    repository_root: str | Path,
+    selection: NextClaimSelection,
+    lease_claim_id: str,
+    lease_ref: str | None,
+    claim_fn: Callable[[ClaimRequest], ClaimOutcome],
+) -> tuple[bool, ClaimOutcome, DistributedOccupancySnapshot | None]:
+    assert selection.selected is not None
+    task = selection.selected
     try:
         outcome = claim_fn(
             ClaimRequest(
@@ -261,12 +313,16 @@ def _try_acquire_and_claim(
         release_remote_lease(
             repository_root, issue_number=task.issue_number, claim_id=lease_claim_id
         )
-        return False, outcome
-    return False, replace(
-        outcome,
-        lease_ref=lease_res.ref,
-        selection_reason=selection.selection_reason,
-        skips=selection.skips,
+        return False, outcome, None
+    return (
+        False,
+        replace(
+            outcome,
+            lease_ref=lease_ref,
+            selection_reason=selection.selection_reason,
+            skips=selection.skips,
+        ),
+        None,
     )
 
 
@@ -306,12 +362,18 @@ def _run_cas_loop(
         )
         if cur_sel.selected is None:
             break
-        cas_conflict, outcome = _try_acquire_and_claim(
-            repository_root, cur_sel, ttl_seconds=ttl_seconds, claim_fn=claim_fn
+        cas_conflict, outcome, post_acq = _try_acquire_and_claim(
+            repository_root,
+            cur_sel,
+            ttl_seconds=ttl_seconds,
+            claim_fn=claim_fn,
+            refresh_distributed=refresh_distributed,
         )
         if cas_conflict:
             excluded.add(cur_sel.selected.issue_number)
-            if refresh_distributed is not None:
+            if post_acq is not None:
+                distributed = post_acq
+            elif refresh_distributed is not None:
                 refreshed = refresh_distributed()
                 if isinstance(refreshed, ClaimOutcome):
                     return refreshed

@@ -626,3 +626,90 @@ def test_workspace_fetches_cross_parent_native_depends_on(
     assert outcome.success is True
     assert outcome.issue_number == 778
     assert fetched_ids == [777]
+
+
+def test_post_acquisition_overlap_yields_to_lower_issue_and_falls_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    acquired: list[int] = []
+    released: list[int] = []
+
+    def _fake_acq(
+        _r: str | Path, rec: RemoteLeaseRecord, **_kw: Any
+    ) -> LeaseOperationResult:
+        acquired.append(rec.issue_number)
+        return LeaseOperationResult(
+            status=LeaseOpStatus.ACQUIRED,
+            ref=lease_ref_for_issue(rec.issue_number),
+            commit_sha="b" * 40,
+            record=rec,
+        )
+
+    def _fake_rel(
+        _r: str | Path, *, issue_number: int, claim_id: str, **_kw: Any
+    ) -> LeaseOperationResult:
+        released.append(issue_number)
+        return LeaseOperationResult(
+            status=LeaseOpStatus.RELEASED,
+            ref=lease_ref_for_issue(issue_number),
+        )
+
+    monkeypatch.setattr(next_selector_mod, "acquire_remote_lease", _fake_acq)
+    monkeypatch.setattr(next_selector_mod, "release_remote_lease", _fake_rel)
+
+    # Issue 100 (other parent) acquired shared.py concurrently right before post-acq check.
+    post_acq_snap = collect_distributed_occupancies(
+        run_state=RunState(),
+        remote_leases=(_lease_entry(100, ("shared.py",)),),
+    )
+    claimed: list[int] = []
+
+    def _claim(req: Any) -> ClaimOutcome:
+        claimed.append(req.issue_number)
+        return ClaimOutcome(success=True, issue_number=req.issue_number)
+
+    outcome = next_selector_mod._execute_with_context(
+        repository_root=tmp_path,
+        ctx=next_selector_mod._SelectionContext(
+            tasks=[_task(200, ("shared.py",)), _task(201, ("other.py",))],
+            run_state=RunState(),
+            distributed=collect_distributed_occupancies(
+                run_state=RunState(), remote_leases=()
+            ),
+        ),
+        apply=True,
+        claim_fn=_claim,
+        refresh_distributed=lambda: post_acq_snap,
+    )
+    assert outcome.success is True
+    assert outcome.issue_number == 201
+    assert acquired == [200, 201]
+    assert released == [200]
+    assert claimed == [201]
+
+
+def test_fetch_remote_ref_blob_uses_no_write_fetch_head(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from orchestune.infra import git_cli
+
+    calls: list[list[str]] = []
+
+    class _FakeCompleted:
+        def __init__(self, stdout: str = "") -> None:
+            self.stdout = stdout
+
+    def _fake_run_git(args: list[str], **_kw: Any) -> _FakeCompleted:
+        calls.append(list(args))
+        return _FakeCompleted(stdout="{}")
+
+    monkeypatch.setattr(git_cli, "run_git", _fake_run_git)
+    out = git_cli.fetch_remote_ref_blob(
+        tmp_path,
+        "refs/orchestune/leases/issue-1",
+        "a" * 40,
+        "lease.json",
+    )
+    assert out == "{}"
+    assert calls[0][0] == "fetch"
+    assert "--no-write-fetch-head" in calls[0]

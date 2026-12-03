@@ -753,7 +753,10 @@ def fetch_remote_ref_blob(
     safe_filename = _validate_blob_filename(filename)
     if not _COMMIT_SHA_PATTERN.fullmatch(commit_sha):
         raise ValueError(f"Invalid commit SHA: {commit_sha!r}")
-    run_git(["fetch", "--no-tags", safe_remote, safe_ref], cwd=repository_root)
+    run_git(
+        ["fetch", "--no-tags", "--no-write-fetch-head", safe_remote, safe_ref],
+        cwd=repository_root,
+    )
     result = run_git(
         ["show", f"{commit_sha.lower()}:{safe_filename}"],
         cwd=repository_root,
