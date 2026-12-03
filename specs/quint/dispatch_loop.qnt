@@ -277,11 +277,13 @@ module dispatch_loop {
       val effCdUntil = if (cdOffset > 0) wallNow + cdOffset else 0
       val intrCycle = (intrCycleBucket == 0)
       val intrWait = (intrWaitBucket == 0)
+      val effPending =
+        pending and not(outcome.in(Set("review_gate_blocked", "review_gate_transient", "auth_error", "transient_error")))
       val afterStop = computeAfterStop(
-        outcome, nextCycles, nextErrors, stateOk, skipTime, pending, activeCount, allHeld
+        outcome, nextCycles, nextErrors, stateOk, skipTime, effPending, activeCount, allHeld
       )
       val waitSec = computeWaitSeconds(
-        integrateOnly, stateOk, activeCount, pending, isErr, effCdUntil, wallNow
+        integrateOnly, stateOk, activeCount, effPending, isErr, effCdUntil, wallNow
       )
       val exceedsDeadline = (now + waitSec > deadline)
       all {
@@ -293,7 +295,7 @@ module dispatch_loop {
         stateReadable' = stateOk,
         cycleOutcome' = outcome,
         timeBasedSkip' = skipTime,
-        pendingIntegration' = pending,
+        pendingIntegration' = effPending,
         if (intrCycle) all {
           phase' = "stopped",
           lockHeld' = false,
