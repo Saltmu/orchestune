@@ -18,6 +18,7 @@ DISTRIBUTABLE_SKILLS = frozenset(
         "orchestune-provision",
         "orchestune-dispatch",
         "orchestune-readiness",
+        "orchestune-worker",
         "workflow-template",
     }
 )
