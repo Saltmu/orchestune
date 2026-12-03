@@ -267,7 +267,13 @@ def _try_acquire_and_claim(
             None,
         )
     if refresh_distributed is not None:
-        post_acq = refresh_distributed()
+        try:
+            post_acq = refresh_distributed()
+        except Exception:
+            release_remote_lease(
+                repository_root, issue_number=task.issue_number, claim_id=lease_claim_id
+            )
+            raise
         if isinstance(post_acq, ClaimOutcome):
             release_remote_lease(
                 repository_root, issue_number=task.issue_number, claim_id=lease_claim_id

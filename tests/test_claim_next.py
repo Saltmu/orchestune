@@ -713,3 +713,53 @@ def test_fetch_remote_ref_blob_uses_no_write_fetch_head(
     assert out == "{}"
     assert calls[0][0] == "fetch"
     assert "--no-write-fetch-head" in calls[0]
+
+
+def test_post_acquisition_refresh_exception_rolls_back_lease(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    released: list[int] = []
+
+    def _fake_acq(
+        _r: str | Path, rec: RemoteLeaseRecord, **_kw: Any
+    ) -> LeaseOperationResult:
+        return LeaseOperationResult(
+            status=LeaseOpStatus.ACQUIRED,
+            ref=lease_ref_for_issue(rec.issue_number),
+            commit_sha="c" * 40,
+            record=rec,
+        )
+
+    def _fake_rel(
+        _r: str | Path, *, issue_number: int, claim_id: str, **_kw: Any
+    ) -> LeaseOperationResult:
+        released.append(issue_number)
+        return LeaseOperationResult(
+            status=LeaseOpStatus.RELEASED,
+            ref=lease_ref_for_issue(issue_number),
+        )
+
+    monkeypatch.setattr(next_selector_mod, "acquire_remote_lease", _fake_acq)
+    monkeypatch.setattr(next_selector_mod, "release_remote_lease", _fake_rel)
+
+    def _failing_refresh() -> next_selector_mod.DistributedOccupancySnapshot:
+        raise RuntimeError("github api unavailable")
+
+    with pytest.raises(RuntimeError, match="github api unavailable"):
+        next_selector_mod._execute_with_context(
+            repository_root=tmp_path,
+            ctx=next_selector_mod._SelectionContext(
+                tasks=[_task(205, ("a.py",))],
+                run_state=RunState(),
+                distributed=collect_distributed_occupancies(
+                    run_state=RunState(), remote_leases=()
+                ),
+            ),
+            apply=True,
+            claim_fn=lambda req: ClaimOutcome(
+                success=True, issue_number=req.issue_number
+            ),
+            refresh_distributed=_failing_refresh,
+        )
+
+    assert released == [205]
