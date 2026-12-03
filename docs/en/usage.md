@@ -1168,6 +1168,26 @@ Recovery uses the same single waiting path:
 
 Keep the wait to a single `wait_for_review.py` process. Never monitor a background wait with a polling loop or use `pgrep -f` / `pkill -f` (which self-matches the caller's command line and causes an infinite loop or terminates the shell). When a tool call yields, use the same session/task ID for continuation notifications rather than launching a new process. If tool execution limits can be configured, add margin beyond `--timeout` for polling (30 s per `gh` call) and the final HEAD lookup (30 s) to prevent abrupt termination. Resume with `--no-post --round <n>` only after confirming the original wait process has terminated; never rely on internal posting controls as authorization for concurrent wait processes.
 
+### Participating Pull Workers (`orchestune claim --next` and `orchestune-worker`)
+
+To participate as an execution worker from a separate machine, clone, or interactive session, use `orchestune claim --next` to pull the next eligible task. This enables a Push / Pull hybrid workflow where a single owner runs the control/integration plane while task execution is distributed across multiple machines.
+
+```bash
+# Preview eligible candidates and skip reasons without mutating state or leases
+orchestune claim --next -p <parent_issue_number> --json
+
+# Claim the next eligible task, acquire its remote CAS lease, and prepare the worktree
+orchestune claim --next -p <parent_issue_number> --apply --json
+```
+
+Key exit codes:
+
+- `0`: Claim succeeded (`issue_number`, `claim_id`, `branch`, `worktree_path`, and `base_ref` are returned). Move into `worktree_path` to run implementation, CI, PR creation, and review, then run `orchestune complete --apply` to post the Outcome Record and release the remote lease.
+- `23` (`NO_ELIGIBLE_TASK`): Normal exit when no task is currently eligible due to dependencies, 3-layer distributed Footprint conflicts, or active remote leases (see `skips` in the JSON output).
+- `24` (`REMOTE_LEASE_CONFLICT`): Safe stop when another worker won the remote CAS lease race (never mutate labels manually or force-delete leases).
+
+The `skills/orchestune-worker/SKILL.md` skill provides a thin Pull-side wrapper for participating machines and pairs with running `orchestune-dispatch --apply --integrate-only -p <parent_issue_number>` (optionally with `--loop`) on the single control owner for integration and GC.
+
 ## 8. Local CI Evidence Storage and Task Completion (`orchestune complete`)
 
 `orchestune complete` succeeds when it has posted the fixed Outcome Record, confirmed the corresponding Issue label (`status:done`, `status:blocked`, or `status:not-needed`), and durably saved the handoff and replay receipt in the shared ledger. Success does not mean the PR is merged, an independent not-needed review is approved, or the worktree is collected. `done` validates local CI, PR/head, child review evidence ([§4.5](#45-child-review-evidence-gate-and-layer-2-semantic-review-gate)) and token-limit evidence before publication; GC consumes that evidence. Legacy completion paths still perform their own token-limit checks.

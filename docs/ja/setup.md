@@ -336,7 +336,7 @@ task-timeout-seconds = 0
 | not-needed review、Integrator、Semantic Reviewの起動／復旧、親ブランチ更新、子／親Issue完了 | dispatch開始から後処理終了まで直列化を維持 | 各ローカルロック／ref競合検出は局所的な防御 |
 | run-state、intent journal、review状態、worktree、実行中PID | 1つの運用所有者が継続して管理し、移管時に状態を引き継ぐ | 同時実行を止めるだけではローカル状態の消失・他マシンのPIDを復元できない |
 
-- 「単一実行者」は制御処理の契約です。選ばれた子タスクの開発エージェントは並列に動いてかまいません。通常の `claim`／`complete` も禁止しません（それぞれの既存の所有権・状態ロック契約に従います）。
+- 「単一実行者」は**制御・統合プレーン（`dispatch` / `gc` / Integrator）**の契約です。複数マシンからの同時 `dispatch` は引き続き非サポートです。一方、**実行ワーカー**は複数マシン・別 clone からの **Pull 参加（`orchestune claim --next`）** を公式サポートしており、Git ref の CAS リース（`refs/orchestune/leases/issue-<N>`）と 3 層分散 Footprint 照合（ローカル `active_worktrees`・リモートリース・オープン PR / `status:in-progress` フォールバック）で保護されます。通常の `claim`／`complete` も各所有権・状態ロック契約に従って併用できます。
 - 定期実行する `orchestune gc --apply`は、dispatchと同じ直列化スコープ（Actionsでは同じgroup）へ入れます。`orchestune recover --apply` などの一回限りの操作は、制御実行者の停止を確認してから行います。
 - 契約外の構成（独立した状態からの同時実行）では、起動予約の上書きや同一タスクの重複選出が起こり得ます。
 - run-stateロックは `execute_cycle` のサイクル部分だけを覆い、その後のnot-needed reviewのポーリング・Integrator（Semantic Reviewを含む）・親Issue完了・報告は覆いません。CLI全体の直列化は、単一所有者またはActionsのgroupという運用で担保します。ローカルロックがCLI全体を保護しているわけではありません。

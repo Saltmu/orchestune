@@ -19,6 +19,7 @@ STANDARD_SKILLS = (
     "orchestune-provision",
     "orchestune-dispatch",
     "orchestune-readiness",
+    "orchestune-worker",
 )
 WORKFLOW_SKILL = "workflow-template"
 EXCLUDED_SKILLS = ("local-ci-developer", "issue-design-review")
