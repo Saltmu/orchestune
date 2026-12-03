@@ -554,17 +554,9 @@ def test_gc_preserves_expired_lease_when_pr_head_sha_unreadable(
 def test_release_retired_dispatch_leases_on_requeue_or_retire(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    base_rec = _lease_entry(501, ("g.py",)).record
-    assert base_rec is not None
-    dispatch_entry = RemoteLeaseEntry(
-        ref=lease_ref_for_issue(501),
-        commit_sha="e" * 40,
-        record=replace(base_rec, owner_kind="dispatch"),
-    )
+    run_state_path = tmp_path / "run_state.json"
+    gc_phase_mod.record_push_leases(run_state_path, {501: "claim-501-orig"})
     monkeypatch.setattr(gc_phase_mod, "has_origin_remote", lambda _r: True)
-    monkeypatch.setattr(
-        gc_phase_mod, "list_remote_leases", lambda _r: (dispatch_entry,)
-    )
     released: list[tuple[int, str]] = []
 
     def _fake_rel(
@@ -576,8 +568,12 @@ def test_release_retired_dispatch_leases_on_requeue_or_retire(
         )
 
     monkeypatch.setattr(gc_phase_mod, "release_remote_lease", _fake_rel)
-    gc_phase_mod._release_retired_dispatch_leases(tmp_path, {501}, RunState())
-    assert released == [(501, "claim-501")]
+    # Only 501 (recorded in push_leases) is released with its exact claim_id;
+    # 502 (without a recorded claim_id) is never released blindly.
+    gc_phase_mod._release_retired_dispatch_leases(
+        tmp_path, {501, 502}, RunState(), run_state_path
+    )
+    assert released == [(501, "claim-501-orig")]
 
 
 def test_resolve_dispatch_repo_root_uses_claim_workspace_for_external_state(
@@ -595,3 +591,47 @@ def test_resolve_dispatch_repo_root_uses_claim_workspace_for_external_state(
         lambda *, explicit_state_path: _Ws(),
     )
     assert gc_phase_mod.resolve_dispatch_repo_root(external_state) == expected_repo
+
+
+def test_gc_retains_expired_lease_when_issue_lookup_returns_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    entry = _lease_entry(407, ("h.py",), expired=True)
+
+    class _FakeForge:
+        def get_issue(self, _n: int) -> None:
+            return None
+
+    monkeypatch.setattr(gc_phase_mod, "has_origin_remote", lambda _r: True)
+    monkeypatch.setattr(gc_phase_mod, "list_remote_leases", lambda _r: (entry,))
+    res = gc_phase_mod.collect_expired_remote_leases(
+        tmp_path, _FakeForge(), (), apply=True
+    )
+    assert res == []
+
+
+def test_integrate_only_guards_apply_auto_rebase(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_forge: Any
+) -> None:
+    from orchestune.dispatch import rebase as rebase_mod
+
+    cfg = DispatcherConfig(
+        parent_issue_number=1952,
+        apply=True,
+        integrate_only=True,
+        run_state_path=tmp_path / "run_state.json",
+        events_log_path=tmp_path / "events.jsonl",
+        forge=fake_forge,
+    )
+    called: list[str] = []
+
+    def _fake_prep(*_a: Any, **_kw: Any) -> bool:
+        called.append("killed")
+        return True
+
+    monkeypatch.setattr(rebase_mod, "_prepare_wip_backup_for_rebase", _fake_prep)
+    ctx = SimpleNamespace(
+        active=SimpleNamespace(), active_task=_task(601, ("i.py",)), config=cfg
+    )
+    rebase_mod._apply_auto_rebase(ctx, "parent/issue-1952")  # type: ignore[arg-type]
+    assert called == []

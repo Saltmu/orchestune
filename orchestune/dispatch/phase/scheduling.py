@@ -59,6 +59,7 @@ from orchestune.dispatch.launch.service import (
 from orchestune.dispatch.locks import ExternalLockScanResult, describe_conflict
 from orchestune.dispatch.phase.gc import (
     has_origin_remote,
+    record_push_leases,
     resolve_dispatch_repo_root,
 )
 from orchestune.dispatch.reporting.summary import (
@@ -690,6 +691,12 @@ def _execute_scheduling_launches(
             acquired_claims,
             selected,
         )
+        launched_claims = {
+            t.issue_number: acquired_claims[t.issue_number]
+            for t in selected
+            if t.issue_number in acquired_claims
+        }
+        record_push_leases(ctx.config.run_state_path, launched_claims)
     return selected, acquired_claims, getattr(launch_result, "failure_reasons", None)
 
 

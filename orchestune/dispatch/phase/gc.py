@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -473,6 +474,8 @@ def _is_expired_lease_reclaimable(
         issue = forge.get_issue(entry.record.issue_number)
     except Exception:  # noqa: BLE001 - fail-closed when Forge state cannot be verified
         return False
+    if issue is None:
+        return False
     labels = set(issue.labels)
     if (
         issue.state.upper() == "CLOSED"
@@ -551,32 +554,61 @@ def collect_expired_remote_leases(
     return results
 
 
+def _push_lease_map_path(run_state_path: Path) -> Path:
+    return run_state_path.with_suffix(".push_leases.json")
+
+
+def _load_push_leases(run_state_path: Path) -> dict[int, str]:
+    path = _push_lease_map_path(run_state_path)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {int(k): str(v) for k, v in data.items() if str(v).strip()}
+    except (OSError, ValueError, TypeError):
+        return {}
+    return {}
+
+
+def _save_push_leases(run_state_path: Path, mapping: dict[int, str]) -> None:
+    path = _push_lease_map_path(run_state_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {str(k): v for k, v in sorted(mapping.items())}
+    path.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+
+
+def record_push_leases(run_state_path: Path, claims: Mapping[int, str]) -> None:
+    """Persist acquired Push lease claim_ids keyed by issue number."""
+    if not claims:
+        return
+    mapping = _load_push_leases(run_state_path)
+    mapping.update(claims)
+    _save_push_leases(run_state_path, mapping)
+
+
 def _release_retired_dispatch_leases(
     repo_root: Path,
     before_issues: set[int],
     run_state: RunState,
+    run_state_path: Path,
 ) -> None:
     after_issues = {wt.core.issue_number for wt in run_state.active_worktrees.values()}
     retired = before_issues - after_issues
     if not retired or not has_origin_remote(repo_root):
         return
-    try:
-        entries = list_remote_leases(repo_root)
-    except RemoteRefReadError:
-        return
-    for entry in entries:
-        rec = entry.record
-        if (
-            rec is not None
-            and rec.issue_number in retired
-            and rec.owner_kind == "dispatch"
-        ):
-            release_remote_lease(
-                repo_root,
-                issue_number=rec.issue_number,
-                claim_id=rec.claim_id,
-                expected_sha=entry.commit_sha,
-            )
+    lease_map = _load_push_leases(run_state_path)
+    changed = False
+    for issue_num in sorted(retired):
+        expected_claim_id = lease_map.pop(issue_num, None)
+        if expected_claim_id is None:
+            continue
+        changed = True
+        release_remote_lease(
+            repo_root, issue_number=issue_num, claim_id=expected_claim_id
+        )
+    if changed:
+        _save_push_leases(run_state_path, lease_map)
 
 
 def _run_gc_reclaim_repair(
@@ -643,7 +675,9 @@ def run_gc_phase(
         run_state, tasks_by_issue, config, completion_events, prs, events, observed_now
     )
     if config.apply:
-        _release_retired_dispatch_leases(repo_root, before_issues, run_state)
+        _release_retired_dispatch_leases(
+            repo_root, before_issues, run_state, config.run_state_path
+        )
     return GcPhaseResult(
         completion_events=tuple([*completion_events, *events]),
         consistency=consistency,
@@ -655,6 +689,7 @@ __all__ = [
     "build_gc_reclaim_handler",
     "collect_expired_remote_leases",
     "has_origin_remote",
+    "record_push_leases",
     "resolve_dispatch_repo_root",
     "run_gc_phase",
 ]
