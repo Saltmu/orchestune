@@ -382,3 +382,18 @@ def test_ci_workflow_configures_pr_concurrency_cancellation():
     assert "github.event.pull_request.number" in concurrency.get("group", "")
     cancel_expr = str(concurrency.get("cancel-in-progress", ""))
     assert "github.event_name == 'pull_request'" in cancel_expr
+
+
+def test_local_ci_scripts_support_non_promoting_pre_push_mode():
+    """Both local-ci.sh and local-ci.ps1 must support pre-push without full promotion or evidence write."""
+    root = os.path.join(os.path.dirname(__file__), "..")
+    for name in ("local-ci.sh", "local-ci.ps1"):
+        with open(os.path.join(root, "scripts", name), encoding="utf-8") as f:
+            content = f.read()
+        assert "pre-push" in content, f"{name}: missing pre-push mode"
+        assert (
+            "Pre-push mode skipping promotion to full mode" in content
+        ), f"{name}: pre-push must skip full-mode promotion"
+        assert (
+            "Skipping ci_evidence.json write (mode=pre-push" in content
+        ), f"{name}: pre-push must not write ci_evidence.json"

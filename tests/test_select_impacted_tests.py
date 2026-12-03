@@ -371,3 +371,42 @@ def test_fixture_change_selects_mapped_test_or_falls_back(
     assert unmapped.fallback_reasons == (
         "unmapped test fixture modified: tests/fixtures/other.json",
     )
+
+
+def test_select_impacted_tests_maps_ci_and_shard_scripts_for_pre_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CI/workflow/shard fallback files still select their contract tests for pre-push."""
+    for rel in (
+        "tests/test_ci_workflow.py",
+        "tests/test_select_test_shard.py",
+        "tests/test_select_impacted_tests.py",
+        "tests/test_local_ci_env_isolation.py",
+        "tests/test_suite_markers.py",
+    ):
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(
+        select_impacted_tests_mod,
+        "collect_changed_files",
+        lambda _root, _base: (
+            (
+                ".github/workflows/ci.yml",
+                "scripts/local-ci.sh",
+                "scripts/select_test_shard.py",
+                "tests/suite_collection_support.py",
+            ),
+            None,
+        ),
+    )
+    result = select_impacted_tests(tmp_path, "deadbeef")
+    assert result.fallback_to_full is True
+    for expected in (
+        "tests/test_ci_workflow.py",
+        "tests/test_select_test_shard.py",
+        "tests/test_local_ci_env_isolation.py",
+        "tests/test_suite_markers.py",
+    ):
+        assert expected in result.selected_tests

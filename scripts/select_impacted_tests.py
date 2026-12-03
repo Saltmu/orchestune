@@ -76,6 +76,34 @@ QUINT_REQUIRED_TESTS: tuple[str, ...] = (
 )
 
 SCRIPT_SKILL_TEST_GLOB_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        ".github/workflows/ci.yml",
+        ("tests/test_ci_workflow.py", "tests/test_select_test_shard.py"),
+    ),
+    (
+        "scripts/local-ci.",
+        (
+            "tests/test_ci_workflow.py",
+            "tests/test_local_ci_env_isolation.py",
+            "tests/test_complete_ci_evidence.py",
+        ),
+    ),
+    (
+        "scripts/select_impacted_tests.py",
+        ("tests/test_select_impacted_tests.py", "tests/test_ci_workflow.py"),
+    ),
+    (
+        "scripts/select_test_shard.py",
+        ("tests/test_select_test_shard.py", "tests/test_ci_workflow.py"),
+    ),
+    (
+        "tests/suite_collection_support.py",
+        ("tests/test_suite_markers.py", "tests/test_select_test_shard.py"),
+    ),
+    (
+        "orchestune.toml.example",
+        ("tests/test_setup_vm_env.py", "tests/test_config_document.py"),
+    ),
     ("scripts/detect_bloat.py", ("tests/test_detect_bloat*.py",)),
     ("scripts/ci_baseline.py", ("tests/test_ci_baseline.py",)),
     ("scripts/setup-git-hooks.", ("tests/test_setup_git_hooks.py",)),
