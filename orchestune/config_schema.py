@@ -140,6 +140,7 @@ POSITIVE_INT_KEYS = frozenset(
         "semantic_fix_timeout_seconds",
         "semantic_ci_timeout_seconds",
         "semantic_attempt_timeout_seconds",
+        "remote_lease_ttl_seconds",
     }
 )
 
@@ -150,6 +151,7 @@ BOOLEAN_CONFIG_KEYS = frozenset(
         "force_integration_review",
         "semantic_review_auto_retry",
         "skip_readiness_check",
+        "integrate_only",
     }
 )
 

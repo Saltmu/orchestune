@@ -37,6 +37,10 @@ from orchestune.dispatch.gc.policy_discovery import (
     reclaim_completed_tokens,
 )
 from orchestune.dispatch.gc.unclaimed import unclaimed_completion_events
+from orchestune.dispatch.phase.gc import (
+    collect_expired_remote_leases,
+    has_origin_remote,
+)
 from orchestune.forge import GitHubForge
 from orchestune.infra.process_utils import (
     FileLockContentionError,
@@ -158,7 +162,35 @@ def _preview(
         items.append(
             _make_item(key, item, action, plan.reason, plan.worktree_action, workspace)
         )
+    items.extend(_remote_lease_gc_items(workspace, forge, forge_factory, apply=False))
     return GcRunResult(tuple(items), skipped, (), 0)
+
+
+def _remote_lease_gc_items(
+    workspace: ClaimWorkspace,
+    forge: HandoffForge | None,
+    forge_factory: Callable[[], HandoffForge],
+    *,
+    apply: bool,
+) -> list[GcItemResult]:
+    if not has_origin_remote(workspace.repository_root):
+        return []
+    active_forge = forge if forge is not None else forge_factory()
+    events = collect_expired_remote_leases(
+        workspace.repository_root, active_forge, (), apply=apply
+    )
+    return [
+        GcItemResult(
+            key=str(ev.get("issue_number") or ev.get("ref") or "remote_lease"),
+            issue_number=int(ev.get("issue_number") or 0),
+            result=None,
+            action=str(ev["action"]),
+            reason=str(ev.get("error") or "expired_remote_lease"),
+            worktree_path="",
+            worktree_action="none",
+        )
+        for ev in events
+    ]
 
 
 def _run_state_lock_error(exc: RuntimeError) -> bool:
@@ -195,6 +227,7 @@ def _apply_locked(
         [e for e in policy_events if str(e["issue_number"]) not in active]
     )
     items.extend(closed_items)
+    items.extend(_remote_lease_gc_items(workspace, forge, forge_factory, apply=True))
     receipts: list[CompletionReceipt] = []
     result = _run_candidates(
         candidates, held_issues, request, workspace, forge, items, receipts, skipped

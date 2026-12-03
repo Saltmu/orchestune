@@ -263,7 +263,20 @@ def _add_execution_cli_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_integrate_only_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--integrate-only",
+        action="store_true",
+        default=False,
+        help=(
+            "Run only dependency promotion, integration, rebase, and GC without "
+            "launching new Push tasks (does not require --allow-unsafe-agent-execution)."
+        ),
+    )
+
+
 def _add_loop_cli_arguments(parser: argparse.ArgumentParser) -> None:
+    _add_integrate_only_argument(parser)
     group = parser.add_argument_group("Continuous dispatch")
     group.add_argument(
         "--loop",
@@ -447,6 +460,9 @@ def _resolve_and_build_target(
     dispatch_target_name = configured_target or resolve_default_dispatch_target_name(
         os.environ
     )
+    integrate_only = bool(getattr(args, "integrate_only", False)) or bool(
+        toml_data.get("integrate_only", False)
+    )
     dispatch_target = cast(
         DispatchTarget | None,
         build_target_fn(
@@ -458,7 +474,7 @@ def _resolve_and_build_target(
                 local_cmd=_optional_text(toml_data.get("local_cmd")),
                 codex_cloud_env=codex_cloud_env,
                 allow_unsafe_agent_execution=bool(args.allow_unsafe_agent_execution),
-                preview_only=not bool(args.apply),
+                preview_only=not bool(args.apply) or integrate_only,
                 reviewer_bot=cast(
                     ReviewerBotSetting, toml_data.get("reviewer_bot", "auto")
                 ),
@@ -636,6 +652,8 @@ def _assemble_dispatcher_config(
     }
     if args.max_concurrent is not None:
         config_kwargs["max_concurrent"] = args.max_concurrent
+    if getattr(args, "integrate_only", False):
+        config_kwargs["integrate_only"] = True
     typed = cast(DispatcherConfigInputs, config_kwargs)
     if forge is None:
         return DispatcherConfig(**typed)
