@@ -27,6 +27,7 @@ class TaskExitCode(IntEnum):
     STATE_LOCK_FAILED = 22
     NO_ELIGIBLE_TASK = 23
     REMOTE_LEASE_CONFLICT = 24
+    PARENT_ISSUE_NOT_CLAIMABLE = 25
 
     GIT_FETCH_FAILED = 30
     BASE_RESOLUTION_FAILED = 31
@@ -83,6 +84,7 @@ _CLAIM_FAILURE_EXIT_CODES: dict[str, TaskExitCode] = {
     "not_an_issue": TaskExitCode.NOT_AN_ISSUE,
     "no_eligible_task": TaskExitCode.NO_ELIGIBLE_TASK,
     "remote_lease_conflict": TaskExitCode.REMOTE_LEASE_CONFLICT,
+    "parent_issue_not_claimable": TaskExitCode.PARENT_ISSUE_NOT_CLAIMABLE,
 }
 
 _COMPLETE_FAILURE_EXIT_CODES: dict[str, TaskExitCode] = {

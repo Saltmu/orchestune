@@ -43,6 +43,7 @@ class ClaimFailureReason(str, Enum):
     NOT_AN_ISSUE = "not_an_issue"
     NO_ELIGIBLE_TASK = "no_eligible_task"
     REMOTE_LEASE_CONFLICT = "remote_lease_conflict"
+    PARENT_ISSUE_NOT_CLAIMABLE = "parent_issue_not_claimable"
 
 
 class ClaimConflictReason(str, Enum):

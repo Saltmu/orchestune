@@ -41,7 +41,7 @@ from orchestune.claim.workspace import (
     check_repository_identity_match,
 )
 from orchestune.forge import Forge, ForgeError, ForgeGraphQLUnavailableError
-from orchestune.issue_parsing import parse_task_from_issue
+from orchestune.issue_parsing import is_epic_issue, parse_task_from_issue
 from orchestune.ledger.run_state import (
     ActiveWorktree,
     RunState,
@@ -188,6 +188,42 @@ def _enrich_if_already_in_progress(
     return _enrich_already_in_progress_failure(failure, issue_number, run_state, forge)
 
 
+def _detect_parent_issue_failure(
+    issue: IssueRecord, forge: Forge
+) -> ClaimFailure | None:
+    """Reject parent/EPIC issues before any reservation or worktree side effects."""
+    is_epic = is_epic_issue(issue)
+    has_sub_issues = False
+    if not is_epic:
+        list_sub_issues = getattr(forge, "list_sub_issues", None)
+        if callable(list_sub_issues):
+            try:
+                sub_issues = list_sub_issues(issue.number)
+                has_sub_issues = (
+                    isinstance(sub_issues, list | tuple)
+                    and bool(sub_issues)
+                    and not any(
+                        getattr(sub, "number", None) == issue.number
+                        for sub in sub_issues
+                    )
+                )
+            except (ForgeError, NotImplementedError):
+                has_sub_issues = False
+    if not (is_epic or has_sub_issues):
+        return None
+    return ClaimFailure(
+        reason=ClaimFailureReason.PARENT_ISSUE_NOT_CLAIMABLE,
+        message=(
+            f"Issue #{issue.number} is a parent/EPIC issue and cannot be claimed directly. "
+            "Pull an eligible child task with `orchestune claim --next` (or the `orchestune-worker` skill)."
+        ),
+        next_actions=(
+            f"orchestune claim --next -p {issue.number} --json",
+            f"orchestune claim --next -p {issue.number} --apply --json",
+        ),
+    )
+
+
 def _validate_preflight_and_conflict(
     request: ClaimRequest,
     run_state: RunState,
@@ -210,6 +246,10 @@ def _validate_preflight_and_conflict(
             message=f"Issue #{request.issue_number} was not found.",
         )
         return None, None, _claim_failure(request.issue_number, failure), ()
+
+    parent_failure = _detect_parent_issue_failure(issue, forge)
+    if parent_failure is not None:
+        return None, issue, _claim_failure(request.issue_number, parent_failure), ()
 
     preflight = evaluate_claim_preflight(
         issue,
