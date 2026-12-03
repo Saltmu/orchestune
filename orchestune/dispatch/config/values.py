@@ -44,6 +44,8 @@ RUNTIME_TUNING_KEYS: tuple[str, ...] = (
     "integration_command_timeout_seconds",
     "max_integration_timeout_retries",
     "integration_timeout_backoff_seconds",
+    "remote_lease_ttl_seconds",
+    "integrate_only",
 )
 
 # Settings standalone GC reads from the repository configuration file.

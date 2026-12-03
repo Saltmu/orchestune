@@ -12,6 +12,11 @@ from orchestune.claim.contracts import (
     ClaimFailureReason,
     ReservationKind,
 )
+from orchestune.claim.distributed_footprint import (
+    DistributedOccupancySnapshot,
+    find_distributed_conflicts,
+    remote_only_occupancies,
+)
 from orchestune.dependencies.assessment import (
     DependencyAssessment,
     DependencyState,
@@ -349,6 +354,54 @@ def _validate_issue_not_pr(issue_number: int, forge: Any) -> ClaimFailure | None
     return None
 
 
+def _check_distributed_preflight(
+    task: TaskMetadata,
+    distributed: DistributedOccupancySnapshot,
+) -> ClaimFailure | None:
+    if distributed.read_error is not None:
+        return ClaimFailure(
+            reason=ClaimFailureReason.GIT_FETCH_FAILED,
+            message=f"Failed to read remote lease state: {distributed.read_error}",
+        )
+    remote_only = remote_only_occupancies(distributed)
+    conflicts = find_distributed_conflicts(
+        task, remote_only, candidate_owner_kind="unknown"
+    )
+    if not conflicts:
+        return None
+    first = conflicts[0]
+    if first.is_unparseable_lease:
+        return ClaimFailure(
+            reason=ClaimFailureReason.CLAIM_CONFLICT,
+            message="Unparseable remote lease detected (Fail-Closed).",
+            conflicting_issue_number=first.issue_number or None,
+        )
+    return ClaimFailure(
+        reason=ClaimFailureReason.CLAIM_CONFLICT,
+        message=(
+            f"Issue #{task.issue_number} conflicts with remote occupancy "
+            f"#{first.issue_number} ({first.source.value})."
+        ),
+        conflicting_issue_number=first.issue_number or None,
+    )
+
+
+def _distributed_read_error_decision(
+    issue: IssueRecord | None, distributed: DistributedOccupancySnapshot | None
+) -> PreflightDecision | None:
+    if distributed is None or distributed.read_error is None:
+        return None
+    err = ClaimFailure(
+        ClaimFailureReason.GIT_FETCH_FAILED,
+        f"Failed to read remote lease state: {distributed.read_error}",
+    )
+    return PreflightDecision(
+        allowed=False,
+        issue_number=issue.number if issue is not None else 0,
+        failure=err,
+    )
+
+
 def evaluate_claim_preflight(
     issue: IssueRecord | None,
     labels: Sequence[str] | Iterable[str] | None = None,
@@ -358,8 +411,11 @@ def evaluate_claim_preflight(
     view: ClaimBaseResolutionView | None = None,
     default_base: str = "origin/main",
     forge: Any = None,
+    distributed: DistributedOccupancySnapshot | None = None,
 ) -> PreflightDecision:
     """Validate issue status, labels, and dependencies before attempting claim."""
+    if err_decision := _distributed_read_error_decision(issue, distributed):
+        return err_decision
     issue_num, label_set, failure = _validate_issue_and_labels(
         issue, labels, external_locks
     )
@@ -375,6 +431,8 @@ def evaluate_claim_preflight(
     task = parse_task_from_issue(issue)
     subtask_id = resolve_claim_subtask_id(issue, task=task)
     reservation_kind, failure = _evaluate_footprint_reservation(task)
+    if failure is None and distributed is not None:
+        failure = _check_distributed_preflight(task, distributed)
     base_ref, stack_target = None, None
     if failure is None:
         parent_number = effective_parent_number(issue) if view is None else None

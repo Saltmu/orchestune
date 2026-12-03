@@ -41,6 +41,7 @@ packages = ["orchestune"]
 "skills/orchestune-provision" = "skills/orchestune-provision"
 "skills/orchestune-dispatch" = "skills/orchestune-dispatch"
 "skills/orchestune-readiness" = "skills/orchestune-readiness"
+"skills/orchestune-worker" = "skills/orchestune-worker"
 "skills/workflow-template" = "skills/workflow-template"
 
 [tool.hatch.build.targets.sdist]
@@ -51,6 +52,7 @@ only-include = ["orchestune"]
 "skills/orchestune-provision" = "skills/orchestune-provision"
 "skills/orchestune-dispatch" = "skills/orchestune-dispatch"
 "skills/orchestune-readiness" = "skills/orchestune-readiness"
+"skills/orchestune-worker" = "skills/orchestune-worker"
 "skills/workflow-template" = "skills/workflow-template"
 
 [tool.ruff]

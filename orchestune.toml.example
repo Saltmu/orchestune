@@ -41,6 +41,8 @@ usage-limit-reset-grace-seconds = 30
 # IANA timezone for wall-clock resets such as "resets 1pm" (unset = reset unknown).
 # usage-limit-timezone = "Asia/Tokyo"
 zombie-gc = true
+integrate-only = false
+remote-lease-ttl-seconds = 14400
 
 # Skip pre-flight readiness check (discipline docs and CI) in orchestune-readiness skill.
 # Standalone orchestune doctor and dispatch preflight checks remain active.

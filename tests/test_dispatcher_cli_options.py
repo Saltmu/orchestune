@@ -203,6 +203,7 @@ class TestDispatcherCliSingleResponsibility:
             "semantic_review_mode",
             "final_acceptance_review",
             "force_integration_review",
+            "integrate_only",
         }
 
     @pytest.mark.parametrize(
