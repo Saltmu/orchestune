@@ -51,21 +51,14 @@ def _initialize_reservation(
     base_ref: str,
     repository_identity: str,
     adopted_head: str | None = None,
-    *,
-    branch: str,
 ) -> ActiveWorktree:
-    """Build and populate the initial reservation record.
-
-    `branch`は呼び出し側が解決したブランチ同一性を使う。通常claimでは
-    `ClaimRequest.canonical_branch`、PR採用では検証済みPR自身のhead
-    （#2065: 既定prefix変更前の`claude/`等もありうる）。
-    """
+    """Build and populate the initial reservation record."""
     task_meta = parse_task_from_issue(issue)
     reservation = build_reservation(request, task_meta)
     reservation = reservation.with_core(
         dataclasses.replace(
             reservation.core,
-            branch=branch,
+            branch=request.canonical_branch(issue.number, subtask_id),
             base_branch=base_ref,
         )
     )

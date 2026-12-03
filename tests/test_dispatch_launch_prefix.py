@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 from orchestune.branch_naming import build_task_branch_name
 from orchestune.claim.contracts import ClaimOutcome
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.launch import service as launch_service
 from orchestune.dispatch.launch.service import (
     _decide_task_launch_plan,
     _try_planned_launch,
@@ -64,8 +65,9 @@ class TestPlannedLaunchPrefixPropagation:
                 launched=True,
             )
 
-        with patch(
-            "orchestune.dispatch.launch.service._launch_on_prepared_worktree",
+        with patch.object(
+            launch_service,
+            "_launch_on_prepared_worktree",
             side_effect=fake_launch,
         ):
             result = _try_planned_launch(

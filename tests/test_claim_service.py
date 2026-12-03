@@ -198,9 +198,10 @@ class TestClaimLifecycleOrderAndSuccess:
             )
 
         with (
-            patch("orchestune.claim.service.run_git", side_effect=mock_run_git),
-            patch(
-                "orchestune.claim.service.prepare_task_worktree",
+            patch.object(claim_service, "run_git", side_effect=mock_run_git),
+            patch.object(
+                claim_service,
+                "prepare_task_worktree",
                 side_effect=mock_prepare_worktree,
             ),
         ):

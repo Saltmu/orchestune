@@ -48,7 +48,7 @@ class TestRestorationCandidateProjection:
         key, subtask_id, active = result[0]
         assert key == "101"
         assert subtask_id == "task-a"
-        assert active.core.branch == "claude/issue-101-task-a"
+        assert active.core.branch == "task/issue-101-task-a"
         assert active.core.declared_footprint == ("src/foo.py",)
         assert active.claim.reservation_kind == "footprint"
         # decide層はrun_stateを変更しない
@@ -261,7 +261,7 @@ class TestRestorationCandidateProjection:
         )
         dependency_pr = PrRecord(
             number=41,
-            head_ref="claude/issue-101-task-a",
+            head_ref="task/issue-101-task-a",
             changed_files=(),
             closes_issue_numbers=(101,),
             is_cross_repository=False,
@@ -284,7 +284,7 @@ class TestRestorationCandidateProjection:
             )
 
         active_by_key = {key: active for key, _, active in result}
-        assert active_by_key["102"].core.base_branch == "claude/issue-101-task-a"
+        assert active_by_key["102"].core.base_branch == "task/issue-101-task-a"
 
     def test_native_blocked_by_takes_precedence_over_yaml_dependency(self, tmp_path):
         run_state = RunState(active_worktrees={})
@@ -298,14 +298,14 @@ class TestRestorationCandidateProjection:
         )
         yaml_dependency_pr = PrRecord(
             number=41,
-            head_ref="claude/issue-101-task-a",
+            head_ref="task/issue-101-task-a",
             changed_files=(),
             closes_issue_numbers=(101,),
             is_cross_repository=False,
         )
         native_dependency_pr = PrRecord(
             number=43,
-            head_ref="claude/issue-103-task-c",
+            head_ref="task/issue-103-task-c",
             changed_files=(),
             closes_issue_numbers=(103,),
             is_cross_repository=False,
@@ -328,7 +328,7 @@ class TestRestorationCandidateProjection:
             )
 
         active_by_key = {key: active for key, _, active in result}
-        assert active_by_key["102"].core.base_branch == "claude/issue-103-task-c"
+        assert active_by_key["102"].core.base_branch == "task/issue-103-task-c"
 
     def test_unresolved_yaml_dependency_keeps_parent_base_branch(self, tmp_path):
         run_state = RunState(active_worktrees={})
@@ -377,14 +377,14 @@ class TestRestorationCandidateProjection:
         )
         epic_a_pr = PrRecord(
             number=41,
-            head_ref="claude/issue-201-task-a",
+            head_ref="task/issue-201-task-a",
             changed_files=(),
             closes_issue_numbers=(201,),
             is_cross_repository=False,
         )
         epic_b_pr = PrRecord(
             number=42,
-            head_ref="claude/issue-301-task-a",
+            head_ref="task/issue-301-task-a",
             changed_files=(),
             closes_issue_numbers=(301,),
             is_cross_repository=False,
@@ -409,7 +409,7 @@ class TestRestorationCandidateProjection:
         active_by_key = {key: active for key, _, active in result}
         # epic_b_dependent (parent=200) must resolve "task-a" to epic_b's own
         # #301, never epic_a's #201, regardless of open_prs iteration order.
-        assert active_by_key["302"].core.base_branch == "claude/issue-301-task-a"
+        assert active_by_key["302"].core.base_branch == "task/issue-301-task-a"
 
     def test_partially_unresolved_dependencies_still_use_the_resolved_ones(
         self, tmp_path
@@ -429,7 +429,7 @@ class TestRestorationCandidateProjection:
         )
         resolvable_pr = PrRecord(
             number=41,
-            head_ref="claude/issue-101-task-a",
+            head_ref="task/issue-101-task-a",
             changed_files=(),
             closes_issue_numbers=(101,),
             is_cross_repository=False,
@@ -452,7 +452,7 @@ class TestRestorationCandidateProjection:
             )
 
         active_by_key = {key: active for key, _, active in result}
-        assert active_by_key["102"].core.base_branch == "claude/issue-101-task-a"
+        assert active_by_key["102"].core.base_branch == "task/issue-101-task-a"
 
     def test_native_blocked_by_without_subtask_identity_fails_closed(self, tmp_path):
         """#783: blockerのsubtask identityが母集団から取得できない場合、
@@ -468,7 +468,7 @@ class TestRestorationCandidateProjection:
         )
         blocker_pr = PrRecord(
             number=43,
-            head_ref="claude/issue-103-task-c",
+            head_ref="task/issue-103-task-c",
             changed_files=(),
             closes_issue_numbers=(103,),
             is_cross_repository=False,
@@ -587,7 +587,7 @@ class TestRestorationCandidateProjection:
 
         active_by_key = {key: active for key, _, active in result}
         assert active_by_key["710"].core.base_branch == "codex/issue-709-task-a"
-        mock_branch_exists.assert_called_once_with("claude/issue-709-task-a")
+        mock_branch_exists.assert_called_once_with("task/issue-709-task-a")
 
     def test_build_restored_standard_worktree_accepts_resolution_and_claim_info(
         self, tmp_path
