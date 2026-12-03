@@ -264,6 +264,7 @@ def test_ci_workflow_shards_ubuntu_and_combines_coverage():
         "mypy orchestune tests",
         "./scripts/quint-check.sh",
         "tests/test_quint_dependency_replay.py",
+        "tests/test_quint_scenario_cache.py",
         "tests/e2e",
         "detect_bloat.py --baseline .orchestune/bloat-baseline.json",
     ):
@@ -277,6 +278,7 @@ def test_ci_workflow_shards_ubuntu_and_combines_coverage():
         "select_test_shard.py",
         "--shard-count 2",
         "--exclude tests/e2e",
+        "--exclude tests/test_quint_scenario_cache.py",
         "--cov=orchestune",
         "--cov-branch",
         "--cov-fail-under=0",
