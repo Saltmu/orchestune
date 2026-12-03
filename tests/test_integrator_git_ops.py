@@ -38,7 +38,7 @@ from orchestune.task_branch_resolution import (
 )
 from tests.conftest import IntegratorEnv, make_done_issue
 
-_TASK_1_BRANCH = "claude/issue-1-task-1"
+_TASK_1_BRANCH = "task/issue-1-task-1"
 
 
 def _ok(args: list[str], stdout: str = "") -> subprocess.CompletedProcess:
@@ -592,7 +592,7 @@ class TestResolveAndFetchTaskBranch:
         fake_forge.branch_exists.side_effect = [False, False]
 
         def fetch(_root: Path, branch: str) -> str:
-            if branch.startswith("claude/"):
+            if branch.startswith("task/"):
                 raise subprocess.CalledProcessError(1, ["fetch"], stderr=b"missing")
             return f"origin/{branch}"
 
@@ -622,7 +622,7 @@ class TestResolveAndFetchTaskBranch:
         assert error == ""
         assert fake_forge.branch_exists.call_count == 2
         assert [call.args[1] for call in fetch_branch.call_args_list] == [
-            "claude/issue-42-task-42",
+            "task/issue-42-task-42",
             fallback.head_ref,
         ]
 
@@ -850,11 +850,11 @@ def _build_real_repo(workspace: Path) -> Path:
     _git_cmd(repo, "push", "-u", "origin", "main")
     _git_cmd(repo, "checkout", "-b", "parent/issue-100")
     _git_cmd(repo, "push", "-u", "origin", "parent/issue-100")
-    _git_cmd(repo, "checkout", "-b", "claude/issue-1-task-1")
+    _git_cmd(repo, "checkout", "-b", "task/issue-1-task-1")
     (repo / "feature.txt").write_text("feature\n", encoding="utf-8")
     _git_cmd(repo, "add", "feature.txt")
     _git_cmd(repo, "commit", "-m", "Add feature")
-    _git_cmd(repo, "push", "-u", "origin", "claude/issue-1-task-1")
+    _git_cmd(repo, "push", "-u", "origin", "task/issue-1-task-1")
     _git_cmd(repo, "checkout", "parent/issue-100")
     return repo
 

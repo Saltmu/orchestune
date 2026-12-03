@@ -84,18 +84,25 @@ def resolve_new_claim_branch(
     canonical側にmarkerがある場合はそちらが現行世代なので既定を使う。
     """
     canonical = request.canonical_branch(issue.number, preflight.subtask_id)
-    canonical_path = resolve_worktree_path(workspace.worktree_root, canonical)
-    if read_claim_marker(canonical_path) is not None:
+    root = getattr(workspace, "worktree_root", None)
+    if root is None or _retained_marker_exists(root, canonical):
         return canonical
     legacy = build_task_branch_name(
         issue.number, preflight.subtask_id, prefix=CLOUD_ROUTINE_TASK_BRANCH_PREFIX
     )
-    if legacy == canonical:
-        return canonical
-    legacy_path = resolve_worktree_path(workspace.worktree_root, legacy)
-    if read_claim_marker(legacy_path) is not None:
+    if legacy != canonical and _retained_marker_exists(root, legacy):
         return legacy
     return canonical
+
+
+def _retained_marker_exists(worktree_root: Path, branch: str) -> bool:
+    try:
+        path = resolve_worktree_path(worktree_root, branch)
+    except ValueError:
+        # 不正なブランチ名は従来どおり後段のpreparationが
+        # INVALID_BRANCH_NAMEとして報告する。
+        return False
+    return read_claim_marker(path) is not None
 
 
 def assess_worktree_reclaim(

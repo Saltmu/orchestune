@@ -308,9 +308,9 @@ class TestRelativeRepositoryRoot:
 
         self._git(repo_path, "checkout", "-b", "parent/issue-100")
         self._git(repo_path, "push", "-u", "origin", "parent/issue-100")
-        self._git(repo_path, "checkout", "-b", "claude/issue-1-task-1")
+        self._git(repo_path, "checkout", "-b", "task/issue-1-task-1")
         self._commit_file(repo_path, "feature.txt", "feature\n", "Add feature")
-        self._git(repo_path, "push", "-u", "origin", "claude/issue-1-task-1")
+        self._git(repo_path, "push", "-u", "origin", "task/issue-1-task-1")
         self._git(repo_path, "checkout", "parent/issue-100")
         return repo_path
 

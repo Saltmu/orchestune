@@ -289,7 +289,7 @@ class TestRecoveredActiveTask:
         )
         active = make_test_active_worktree(
             issue_number=1,
-            branch="claude/issue-1-task-a",
+            branch="task/issue-1-task-a",
             worktree_path=str(tmp_path / "worktrees" / "missing-worktree"),
             pid=None,
             started_at=None,
@@ -484,7 +484,7 @@ class TestStaleActiveEntryReconciliation:
                 active_worktrees={
                     "1": make_test_active_worktree(
                         issue_number=1,
-                        branch="claude/issue-1-task-a",
+                        branch="task/issue-1-task-a",
                         worktree_path=str(tmp_path / "w1"),
                         pid=4_200_111,
                         started_at=1_699_999_000.0,
@@ -589,7 +589,7 @@ class TestPreventDuplicateSessions:
         mock_list_prs.return_value = [
             PrRecord(
                 number=10,
-                head_ref="claude/issue-1-task-1",
+                head_ref="task/issue-1-task-1",
                 changed_files=(),
                 closes_issue_numbers=(),
                 review_decision="",
@@ -705,7 +705,7 @@ class TestPreventDuplicateSessions:
                     CompletedWorktree(
                         issue_number=1,
                         subtask_id="task-1",
-                        branch="claude/issue-1-task-1",
+                        branch="task/issue-1-task-1",
                         started_at=recent_time - 100.0,
                         completed_at=recent_time,
                         commit_sha="old-sha",
@@ -812,7 +812,7 @@ class TestPreventDuplicateSessions:
                 CompletedWorktree(
                     issue_number=1,
                     subtask_id="task-1",
-                    branch="claude/issue-1-task-1",
+                    branch="task/issue-1-task-1",
                     started_at=100.0,
                     completed_at=200.0,
                     commit_sha="old-sha",
@@ -827,7 +827,7 @@ class TestPreventDuplicateSessions:
         fake_forge.list_open_prs.return_value = [
             PrRecord(
                 number=101,
-                head_ref="claude/issue-1-task-1",
+                head_ref="task/issue-1-task-1",
                 changed_files=(),
                 review_decision="",
                 is_ci_passing=False,

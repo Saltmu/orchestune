@@ -50,7 +50,7 @@ class TestDoneTaskSelection:
 
         merge_calls = integrator_env.calls_with("merge")
         assert len(merge_calls) == 1
-        assert any("claude/issue-3-task-3" in arg for arg in merge_calls[0].args[0])
+        assert any("task/issue-3-task-3" in arg for arg in merge_calls[0].args[0])
 
 
 class TestBlockedHumanReviewExclusion:
@@ -123,7 +123,7 @@ class TestBlockedHumanReviewExclusion:
         assert not [
             call
             for call in integrator_env.run.call_args_list
-            if any("claude/issue-2-task-2" in a for a in call.args[0])
+            if any("task/issue-2-task-2" in a for a in call.args[0])
             and "merge" in call.args[0]
         ]
 
@@ -160,7 +160,7 @@ class TestSeparateEscalationDependencyState:
         assert [
             call
             for call in integrator_env.run.call_args_list
-            if any("claude/issue-2-task-2" in arg for arg in call.args[0])
+            if any("task/issue-2-task-2" in arg for arg in call.args[0])
         ] == []
 
 
@@ -276,7 +276,7 @@ class TestDependencyFailureBlocking:
         )
         integrator_env.fail_git(
             lambda args: "merge" in args
-            and any("claude/issue-1-task-1" in a for a in args),
+            and any("task/issue-1-task-1" in a for a in args),
             stderr=b"CONFLICT (content): Merge conflict",
         )
 
@@ -291,7 +291,7 @@ class TestDependencyFailureBlocking:
         assert [
             call
             for call in integrator_env.run.call_args_list
-            if any("claude/issue-2-task-2" in a for a in call.args[0])
+            if any("task/issue-2-task-2" in a for a in call.args[0])
         ] == []
 
         # 実際に失敗したtask-1（issue 1）のみラベル差し戻し・コメントが行われ、
@@ -318,7 +318,7 @@ class TestDependencyFailureBlocking:
         assert res["blocked"] == ["task-2", "task-3"]
         assert res["merged"] == []
 
-        for branch in ("claude/issue-2-task-2", "claude/issue-3-task-3"):
+        for branch in ("task/issue-2-task-2", "task/issue-3-task-3"):
             assert [
                 call
                 for call in integrator_env.run.call_args_list
@@ -338,7 +338,7 @@ class TestDependencyFailureBlocking:
         )
         integrator_env.fail_git(
             lambda args: "merge" in args
-            and any("claude/issue-1-task-1" in a for a in args),
+            and any("task/issue-1-task-1" in a for a in args),
             stderr=b"CONFLICT",
         )
 

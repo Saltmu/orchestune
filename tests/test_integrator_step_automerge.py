@@ -343,7 +343,7 @@ class TestAutoMergeChildIntegration:
 
         assert res["status"] == "success"
         conditional_delete.assert_called_once()
-        assert "claude/issue-1-task-1" in conditional_delete.call_args.args[1]
+        assert "task/issue-1-task-1" in conditional_delete.call_args.args[1]
         assert conditional_delete.call_args.args[2] == "a" * 40
         # 一時ブランチだけは従来のForge削除経路を使う。
         deleted_temp = integrator_env.delete_branch.call_args.args[0]
@@ -584,7 +584,7 @@ class TestParentBranchStaleRetryEscalation:
         # 到達しない（パイプラインがMergeAndTestStepの時点で止まる）。
         integrator_env.fail_git(
             lambda args: "merge" in args
-            and any("claude/issue-1-task-1" in a for a in args),
+            and any("task/issue-1-task-1" in a for a in args),
             stderr=b"CONFLICT (content): Merge conflict",
         )
 
@@ -752,7 +752,7 @@ class TestRetryChildIssueCloseStep:
             if call.args[0][0] == "git"
         ]
         assert len(merge_calls) == 1
-        assert any("claude/issue-2-task-2" in arg for arg in merge_calls[0].args[0])
+        assert any("task/issue-2-task-2" in arg for arg in merge_calls[0].args[0])
 
     def test_does_not_block_normal_processing_of_other_tasks(
         self, integrator_env: IntegratorEnv

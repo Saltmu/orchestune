@@ -647,7 +647,7 @@ class TestMergeTimeout:
         integrator_env.set_done_issues(make_done_issue(1, subtask_id="task-1"))
 
         def fetch_times_out(args: list[str]) -> Any:
-            if "fetch" in args and any("refs/heads/claude" in a for a in args):
+            if "fetch" in args and any("refs/heads/task" in a for a in args):
                 raise subprocess.TimeoutExpired(args, 60)
             return None
 
