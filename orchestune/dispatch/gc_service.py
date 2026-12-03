@@ -175,17 +175,16 @@ def _remote_lease_gc_items(
     *,
     apply: bool,
 ) -> list[GcItemResult]:
-    if not has_origin_remote(workspace.repository_root):
+    repo_root = getattr(workspace, "repository_root", None)
+    if repo_root is None or not has_origin_remote(repo_root):
         return []
     try:
-        if not list_remote_leases(workspace.repository_root):
+        if not list_remote_leases(repo_root):
             return []
     except RemoteRefReadError:
         return []
     active_forge = forge if forge is not None else forge_factory()
-    events = collect_expired_remote_leases(
-        workspace.repository_root, active_forge, (), apply=apply
-    )
+    events = collect_expired_remote_leases(repo_root, active_forge, (), apply=apply)
     return [
         GcItemResult(
             key=str(ev.get("issue_number") or ev.get("ref") or "remote_lease"),

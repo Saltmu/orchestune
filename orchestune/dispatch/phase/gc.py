@@ -428,13 +428,21 @@ def has_origin_remote(repo_root: Path) -> bool:
 
 
 def resolve_dispatch_repo_root(run_state_path: Path) -> Path:
-    """Resolve the git repository root independently of external run_state_path."""
+    """Resolve the git repository root when run_state_path belongs to it or its claim workspace."""
     try:
-        return resolve_claim_workspace(
-            explicit_state_path=run_state_path
-        ).repository_root
+        ws = resolve_claim_workspace(explicit_state_path=run_state_path)
+        if getattr(ws, "run_state_path", None) is None:
+            return ws.repository_root
+        default_ws = resolve_claim_workspace()
+        resolved_state = run_state_path.resolve()
+        if (
+            resolved_state == default_ws.run_state_path.resolve()
+            or resolved_state.is_relative_to(ws.repository_root.resolve())
+        ):
+            return ws.repository_root
     except Exception:  # noqa: BLE001 - isolated tmp_path tests without a git repo
-        return run_state_path.parent
+        pass
+    return run_state_path.parent
 
 
 def _pr_activity_timestamp(pr: PrRecord, repo_root: Path) -> datetime | None:
