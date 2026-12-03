@@ -143,7 +143,7 @@ class TestClaimLifecycleOrderAndSuccess:
         assert outcome.issue_number == 101
         assert outcome.claim_id is not None
         assert outcome.stage == ClaimStage.COMPLETED
-        assert outcome.branch == "claude/issue-101-test-task"
+        assert outcome.branch == "task/issue-101-test-task"
         assert outcome.worktree_path is not None
         assert outcome.owner_token is not None
 
@@ -169,6 +169,51 @@ class TestClaimLifecycleOrderAndSuccess:
         assert active.claim.owner_token_digest == owner_token_digest(
             outcome.owner_token
         )
+
+    def test_claim_task_honors_branch_prefix_from_request(
+        self, claim_env: dict[str, Path]
+    ) -> None:
+        """#2065レビュー対応(Codex P1): dispatchの起動計画が解決したprefix
+        （cloud-routine時は`claude`）をclaimがそのまま使い、計画・ジャーナルと
+        実際に作成されるブランチを一致させる。"""
+        repo_root = claim_env["repo_root"]
+        state_path = claim_env["state_path"]
+        issue = _make_issue(number=101)
+        forge = MockForge({101: issue})
+
+        def mock_run_git(args, **kwargs):
+            return MagicMock(returncode=0, stdout="abc1234")
+
+        def mock_prepare_worktree(
+            branch, worktree_root, base_branch, claim_id, **kwargs
+        ):
+            target_path = Path(worktree_root) / branch.replace("/", "-")
+            target_path.mkdir(parents=True, exist_ok=True)
+            return WorktreePreparation(
+                worktree_path=target_path,
+                branch=branch,
+                accepted=True,
+                created=True,
+                base_sha="base_sha_123",
+            )
+
+        with (
+            patch.object(claim_service, "run_git", side_effect=mock_run_git),
+            patch.object(
+                claim_service,
+                "prepare_task_worktree",
+                side_effect=mock_prepare_worktree,
+            ),
+        ):
+            request = ClaimRequest(
+                issue_number=101, state_path=state_path, branch_prefix="claude"
+            )
+            outcome = claim_task(request, forge=forge, cwd=repo_root)
+
+        assert outcome.success is True
+        assert outcome.branch == "claude/issue-101-test-task"
+        assert outcome.worktree_path is not None
+        assert outcome.worktree_path.name == "claude-issue-101-test-task"
 
     def test_claim_task_dry_run_no_side_effects(
         self, claim_env: dict[str, Path]

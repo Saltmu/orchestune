@@ -34,7 +34,7 @@ def _pr(
 
 
 def test_canonical_present_always_wins_and_returns_verified_canonical_pr() -> None:
-    canonical = _pr(10, "claude/issue-42-task-a")
+    canonical = _pr(10, "task/issue-42-task-a")
     fallback = _pr(11, "feat/issue-42-task-a")
     resolution = TaskBranchResolver((fallback, canonical)).resolve(
         42, "task-a", CanonicalBranchState.PRESENT
@@ -65,6 +65,20 @@ def test_confirmed_absence_selects_one_exact_upstream_open_pr() -> None:
     assert not resolution.allows(BranchCapability.VERIFY_MERGED)
 
 
+def test_confirmed_absence_resolves_legacy_claude_prefixed_pr() -> None:
+    """#2065: 既定プレフィックスが`task/`へ変わった後も、既存の
+    `claude/issue-*` PRはPR_FALLBACKで解決される（移行中のopen PRを
+    取りこぼさない）。"""
+    legacy = _pr(11, "claude/issue-42-task-a")
+    resolution = TaskBranchResolver((legacy,)).resolve(
+        42, "task-a", CanonicalBranchState.ABSENT
+    )
+
+    assert resolution.branch_name == legacy.head_ref
+    assert resolution.source is ResolutionSource.PR_FALLBACK
+    assert resolution.pr is legacy
+
+
 @pytest.mark.parametrize(
     "candidate",
     [
@@ -82,7 +96,7 @@ def test_unsafe_fallback_candidates_are_rejected(candidate: PrRecord) -> None:
         42, "task-a", CanonicalBranchState.ABSENT
     )
 
-    assert resolution.branch_name == "claude/issue-42-task-a"
+    assert resolution.branch_name == "task/issue-42-task-a"
     assert resolution.source is ResolutionSource.CANONICAL
     assert resolution.pr is None
     assert not resolution.allows(BranchCapability.FETCH_MERGE)
@@ -148,7 +162,7 @@ def test_indeterminate_canonical_state_never_enables_operational_capability() ->
         42, "task-a", CanonicalBranchState.INDETERMINATE
     )
 
-    assert resolution.branch_name == "claude/issue-42-task-a"
+    assert resolution.branch_name == "task/issue-42-task-a"
     assert resolution.source is ResolutionSource.CANONICAL
     assert resolution.pr is None
     assert not resolution.allows(BranchCapability.FETCH_MERGE)
@@ -158,10 +172,10 @@ def test_indeterminate_canonical_state_never_enables_operational_capability() ->
 
 
 def test_canonical_pr_metadata_is_not_reselected_from_same_head_fork() -> None:
-    upstream = _pr(10, "claude/issue-42-task-a")
+    upstream = _pr(10, "task/issue-42-task-a")
     fork = _pr(
         99,
-        "claude/issue-42-task-a",
+        "task/issue-42-task-a",
         cross_repository=True,
     )
 

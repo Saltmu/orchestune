@@ -214,7 +214,7 @@ orchestune scratch create plan 1191
    ```
 
 > [!NOTE]
-> ディスパッチャーが生成するブランチ名は常に `claude/issue-<Issue番号>-<subtask_id>` という `claude/` プレフィックス付きの形式です。これはルーチン側のデフォルトのブランチpush制限（`claude/` プレフィックスのみpush許可）と一致するため、別途ブランチ制限を解除する必要はありません。
+> ディスパッチャーが生成するブランチ名は通常 `task/issue-<Issue番号>-<subtask_id>` という形式ですが、この `cloud-routine` ターゲットではルーチン側のデフォルトのブランチpush制限（`claude/` プレフィックスのみpush許可）に合わせ、`claude/issue-<Issue番号>-<subtask_id>` へ自動フォールバックします。そのため、別途ブランチ制限を解除する必要はありません。
 
 ---
 

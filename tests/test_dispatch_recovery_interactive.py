@@ -23,6 +23,7 @@ from orchestune.dispatch.recovery.service import (
 from orchestune.ledger.run_state import RunState
 from orchestune.models import IssueRecord
 from orchestune.task_branch_resolution import TaskBranchResolver
+from orchestune.worktree_ops.claim_marker import write_claim_marker
 from tests.dispatch_gc_test_support import _task
 from tests.dispatch_test_support import make_test_active_worktree
 
@@ -193,9 +194,9 @@ class TestRestorationPreservesClaimOwnership:
         assert active.claim.owner_kind == "interactive"
         assert active.claim.claim_id == "claim-recovery-launched-123"
         assert active.claim.reservation_kind == "footprint"
-        assert active.core.branch == "claude/issue-942-interactive-task"
+        assert active.core.branch == "task/issue-942-interactive-task"
         assert active.core.worktree_path == str(
-            tmp_path / "worktrees" / "claude-issue-942-interactive-task"
+            tmp_path / "worktrees" / "task-issue-942-interactive-task"
         )
         assert active.launch.external_id is None
         assert active.launch.launch_attempt_id is None
@@ -256,9 +257,9 @@ class TestRestorationPreservesClaimOwnership:
         assert active.claim.owner_kind == "interactive"
         assert active.claim.claim_id == "claim-recovery-launched-943"
         assert active.claim.reservation_kind == "footprint"
-        assert active.core.branch == "claude/issue-943-task-943"
+        assert active.core.branch == "task/issue-943-task-943"
         assert active.core.worktree_path == str(
-            tmp_path / "worktrees" / "claude-issue-943-task-943"
+            tmp_path / "worktrees" / "task-issue-943-task-943"
         )
         assert active.launch.external_id is None
         assert active.launch.launch_attempt_id is None
@@ -555,9 +556,9 @@ class TestInteractiveClaimSubtaskIdAlignment:
         subject_id, subtask_id, active = candidates[0]
         assert subject_id == "940"
         assert subtask_id == "task-940"
-        assert active.core.branch == "claude/issue-940-task-940"
+        assert active.core.branch == "task/issue-940-task-940"
         assert active.core.worktree_path == str(
-            tmp_path / "worktrees" / "claude-issue-940-task-940"
+            tmp_path / "worktrees" / "task-issue-940-task-940"
         )
         assert active.claim.owner_kind == "interactive"
         assert active.claim.claim_id == "claim-recovery-candidate-940"
@@ -600,7 +601,171 @@ class TestInteractiveClaimSubtaskIdAlignment:
             dependency_resolution={},
             config=config,
         )
-        assert active.core.branch == "claude/issue-940-task-940"
+        assert active.core.branch == "task/issue-940-task-940"
         assert active.core.worktree_path == str(
-            tmp_path / "worktrees" / "claude-issue-940-task-940"
+            tmp_path / "worktrees" / "task-issue-940-task-940"
+        )
+
+    def test_restoration_prefers_existing_legacy_claude_workspace(
+        self, tmp_path, fake_forge
+    ):
+        """#2065レビュー対応(Codex P2): 既定prefix変更前にclaimされた
+        ワークスペースがディスク上に残っている場合、PRが無くても新しい
+        既定名を合成せず、実在する旧（`claude/`）ワークスペースを復元する。
+        旧ワークスペースの同一性はclaim markerで裏付ける（Round 4指摘）。"""
+        body = (
+            "## Footprint\n```yaml\n"
+            "owner_kind: interactive\n"
+            "claim_id: claim-recovery-legacy-944\n"
+            "reservation_kind: footprint\n"
+            "footprint:\n"
+            "  - src/interactive.py\n"
+            "```\n"
+        )
+        issue = IssueRecord(
+            number=944,
+            title="Interactive Task Claimed Before Prefix Change",
+            body=body,
+            labels=("status:in-progress",),
+            created_at="2026-01-01T00:00:00+00:00",
+        )
+        legacy_dir = tmp_path / "worktrees" / "claude-issue-944-legacy-task"
+        legacy_dir.mkdir(parents=True)
+        write_claim_marker(
+            legacy_dir,
+            claim_id="claim-recovery-legacy-944",
+            branch="claude/issue-944-legacy-task",
+            base_sha=None,
+            branch_created=True,
+        )
+        resolver = TaskBranchResolver([])
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            worktree_root=str(tmp_path / "worktrees"),
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=tmp_path / "run_state.json",
+            forge=fake_forge,
+        )
+
+        active = _build_restored_active_worktree(
+            issue=issue,
+            subtask_id="legacy-task",
+            declared_footprint=("src/interactive.py",),
+            resolver=resolver,
+            resolutions={},
+            issue_to_subtask_id={944: "legacy-task"},
+            dependency_resolution={944: EMPTY_DEPENDENCIES},
+            config=config,
+        )
+        assert active.core.branch == "claude/issue-944-legacy-task"
+        assert active.core.worktree_path == str(legacy_dir)
+
+    def test_restoration_keeps_canonical_workspace_over_legacy_leftover(
+        self, tmp_path, fake_forge
+    ):
+        """#2065 Round 4 (Codex P2): canonicalワークスペースがclaim marker
+        付きで実在する場合、旧（`claude/`）ワークスペースの残骸があって
+        もそちらへ乗り換えず、検証済みの現行ワークスペースを復元する。"""
+        body = (
+            "## Footprint\n```yaml\n"
+            "owner_kind: interactive\n"
+            "claim_id: claim-recovery-canonical-945\n"
+            "reservation_kind: footprint\n"
+            "footprint:\n"
+            "  - src/interactive.py\n"
+            "```\n"
+        )
+        issue = IssueRecord(
+            number=945,
+            title="Interactive Task On Canonical Workspace",
+            body=body,
+            labels=("status:in-progress",),
+            created_at="2026-01-01T00:00:00+00:00",
+        )
+        canonical_dir = tmp_path / "worktrees" / "task-issue-945-current-task"
+        canonical_dir.mkdir(parents=True)
+        write_claim_marker(
+            canonical_dir,
+            claim_id="claim-recovery-canonical-945",
+            branch="task/issue-945-current-task",
+            base_sha=None,
+            branch_created=True,
+        )
+        legacy_dir = tmp_path / "worktrees" / "claude-issue-945-current-task"
+        legacy_dir.mkdir(parents=True)
+        write_claim_marker(
+            legacy_dir,
+            claim_id="claim-recovery-canonical-945",
+            branch="claude/issue-945-current-task",
+            base_sha=None,
+            branch_created=True,
+        )
+        resolver = TaskBranchResolver([])
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            worktree_root=str(tmp_path / "worktrees"),
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=tmp_path / "run_state.json",
+            forge=fake_forge,
+        )
+
+        active = _build_restored_active_worktree(
+            issue=issue,
+            subtask_id="current-task",
+            declared_footprint=("src/interactive.py",),
+            resolver=resolver,
+            resolutions={},
+            issue_to_subtask_id={945: "current-task"},
+            dependency_resolution={945: EMPTY_DEPENDENCIES},
+            config=config,
+        )
+        assert active.core.branch == "task/issue-945-current-task"
+        assert active.core.worktree_path == str(canonical_dir)
+
+    def test_restoration_ignores_legacy_workspace_without_claim_marker(
+        self, tmp_path, fake_forge
+    ):
+        """#2065 Round 4 (Codex P2): 旧ワークスペースのディレクトリだけが
+        残っていても、claim markerによる裏付けが無ければclaimとの結び
+        つきを認めず、新しい既定名（canonical）を復元する。"""
+        body = (
+            "## Footprint\n```yaml\n"
+            "owner_kind: interactive\n"
+            "claim_id: claim-recovery-unmarked-946\n"
+            "reservation_kind: footprint\n"
+            "footprint:\n"
+            "  - src/interactive.py\n"
+            "```\n"
+        )
+        issue = IssueRecord(
+            number=946,
+            title="Interactive Task With Unmarked Legacy Directory",
+            body=body,
+            labels=("status:in-progress",),
+            created_at="2026-01-01T00:00:00+00:00",
+        )
+        legacy_dir = tmp_path / "worktrees" / "claude-issue-946-unmarked-task"
+        legacy_dir.mkdir(parents=True)
+        resolver = TaskBranchResolver([])
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            worktree_root=str(tmp_path / "worktrees"),
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=tmp_path / "run_state.json",
+            forge=fake_forge,
+        )
+
+        active = _build_restored_active_worktree(
+            issue=issue,
+            subtask_id="unmarked-task",
+            declared_footprint=("src/interactive.py",),
+            resolver=resolver,
+            resolutions={},
+            issue_to_subtask_id={946: "unmarked-task"},
+            dependency_resolution={946: EMPTY_DEPENDENCIES},
+            config=config,
+        )
+        assert active.core.branch == "task/issue-946-unmarked-task"
+        assert active.core.worktree_path == str(
+            tmp_path / "worktrees" / "task-issue-946-unmarked-task"
         )

@@ -16,7 +16,7 @@ from orchestune.integrator.git_ops import IntegrationMerger
 from orchestune.models import PrRecord
 from tests.conftest import IntegratorEnv, make_done_issue
 
-_TASK_1_BRANCH = "claude/issue-1-task-1"
+_TASK_1_BRANCH = "task/issue-1-task-1"
 _TASK_1_REFSPEC = f"+refs/heads/{_TASK_1_BRANCH}:refs/remotes/origin/{_TASK_1_BRANCH}"
 
 
@@ -415,7 +415,7 @@ class TestFetchFailure:
         ]
         self._fail_fetch(
             integrator_env,
-            b"fatal: couldn't find remote ref claude/issue-1-task-1",
+            b"fatal: couldn't find remote ref task/issue-1-task-1",
         )
 
         res = Integrator(IntegratorConfig(parent_issue_number=100, apply=True)).run()
@@ -533,7 +533,7 @@ class TestUnexpectedException:
         # task-1のクラッシュ相当の失敗が、後続task-2の正常な統合を巻き添えにしない。
         merge_calls = integrator_env.calls_with("merge", "--no-ff")
         assert any(_TASK_1_BRANCH in a for c in merge_calls for a in c.args[0])
-        assert any("claude/issue-2-task-2" in a for a in merge_calls[-1].args[0])
+        assert any("task/issue-2-task-2" in a for a in merge_calls[-1].args[0])
 
     def test_rolls_back_to_pre_merge_sha_when_ci_step_raises_unexpectedly(
         self, integrator_env: IntegratorEnv

@@ -738,6 +738,30 @@ def test_journaled_target_forwards_context_only_when_attempt_accepts_it(
     assert rejecting.called is True
 
 
+def test_journaled_target_records_the_branch_actually_launched(
+    tmp_path: Path,
+) -> None:
+    """#2065レビュー対応(Codex P2): claim側で保持された旧ワークスペースの
+    再claim等により実際のブランチが計画と変わった場合、attemptの記録も
+    実際に起動されたブランチに揃える（attempt経由の復元の前提）。"""
+    inner = _Inner(accept=True)
+    attempt = LaunchAttempt(
+        attempt_id="attempt-1",
+        phase="prepared",
+        target="local",
+        branch="task/issue-7-task-a",
+        base_branch="main",
+        started_at=1.0,
+    )
+    journal = JournaledDispatchTarget(inner, attempt, MagicMock(), lambda: None)
+    with patch.object(launch_attempts, "write_attempt") as write_attempt:
+        journal.launch(_task(), "claude/issue-7-task-a", tmp_path)
+
+    written = [call.args[2] for call in write_attempt.call_args_list]
+    assert written[-1].phase == "launched"
+    assert written[-1].branch == "claude/issue-7-task-a"
+
+
 def test_1841_parent_heading_and_missing_bodies_are_handled(tmp_path: Path) -> None:
     parent_1841 = """
 ## 目的

@@ -4,13 +4,17 @@ import subprocess
 import sys
 from pathlib import Path
 
-from orchestune.branch_naming import build_task_branch_name
+from orchestune.branch_naming import (
+    CLOUD_ROUTINE_TASK_BRANCH_PREFIX,
+    build_task_branch_name,
+)
 from orchestune.forge import Forge
 from orchestune.infra.git_cli import fetch_remote_branch, resolve_commit_sha
 from orchestune.models import Task
 from orchestune.task_branch_resolution import (
     BranchCapability,
     CanonicalBranchState,
+    ResolutionSource,
     TaskBranchResolution,
     TaskBranchResolver,
     probe_canonical_state,
@@ -136,6 +140,9 @@ class TaskBranchSource:
                 return resolution, True, merged_sha, ""
             return None, False, None, fetch_error
         if not resolution.allows(BranchCapability.FETCH_MERGE):
+            legacy = self._fetch_legacy_branch(task, canonical)
+            if legacy is not None:
+                return legacy
             return None, False, None, f"No unique verified fallback PR: {fetch_error}"
 
         rechecked = self.canonical_state(canonical)
@@ -147,3 +154,33 @@ class TaskBranchSource:
         if fallback_sha is None:
             return None, False, None, fallback_error
         return resolution, False, fallback_sha, ""
+
+    def _fetch_legacy_branch(
+        self, task: Task, canonical: str
+    ) -> tuple[TaskBranchResolution, bool, str | None, str] | None:
+        """#2065: 旧prefixのブランチがoriginに残っている場合の直接fetch。
+
+        PRが閉じている/無い `status:done` タスクではresolverに候補が
+        入らないため、canonical不在が確定した後に限り旧名を試す。
+        """
+        legacy = build_task_branch_name(
+            task.issue_number,
+            task.subtask_id,
+            prefix=CLOUD_ROUTINE_TASK_BRANCH_PREFIX,
+        )
+        if legacy == canonical:
+            return None
+        legacy_sha, _error = self.fetch_branch_tip(legacy)
+        if legacy_sha is None:
+            return None
+        if self.canonical_state(canonical) is not CanonicalBranchState.ABSENT:
+            return None
+        resolution = TaskBranchResolution(
+            issue_number=task.issue_number,
+            canonical_branch=canonical,
+            branch_name=legacy,
+            source=ResolutionSource.LEGACY_FALLBACK,
+            canonical_state=CanonicalBranchState.ABSENT,
+            pr=None,
+        )
+        return resolution, False, legacy_sha, ""

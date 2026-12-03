@@ -121,7 +121,7 @@ class TestDecideTaskLaunchPlan:
         )
         plans = _decide_task_launch_plan([task], {1: "claude/issue-0-task-0"}, config)
         assert len(plans) == 1
-        assert plans[0].branch_name == "claude/issue-1-task-1"
+        assert plans[0].branch_name == "task/issue-1-task-1"
         assert plans[0].base_branch_for_launch == "claude/issue-0-task-0"
         assert plans[0].base_branch_for_state == "claude/issue-0-task-0"
 
@@ -157,6 +157,25 @@ class TestDecideTaskLaunchPlan:
             events_log_path=tmp_path / "events.jsonl",
             run_state_path=tmp_path / "run_state.json",
             worktree_root=tmp_path / "worktrees",
+        )
+        plans = _decide_task_launch_plan([task], {}, config)
+        assert plans[0].branch_name == "task/issue-1-task-1"
+
+    def test_cloud_routine_target_falls_back_to_claude_prefix(self, tmp_path):
+        """#2065: `cloud-routine` ターゲット時のみ、ルーチン側のデフォルト
+        push 制限（`claude/` のみ許可）に合わせて `claude/` へフォールバックする。
+        それ以外のターゲットは既定の `task/` を使う（上記テスト群）。"""
+        from orchestune.dispatch.targets import (
+            ClaudeCodeCloudRoutineDispatchTarget,
+        )
+
+        task = _task(1)
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=tmp_path / "run_state.json",
+            worktree_root=tmp_path / "worktrees",
+            dispatch_target=ClaudeCodeCloudRoutineDispatchTarget("rid", "rtok"),
         )
         plans = _decide_task_launch_plan([task], {}, config)
         assert plans[0].branch_name == "claude/issue-1-task-1"

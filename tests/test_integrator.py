@@ -131,8 +131,8 @@ class TestIntegratorRun:
 
         merge_calls = integrator_env.calls_with("merge")
         assert len(merge_calls) == 2
-        assert any("claude/issue-1-task-1" in arg for arg in merge_calls[0].args[0])
-        assert any("claude/issue-2-task-2" in arg for arg in merge_calls[1].args[0])
+        assert any("task/issue-1-task-1" in arg for arg in merge_calls[0].args[0])
+        assert any("task/issue-2-task-2" in arg for arg in merge_calls[1].args[0])
 
         # 統合ブランチから親ブランチへのPRが作成される。子レベル
         # （parent_issue_number指定時）は、この後Integratorが自らこのPRを

@@ -6,7 +6,6 @@ import dataclasses
 import time
 from pathlib import Path
 
-from orchestune.branch_naming import build_task_branch_name
 from orchestune.claim.contracts import (
     ClaimFailure,
     ClaimFailureReason,
@@ -59,7 +58,7 @@ def _initialize_reservation(
     reservation = reservation.with_core(
         dataclasses.replace(
             reservation.core,
-            branch=build_task_branch_name(issue.number, subtask_id),
+            branch=request.canonical_branch(issue.number, subtask_id),
             base_branch=base_ref,
         )
     )

@@ -21,10 +21,16 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
+from orchestune.branch_naming import (
+    CLOUD_ROUTINE_TASK_BRANCH_PREFIX,
+    build_task_branch_name,
+)
+from orchestune.claim.contracts import ClaimRequest
 from orchestune.claim.local_identity import (
     registered_claim_path,
     validate_claim_worktree,
 )
+from orchestune.claim.preflight import PreflightDecision
 from orchestune.claim.workspace import ClaimWorkspace
 from orchestune.infra.git_cli import resolve_local_or_remote_branch, run_git
 from orchestune.infra.process_utils import is_process_alive
@@ -39,6 +45,7 @@ from orchestune.ledger.recovery_receipts import (
     invalid_recovery_receipt_identity,
 )
 from orchestune.ledger.run_state import GC_RELEASE_OPERATION, ActiveWorktree, RunState
+from orchestune.models import IssueRecord
 from orchestune.ownership_contracts import ClaimStage, ReservationKind
 from orchestune.validation import validate_ref_name
 from orchestune.worktree_ops.claim_marker import read_claim_marker
@@ -61,6 +68,41 @@ class ReclaimAssessment:
     takeover: MarkerTakeover | None = None
     receipt_key: str | None = None
     diagnostic: str | None = None
+
+
+def resolve_new_claim_branch(
+    request: ClaimRequest,
+    workspace: ClaimWorkspace,
+    issue: IssueRecord,
+    preflight: PreflightDecision,
+) -> str:
+    """新規claimのブランチ同一性を決める（#2065）。
+
+    既定は `ClaimRequest.canonical_branch`。ただし既定prefix変更前に解放
+    されたclaimのワークスペース（claim marker付き）が旧名のまま残って
+    いる場合は、新しい既定名で作り直さず既存の同一性を引き継ぐ。
+    canonical側にmarkerがある場合はそちらが現行世代なので既定を使う。
+    """
+    canonical = request.canonical_branch(issue.number, preflight.subtask_id)
+    root = getattr(workspace, "worktree_root", None)
+    if root is None or _retained_marker_exists(root, canonical):
+        return canonical
+    legacy = build_task_branch_name(
+        issue.number, preflight.subtask_id, prefix=CLOUD_ROUTINE_TASK_BRANCH_PREFIX
+    )
+    if legacy != canonical and _retained_marker_exists(root, legacy):
+        return legacy
+    return canonical
+
+
+def _retained_marker_exists(worktree_root: Path, branch: str) -> bool:
+    try:
+        path = resolve_worktree_path(worktree_root, branch)
+    except ValueError:
+        # 不正なブランチ名は従来どおり後段のpreparationが
+        # INVALID_BRANCH_NAMEとして報告する。
+        return False
+    return read_claim_marker(path) is not None
 
 
 def assess_worktree_reclaim(

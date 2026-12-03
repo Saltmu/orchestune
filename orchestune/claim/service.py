@@ -9,7 +9,6 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from orchestune.branch_naming import build_task_branch_name
 from orchestune.claim.admission import (
     _check_resume_identity,
     _claim_failure,
@@ -60,6 +59,7 @@ from orchestune.claim.workspace import ClaimWorkspace, resolve_claim_workspace
 from orchestune.claim.worktree_reclaim import (
     begin_worktree_reclaim,
     record_takeover_stage,
+    resolve_new_claim_branch,
     takeover_rejection_message,
 )
 from orchestune.forge import Forge, ForgeError, GitHubForge
@@ -620,9 +620,12 @@ def _persist_and_prepare_initial(
     raw_token: str,
     adopted_head: str | None,
 ) -> tuple[ActiveWorktree | None, ClaimOutcome | None]:
+    # #2065: 予約のブランチ合成（`ClaimRequest.canonical_branch`）を、呼び
+    # 出し側が解決したブランチ同一性のprefixに揃える。PR採用では検証済み
+    # PR自身のhead、再claimでは保持された旧ワークスペースの名前が入る。
     reservation, save_error = _persist_initial_reservation(
         workspace,
-        request,
+        dataclasses.replace(request, branch_prefix=canonical_branch.partition("/")[0]),
         issue,
         preflight.subtask_id,
         base_ref,
@@ -860,7 +863,7 @@ def _claim_new_reservation(
         assert error_outcome is not None
         return error_outcome
 
-    canonical_branch = build_task_branch_name(issue.number, preflight.subtask_id)
+    canonical_branch = resolve_new_claim_branch(request, workspace, issue, preflight)
     base_ref = preflight.base_ref or default_base
     if not apply:
         outcome = _build_dry_run_outcome(

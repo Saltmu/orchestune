@@ -24,7 +24,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from orchestune.infra.managed_process import ManagedProcessRunner
-from orchestune.integrator import Integrator, IntegratorConfig
+from orchestune.integrator import Integrator, IntegratorConfig, task_branch_source
 from orchestune.integrator.ci_execution import CiStageResult
 from orchestune.integrator.git_ops import IntegrationMerger
 from orchestune.integrator.merge_workspace import MergeWorkspace
@@ -32,13 +32,14 @@ from orchestune.integrator.task_branch_source import TaskBranchSource
 from orchestune.integrator.tasks import DependencyIntegrationStates
 from orchestune.models import PrRecord, Task
 from orchestune.task_branch_resolution import (
+    BranchCapability,
     CanonicalBranchState,
     ResolutionSource,
     TaskBranchResolver,
 )
 from tests.conftest import IntegratorEnv, make_done_issue
 
-_TASK_1_BRANCH = "claude/issue-1-task-1"
+_TASK_1_BRANCH = "task/issue-1-task-1"
 
 
 def _ok(args: list[str], stdout: str = "") -> subprocess.CompletedProcess:
@@ -592,7 +593,7 @@ class TestResolveAndFetchTaskBranch:
         fake_forge.branch_exists.side_effect = [False, False]
 
         def fetch(_root: Path, branch: str) -> str:
-            if branch.startswith("claude/"):
+            if branch.startswith("task/"):
                 raise subprocess.CalledProcessError(1, ["fetch"], stderr=b"missing")
             return f"origin/{branch}"
 
@@ -622,9 +623,49 @@ class TestResolveAndFetchTaskBranch:
         assert error == ""
         assert fake_forge.branch_exists.call_count == 2
         assert [call.args[1] for call in fetch_branch.call_args_list] == [
-            "claude/issue-42-task-42",
+            "task/issue-42-task-42",
             fallback.head_ref,
         ]
+
+    def test_fetches_legacy_branch_when_no_open_pr(self, tmp_path: Path, fake_forge):
+        """#2065レビュー対応(Codex P2): PRが閉じている/無い done タスクでも、
+        originに残る旧prefixブランチを直接fetchして統合を継続する。"""
+        merger = self._merger(tmp_path, fake_forge, ())
+        fake_forge.branch_exists.return_value = False
+
+        def fetch(_root: Path, branch: str) -> str:
+            if branch == "claude/issue-42-task-42":
+                return f"origin/{branch}"
+            raise subprocess.CalledProcessError(1, ["fetch"], stderr=b"missing")
+
+        with (
+            patch.object(
+                task_branch_source,
+                "fetch_remote_branch",
+                autospec=True,
+                side_effect=fetch,
+            ),
+            patch.object(
+                task_branch_source,
+                "resolve_commit_sha",
+                autospec=True,
+                return_value="a" * 40,
+            ),
+        ):
+            resolution, already_merged, source_sha, error = (
+                merger._resolve_and_fetch_task_branch(
+                    _task(issue_number=42, subtask_id="task-42"), "main"
+                )
+            )
+
+        assert resolution is not None
+        assert resolution.source is ResolutionSource.LEGACY_FALLBACK
+        assert resolution.branch_name == "claude/issue-42-task-42"
+        assert resolution.allows(BranchCapability.FETCH_MERGE)
+        assert not resolution.allows(BranchCapability.DELETE)
+        assert already_merged is False
+        assert source_sha == "a" * 40
+        assert error == ""
 
     def test_auth_or_network_error_is_indeterminate_and_never_fetches_fallback(
         self, tmp_path: Path, fake_forge
@@ -850,11 +891,11 @@ def _build_real_repo(workspace: Path) -> Path:
     _git_cmd(repo, "push", "-u", "origin", "main")
     _git_cmd(repo, "checkout", "-b", "parent/issue-100")
     _git_cmd(repo, "push", "-u", "origin", "parent/issue-100")
-    _git_cmd(repo, "checkout", "-b", "claude/issue-1-task-1")
+    _git_cmd(repo, "checkout", "-b", "task/issue-1-task-1")
     (repo / "feature.txt").write_text("feature\n", encoding="utf-8")
     _git_cmd(repo, "add", "feature.txt")
     _git_cmd(repo, "commit", "-m", "Add feature")
-    _git_cmd(repo, "push", "-u", "origin", "claude/issue-1-task-1")
+    _git_cmd(repo, "push", "-u", "origin", "task/issue-1-task-1")
     _git_cmd(repo, "checkout", "parent/issue-100")
     return repo
 

@@ -508,7 +508,7 @@ def test_closed_loop_flow():
         assert report.selected[0].subtask_id == "task-1"
         assert "status:in-progress" in dummy_github.issues[1].labels
         assert "status:queued" not in dummy_github.issues[1].labels
-        assert "claude/issue-1-task-1" in dummy_github.prs
+        assert "task/issue-1-task-1" in dummy_github.prs
 
         # Mark agent execution complete
         agent_target.mark_complete("dummy-ext-id-1")

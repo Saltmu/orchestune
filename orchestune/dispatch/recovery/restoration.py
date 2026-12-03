@@ -13,7 +13,10 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from orchestune.branch_naming import build_task_branch_name
+from orchestune.branch_naming import (
+    CLOUD_ROUTINE_TASK_BRANCH_PREFIX,
+    build_task_branch_name,
+)
 from orchestune.claim.ownership import with_claim
 from orchestune.claim.preflight import resolve_claim_subtask_id
 from orchestune.dependencies.resolution import (
@@ -58,6 +61,8 @@ from orchestune.task_branch_resolution import (
     probe_canonical_state,
 )
 from orchestune.task_metadata import TaskMetadata
+from orchestune.worktree_ops.claim_marker import read_claim_marker
+from orchestune.worktree_ops.preparation import resolve_worktree_path
 
 if TYPE_CHECKING:
     from orchestune.dispatch.config.model import DispatcherConfig
@@ -238,7 +243,34 @@ def _resolve_recovery_pr_and_branch(
             str(resolution.pr.number),
             f"PR#{resolution.pr.number}",
         )
+    # #2065: 既定prefix変更前にclaimされたワークスペースがディスク上に
+    # 残っている場合は、新しい既定名を合成せず実在する旧ワークスペースを
+    # 指す（PRが無いケースではPRフォールバックが効かないため）。ただし
+    # canonical側にclaim markerがある場合は現行ワークスペースが検証済み
+    # なのでそちらを優先する。旧名を使うのは、canonical側にmarkerが無く
+    # 旧ワークスペース側にclaim markerがある場合に限る（claim側の
+    # resolve_new_claim_branchと同じ規律）。
+    legacy = build_task_branch_name(
+        issue.number, subtask_id, prefix=CLOUD_ROUTINE_TASK_BRANCH_PREFIX
+    )
+    root = Path(config.worktree_root)
+    if (
+        legacy != canonical
+        and not _retained_marker_exists(root, canonical)
+        and _retained_marker_exists(root, legacy)
+    ):
+        return legacy, None, None
     return canonical, None, None
+
+
+def _retained_marker_exists(worktree_root: Path, branch: str) -> bool:
+    try:
+        path = resolve_worktree_path(worktree_root, branch)
+    except ValueError:
+        # 不正なブランチ名は従来どおり後段のpreparationが
+        # INVALID_BRANCH_NAMEとして報告する。
+        return False
+    return read_claim_marker(path) is not None
 
 
 def _resolve_recovery_branch(

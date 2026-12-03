@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from orchestune.branch_naming import build_task_branch_name
+from orchestune.branch_naming import branch_matches_task
 from orchestune.claim.contracts import ClaimFailure, ClaimFailureReason
 from orchestune.claim.workspace import ClaimWorkspace
 from orchestune.forge import Forge
@@ -136,12 +136,20 @@ def inspect_adoption(
         raise ValueError("Adoption requires only status:blocked-human-review")
     if number is None:
         raise ValueError("PR number is required")
-    branch = build_task_branch_name(issue.number, preflight.subtask_id)
+    # #2065: 採用対象PRのブランチ同一性は新しい既定名で合成せず、検証済みPR
+    # 自身のheadから解決する。既定prefix変更前に作られた`claude/issue-*`や
+    # cloud-routineが作る`claude/`のPRも、対象Issueのタスクブランチである
+    # ことをprefix非依存に確認できれば採用できる。
+    prs = effects.forge.list_prs(state="open")
+    target = next((pr for pr in prs if pr.number == number), None)
+    if target is None or not branch_matches_task(
+        target.head_ref, issue.number, preflight.subtask_id
+    ):
+        raise ValueError("Adopted PR head is not a task branch for this issue")
+    branch = target.head_ref
     base = preflight.base_ref or effects.default_base
     base_name = base.removeprefix("refs/remotes/origin/").removeprefix("origin/")
-    pr = validate_adoption_pr(
-        effects.forge.list_prs(state="open"), issue.number, number, branch, base_name
-    )
+    pr = validate_adoption_pr(prs, issue.number, number, branch, base_name)
     alive = effects.alive or is_process_alive
     git = effects.git or run_git
     validate_adoption_evidence(

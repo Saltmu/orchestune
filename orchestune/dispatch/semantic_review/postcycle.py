@@ -17,7 +17,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from orchestune.branch_naming import build_task_branch_name
+from orchestune.branch_naming import (
+    CLOUD_ROUTINE_TASK_BRANCH_PREFIX,
+    build_task_branch_name,
+)
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.semantic_review.ack import AckAction, AckAssessment
 from orchestune.dispatch.semantic_review.adapters import (
@@ -352,6 +355,18 @@ class SemanticReviewCycleRunner:
                     continue
                 branch = build_task_branch_name(child.issue_number, child.subtask_id)
                 sha = self._remote_head(branch)
+                if sha is None:
+                    # #2065: 既定prefix変更前の子やcloud-routineの子の実ブランチ
+                    # は旧名のまま残る。canonicalで見つからない場合に旧名も
+                    # 探さないと、実ブランチへのpushが凍結SHAのまま検知
+                    # できなくなる。
+                    legacy = build_task_branch_name(
+                        child.issue_number,
+                        child.subtask_id,
+                        prefix=CLOUD_ROUTINE_TASK_BRANCH_PREFIX,
+                    )
+                    if legacy != branch:
+                        sha = self._remote_head(legacy)
                 children.append(replace(child, source_sha=sha) if sha else child)
         except Exception as error:  # an unreadable input is never "unchanged"
             raise _Stop("inputs_unknown", error=str(error)) from error
