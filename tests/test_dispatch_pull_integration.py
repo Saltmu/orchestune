@@ -695,3 +695,40 @@ def test_retains_remote_lease_for_unknown_launch_outcome(
     recorded = gc_phase_mod._load_push_leases(cfg.run_state_path)
     assert 701 in recorded
     assert 702 not in recorded
+
+
+def test_retries_failed_retired_dispatch_lease_release(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    run_state_path = tmp_path / "run_state.json"
+    gc_phase_mod.record_push_leases(run_state_path, {801: "claim-801"})
+    monkeypatch.setattr(gc_phase_mod, "has_origin_remote", lambda _r: True)
+
+    attempts: list[tuple[int, str | None]] = []
+    statuses = [LeaseOpStatus.FAILED, LeaseOpStatus.RELEASED]
+
+    def _fake_rel(
+        _r: str | Path, *, issue_number: int, claim_id: str | None = None, **_kw: Any
+    ) -> LeaseOperationResult:
+        attempts.append((issue_number, claim_id))
+        status = statuses.pop(0)
+        return LeaseOperationResult(
+            status=status, ref=lease_ref_for_issue(issue_number)
+        )
+
+    monkeypatch.setattr(gc_phase_mod, "release_remote_lease", _fake_rel)
+    empty_rs: Any = SimpleNamespace(active_worktrees={})
+
+    # First cycle: release fails transiently -> claim_id remains persisted.
+    gc_phase_mod._release_retired_dispatch_leases(
+        tmp_path, {801}, empty_rs, run_state_path
+    )
+    assert attempts == [(801, "claim-801")]
+    assert gc_phase_mod._load_push_leases(run_state_path) == {801: "claim-801"}
+
+    # Second cycle: before_issues is empty, yet pending release is retried and cleared.
+    gc_phase_mod._release_retired_dispatch_leases(
+        tmp_path, set(), empty_rs, run_state_path
+    )
+    assert attempts == [(801, "claim-801"), (801, "claim-801")]
+    assert gc_phase_mod._load_push_leases(run_state_path) == {}

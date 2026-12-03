@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from orchestune.claim.lease_contracts import RemoteLeaseEntry
+from orchestune.claim.lease_contracts import LeaseOpStatus, RemoteLeaseEntry
 from orchestune.claim.remote_lease import list_remote_leases, release_remote_lease
 from orchestune.claim.workspace import resolve_claim_workspace
 from orchestune.consistency.engine import ConsistencyEngine
@@ -608,20 +608,24 @@ def _release_retired_dispatch_leases(
     run_state: RunState,
     run_state_path: Path,
 ) -> None:
-    after_issues = {wt.core.issue_number for wt in run_state.active_worktrees.values()}
-    retired = before_issues - after_issues
-    if not retired or not has_origin_remote(repo_root):
+    if not has_origin_remote(repo_root):
         return
     lease_map = _load_push_leases(run_state_path)
+    after_issues = {wt.core.issue_number for wt in run_state.active_worktrees.values()}
+    retired = (before_issues | set(lease_map)) - after_issues
+    if not retired:
+        return
     changed = False
     for issue_num in sorted(retired):
-        expected_claim_id = lease_map.pop(issue_num, None)
+        expected_claim_id = lease_map.get(issue_num)
         if expected_claim_id is None:
             continue
-        changed = True
-        release_remote_lease(
+        res = release_remote_lease(
             repo_root, issue_number=issue_num, claim_id=expected_claim_id
         )
+        if res.status != LeaseOpStatus.FAILED:
+            lease_map.pop(issue_num, None)
+            changed = True
     if changed:
         _save_push_leases(run_state_path, lease_map)
 
