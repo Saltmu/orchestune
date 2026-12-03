@@ -68,6 +68,7 @@ QUINT_TRIGGER_TEST_GLOBS: tuple[str, ...] = (
 
 QUINT_REQUIRED_TESTS: tuple[str, ...] = (
     "tests/test_quint_dependency_replay.py",
+    "tests/test_quint_dispatch_loop_replay.py",
     "tests/test_dependency_liveness_stateful.py",
     "tests/test_status_reconciliation_stateful.py",
     "tests/test_status_events_stateful.py",

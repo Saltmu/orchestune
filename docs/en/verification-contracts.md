@@ -233,6 +233,28 @@ Verified means the tests above fail for the injected faults listed, in the deter
 | `local-or-remote` | Accepted | Rejected (falls back to remote) | Accepted when remote Required Checks pass | Local `full` only |
 | `local-fast-and-remote` | Accepted (no remote needed) | Rejected (fail-closed) | Accepted (remote `full` required) | Local `full` only (`fast` alone rejected) |
 
+### `dispatch --loop` Quint model and production replay (Phase 1 / #1993)
+
+`specs/quint/dispatch_loop.qnt` models the bounded state machine of `orchestune/dispatch/loop.py` (`run_dispatch_loop`, `_run_cycles`, `_after_cycle`), and `tests/quint_dispatch_loop_replay.py` + `tests/test_quint_dispatch_loop_replay.py` replay generated ITF traces on the production loop via `_LoopRuntime` injection and a real `FileLock`.
+
+| Model action (`mbt::actionTaken`) | Production counterpart (`orchestune/dispatch/loop.py`) | Verified observations |
+| :--- | :--- | :--- |
+| `acquire_lock` | `FileLock(.dispatch-loop.lock, timeout=0.0).acquire()` | `LOCK_CONTENDED` (exit code `2`, 0 cycles) on contention |
+| `validate_parent` | `_validate_parent_issue` / `_describe_invalid_parent` | `INVALID_PARENT` (`2`) and preflight `AUTH_ERROR` (`1`) priority + lock release |
+| `run_cycle_step` | `_run_cycles` / `_after_cycle` / `_wait` | Exact wait seconds (`INTERVAL` vs `usage_limit_cooldowns`), `integrate_only` keeping `INTERVAL`, `_TIME_BASED_SKIP_REASONS` preventing false `HUMAN_INTERVENTION_REQUIRED`, zero-sleep `LIMIT_REACHED` (`4`) when cooldown exceeds `deadline`, and `INTERRUPTED` (`130`) |
+| `stutter_stopped` | Terminal state (`finally: lock.release()`) | `.dispatch-loop.lock` released on every exit path |
+
+- **Invariants**: `noHumanStopDuringTimeBasedSkip`, `activeWorktreesKeepInterval`, `cooldownExceedingDeadlineStopsWithoutSleep`, `preflightFailuresRunZeroCycles`, `lockAlwaysReleasedOnStop`, `exitCodeMatchesStopReason`.
+- **Fault-injection controls**: Three controls verify that replay catches (1) extending cooldown wait while `active_worktrees > 0`, (2) stopping with `HUMAN_INTERVENTION_REQUIRED` despite `_TIME_BASED_SKIP_REASONS`, and (3) sleeping past `deadline` on a long cooldown.
+- **Reproduction**:
+  ```bash
+  uv run pytest tests/test_quint_dispatch_loop_replay.py -v --no-cov
+  ```
+
+#### Phase 2 (planned): 3-stage persistence model for `gc/usage_limit.py`
+
+A planned Phase 2 Quint model will formalize the 3-stage persistence adapter in `orchestune/dispatch/gc/usage_limit.py` (1. bounded launch-log tail read -> 2. persist dedicated retry reservation and target cooldown -> 3. WIP backup, worktree removal, and `status:queued` publication), including the invariant that crashing inside stage 3 and resuming the `pending` reservation under the same `run_identity` never double-counts the retry budget.
+
 ## Reproduction
 
 ```bash
