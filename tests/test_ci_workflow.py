@@ -216,6 +216,7 @@ def test_local_ci_scripts_split_coverage_and_heavy_tests_symmetrically():
     expected_heavy = {
         "tests/e2e",
         "tests/test_quint_dependency_replay.py",
+        "tests/test_quint_dispatch_loop_replay.py",
         "tests/test_dependency_liveness_stateful.py",
         "tests/test_status_reconciliation_stateful.py",
         "tests/test_status_events_stateful.py",
@@ -264,6 +265,7 @@ def test_ci_workflow_shards_ubuntu_and_combines_coverage():
         "mypy orchestune tests",
         "./scripts/quint-check.sh",
         "tests/test_quint_dependency_replay.py",
+        "tests/test_quint_dispatch_loop_replay.py",
         "tests/test_quint_scenario_cache.py",
         "tests/e2e",
         "detect_bloat.py --baseline .orchestune/bloat-baseline.json",
@@ -278,6 +280,7 @@ def test_ci_workflow_shards_ubuntu_and_combines_coverage():
         "select_test_shard.py",
         "--shard-count 2",
         "--exclude tests/e2e",
+        "--exclude tests/test_quint_dispatch_loop_replay.py",
         "--exclude tests/test_quint_scenario_cache.py",
         "--cov=orchestune",
         "--cov-branch",
@@ -320,6 +323,7 @@ def test_ci_workflow_shards_windows_behind_aggregator():
     assert "select_test_shard.py" in shard_runs
     assert "--shard-count 3" in shard_runs
     assert "tests/test_quint_dependency_replay.py" in shard_runs
+    assert "tests/test_quint_dispatch_loop_replay.py" in shard_runs
     assert "tests/test_quint_scenario_cache.py" in shard_runs
     assert "local-ci.ps1" not in shard_runs
     for step in shard_job["steps"]:

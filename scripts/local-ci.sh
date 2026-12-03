@@ -284,8 +284,8 @@ echo "[5/7] Running tests (mode=${EFFECTIVE_CI_MODE})..."
     PYTEST_WORKER_ARGS+=("-n" "${ORCHESTUNE_TEST_WORKERS}")
   fi
   if [ "${EFFECTIVE_CI_MODE}" = "full" ]; then
-    PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --ignore=tests/e2e --ignore=tests/test_quint_dependency_replay.py --ignore=tests/test_dependency_liveness_stateful.py --ignore=tests/test_status_reconciliation_stateful.py --ignore=tests/test_status_events_stateful.py --ignore=tests/test_status_machine_stateful.py --cov=orchestune --cov-branch --cov-fail-under=90 --cov-report=term-missing
-    PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --no-cov tests/test_quint_dependency_replay.py tests/test_dependency_liveness_stateful.py tests/test_status_reconciliation_stateful.py tests/test_status_events_stateful.py tests/test_status_machine_stateful.py tests/e2e
+    PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --ignore=tests/e2e --ignore=tests/test_quint_dependency_replay.py --ignore=tests/test_quint_dispatch_loop_replay.py --ignore=tests/test_dependency_liveness_stateful.py --ignore=tests/test_status_reconciliation_stateful.py --ignore=tests/test_status_events_stateful.py --ignore=tests/test_status_machine_stateful.py --cov=orchestune --cov-branch --cov-fail-under=90 --cov-report=term-missing
+    PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --no-cov tests/test_quint_dependency_replay.py tests/test_quint_dispatch_loop_replay.py tests/test_dependency_liveness_stateful.py tests/test_status_reconciliation_stateful.py tests/test_status_events_stateful.py tests/test_status_machine_stateful.py tests/e2e
   else
     PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --no-cov ${SELECTED_TEST_ARRAY[@]+"${SELECTED_TEST_ARRAY[@]}"}
   fi

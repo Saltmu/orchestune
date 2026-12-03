@@ -233,6 +233,28 @@ verified は、上の表の誤動作を、記述した決定的なシナリオ�
 | `local-or-remote` | 受理 | 拒否（リモートへフォールバック） | リモート Required Checks 通過で受理 | ローカル `full` のみ受理 |
 | `local-fast-and-remote` | 受理（リモート不要） | 拒否（Fail-Closed） | 受理（リモート `full` 必須検証） | ローカル `full` のみ受理（`fast` 単独は拒否） |
 
+### `dispatch --loop` Quint モデルと本番リプレイ（Phase 1 / #1993）
+
+`specs/quint/dispatch_loop.qnt` は `orchestune/dispatch/loop.py`（`run_dispatch_loop` / `_run_cycles` / `_after_cycle`）の有界状態機械をモデル化し、`tests/quint_dispatch_loop_replay.py` および `tests/test_quint_dispatch_loop_replay.py` が `_LoopRuntime` 注入と実 `FileLock` を通じて本番実装へ ITF トレースをリプレイ検証します。
+
+| モデルアクション (`mbt::actionTaken`) | 本番対応箇所 (`orchestune/dispatch/loop.py`) | 検証する観測値 |
+| :--- | :--- | :--- |
+| `acquire_lock` | `FileLock(.dispatch-loop.lock, timeout=0.0).acquire()` | 競合時の `LOCK_CONTENDED`（終了コード `2`、0 サイクル） |
+| `validate_parent` | `_validate_parent_issue` / `_describe_invalid_parent` | `INVALID_PARENT`（`2`）・事前 `AUTH_ERROR`（`1`）の優先順位とロック解放 |
+| `run_cycle_step` | `_run_cycles` / `_after_cycle` / `_wait` | 待機秒数（`INTERVAL` vs `usage_limit_cooldowns` 延長）、`integrate_only` 時の延長抑止、`_TIME_BASED_SKIP_REASONS` による誤停止防止、`deadline` 超過クールダウンの無スリープ打ち切り（`LIMIT_REACHED` `4`）、割り込み（`130`） |
+| `stutter_stopped` | 終了後（`finally: lock.release()`） | すべての終了経路での `.dispatch-loop.lock` 解放保証 |
+
+- **主要不変条件**: `noHumanStopDuringTimeBasedSkip`, `activeWorktreesKeepInterval`, `cooldownExceedingDeadlineStopsWithoutSleep`, `preflightFailuresRunZeroCycles`, `lockAlwaysReleasedOnStop`, `exitCodeMatchesStopReason`。
+- **欠陥注入コントロール**: (1) `active_worktrees > 0` でのクールダウン延長、(2) `_TIME_BASED_SKIP_REASONS` 存在下での `HUMAN_INTERVENTION_REQUIRED` 誤停止、(3) `deadline` 超過クールダウン時の未打ち切りスリープの 3 欠陥を注入し、リプレイ検証が確実に検出することを確認します。
+- **再現コマンド**:
+  ```bash
+  uv run pytest tests/test_quint_dispatch_loop_replay.py -v --no-cov
+  ```
+
+#### Phase 2（将来拡張）: `gc/usage_limit.py` の 3 段階永続化モデル
+
+`orchestune/dispatch/gc/usage_limit.py` が担うセッションリミット回収の 3 段階永続化（1. 起動ログ末尾の有界読取 → 2. 専用リトライ予約とターゲットクールダウンの永続化 → 3. WIP バックアップ・worktree 撤去・`status:queued` 公開）および、ステップ 3 途中でのクラッシュ後に同一 `run_identity` の `pending` 予約を再開してもリトライ枠を二重消費しない不変条件は Phase 2 として形式モデル化する計画です。
+
 ## 再現
 
 ```bash

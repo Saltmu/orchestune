@@ -10,6 +10,7 @@ SUITE_MARKERS = frozenset({"unit", "integration", "e2e"})
 
 _HEAVY_TEST_MODULE_PRIORITY: dict[str, int] = {
     "tests/test_quint_dependency_replay.py": 0,
+    "tests/test_quint_dispatch_loop_replay.py": 0,
     "tests/test_dependency_liveness_stateful.py": 1,
     "tests/test_status_reconciliation_stateful.py": 2,
     "tests/test_status_events_stateful.py": 3,
