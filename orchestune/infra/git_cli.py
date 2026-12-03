@@ -683,9 +683,9 @@ def create_orphan_blob_commit(
     )
     blob_sha = _checked_sha(blob_res.stdout, "blob")
     tree_res = run_git(
-        ["mktree"],
+        ["mktree", "-z"],
         cwd=repository_root,
-        input_text=f"100644 blob {blob_sha}\t{safe_filename}\n",
+        input_text=f"100644 blob {blob_sha}\t{safe_filename}\0",
     )
     tree_sha = _checked_sha(tree_res.stdout, "tree")
     commit_env = get_clean_git_env(
