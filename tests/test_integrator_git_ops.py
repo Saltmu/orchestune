@@ -24,7 +24,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from orchestune.infra.managed_process import ManagedProcessRunner
-from orchestune.integrator import Integrator, IntegratorConfig
+from orchestune.integrator import Integrator, IntegratorConfig, task_branch_source
 from orchestune.integrator.ci_execution import CiStageResult
 from orchestune.integrator.git_ops import IntegrationMerger
 from orchestune.integrator.merge_workspace import MergeWorkspace
@@ -32,6 +32,7 @@ from orchestune.integrator.task_branch_source import TaskBranchSource
 from orchestune.integrator.tasks import DependencyIntegrationStates
 from orchestune.models import PrRecord, Task
 from orchestune.task_branch_resolution import (
+    BranchCapability,
     CanonicalBranchState,
     ResolutionSource,
     TaskBranchResolver,
@@ -625,6 +626,46 @@ class TestResolveAndFetchTaskBranch:
             "task/issue-42-task-42",
             fallback.head_ref,
         ]
+
+    def test_fetches_legacy_branch_when_no_open_pr(self, tmp_path: Path, fake_forge):
+        """#2065レビュー対応(Codex P2): PRが閉じている/無い done タスクでも、
+        originに残る旧prefixブランチを直接fetchして統合を継続する。"""
+        merger = self._merger(tmp_path, fake_forge, ())
+        fake_forge.branch_exists.return_value = False
+
+        def fetch(_root: Path, branch: str) -> str:
+            if branch == "claude/issue-42-task-42":
+                return f"origin/{branch}"
+            raise subprocess.CalledProcessError(1, ["fetch"], stderr=b"missing")
+
+        with (
+            patch.object(
+                task_branch_source,
+                "fetch_remote_branch",
+                autospec=True,
+                side_effect=fetch,
+            ),
+            patch.object(
+                task_branch_source,
+                "resolve_commit_sha",
+                autospec=True,
+                return_value="a" * 40,
+            ),
+        ):
+            resolution, already_merged, source_sha, error = (
+                merger._resolve_and_fetch_task_branch(
+                    _task(issue_number=42, subtask_id="task-42"), "main"
+                )
+            )
+
+        assert resolution is not None
+        assert resolution.source is ResolutionSource.LEGACY_FALLBACK
+        assert resolution.branch_name == "claude/issue-42-task-42"
+        assert resolution.allows(BranchCapability.FETCH_MERGE)
+        assert not resolution.allows(BranchCapability.DELETE)
+        assert already_merged is False
+        assert source_sha == "a" * 40
+        assert error == ""
 
     def test_auth_or_network_error_is_indeterminate_and_never_fetches_fallback(
         self, tmp_path: Path, fake_forge

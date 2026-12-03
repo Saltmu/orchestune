@@ -383,7 +383,14 @@ class JournaledDispatchTarget(DispatchTarget):
         base_branch: str | None = None,
         launch_context: object | None = None,
     ) -> DispatchHandle:
-        unknown = replace(self.attempt, phase="unknown", started_at=time.time())
+        # #2065: claim側で解決された実際のブランチ（保持された旧ワーク
+        # スペースの再claim等）にジャーナルを揃える。providerはこの
+        # ブランチで起動されるため、attemptの記録も同じでなければ
+        # attempt経由の復元が誤ったワークスペースを指してしまう。
+        attempt = self.attempt
+        if attempt.branch != branch_name:
+            attempt = replace(attempt, branch=branch_name)
+        unknown = replace(attempt, phase="unknown", started_at=time.time())
         # A write may have committed even if its response was lost. Preserve quota.
         self.commit()
         try:

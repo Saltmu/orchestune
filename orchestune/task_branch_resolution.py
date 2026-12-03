@@ -25,6 +25,8 @@ def is_commit_oid(value: object) -> TypeGuard[str]:
 class ResolutionSource(StrEnum):
     CANONICAL = "canonical"
     PR_FALLBACK = "pr_fallback"
+    # #2065: canonical不在時に旧prefixのブランチを直接fetchして解決した。
+    LEGACY_FALLBACK = "legacy_fallback"
 
 
 class CanonicalBranchState(StrEnum):
@@ -99,14 +101,16 @@ class TaskBranchResolution:
     pr: PrRecord | None
 
     def allows(self, capability: BranchCapability) -> bool:
-        operational = (
-            self.canonical_state is CanonicalBranchState.PRESENT
-            if self.source is ResolutionSource.CANONICAL
-            else (
+        if self.source is ResolutionSource.CANONICAL:
+            operational = self.canonical_state is CanonicalBranchState.PRESENT
+        elif self.source is ResolutionSource.LEGACY_FALLBACK:
+            # 直接fetchで存在が証明済み。PR紐付けと削除は対象外。
+            operational = self.canonical_state is CanonicalBranchState.ABSENT
+        else:
+            operational = (
                 self.canonical_state is CanonicalBranchState.ABSENT
                 and self.pr is not None
             )
-        )
         if capability is BranchCapability.LINK_PR:
             return operational and self.pr is not None
         if capability is BranchCapability.DELETE:
