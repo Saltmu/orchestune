@@ -84,6 +84,8 @@ reviewer-bot = "auto"
 # 対象リポジトリ自身の CI コマンドを設定（例: "make ci"、"npm run ci"、Orchestune 本体開発なら "./scripts/local-ci.sh"）
 ci-command = "<YOUR_CI_COMMAND>"
 ci-evidence-source = "remote"
+# リポジトリの必須 GitHub チェック名を指定（ブランチ保護に required checks が未設定の場合は必須）
+required-ci-checks = ["<YOUR_REQUIRED_CHECK_NAME>"]
 ```
 
 4. **2 CPU Linux VM 環境（Ubuntu 24.04 など）でローカル CI 前提ツールを整える場合**

@@ -84,6 +84,8 @@ reviewer-bot = "auto"
 # Set the target repository's own CI command (e.g., "make ci", "npm run ci", or "./scripts/local-ci.sh" when developing Orchestune itself)
 ci-command = "<YOUR_CI_COMMAND>"
 ci-evidence-source = "remote"
+# Substitute your repository's required GitHub check names (mandatory when branch protection does not define required checks)
+required-ci-checks = ["<YOUR_REQUIRED_CHECK_NAME>"]
 ```
 
 4. **Preparing local CI prerequisites on a 2 CPU Linux VM (e.g., Ubuntu 24.04)**
