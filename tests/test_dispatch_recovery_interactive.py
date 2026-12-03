@@ -604,3 +604,49 @@ class TestInteractiveClaimSubtaskIdAlignment:
         assert active.core.worktree_path == str(
             tmp_path / "worktrees" / "task-issue-940-task-940"
         )
+
+    def test_restoration_prefers_existing_legacy_claude_workspace(
+        self, tmp_path, fake_forge
+    ):
+        """#2065レビュー対応(Codex P2): 既定prefix変更前にclaimされた
+        ワークスペースがディスク上に残っている場合、PRが無くても新しい
+        既定名を合成せず、実在する旧（`claude/`）ワークスペースを復元する。"""
+        body = (
+            "## Footprint\n```yaml\n"
+            "owner_kind: interactive\n"
+            "claim_id: claim-recovery-legacy-944\n"
+            "reservation_kind: footprint\n"
+            "footprint:\n"
+            "  - src/interactive.py\n"
+            "```\n"
+        )
+        issue = IssueRecord(
+            number=944,
+            title="Interactive Task Claimed Before Prefix Change",
+            body=body,
+            labels=("status:in-progress",),
+            created_at="2026-01-01T00:00:00+00:00",
+        )
+        legacy_dir = tmp_path / "worktrees" / "claude-issue-944-legacy-task"
+        legacy_dir.mkdir(parents=True)
+        resolver = TaskBranchResolver([])
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            worktree_root=str(tmp_path / "worktrees"),
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=tmp_path / "run_state.json",
+            forge=fake_forge,
+        )
+
+        active = _build_restored_active_worktree(
+            issue=issue,
+            subtask_id="legacy-task",
+            declared_footprint=("src/interactive.py",),
+            resolver=resolver,
+            resolutions={},
+            issue_to_subtask_id={944: "legacy-task"},
+            dependency_resolution={944: EMPTY_DEPENDENCIES},
+            config=config,
+        )
+        assert active.core.branch == "claude/issue-944-legacy-task"
+        assert active.core.worktree_path == str(legacy_dir)

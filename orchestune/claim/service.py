@@ -9,7 +9,6 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from orchestune.branch_naming import build_task_branch_name
 from orchestune.claim.admission import (
     _check_resume_identity,
     _claim_failure,
@@ -860,7 +859,7 @@ def _claim_new_reservation(
         assert error_outcome is not None
         return error_outcome
 
-    canonical_branch = build_task_branch_name(issue.number, preflight.subtask_id)
+    canonical_branch = request.canonical_branch(issue.number, preflight.subtask_id)
     base_ref = preflight.base_ref or default_base
     if not apply:
         outcome = _build_dry_run_outcome(

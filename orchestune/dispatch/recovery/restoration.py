@@ -13,7 +13,10 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from orchestune.branch_naming import build_task_branch_name
+from orchestune.branch_naming import (
+    CLOUD_ROUTINE_TASK_BRANCH_PREFIX,
+    build_task_branch_name,
+)
 from orchestune.claim.ownership import with_claim
 from orchestune.claim.preflight import resolve_claim_subtask_id
 from orchestune.dependencies.resolution import (
@@ -238,6 +241,17 @@ def _resolve_recovery_pr_and_branch(
             str(resolution.pr.number),
             f"PR#{resolution.pr.number}",
         )
+    # #2065: 既定prefix変更前にclaimされたワークスペースがディスク上に
+    # 残っている場合は、新しい既定名を合成せず実在する旧ワークスペースを
+    # 指す（PRが無いケースではPRフォールバックが効かないため）。
+    legacy = build_task_branch_name(
+        issue.number, subtask_id, prefix=CLOUD_ROUTINE_TASK_BRANCH_PREFIX
+    )
+    if (
+        legacy != canonical
+        and (Path(config.worktree_root) / legacy.replace("/", "-")).is_dir()
+    ):
+        return legacy, None, None
     return canonical, None, None
 
 

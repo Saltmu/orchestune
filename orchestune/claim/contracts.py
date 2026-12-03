@@ -6,6 +6,10 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
+from orchestune.branch_naming import (
+    DEFAULT_TASK_BRANCH_PREFIX,
+    build_task_branch_name,
+)
 from orchestune.exit_codes import TaskExitCode, claim_failure_exit_code
 from orchestune.ownership_contracts import ClaimStage as ClaimStage
 from orchestune.ownership_contracts import OwnerKind as OwnerKind
@@ -101,6 +105,18 @@ class ClaimRequest:
     # 固定してしまい、実際にagentが起動されるディレクトリとdispatch自身が
     # 参照する`config.worktree_root`が食い違う。
     worktree_root: Path | None = None
+    # #2065: dispatchの起動計画が解決したタスクブランチのprefix。未指定の
+    # 場合は既定（`task`）。`cloud-routine`ターゲットでは計画側が`claude`を
+    # 渡し、claimが作成するブランチを計画・ジャーナルと一致させる。
+    branch_prefix: str | None = None
+
+    def canonical_branch(self, issue_number: int, subtask_id: str | None) -> str:
+        """このリクエストでclaimが作成するタスクブランチ名（#2065）。"""
+        return build_task_branch_name(
+            issue_number,
+            subtask_id,
+            prefix=self.branch_prefix or DEFAULT_TASK_BRANCH_PREFIX,
+        )
 
 
 @dataclass(frozen=True)

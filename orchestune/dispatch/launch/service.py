@@ -230,6 +230,9 @@ class TaskLaunchPlan(Generic[TTask]):
     base_branch_for_launch: str | None
     base_branch_for_state: str
     execution_selection: ExecutionSelection | None = None
+    # #2065: 起動計画で解決したタスクブランチの prefix。claim 側が実際に
+    # 作成するブランチを計画・ジャーナルと一致させるため ClaimRequest へ渡す。
+    branch_prefix: str | None = None
 
 
 def _decide_yaml_error_tasks(candidate_tasks: Sequence[TTask]) -> list[TTask]:
@@ -297,12 +300,16 @@ def _decide_task_launch_plan(
         # #2065: 既定プレフィックスは`task/`。`cloud-routine`ターゲット時のみ、
         # ルーチン側のデフォルトpush制限（`claude/`のみ許可）に合わせて
         # `default_task_branch_prefix`が`claude/`へフォールバックする。
+        # prefixは計画に保持し、claimへも渡す（計画だけ変えてもclaimが
+        # 既定prefixでブランチを作るため、実際に起動されるブランチが
+        # 計画・ジャーナルと食い違ってしまう）。
+        branch_prefix = default_task_branch_prefix(
+            extract_target_name(config.dispatch_target)
+        )
         branch_name = build_task_branch_name(
             task.issue_number,
             subtask_id,
-            prefix=default_task_branch_prefix(
-                extract_target_name(config.dispatch_target)
-            ),
+            prefix=branch_prefix,
         )
         base_branch = task_to_base_branch.get(task.issue_number)
         if base_branch is None:
@@ -321,6 +328,7 @@ def _decide_task_launch_plan(
                 base_branch_for_launch=base_branch_for_launch,
                 base_branch_for_state=base_branch_for_state,
                 execution_selection=execution_selection,
+                branch_prefix=branch_prefix,
             )
         )
     return plans
@@ -828,6 +836,7 @@ def _try_planned_launch(
         owner_kind=OwnerKind.DISPATCH,
         state_path=config.run_state_path,
         worktree_root=config.worktree_root,
+        branch_prefix=plan.branch_prefix,
     )
     outcome = claim_fn(request, plan.base_branch_for_launch or "origin/main")
     if outcome.claim_id is not None:
