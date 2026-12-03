@@ -26,4 +26,4 @@ output_schema:
 # Orchestune Worker Skill (Pull Mode)
 
 Before taking any actions for this skill, read and follow all instructions in the canonical skill definition:
-[skills/orchestune-worker/SKILL.md](../../skills/orchestune-worker/SKILL.md)
+[skills/orchestune-worker/SKILL.md](../../../skills/orchestune-worker/SKILL.md)

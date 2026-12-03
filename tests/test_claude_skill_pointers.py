@@ -44,10 +44,14 @@ def test_claude_orchestune_worker_pointer_and_frontmatter() -> None:
 
     pointer_text = pointer_path.read_text(encoding="utf-8")
     assert not CJK_PATTERN.search(pointer_text), f"Non-English text in {pointer_path}"
-    expected_link = (
-        "[skills/orchestune-worker/SKILL.md](../../skills/orchestune-worker/SKILL.md)"
+    link_match = re.search(
+        r"\[skills/orchestune-worker/SKILL\.md\]\(([^)]+)\)", pointer_text
     )
-    assert expected_link in pointer_text
+    assert (
+        link_match is not None
+    ), "Missing markdown link to skills/orchestune-worker/SKILL.md"
+    resolved_target = (pointer_path.parent / link_match.group(1)).resolve()
+    assert resolved_target == canonical_path.resolve()
 
     pointer_fm = _parse_frontmatter(pointer_path)
     canonical_fm = _parse_frontmatter(canonical_path)
