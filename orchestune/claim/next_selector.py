@@ -426,9 +426,9 @@ def _run_cas_loop(
 ) -> ClaimOutcome:
     excluded: set[int] = set()
     distributed = ctx.distributed
-    saw_cas_conflict = False
+    cas_attempts = 0
     parent_skips: list[SkipSummaryEntry] = []
-    for _ in range(_MAX_CAS_FALLBACK_ATTEMPTS):
+    while cas_attempts < _MAX_CAS_FALLBACK_ATTEMPTS:
         cur_sel = _next_cas_selection(ctx, distributed, excluded, initial_selection)
         if cur_sel.selected is None:
             break
@@ -452,7 +452,7 @@ def _run_cas_loop(
                 )
             )
             continue
-        saw_cas_conflict = True
+        cas_attempts += 1
         if post_acq is not None:
             distributed = post_acq
         elif refresh_distributed is not None:
@@ -461,7 +461,7 @@ def _run_cas_loop(
                 return refreshed
             distributed = refreshed
     return _cas_loop_exhausted_outcome(
-        initial_selection, parent_skips, saw_cas_conflict
+        initial_selection, parent_skips, cas_attempts > 0
     )
 
 

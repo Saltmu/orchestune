@@ -303,3 +303,49 @@ def test_claim_next_skips_parent_and_claims_leaf(
     )
     assert applied.success is True
     assert applied.issue_number == 911
+
+
+def test_claim_next_skips_more_than_five_parents_without_exhausting_cas_budget(
+    claim_env: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_root = claim_env["repo_root"]
+    state_path = claim_env["state_path"]
+    monkeypatch.setattr(
+        next_selector_mod,
+        "acquire_remote_lease",
+        lambda _r, rec: LeaseOperationResult(
+            status=LeaseOpStatus.ACQUIRED,
+            ref=f"refs/orchestune/leases/issue-{rec.issue_number}",
+        ),
+    )
+    monkeypatch.setattr(
+        next_selector_mod, "release_remote_lease", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(next_selector_mod, "list_remote_leases", lambda _r: ())
+    parents = [
+        _make_issue(number=920 + i, title=f"[企画] Parent {i}") for i in range(6)
+    ]
+    child = _make_issue(number=999, title="[FEAT] Unqueued Child")
+    leaf = _make_issue(number=930, title="[FEAT] Eligible Leaf")
+    forge = _SubIssueForge(
+        {**{p.number: p for p in parents}, leaf.number: leaf, child.number: child},
+        sub_issues_by_parent={**{p.number: [child] for p in parents}, leaf.number: []},
+        issues_by_label={StatusLabel.QUEUED: [*parents, leaf]},
+    )
+
+    applied = run_claim_next_for_workspace(
+        repository_root=repo_root,
+        run_state=RunState(),
+        forge=forge,
+        parent_issue_number=None,
+        apply=True,
+        ttl_seconds=3600,
+        claim_fn=lambda req: claim_task(
+            replace(req, dry_run=True, state_path=state_path),
+            forge=forge,
+            cwd=repo_root,
+        ),
+    )
+    assert applied.success is True
+    assert applied.issue_number == 930
