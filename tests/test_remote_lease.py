@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -380,3 +382,34 @@ def test_remote_lease_boundary_and_error_paths(tmp_path: Path) -> None:
     )
     entries = list_remote_leases(clone_a)
     assert all(parse_issue_number_from_lease_ref(e.ref) is not None for e in entries)
+
+
+def test_concurrent_overlapping_acquire_one_wins_other_conflicts(
+    tmp_path: Path,
+) -> None:
+    _, clone_a, clone_b = _init_bare_and_two_clones(tmp_path)
+
+    for idx in range(5):
+        barrier = threading.Barrier(2)
+        issue_num = 2062 + idx
+
+        def _acquire(
+            clone: Path,
+            claim_id: str,
+            issue: int = issue_num,
+            b: threading.Barrier = barrier,
+        ) -> LeaseOpStatus:
+            rec = _make_record(
+                issue_number=issue, claim_id=claim_id, worker_id=claim_id
+            )
+            b.wait(timeout=5)
+            return acquire_remote_lease(clone, rec).status
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_a = pool.submit(_acquire, clone_a, "claim-a")
+            f_b = pool.submit(_acquire, clone_b, "claim-b")
+            statuses = [f_a.result(timeout=10), f_b.result(timeout=10)]
+
+        assert sorted(s.value for s in statuses) == sorted(
+            [LeaseOpStatus.ACQUIRED.value, LeaseOpStatus.CONFLICT.value]
+        )

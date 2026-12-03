@@ -761,6 +761,19 @@ def fetch_remote_ref_blob(
     return result.stdout
 
 
+def _is_cas_conflict_detail(lower_detail: str) -> bool:
+    return any(
+        marker in lower_detail
+        for marker in (
+            "stale info",
+            "[rejected]",
+            "cannot lock ref",
+            "reference already exists",
+            "failed to lock",
+        )
+    ) or ("is at " in lower_detail and "but expected" in lower_detail)
+
+
 def push_remote_ref_cas(
     repository_root: str | Path,
     *,
@@ -795,7 +808,7 @@ def push_remote_ref_cas(
     except (subprocess.CalledProcessError, OSError) as error:
         raw_detail = _git_error_detail(error)
         lower_detail = raw_detail.lower()
-        if any(marker in lower_detail for marker in ("stale info", "[rejected]")):
+        if _is_cas_conflict_detail(lower_detail):
             return ("conflict", raw_detail)
         if "remote ref does not exist" in lower_detail:
             return ("already_absent", raw_detail)
