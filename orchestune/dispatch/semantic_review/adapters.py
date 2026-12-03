@@ -20,6 +20,7 @@ from typing import Any, Literal, cast
 
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.reviewer import reviewer_for_installed_vendors
+from orchestune.dispatch.targets import LocalLaunchRefusedError
 from orchestune.forge import Forge
 from orchestune.infra.git_cli import (
     fetch_remote_branch,
@@ -51,6 +52,9 @@ _LOCAL_FIX_BINARIES = {
     "grok-cli": "grok",
     "codex-cloud": "codex",
 }
+_LOCAL_UNSAFE_FIX_PROVIDERS = frozenset(
+    {"claude-cli", "codex-cli", "agy-cli", "grok-cli"}
+)
 _SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b(authorization)\s*[:=]\s*(?:(?:bearer|basic)\s+)?\S+|\b(token|secret|password)\s*[:=]\s*\S+"
 )
@@ -112,6 +116,10 @@ def _fix_provider_error(
     binary = _LOCAL_FIX_BINARIES.get(provider)
     if binary is not None and which_fn(binary) is None:
         return f"semantic fix provider {provider!r} requires executable {binary!r}"
+    if provider in _LOCAL_UNSAFE_FIX_PROVIDERS and getattr(
+        config.dispatch_target, "requires_unsafe_opt_in", False
+    ):
+        return f"semantic fix provider {provider!r} requires --allow-unsafe-agent-execution"
     if provider == "cloud-routine":
         token = os.environ.get(ROUTINE_TOKEN_ENV_VAR) or getattr(
             config.dispatch_target, "_routine_token", None
@@ -390,6 +398,13 @@ def _launch_fix_agent(
             expected_head_sha=expected_head_sha,
             worktree_root=worktree_root,
             repo_root=repo_root,
+        )
+    except LocalLaunchRefusedError:
+        return _make_fix_op_result(
+            operation_id,
+            SemanticOperationStatus.FAILED,
+            expected_head_sha,
+            error_code="launch_refused",
         )
     except Exception:  # an unknown launch response must never cause a second launch  # noqa: BLE001 - boundary: transport/launch/Git uncertainty remains indeterminate and cannot duplicate work
         return _make_fix_op_result(
