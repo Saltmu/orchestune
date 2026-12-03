@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestune.branch_naming import build_task_branch_name
+from orchestune.claim.admission import _detect_parent_issue_failure
 from orchestune.claim.contracts import (
     ClaimFailure,
     ClaimFailureReason,
@@ -97,9 +98,12 @@ def _skip_reason_for_task(
     distributed: DistributedOccupancySnapshot,
     excluded_issue_numbers: frozenset[int],
     dependency_assessments: Mapping[int, DependencyAssessment] | None,
+    known_parents: frozenset[int] = frozenset(),
 ) -> SkipSummaryEntry | None:
     if task.issue_number in excluded_issue_numbers:
         return SkipSummaryEntry(task.issue_number, "excluded")
+    if task.issue_number in known_parents:
+        return SkipSummaryEntry(task.issue_number, "parent_issue_not_claimable")
     if StatusLabel.IN_PROGRESS in task.status_labels:
         return SkipSummaryEntry(task.issue_number, "already_in_progress")
     if StatusLabel.EXTERNAL_LOCK in task.status_labels:
@@ -150,6 +154,9 @@ def select_next_claim_candidate(
                 SkipSummaryEntry(0, "remote_lease_read_error", distributed.read_error),
             ),
         )
+    known_parents = frozenset(
+        t.parent_number for t in tasks if t.parent_number is not None
+    )
     eligible: list[TaskMetadata] = []
     skips: list[SkipSummaryEntry] = []
     for task in tasks:
@@ -163,6 +170,7 @@ def select_next_claim_candidate(
             distributed=distributed,
             excluded_issue_numbers=excluded_issue_numbers,
             dependency_assessments=dependency_assessments,
+            known_parents=known_parents,
         )
         (skips.append(skip) if skip is not None else eligible.append(task))
     if not eligible:
@@ -336,7 +344,11 @@ def _invoke_claim_with_rollback(
         release_remote_lease(
             repository_root, issue_number=task.issue_number, claim_id=lease_claim_id
         )
-        return False, outcome, None
+        retry_next = (
+            outcome.failure is not None
+            and outcome.failure.reason is ClaimFailureReason.PARENT_ISSUE_NOT_CLAIMABLE
+        )
+        return retry_next, outcome, None
     return (
         False,
         replace(
@@ -376,6 +388,32 @@ def _next_cas_selection(
     )
 
 
+def _cas_loop_exhausted_outcome(
+    initial_selection: NextClaimSelection,
+    parent_skips: list[SkipSummaryEntry],
+    saw_cas_conflict: bool,
+) -> ClaimOutcome:
+    if not saw_cas_conflict and parent_skips:
+        return ClaimOutcome(
+            success=False,
+            issue_number=0,
+            skips=initial_selection.skips + tuple(parent_skips),
+            failure=ClaimFailure(
+                ClaimFailureReason.NO_ELIGIBLE_TASK,
+                "No eligible queued task found.",
+            ),
+        )
+    return ClaimOutcome(
+        success=False,
+        issue_number=0,
+        skips=initial_selection.skips,
+        failure=ClaimFailure(
+            ClaimFailureReason.REMOTE_LEASE_CONFLICT,
+            "All eligible candidates lost remote lease CAS race.",
+        ),
+    )
+
+
 def _run_cas_loop(
     *,
     repository_root: str | Path,
@@ -388,7 +426,9 @@ def _run_cas_loop(
 ) -> ClaimOutcome:
     excluded: set[int] = set()
     distributed = ctx.distributed
-    for _ in range(_MAX_CAS_FALLBACK_ATTEMPTS):
+    cas_attempts = 0
+    parent_skips: list[SkipSummaryEntry] = []
+    while cas_attempts < _MAX_CAS_FALLBACK_ATTEMPTS:
         cur_sel = _next_cas_selection(ctx, distributed, excluded, initial_selection)
         if cur_sel.selected is None:
             break
@@ -402,6 +442,17 @@ def _run_cas_loop(
         if not cas_conflict:
             return outcome
         excluded.add(cur_sel.selected.issue_number)
+        if (
+            outcome.failure is not None
+            and outcome.failure.reason is ClaimFailureReason.PARENT_ISSUE_NOT_CLAIMABLE
+        ):
+            parent_skips.append(
+                SkipSummaryEntry(
+                    cur_sel.selected.issue_number, "parent_issue_not_claimable"
+                )
+            )
+            continue
+        cas_attempts += 1
         if post_acq is not None:
             distributed = post_acq
         elif refresh_distributed is not None:
@@ -409,14 +460,8 @@ def _run_cas_loop(
             if isinstance(refreshed, ClaimOutcome):
                 return refreshed
             distributed = refreshed
-    return ClaimOutcome(
-        success=False,
-        issue_number=0,
-        skips=initial_selection.skips,
-        failure=ClaimFailure(
-            ClaimFailureReason.REMOTE_LEASE_CONFLICT,
-            "All eligible candidates lost remote lease CAS race.",
-        ),
+    return _cas_loop_exhausted_outcome(
+        initial_selection, parent_skips, cas_attempts > 0
     )
 
 
@@ -634,6 +679,48 @@ def _collect_workspace_distributed(
     )
 
 
+def _preview_non_parent_outcome(
+    ctx: _SelectionContext,
+    candidate_issues: Sequence[Any],
+    forge: Any,
+) -> ClaimOutcome:
+    candidate_by_number = {issue.number: issue for issue in candidate_issues}
+    excluded: set[int] = set()
+    parent_skips: list[SkipSummaryEntry] = []
+    while True:
+        selection = select_next_claim_candidate(
+            tasks=ctx.tasks,
+            run_state=ctx.run_state,
+            distributed=ctx.distributed,
+            parent_issue_number=ctx.parent_issue_number,
+            excluded_issue_numbers=frozenset(excluded),
+            dependency_assessments=ctx.dependency_assessments,
+        )
+        if selection.selected is None:
+            return ClaimOutcome(
+                success=False,
+                issue_number=0,
+                skips=selection.skips + tuple(parent_skips),
+                failure=ClaimFailure(
+                    ClaimFailureReason.NO_ELIGIBLE_TASK,
+                    "No eligible queued task found.",
+                ),
+            )
+        issue = candidate_by_number.get(selection.selected.issue_number)
+        if issue is not None and _detect_parent_issue_failure(issue, forge) is not None:
+            excluded.add(selection.selected.issue_number)
+            parent_skips.append(
+                SkipSummaryEntry(
+                    selection.selected.issue_number, "parent_issue_not_claimable"
+                )
+            )
+            continue
+        return replace(
+            _preview_outcome(selection),
+            skips=selection.skips + tuple(parent_skips),
+        )
+
+
 def run_claim_next_for_workspace(
     *,
     repository_root: Path,
@@ -666,16 +753,18 @@ def run_claim_next_for_workspace(
         if raw.issue_state.upper() == "OPEN"
     )
     _fetch_missing_native_dependencies(raw_by_issue, forge)
-    assessments = _build_dependency_assessments(raw_by_issue)
+    ctx = _SelectionContext(
+        tasks=tasks,
+        run_state=run_state,
+        distributed=distributed_or_err,
+        parent_issue_number=parent_issue_number,
+        dependency_assessments=_build_dependency_assessments(raw_by_issue),
+    )
+    if not apply:
+        return _preview_non_parent_outcome(ctx, candidate_issues, forge)
     return _execute_with_context(
         repository_root=repository_root,
-        ctx=_SelectionContext(
-            tasks=tasks,
-            run_state=run_state,
-            distributed=distributed_or_err,
-            parent_issue_number=parent_issue_number,
-            dependency_assessments=assessments,
-        ),
+        ctx=ctx,
         apply=apply,
         ttl_seconds=ttl_seconds,
         claim_fn=claim_fn,
