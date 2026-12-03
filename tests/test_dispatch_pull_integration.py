@@ -650,6 +650,7 @@ def test_retains_remote_lease_for_unknown_launch_outcome(
     t701 = _task(701, ("u.py",))
     t702 = _task(702, ("v.py",))
 
+    monkeypatch.setattr(scheduling_mod, "has_origin_remote", lambda _r: True)
     monkeypatch.setattr(
         scheduling_mod,
         "acquire_remote_lease",

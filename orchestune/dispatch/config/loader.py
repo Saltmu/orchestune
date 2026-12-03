@@ -461,7 +461,7 @@ def _resolve_and_build_target(
         os.environ
     )
     integrate_only = bool(getattr(args, "integrate_only", False)) or bool(
-        toml_data.get("integrate_only", False)
+        toml_data.get("integrate_only")
     )
     dispatch_target = cast(
         DispatchTarget | None,

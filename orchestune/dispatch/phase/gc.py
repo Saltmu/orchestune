@@ -407,9 +407,22 @@ def _parse_iso_utc(value: str | None) -> datetime | None:
 
 def has_origin_remote(repo_root: Path) -> bool:
     """Return True if `origin` remote is configured for `repo_root`."""
+    if not (repo_root / ".git").exists():
+        return False
     try:
         res = run_git(["remote", "get-url", "origin"], cwd=repo_root, check=False)
-        return res.returncode == 0
+        if (
+            res.returncode != 0
+            or not isinstance(res.stdout, str)
+            or not res.stdout.strip()
+        ):
+            return False
+        gd = run_git(["rev-parse", "--git-common-dir"], cwd=repo_root, check=False)
+        return (
+            gd.returncode == 0
+            and isinstance(gd.stdout, str)
+            and bool(gd.stdout.strip())
+        )
     except (subprocess.SubprocessError, OSError):
         return False
 
@@ -541,7 +554,9 @@ def collect_expired_remote_leases(
         entries = list_remote_leases(repo_root)
     except RemoteRefReadError as exc:
         _gc_logger.warning("Failed to list remote leases: %s", exc)
-        return [{"action": "remote_lease_list_failed", "error": str(exc)}]
+        return []
+    if not entries:
+        return []
     now_dt = datetime.now(UTC) if now is None else datetime.fromtimestamp(now, UTC)
     prs = open_prs or (forge.list_open_prs() if hasattr(forge, "list_open_prs") else ())
     results: list[dict[str, Any]] = []

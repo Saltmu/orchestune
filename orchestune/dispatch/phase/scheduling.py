@@ -608,6 +608,8 @@ def _acquire_push_leases(
     skips: list[SkipRecord],
 ) -> tuple[list[TaskMetadata], dict[int, str]]:
     repo_root = resolve_dispatch_repo_root(ctx.config.run_state_path)
+    if not has_origin_remote(repo_root):
+        return list(selected), {}
     ttl = ctx.config.remote_lease_ttl_seconds
     now = datetime.now(UTC)
     acquired_claims: dict[int, str] = {}
