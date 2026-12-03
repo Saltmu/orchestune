@@ -81,23 +81,25 @@ $SelectionJsonFile = $null
 $SelectionBasisFile = $null
 try {
 Start-CiPhase "preflight"
-# Invalidate prior evidence before any prerequisite checks or setup
-if ($env:ORCHESTUNE_CI_EVIDENCE_PATH) {
-    $EvidenceFile = $env:ORCHESTUNE_CI_EVIDENCE_PATH
-} else {
-    $EvidenceFile = Join-Path $ProjectRoot ".orchestune\ci\ci_evidence.json"
-}
-if (Test-Path $EvidenceFile) {
-    Remove-Item -Force $EvidenceFile -ErrorAction SilentlyContinue
-    if (Test-Path $EvidenceFile) {
-        Write-Host "ERROR: Failed to remove prior CI evidence at $EvidenceFile." -ForegroundColor Red
-        $script:CiExplicitExit = 1
-        exit 1
+# Invalidate prior evidence before any prerequisite checks or setup (preserved in pre-push mode)
+if ($RequestedMode -ne "pre-push") {
+    if ($env:ORCHESTUNE_CI_EVIDENCE_PATH) {
+        $EvidenceFile = $env:ORCHESTUNE_CI_EVIDENCE_PATH
+    } else {
+        $EvidenceFile = Join-Path $ProjectRoot ".orchestune\ci\ci_evidence.json"
     }
-}
-$EvidenceParent = Split-Path -Parent $EvidenceFile
-if ($EvidenceParent -and (Test-Path $EvidenceParent)) {
-    Get-ChildItem -Path $EvidenceParent -Filter "ci_evidence.json.tmp.*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    if (Test-Path $EvidenceFile) {
+        Remove-Item -Force $EvidenceFile -ErrorAction SilentlyContinue
+        if (Test-Path $EvidenceFile) {
+            Write-Host "ERROR: Failed to remove prior CI evidence at $EvidenceFile." -ForegroundColor Red
+            $script:CiExplicitExit = 1
+            exit 1
+        }
+    }
+    $EvidenceParent = Split-Path -Parent $EvidenceFile
+    if ($EvidenceParent -and (Test-Path $EvidenceParent)) {
+        Get-ChildItem -Path $EvidenceParent -Filter "ci_evidence.json.tmp.*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
 }
 
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
@@ -139,7 +141,9 @@ if (-not $CiStartBase) {
     }
     $CiStartBase = $resolvedBase.Trim()
 }
-uv run --no-sync python -m orchestune.complete.ci_evidence invalidate 2>$null
+if ($RequestedMode -ne "pre-push") {
+    uv run --no-sync python -m orchestune.complete.ci_evidence invalidate 2>$null
+}
 Stop-CiPhase 0
 
 Start-CiPhase "python_dependencies"

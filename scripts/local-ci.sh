@@ -96,22 +96,24 @@ echo "Running Orchestune Local CI Check (mode=${REQUESTED_CI_MODE})..."
 echo "========================================="
 
 ci_phase_begin preflight
-# Invalidate prior evidence before any prerequisite checks or setup
-if [ -n "${ORCHESTUNE_CI_EVIDENCE_PATH:-}" ]; then
-  EVIDENCE_FILE="${ORCHESTUNE_CI_EVIDENCE_PATH}"
-else
-  EVIDENCE_FILE=".orchestune/ci/ci_evidence.json"
-fi
-if [ -e "${EVIDENCE_FILE}" ]; then
-  rm -f "${EVIDENCE_FILE}" 2>/dev/null || true
-  if [ -e "${EVIDENCE_FILE}" ]; then
-    echo "ERROR: Failed to remove prior CI evidence at ${EVIDENCE_FILE}." >&2
-    exit 1
+# Invalidate prior evidence before any prerequisite checks or setup (preserved in pre-push mode)
+if [ "${REQUESTED_CI_MODE}" != "pre-push" ]; then
+  if [ -n "${ORCHESTUNE_CI_EVIDENCE_PATH:-}" ]; then
+    EVIDENCE_FILE="${ORCHESTUNE_CI_EVIDENCE_PATH}"
+  else
+    EVIDENCE_FILE=".orchestune/ci/ci_evidence.json"
   fi
-fi
-EVIDENCE_DIR="$(dirname "${EVIDENCE_FILE}")"
-if [ -d "${EVIDENCE_DIR}" ]; then
-  rm -f "${EVIDENCE_DIR}/ci_evidence.json.tmp."* 2>/dev/null || true
+  if [ -e "${EVIDENCE_FILE}" ]; then
+    rm -f "${EVIDENCE_FILE}" 2>/dev/null || true
+    if [ -e "${EVIDENCE_FILE}" ]; then
+      echo "ERROR: Failed to remove prior CI evidence at ${EVIDENCE_FILE}." >&2
+      exit 1
+    fi
+  fi
+  EVIDENCE_DIR="$(dirname "${EVIDENCE_FILE}")"
+  if [ -d "${EVIDENCE_DIR}" ]; then
+    rm -f "${EVIDENCE_DIR}/ci_evidence.json.tmp."* 2>/dev/null || true
+  fi
 fi
 
 if ! command -v uv >/dev/null 2>&1; then
