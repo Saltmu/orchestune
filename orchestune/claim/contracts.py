@@ -10,6 +10,7 @@ from orchestune.exit_codes import TaskExitCode, claim_failure_exit_code
 from orchestune.ownership_contracts import ClaimStage as ClaimStage
 from orchestune.ownership_contracts import OwnerKind as OwnerKind
 from orchestune.ownership_contracts import ReservationKind as ReservationKind
+from orchestune.task_metadata import TaskMetadata
 
 ClaimExitCode = TaskExitCode
 
@@ -36,6 +37,8 @@ class ClaimFailureReason(str, Enum):
     LABEL_UPDATE_FAILED = "label_update_failed"
     FORGE_UNAVAILABLE = "forge_unavailable"
     NOT_AN_ISSUE = "not_an_issue"
+    NO_ELIGIBLE_TASK = "no_eligible_task"
+    REMOTE_LEASE_CONFLICT = "remote_lease_conflict"
 
 
 class ClaimConflictReason(str, Enum):
@@ -101,6 +104,26 @@ class ClaimRequest:
     # 固定してしまい、実際にagentが起動されるディレクトリとdispatch自身が
     # 参照する`config.worktree_root`が食い違う。
     worktree_root: Path | None = None
+    claim_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SkipSummaryEntry:
+    """Reason why a candidate task was excluded from `claim --next` selection."""
+
+    issue_number: int
+    reason: str
+    detail: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class NextClaimSelection:
+    """Ranked candidate selection result from `select_next_claim_candidate`."""
+
+    selected: TaskMetadata | None
+    ranked_candidates: tuple[TaskMetadata, ...]
+    skips: tuple[SkipSummaryEntry, ...]
+    selection_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -119,3 +142,6 @@ class ClaimOutcome:
     failure: ClaimFailure | None = None
     owner_token: str | None = field(default=None, repr=False)
     warnings: tuple[ClaimOverlapWarning, ...] = ()
+    lease_ref: str | None = None
+    selection_reason: str | None = None
+    skips: tuple[SkipSummaryEntry, ...] = ()
