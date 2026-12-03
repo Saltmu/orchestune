@@ -88,6 +88,7 @@ def run_git(
     check: bool = True,
     env: dict[str, str] | None = None,
     isolate_git_env: bool = True,
+    input_text: str | None = None,
 ) -> GitResult:
     """`git`を呼び出す単一の実行口。
 
@@ -107,6 +108,8 @@ def run_git(
         "errors": "replace",
         "check": check,
     }
+    if input_text is not None:
+        kwargs["input"] = input_text
 
     if env is not None:
         if isolate_git_env and any(var in env for var in DANGEROUS_GIT_ENV_VARS):
@@ -631,3 +634,172 @@ def is_git_ignored(cwd: Path | str, target_path: str) -> bool:
         return res.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+class RemoteRefReadError(RemoteBranchReadError):
+    """The remote ref could not be read (distinct from absent)."""
+
+
+def _validate_blob_filename(filename: str) -> str:
+    if (
+        not isinstance(filename, str)
+        or not filename
+        or filename in (".", "..")
+        or any(ch in filename for ch in ("/", "\\", "\n", "\r", "\t", "\0"))
+    ):
+        raise ValueError(f"Invalid blob filename: {filename!r}")
+    return filename
+
+
+def _validate_remote_name(remote: str) -> str:
+    if (
+        not isinstance(remote, str)
+        or not remote
+        or remote.startswith("-")
+        or any(ch.isspace() for ch in remote)
+    ):
+        raise ValueError(f"Invalid remote name: {remote!r}")
+    return remote
+
+
+def _checked_sha(raw: str, label: str) -> str:
+    sha = raw.strip().lower()
+    if not _COMMIT_SHA_PATTERN.fullmatch(sha):
+        raise RuntimeError(f"Unexpected {label} SHA: {sha!r}")
+    return sha
+
+
+def create_orphan_blob_commit(
+    repository_root: str | Path,
+    *,
+    filename: str,
+    content: str,
+    message: str,
+) -> str:
+    """Create a parentless orphan commit containing a single blob without touching refs."""
+    safe_filename = _validate_blob_filename(filename)
+    blob_res = run_git(
+        ["hash-object", "-w", "--stdin"], cwd=repository_root, input_text=content
+    )
+    blob_sha = _checked_sha(blob_res.stdout, "blob")
+    tree_res = run_git(
+        ["mktree"],
+        cwd=repository_root,
+        input_text=f"100644 blob {blob_sha}\t{safe_filename}\n",
+    )
+    tree_sha = _checked_sha(tree_res.stdout, "tree")
+    commit_env = get_clean_git_env(
+        {
+            "GIT_AUTHOR_NAME": "orchestune",
+            "GIT_AUTHOR_EMAIL": "orchestune@local",
+            "GIT_COMMITTER_NAME": "orchestune",
+            "GIT_COMMITTER_EMAIL": "orchestune@local",
+        }
+    )
+    commit_res = run_git(
+        ["commit-tree", tree_sha, "-m", message], cwd=repository_root, env=commit_env
+    )
+    return _checked_sha(commit_res.stdout, "commit")
+
+
+def list_remote_refs(
+    repository_root: str | Path,
+    prefix: str,
+    *,
+    remote: str = "origin",
+) -> dict[str, str]:
+    """List remote refs matching `prefix*` as `{ref: commit_sha}`."""
+    safe_remote = _validate_remote_name(remote)
+    if not isinstance(prefix, str) or not prefix.startswith("refs/"):
+        raise ValueError(f"Invalid ref prefix: {prefix!r}")
+    validate_ref_name(prefix.rstrip("/") if prefix.endswith("/") else prefix)
+    try:
+        result = run_git(
+            ["ls-remote", safe_remote, f"{prefix}*"],
+            cwd=repository_root,
+            check=False,
+        )
+    except OSError as error:
+        raise RemoteRefReadError(str(error)) from error
+    if result.returncode != 0:
+        detail = result.stderr.strip() or f"git ls-remote exited {result.returncode}"
+        raise RemoteRefReadError(detail)
+
+    refs: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t", 1)
+        if len(parts) != 2:
+            raise RemoteRefReadError(f"Unexpected ls-remote line: {line!r}")
+        sha, ref = parts[0].strip(), parts[1].strip()
+        if not _COMMIT_SHA_PATTERN.fullmatch(sha):
+            raise RemoteRefReadError(f"Unexpected ls-remote SHA: {sha!r}")
+        refs[ref] = sha.lower()
+    return refs
+
+
+def fetch_remote_ref_blob(
+    repository_root: str | Path,
+    ref: str,
+    commit_sha: str,
+    filename: str,
+    *,
+    remote: str = "origin",
+) -> str:
+    """Fetch `ref` without creating local branch refs and read `commit_sha:filename`."""
+    safe_remote = _validate_remote_name(remote)
+    safe_ref = validate_ref_name(ref)
+    safe_filename = _validate_blob_filename(filename)
+    if not _COMMIT_SHA_PATTERN.fullmatch(commit_sha):
+        raise ValueError(f"Invalid commit SHA: {commit_sha!r}")
+    run_git(["fetch", "--no-tags", safe_remote, safe_ref], cwd=repository_root)
+    result = run_git(
+        ["show", f"{commit_sha.lower()}:{safe_filename}"],
+        cwd=repository_root,
+    )
+    return result.stdout
+
+
+def push_remote_ref_cas(
+    repository_root: str | Path,
+    *,
+    ref: str,
+    commit_sha: str | None,
+    expected_sha: str | None,
+    remote: str = "origin",
+) -> tuple[str, str]:
+    """Atomically create, update, or delete a remote ref using `--force-with-lease`."""
+    safe_remote = _validate_remote_name(remote)
+    safe_ref = validate_ref_name(ref)
+    if commit_sha is not None and not _COMMIT_SHA_PATTERN.fullmatch(commit_sha):
+        raise ValueError(f"Invalid commit SHA: {commit_sha!r}")
+    if expected_sha is not None and not _COMMIT_SHA_PATTERN.fullmatch(expected_sha):
+        raise ValueError(f"Invalid expected SHA: {expected_sha!r}")
+
+    expected_arg = "" if expected_sha is None else expected_sha.lower()
+    refspec = (
+        f":{safe_ref}" if commit_sha is None else f"{commit_sha.lower()}:{safe_ref}"
+    )
+    try:
+        run_git(
+            [
+                "push",
+                "--porcelain",
+                f"--force-with-lease={safe_ref}:{expected_arg}",
+                safe_remote,
+                refspec,
+            ],
+            cwd=repository_root,
+        )
+    except (subprocess.CalledProcessError, OSError) as error:
+        raw_detail = _git_error_detail(error)
+        lower_detail = raw_detail.lower()
+        if any(marker in lower_detail for marker in ("stale info", "[rejected]")):
+            return ("conflict", raw_detail)
+        if "remote ref does not exist" in lower_detail:
+            return ("already_absent", raw_detail)
+        if "[remote rejected]" in lower_detail:
+            return ("denied", raw_detail)
+        return ("failed", raw_detail)
+    return ("ok", "")
