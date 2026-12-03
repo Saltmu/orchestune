@@ -43,7 +43,7 @@ orchestune blocked
 
 | 原因マーカー / 理由 | 起きていること | 初動対処 |
 | :--- | :--- | :--- |
-| `child-review-gate`（`legacy` / `skipped` / `not_pass` / `sha_mismatch` / `absent`） | 子 PR のレビュー証跡が未達、またはマージ対象 SHA と不一致のため親ブランチ更新を停止 | 該当の子 PR で最新 HEAD のレビューを完了し、`orchestune complete --apply` で新しい Outcome Record を記録したうえで再統合する（詳細: [usage.md §4.5](usage.md#45-子レビュー証跡ゲートと第2層セマンティックレビューゲート)） |
+| `child-review-gate`（`legacy` / `skipped` / `not_pass` / `sha_mismatch` / `absent`） | 子 PR のレビュー証跡が未達、またはマージ対象 SHA と不一致のため親ブランチ更新を停止 | **未 handoff（`absent` や `complete` 拒否時）**: 最新 HEAD のレビュー完了後に `orchestune complete --apply` を実行。**handoff 済み（`legacy` / `skipped` / `not_pass` / `sha_mismatch`）**: 同一 claim の `complete` 再実行は再生のみ（引数変更は `request_fingerprint_mismatch` で拒否）となるため、受け入れる実行に限り明示的に `--child-review-gate off` で再開し、親 Issue の `status:blocked-human-review` ラベルを解除する（詳細: [usage.md §4.5](usage.md#45-子レビュー証跡ゲートと第2層セマンティックレビューゲート)） |
 | `final_pr_conflict` | 全子完了後の最終 PR 作成前試しマージで `origin/main` と `parent/issue-<N>` が競合 | `parent/issue-<N>` へ `origin/main` を取り込んで競合解消・push すると、次サイクルで自動再開する |
 | `manual-merge-required` | 子ブランチのリベースや統合でコンフリクトまたは CI 失敗が発生 | 対象ブランチを手動でリベース・修正して CI 通過させ、必要に応じて `recover` で再開する |
 | 対話タスクの停止後再開 | ブロッカー解消後に完了済み `blocked` タスクを新世代で再開したい | プライマリ checkout から `orchestune recover --issue <N> --claim-id <old> --reason "blocker resolved" --restart-blocked`（プレビュー確認後に `--apply`）を実行する |
