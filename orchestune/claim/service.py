@@ -564,6 +564,8 @@ def _persist_initial_reservation(
     run_state: RunState,
     raw_token: str,
     adopted_head: str | None = None,
+    *,
+    branch: str,
 ) -> tuple[ActiveWorktree | None, ClaimOutcome | None]:
     """Initialize and persist reservation in run_state, returning error outcome on failure."""
     reservation = _initialize_reservation(
@@ -573,6 +575,7 @@ def _persist_initial_reservation(
         base_ref,
         workspace.repository_identity,
         adopted_head,
+        branch=branch,
     )
     run_state.active_worktrees[str(issue.number)] = reservation
     try:
@@ -628,6 +631,7 @@ def _persist_and_prepare_initial(
         run_state,
         raw_token,
         adopted_head,
+        branch=canonical_branch,
     )
     if save_error is not None or reservation is None:
         return None, save_error
