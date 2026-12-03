@@ -6,7 +6,7 @@ import logging
 import re
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -244,13 +244,19 @@ def _try_acquire_and_claim(
                 f"Failed to acquire remote lease: {lease_res.detail}",
             ),
         )
-    outcome = claim_fn(
-        ClaimRequest(
-            issue_number=task.issue_number,
-            owner_token=new_owner_token().value,
-            claim_id=lease_claim_id,
+    try:
+        outcome = claim_fn(
+            ClaimRequest(
+                issue_number=task.issue_number,
+                owner_token=new_owner_token().value,
+                claim_id=lease_claim_id,
+            )
         )
-    )
+    except Exception:
+        release_remote_lease(
+            repository_root, issue_number=task.issue_number, claim_id=lease_claim_id
+        )
+        raise
     if not outcome.success:
         release_remote_lease(
             repository_root, issue_number=task.issue_number, claim_id=lease_claim_id
@@ -264,30 +270,38 @@ def _try_acquire_and_claim(
     )
 
 
+@dataclass(frozen=True)
+class _SelectionContext:
+    tasks: Sequence[TaskMetadata]
+    run_state: RunState
+    distributed: DistributedOccupancySnapshot
+    parent_issue_number: int | None = None
+    dependency_assessments: Mapping[int, DependencyAssessment] | None = None
+
+
 def _run_cas_loop(
     *,
     repository_root: str | Path,
-    tasks: Sequence[TaskMetadata],
-    run_state: RunState,
-    distributed: DistributedOccupancySnapshot,
-    parent_issue_number: int | None,
+    ctx: _SelectionContext,
     ttl_seconds: int,
     claim_fn: Callable[[ClaimRequest], ClaimOutcome],
-    dependency_assessments: Mapping[int, DependencyAssessment] | None,
     initial_selection: NextClaimSelection,
+    refresh_distributed: Callable[[], DistributedOccupancySnapshot | ClaimOutcome]
+    | None = None,
 ) -> ClaimOutcome:
     excluded: set[int] = set()
+    distributed = ctx.distributed
     for _ in range(_MAX_CAS_FALLBACK_ATTEMPTS):
         cur_sel = (
             initial_selection
             if not excluded
             else select_next_claim_candidate(
-                tasks=tasks,
-                run_state=run_state,
+                tasks=ctx.tasks,
+                run_state=ctx.run_state,
                 distributed=distributed,
-                parent_issue_number=parent_issue_number,
+                parent_issue_number=ctx.parent_issue_number,
                 excluded_issue_numbers=frozenset(excluded),
-                dependency_assessments=dependency_assessments,
+                dependency_assessments=ctx.dependency_assessments,
             )
         )
         if cur_sel.selected is None:
@@ -297,6 +311,11 @@ def _run_cas_loop(
         )
         if cas_conflict:
             excluded.add(cur_sel.selected.issue_number)
+            if refresh_distributed is not None:
+                refreshed = refresh_distributed()
+                if isinstance(refreshed, ClaimOutcome):
+                    return refreshed
+                distributed = refreshed
             continue
         return outcome
     return ClaimOutcome(
@@ -307,6 +326,45 @@ def _run_cas_loop(
             ClaimFailureReason.REMOTE_LEASE_CONFLICT,
             "All eligible candidates lost remote lease CAS race.",
         ),
+    )
+
+
+def _execute_with_context(
+    *,
+    repository_root: str | Path,
+    ctx: _SelectionContext,
+    apply: bool = False,
+    ttl_seconds: int = DEFAULT_REMOTE_LEASE_TTL_SECONDS,
+    claim_fn: Callable[[ClaimRequest], ClaimOutcome] | None = None,
+    refresh_distributed: Callable[[], DistributedOccupancySnapshot | ClaimOutcome]
+    | None = None,
+) -> ClaimOutcome:
+    selection = select_next_claim_candidate(
+        tasks=ctx.tasks,
+        run_state=ctx.run_state,
+        distributed=ctx.distributed,
+        parent_issue_number=ctx.parent_issue_number,
+        dependency_assessments=ctx.dependency_assessments,
+    )
+    if selection.selected is None:
+        return ClaimOutcome(
+            success=False,
+            issue_number=0,
+            skips=selection.skips,
+            failure=ClaimFailure(
+                ClaimFailureReason.NO_ELIGIBLE_TASK, "No eligible queued task found."
+            ),
+        )
+    if not apply:
+        return _preview_outcome(selection)
+    assert claim_fn is not None
+    return _run_cas_loop(
+        repository_root=repository_root,
+        ctx=ctx,
+        ttl_seconds=ttl_seconds,
+        claim_fn=claim_fn,
+        initial_selection=selection,
+        refresh_distributed=refresh_distributed,
     )
 
 
@@ -323,35 +381,18 @@ def execute_claim_next(
     dependency_assessments: Mapping[int, DependencyAssessment] | None = None,
 ) -> ClaimOutcome:
     """Run candidate selection, CAS lease acquisition with fallback, and claim rollback."""
-    selection = select_next_claim_candidate(
-        tasks=tasks,
-        run_state=run_state,
-        distributed=distributed,
-        parent_issue_number=parent_issue_number,
-        dependency_assessments=dependency_assessments,
-    )
-    if selection.selected is None:
-        return ClaimOutcome(
-            success=False,
-            issue_number=0,
-            skips=selection.skips,
-            failure=ClaimFailure(
-                ClaimFailureReason.NO_ELIGIBLE_TASK, "No eligible queued task found."
-            ),
-        )
-    if not apply:
-        return _preview_outcome(selection)
-    assert claim_fn is not None
-    return _run_cas_loop(
+    return _execute_with_context(
         repository_root=repository_root,
-        tasks=tasks,
-        run_state=run_state,
-        distributed=distributed,
-        parent_issue_number=parent_issue_number,
+        ctx=_SelectionContext(
+            tasks=tasks,
+            run_state=run_state,
+            distributed=distributed,
+            parent_issue_number=parent_issue_number,
+            dependency_assessments=dependency_assessments,
+        ),
+        apply=apply,
         ttl_seconds=ttl_seconds,
         claim_fn=claim_fn,
-        dependency_assessments=dependency_assessments,
-        initial_selection=selection,
     )
 
 
@@ -466,6 +507,42 @@ def _build_dependency_assessments(
     return assessments
 
 
+def _fetch_missing_native_dependencies(
+    raw_by_issue: dict[int, Task],
+    forge: Any,
+) -> None:
+    for raw_task in list(raw_by_issue.values()):
+        for dep_issue in raw_task.native_depends_on:
+            if dep_issue not in raw_by_issue:
+                raw_by_issue[dep_issue] = parse_task_from_issue(
+                    forge.get_issue(dep_issue)
+                )
+
+
+def _collect_workspace_distributed(
+    repository_root: Path,
+    run_state: RunState,
+    forge: Any,
+    repo_in_progress_issues: Sequence[Any] | None = None,
+) -> DistributedOccupancySnapshot | ClaimOutcome:
+    remote_leases, err_outcome = _read_remote_leases_or_error(repository_root)
+    if err_outcome is not None:
+        return err_outcome
+    in_progress_issues = (
+        repo_in_progress_issues
+        if repo_in_progress_issues is not None
+        else forge.list_issues_by_label(StatusLabel.IN_PROGRESS)
+    )
+    in_progress = tuple(
+        CycleTask.from_task(parse_task_from_issue(issue))
+        for issue in in_progress_issues
+        if issue.state.upper() == "OPEN"
+    )
+    return collect_distributed_occupancies(
+        run_state=run_state, remote_leases=remote_leases, in_progress_tasks=in_progress
+    )
+
+
 def run_claim_next_for_workspace(
     *,
     repository_root: Path,
@@ -477,15 +554,17 @@ def run_claim_next_for_workspace(
     claim_fn: Callable[[ClaimRequest], ClaimOutcome],
 ) -> ClaimOutcome:
     """Read repo-wide remote leases/in-progress occupancies and run `claim --next`."""
-    remote_leases, err_outcome = _read_remote_leases_or_error(repository_root)
-    if err_outcome is not None:
-        return err_outcome
     candidate_issues = (
         forge.list_sub_issues(parent_issue_number)
         if parent_issue_number is not None
         else forge.list_issues_by_label(StatusLabel.QUEUED)
     )
     repo_in_progress_issues = forge.list_issues_by_label(StatusLabel.IN_PROGRESS)
+    distributed_or_err = _collect_workspace_distributed(
+        repository_root, run_state, forge, repo_in_progress_issues
+    )
+    if isinstance(distributed_or_err, ClaimOutcome):
+        return distributed_or_err
     raw_by_issue = {
         issue.number: parse_task_from_issue(issue)
         for issue in (*candidate_issues, *repo_in_progress_issues)
@@ -495,23 +574,21 @@ def run_claim_next_for_workspace(
         for raw in raw_by_issue.values()
         if raw.issue_state.upper() == "OPEN"
     )
-    in_progress = tuple(
-        CycleTask.from_task(parse_task_from_issue(issue))
-        for issue in repo_in_progress_issues
-        if issue.state.upper() == "OPEN"
-    )
-    distributed = collect_distributed_occupancies(
-        run_state=run_state, remote_leases=remote_leases, in_progress_tasks=in_progress
-    )
+    _fetch_missing_native_dependencies(raw_by_issue, forge)
     assessments = _build_dependency_assessments(raw_by_issue)
-    return execute_claim_next(
+    return _execute_with_context(
         repository_root=repository_root,
-        tasks=tasks,
-        run_state=run_state,
-        distributed=distributed,
-        parent_issue_number=parent_issue_number,
+        ctx=_SelectionContext(
+            tasks=tasks,
+            run_state=run_state,
+            distributed=distributed_or_err,
+            parent_issue_number=parent_issue_number,
+            dependency_assessments=assessments,
+        ),
         apply=apply,
         ttl_seconds=ttl_seconds,
         claim_fn=claim_fn,
-        dependency_assessments=assessments,
+        refresh_distributed=lambda: _collect_workspace_distributed(
+            repository_root, run_state, forge
+        ),
     )

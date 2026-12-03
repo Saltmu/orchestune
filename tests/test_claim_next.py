@@ -477,3 +477,152 @@ def test_workspace_shared_claim_id_deps_and_repo_wide_occupancy(
     skip_map = {s.issue_number: s.reason for s in outcome.skips}
     assert skip_map[601] == "dependency_unresolved"
     assert skip_map[602] == "footprint_conflict"
+
+
+def test_claim_fn_exception_rolls_back_lease_and_reraises(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    released: list[tuple[int, str]] = []
+
+    def _fake_acq(
+        _r: str | Path, rec: RemoteLeaseRecord, **_kw: Any
+    ) -> LeaseOperationResult:
+        return LeaseOperationResult(
+            status=LeaseOpStatus.ACQUIRED,
+            ref=lease_ref_for_issue(rec.issue_number),
+            commit_sha="a" * 40,
+            record=rec,
+        )
+
+    def _fake_rel(
+        _r: str | Path, *, issue_number: int, claim_id: str, **_kw: Any
+    ) -> LeaseOperationResult:
+        released.append((issue_number, claim_id))
+        return LeaseOperationResult(
+            status=LeaseOpStatus.RELEASED,
+            ref=lease_ref_for_issue(issue_number),
+        )
+
+    monkeypatch.setattr(next_selector_mod, "acquire_remote_lease", _fake_acq)
+    monkeypatch.setattr(next_selector_mod, "release_remote_lease", _fake_rel)
+
+    def _raising_claim(_req: Any) -> ClaimOutcome:
+        raise RuntimeError("boom during claim")
+
+    with pytest.raises(RuntimeError, match="boom during claim"):
+        next_selector_mod.execute_claim_next(
+            repository_root=tmp_path,
+            tasks=[_task(801, ("x.py",))],
+            run_state=RunState(),
+            distributed=collect_distributed_occupancies(
+                run_state=RunState(), remote_leases=()
+            ),
+            apply=True,
+            claim_fn=_raising_claim,
+        )
+
+    assert len(released) == 1
+    assert released[0][0] == 801
+
+
+def test_cas_conflict_refreshes_distributed_occupancy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    attempted: list[int] = []
+
+    def _fake_acq(
+        _r: str | Path, rec: RemoteLeaseRecord, **_kw: Any
+    ) -> LeaseOperationResult:
+        attempted.append(rec.issue_number)
+        return LeaseOperationResult(
+            status=LeaseOpStatus.CONFLICT,
+            ref=lease_ref_for_issue(rec.issue_number),
+        )
+
+    monkeypatch.setattr(next_selector_mod, "acquire_remote_lease", _fake_acq)
+
+    # After 901 loses CAS, another worker's lease on shared.py is now visible,
+    # so 902 (which shares shared.py) must not be attempted.
+    refreshed = collect_distributed_occupancies(
+        run_state=RunState(),
+        remote_leases=(_lease_entry(999, ("shared.py",)),),
+    )
+    refresh_calls = 0
+
+    def _refresh() -> next_selector_mod.DistributedOccupancySnapshot:
+        nonlocal refresh_calls
+        refresh_calls += 1
+        return refreshed
+
+    outcome = next_selector_mod._execute_with_context(
+        repository_root=tmp_path,
+        ctx=next_selector_mod._SelectionContext(
+            tasks=[_task(901, ("a.py",)), _task(902, ("shared.py",))],
+            run_state=RunState(),
+            distributed=collect_distributed_occupancies(
+                run_state=RunState(), remote_leases=()
+            ),
+        ),
+        apply=True,
+        claim_fn=lambda req: ClaimOutcome(success=True, issue_number=req.issue_number),
+        refresh_distributed=_refresh,
+    )
+    assert outcome.success is False
+    assert outcome.failure is not None
+    assert outcome.failure.reason is ClaimFailureReason.REMOTE_LEASE_CONFLICT
+    assert attempted == [901]
+    assert refresh_calls == 1
+
+
+def test_workspace_fetches_cross_parent_native_depends_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from orchestune.models import IssueRecord
+
+    cross_parent_done = IssueRecord(
+        number=777,
+        title="Done cross-parent dep",
+        body="```yaml\nsubtask_id: ext-777\nfootprint: [ext.py]\nparent_issue_number: 8888\n```",
+        state="CLOSED",
+        labels=(StatusLabel.DONE.value,),
+        created_at="2026-12-03T00:00:00Z",
+    )
+    candidate = IssueRecord(
+        number=778,
+        title="Candidate 778",
+        body="```yaml\nsubtask_id: t-778\nfootprint: [cand.py]\nparent_issue_number: 1952\n```",
+        state="OPEN",
+        labels=(StatusLabel.QUEUED.value,),
+        created_at="2026-12-03T00:00:00Z",
+        blocked_by=(777,),
+    )
+    fetched_ids: list[int] = []
+
+    class _FakeForge:
+        def list_sub_issues(self, parent_issue_number: int) -> list[IssueRecord]:
+            assert parent_issue_number == 1952
+            return [candidate]
+
+        def list_issues_by_label(self, _label: str) -> list[IssueRecord]:
+            return []
+
+        def get_issue(self, issue_number: int) -> IssueRecord:
+            fetched_ids.append(issue_number)
+            assert issue_number == 777
+            return cross_parent_done
+
+    monkeypatch.setattr(next_selector_mod, "has_origin_remote", lambda _r: True)
+    monkeypatch.setattr(next_selector_mod, "list_remote_leases", lambda _r: ())
+
+    outcome = next_selector_mod.run_claim_next_for_workspace(
+        repository_root=tmp_path,
+        run_state=RunState(),
+        forge=_FakeForge(),
+        parent_issue_number=1952,
+        apply=False,
+        ttl_seconds=3600,
+        claim_fn=lambda req: ClaimOutcome(success=True, issue_number=req.issue_number),
+    )
+    assert outcome.success is True
+    assert outcome.issue_number == 778
+    assert fetched_ids == [777]
