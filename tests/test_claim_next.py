@@ -381,3 +381,99 @@ def test_amend_and_complete_lease_hooks(
     assert released_calls == [(501, "claim-501")]
     assert claim_amend_mod is not None
     assert replace is not None
+
+
+def test_workspace_shared_claim_id_deps_and_repo_wide_occupancy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from orchestune.claim.ownership import build_claim_info
+    from orchestune.models import IssueRecord
+
+    dep_parent_issue = IssueRecord(
+        number=600,
+        title="Dep 600",
+        body="```yaml\nsubtask_id: dep-600\nfootprint: [dep.py]\nparent_issue_number: 1952\n```",
+        state="OPEN",
+        labels=(StatusLabel.QUEUED.value,),
+        created_at="2026-12-03T00:00:00Z",
+    )
+    blocked_by_dep = IssueRecord(
+        number=601,
+        title="Blocked 601",
+        body="```yaml\nsubtask_id: t-601\nfootprint: [ok.py]\ndepends_on: [dep-600]\nparent_issue_number: 1952\n```",
+        state="OPEN",
+        labels=(StatusLabel.QUEUED.value,),
+        created_at="2026-12-03T00:00:00Z",
+    )
+    other_parent_conflict = IssueRecord(
+        number=602,
+        title="Conflict 602",
+        body="```yaml\nsubtask_id: t-602\nfootprint: [shared.py]\nparent_issue_number: 1952\n```",
+        state="OPEN",
+        labels=(StatusLabel.QUEUED.value,),
+        created_at="2026-12-03T00:00:00Z",
+    )
+    other_parent_in_prog = IssueRecord(
+        number=700,
+        title="Other parent 700",
+        body="```yaml\nsubtask_id: t-700\nfootprint: [shared.py]\nparent_issue_number: 9999\n```",
+        state="OPEN",
+        labels=(StatusLabel.IN_PROGRESS.value,),
+        created_at="2026-12-03T00:00:00Z",
+    )
+
+    class _FakeForge:
+        def list_sub_issues(self, parent_issue_number: int) -> list[IssueRecord]:
+            assert parent_issue_number == 1952
+            return [dep_parent_issue, blocked_by_dep, other_parent_conflict]
+
+        def list_issues_by_label(self, label: str) -> list[IssueRecord]:
+            if label == StatusLabel.IN_PROGRESS:
+                return [other_parent_in_prog]
+            return []
+
+    seen_requests: list[Any] = []
+    acquired_claim_ids: list[str] = []
+
+    def _fake_acq(
+        _r: str | Path, rec: RemoteLeaseRecord, **_kw: Any
+    ) -> LeaseOperationResult:
+        acquired_claim_ids.append(rec.claim_id)
+        return LeaseOperationResult(
+            status=LeaseOpStatus.ACQUIRED,
+            ref=lease_ref_for_issue(rec.issue_number),
+            commit_sha="f" * 40,
+            record=rec,
+        )
+
+    monkeypatch.setattr(next_selector_mod, "has_origin_remote", lambda _r: True)
+    monkeypatch.setattr(next_selector_mod, "list_remote_leases", lambda _r: ())
+    monkeypatch.setattr(next_selector_mod, "acquire_remote_lease", _fake_acq)
+
+    def _claim_fn(req: Any) -> ClaimOutcome:
+        seen_requests.append(req)
+        info = build_claim_info(req, _task(req.issue_number, ("dep.py",)))
+        return ClaimOutcome(
+            success=True,
+            issue_number=req.issue_number,
+            claim_id=info.claim_id,
+        )
+
+    outcome = next_selector_mod.run_claim_next_for_workspace(
+        repository_root=tmp_path,
+        run_state=RunState(),
+        forge=_FakeForge(),
+        parent_issue_number=1952,
+        apply=True,
+        ttl_seconds=3600,
+        claim_fn=_claim_fn,
+    )
+    assert outcome.success is True
+    # 601 skipped (dependency_unresolved), 602 skipped (other parent's in-progress 700), 600 selected!
+    assert outcome.issue_number == 600
+    assert len(acquired_claim_ids) == 1
+    assert seen_requests[0].claim_id == acquired_claim_ids[0]
+    assert outcome.claim_id == acquired_claim_ids[0]
+    skip_map = {s.issue_number: s.reason for s in outcome.skips}
+    assert skip_map[601] == "dependency_unresolved"
+    assert skip_map[602] == "footprint_conflict"

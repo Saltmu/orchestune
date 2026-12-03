@@ -104,6 +104,7 @@ class ClaimRequest:
     # 固定してしまい、実際にagentが起動されるディレクトリとdispatch自身が
     # 参照する`config.worktree_root`が食い違う。
     worktree_root: Path | None = None
+    claim_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

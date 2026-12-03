@@ -44,8 +44,12 @@ from orchestune.claim.remote_lease import (
     release_remote_lease,
     renew_remote_lease,
 )
-from orchestune.dependencies.assessment import DependencyAssessment
+from orchestune.dependencies.assessment import (
+    DependencyAssessment,
+    assess_dependencies,
+)
 from orchestune.dependencies.policy import has_pending_dependencies
+from orchestune.dependencies.resolution import resolve_task_dependencies
 from orchestune.infra.git_cli import (
     RemoteRefReadError,
     fetch_remote_ref_blob,
@@ -55,6 +59,7 @@ from orchestune.infra.git_cli import (
 from orchestune.issue_parsing import parse_task_from_issue
 from orchestune.labels import StatusLabel
 from orchestune.ledger.run_state import RunState
+from orchestune.models import Task
 from orchestune.task_metadata import CycleTask, TaskMetadata
 
 logger = logging.getLogger(__name__)
@@ -241,7 +246,9 @@ def _try_acquire_and_claim(
         )
     outcome = claim_fn(
         ClaimRequest(
-            issue_number=task.issue_number, owner_token=new_owner_token().value
+            issue_number=task.issue_number,
+            owner_token=new_owner_token().value,
+            claim_id=lease_claim_id,
         )
     )
     if not outcome.success:
@@ -406,14 +413,12 @@ def release_lease_on_complete(
 
 
 def _read_remote_leases_or_error(
-    repository_root: Path, parent_issue_number: int | None
+    repository_root: Path,
 ) -> tuple[tuple[RemoteLeaseEntry, ...], ClaimOutcome | None]:
     if not has_origin_remote(repository_root):
         return (), None
     try:
-        return list_remote_leases(
-            repository_root, parent_issue_number=parent_issue_number
-        ), None
+        return list_remote_leases(repository_root), None
     except (RemoteRefReadError, OSError) as exc:
         return (), ClaimOutcome(
             success=False,
@@ -423,6 +428,42 @@ def _read_remote_leases_or_error(
                 f"Failed to read remote leases: {exc}",
             ),
         )
+
+
+class _LocalDependencyStateView:
+    def __init__(self, tasks_by_issue: Mapping[int, Task]) -> None:
+        self._tasks = tasks_by_issue
+
+    def is_effectively_done(self, issue_number: int) -> bool:
+        task = self._tasks.get(issue_number)
+        if task is None:
+            return False
+        return (
+            task.issue_state.upper() == "CLOSED"
+            or StatusLabel.DONE in task.status_labels
+            or StatusLabel.NOT_NEEDED in task.status_labels
+        )
+
+    def has_changes_requested(self, issue_number: int) -> bool:
+        del issue_number
+        return False
+
+    def is_ci_passed(self, issue_number: int) -> bool:
+        del issue_number
+        return False
+
+
+def _build_dependency_assessments(
+    raw_tasks_by_issue: Mapping[int, Task],
+) -> dict[int, DependencyAssessment]:
+    state_view = _LocalDependencyStateView(raw_tasks_by_issue)
+    assessments: dict[int, DependencyAssessment] = {}
+    for issue_num, raw_task in raw_tasks_by_issue.items():
+        if not raw_task.depends_on and not raw_task.native_depends_on:
+            continue
+        deps = resolve_task_dependencies(raw_task, raw_tasks_by_issue)
+        assessments[issue_num] = assess_dependencies(deps, state_view)
+    return assessments
 
 
 def run_claim_next_for_workspace(
@@ -435,29 +476,34 @@ def run_claim_next_for_workspace(
     ttl_seconds: int,
     claim_fn: Callable[[ClaimRequest], ClaimOutcome],
 ) -> ClaimOutcome:
-    """Read remote leases, fetch open issues, and run `claim --next`."""
-    remote_leases, err_outcome = _read_remote_leases_or_error(
-        repository_root, parent_issue_number
-    )
+    """Read repo-wide remote leases/in-progress occupancies and run `claim --next`."""
+    remote_leases, err_outcome = _read_remote_leases_or_error(repository_root)
     if err_outcome is not None:
         return err_outcome
-    issues = (
+    candidate_issues = (
         forge.list_sub_issues(parent_issue_number)
         if parent_issue_number is not None
-        else [
-            *forge.list_issues_by_label(StatusLabel.QUEUED),
-            *forge.list_issues_by_label(StatusLabel.IN_PROGRESS),
-        ]
+        else forge.list_issues_by_label(StatusLabel.QUEUED)
     )
+    repo_in_progress_issues = forge.list_issues_by_label(StatusLabel.IN_PROGRESS)
+    raw_by_issue = {
+        issue.number: parse_task_from_issue(issue)
+        for issue in (*candidate_issues, *repo_in_progress_issues)
+    }
     tasks = tuple(
+        CycleTask.from_task(raw)
+        for raw in raw_by_issue.values()
+        if raw.issue_state.upper() == "OPEN"
+    )
+    in_progress = tuple(
         CycleTask.from_task(parse_task_from_issue(issue))
-        for issue in issues
+        for issue in repo_in_progress_issues
         if issue.state.upper() == "OPEN"
     )
-    in_progress = tuple(t for t in tasks if StatusLabel.IN_PROGRESS in t.status_labels)
     distributed = collect_distributed_occupancies(
         run_state=run_state, remote_leases=remote_leases, in_progress_tasks=in_progress
     )
+    assessments = _build_dependency_assessments(raw_by_issue)
     return execute_claim_next(
         repository_root=repository_root,
         tasks=tasks,
@@ -467,4 +513,5 @@ def run_claim_next_for_workspace(
         apply=apply,
         ttl_seconds=ttl_seconds,
         claim_fn=claim_fn,
+        dependency_assessments=assessments,
     )

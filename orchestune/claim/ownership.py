@@ -114,9 +114,14 @@ def build_claim_info(request: ClaimRequest, task_metadata: TaskMetadata) -> Clai
     reservation_kind = (
         ReservationKind.FOOTPRINT if footprint else ReservationKind.REPOSITORY
     )
+    claim_id = (
+        request.claim_id.strip()
+        if request.claim_id and request.claim_id.strip()
+        else new_claim_id()
+    )
     return ClaimInfo(
         owner_kind=request.owner_kind.value,
-        claim_id=new_claim_id(),
+        claim_id=claim_id,
         claim_stage=ClaimStage.RESERVED.value,
         reservation_kind=reservation_kind.value,
         owner_token_digest=owner_token_digest(token),
