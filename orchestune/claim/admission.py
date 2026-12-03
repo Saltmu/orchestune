@@ -207,6 +207,8 @@ def _detect_parent_issue_failure(
                         for sub in sub_issues
                     )
                 )
+            except ForgeGraphQLUnavailableError:
+                raise
             except (ForgeError, NotImplementedError):
                 has_sub_issues = False
     if not (is_epic or has_sub_issues):

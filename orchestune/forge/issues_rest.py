@@ -160,3 +160,37 @@ def update_issue_body(run: Runner, number: int, body: str) -> None:
 
 def repository_slug(run: Runner) -> str:
     return run(["gh", "api", "repos/{owner}/{repo}", "--jq", ".full_name"]).strip()
+
+
+def list_sub_issues(run: Runner, number: int) -> list[IssueRecord]:
+    raw = fetch_issue(run, number)
+    summary = raw.get("sub_issues_summary")
+    total = summary.get("total") if isinstance(summary, dict) else None
+    if not isinstance(total, int) or isinstance(total, bool):
+        raise ForgeGraphQLUnavailableError(
+            "the REST API did not report the issue's sub-issues"
+        )
+    if total == 0:
+        return []
+    pages = json.loads(
+        run(
+            [
+                "gh",
+                "api",
+                "--paginate",
+                "--slurp",
+                f"{_issue_path(number)}/sub_issues?per_page=100",
+            ]
+        )
+    )
+    entries = [
+        entry
+        for page in (pages if isinstance(pages, list) else [])
+        for entry in (page if isinstance(page, list) else [])
+        if isinstance(entry, dict) and isinstance(entry.get("number"), int)
+    ]
+    if len(entries) != total:
+        raise ForgeGraphQLUnavailableError(
+            "the REST API returned an incomplete sub-issues list"
+        )
+    return [issue_record(run, int(entry["number"]), entry) for entry in entries]

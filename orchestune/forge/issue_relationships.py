@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import subprocess
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, TypeVar
 
 from orchestune.models import IssueRecord
 from orchestune.validation import validate_issue_number
@@ -12,6 +13,9 @@ from orchestune.validation import validate_issue_number
 from .admin import RelationshipUnavailableError
 from .graphql_fallback import GhRunner
 from .graphql_fallback import error_detail as _error_detail
+from .issues_rest import list_sub_issues as _rest_list_sub_issues
+
+_T = TypeVar("_T")
 
 _SUB_ISSUES_QUERY = """
 query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -49,6 +53,53 @@ def _is_relationship_unavailable_error(exc: subprocess.CalledProcessError) -> bo
     )
 
 
+def _list_sub_issues_graphql(run: GhRunner, number: int) -> list[IssueRecord]:
+    records: list[IssueRecord] = []
+    after: str | None = None
+    while True:
+        args = [
+            "gh",
+            "api",
+            "graphql",
+            "-F",
+            "owner={owner}",
+            "-F",
+            "name={repo}",
+            "-F",
+            f"number={number}",
+            "-f",
+            f"query={_SUB_ISSUES_QUERY}",
+        ]
+        if after is not None:
+            args += ["-F", f"after={after}"]
+        stdout = run(args)
+        sub_issues = json.loads(stdout)["data"]["repository"]["issue"]["subIssues"]
+        for node in sub_issues["nodes"]:
+            records.append(
+                IssueRecord(
+                    number=node["number"],
+                    title=node["title"],
+                    body=node["body"],
+                    labels=tuple(
+                        entry["name"]
+                        for entry in node.get("labels", {}).get("nodes", [])
+                    ),
+                    created_at=node["createdAt"],
+                    state=node.get("state", "OPEN"),
+                    parent=node.get("parent"),
+                    blocked_by=tuple(
+                        blocked["number"]
+                        for blocked in node.get("blockedBy", {}).get("nodes", [])
+                    ),
+                )
+            )
+        page_info = sub_issues["pageInfo"]
+        if not page_info["hasNextPage"]:
+            break
+        after = page_info["endCursor"]
+    return records
+
+
 class GitHubIssueRelationshipMixin:
     """Sub-issue and blocked-by relationship operations mixed into :class:`GitHubForge`."""
 
@@ -57,54 +108,22 @@ class GitHubIssueRelationshipMixin:
     if TYPE_CHECKING:
 
         def get_issue(self, issue_number: int | str) -> IssueRecord | None: ...
+        def _graphql_or_rest(
+            self,
+            graphql: Callable[[], _T],
+            rest: Callable[[], _T],
+            requested_fields: str = "",
+        ) -> _T: ...
 
     def list_sub_issues(self, parent_issue_number: int | str) -> list[IssueRecord]:
-        """親Issue配下のサブタスクIssueをGraphQLで取得する。"""
+        """親Issue配下のサブタスクIssueを取得する（GraphQL不可時はRESTへフォールバック）。"""
         number = validate_issue_number(parent_issue_number)
-        records: list[IssueRecord] = []
-        after: str | None = None
-        while True:
-            args = [
-                "gh",
-                "api",
-                "graphql",
-                "-F",
-                "owner={owner}",
-                "-F",
-                "name={repo}",
-                "-F",
-                f"number={number}",
-                "-f",
-                f"query={_SUB_ISSUES_QUERY}",
-            ]
-            if after is not None:
-                args += ["-F", f"after={after}"]
-            stdout = self._run(args)
-            sub_issues = json.loads(stdout)["data"]["repository"]["issue"]["subIssues"]
-            for node in sub_issues["nodes"]:
-                records.append(
-                    IssueRecord(
-                        number=node["number"],
-                        title=node["title"],
-                        body=node["body"],
-                        labels=tuple(
-                            entry["name"]
-                            for entry in node.get("labels", {}).get("nodes", [])
-                        ),
-                        created_at=node["createdAt"],
-                        state=node.get("state", "OPEN"),
-                        parent=node.get("parent"),
-                        blocked_by=tuple(
-                            blocked["number"]
-                            for blocked in node.get("blockedBy", {}).get("nodes", [])
-                        ),
-                    )
-                )
-            page_info = sub_issues["pageInfo"]
-            if not page_info["hasNextPage"]:
-                break
-            after = page_info["endCursor"]
-        return records
+        if hasattr(self, "_graphql_or_rest"):
+            return self._graphql_or_rest(
+                lambda: _list_sub_issues_graphql(self._run, number),
+                lambda: _rest_list_sub_issues(self._run, number),
+            )
+        return _list_sub_issues_graphql(self._run, number)
 
     def _get_issue_for_relationship(self, issue_number: int) -> IssueRecord | None:
         try:

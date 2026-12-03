@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +13,7 @@ from orchestune.claim.admission import _detect_parent_issue_failure
 from orchestune.claim.contracts import ClaimFailureReason, ClaimRequest
 from orchestune.claim.service import claim_task
 from orchestune.exit_codes import TaskExitCode
-from orchestune.forge import ForgeError
+from orchestune.forge import ForgeError, ForgeGraphQLUnavailableError, GitHubForge
 from orchestune.issue_parsing import PARENT_MARKER
 from orchestune.ledger.run_state import load_run_state
 from orchestune.models import IssueRecord
@@ -125,3 +127,106 @@ def test_sub_issues_forge_error_handled_safely() -> None:
     epic_failure = _detect_parent_issue_failure(epic_issue, forge)
     assert epic_failure is not None
     assert epic_failure.reason == ClaimFailureReason.PARENT_ISSUE_NOT_CLAIMABLE
+
+
+def _rest_only_forge(
+    monkeypatch: pytest.MonkeyPatch,
+    rest_responses: dict[str, str],
+) -> GitHubForge:
+    forge = GitHubForge()
+
+    def _fake_run(args: list[str], input_text: str | None = None) -> str:
+        if "graphql" in args:
+            raise subprocess.CalledProcessError(
+                1,
+                args,
+                stderr="gh: HTTP 403: https://api.github.com/graphql",
+            )
+        endpoint = next(arg for arg in args if arg.startswith("repos/"))
+        return rest_responses[endpoint]
+
+    monkeypatch.setattr(forge, "_run", _fake_run)
+    return forge
+
+
+def test_rest_only_github_forge_allows_leaf_and_rejects_parent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    leaf_payload = json.dumps(
+        {
+            "number": 900,
+            "title": "[FEAT] Leaf",
+            "body": "Body",
+            "state": "open",
+            "labels": [],
+            "created_at": "2026-12-01T00:00:00Z",
+            "sub_issues_summary": {"total": 0},
+            "issue_dependencies_summary": {"total_blocked_by": 0},
+        }
+    )
+    parent_payload = json.dumps(
+        {
+            "number": 901,
+            "title": "[企画] Parent",
+            "body": "Body",
+            "state": "open",
+            "labels": [],
+            "created_at": "2026-12-01T00:00:00Z",
+            "sub_issues_summary": {"total": 1},
+            "issue_dependencies_summary": {"total_blocked_by": 0},
+        }
+    )
+    child_payload = json.dumps(
+        [
+            [
+                {
+                    "number": 902,
+                    "title": "[FEAT] Child",
+                    "body": "Body",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "2026-12-01T00:00:00Z",
+                    "sub_issues_summary": {"total": 0},
+                    "issue_dependencies_summary": {"total_blocked_by": 0},
+                }
+            ]
+        ]
+    )
+    forge = _rest_only_forge(
+        monkeypatch,
+        {
+            "repos/{owner}/{repo}/issues/900": leaf_payload,
+            "repos/{owner}/{repo}/issues/901": parent_payload,
+            "repos/{owner}/{repo}/issues/901/sub_issues?per_page=100": child_payload,
+        },
+    )
+
+    leaf_issue = _make_issue(number=900, title="[FEAT] Leaf")
+    parent_issue = _make_issue(number=901, title="[企画] Parent")
+    assert _detect_parent_issue_failure(leaf_issue, forge) is None
+    parent_failure = _detect_parent_issue_failure(parent_issue, forge)
+    assert parent_failure is not None
+    assert parent_failure.reason == ClaimFailureReason.PARENT_ISSUE_NOT_CLAIMABLE
+
+
+def test_rest_missing_sub_issues_summary_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    incomplete_payload = json.dumps(
+        {
+            "number": 903,
+            "title": "[FEAT] Unknown",
+            "body": "Body",
+            "state": "open",
+            "labels": [],
+            "created_at": "2026-12-01T00:00:00Z",
+        }
+    )
+    forge = _rest_only_forge(
+        monkeypatch,
+        {"repos/{owner}/{repo}/issues/903": incomplete_payload},
+    )
+    with pytest.raises(ForgeGraphQLUnavailableError):
+        _detect_parent_issue_failure(
+            _make_issue(number=903, title="[FEAT] Unknown"), forge
+        )
