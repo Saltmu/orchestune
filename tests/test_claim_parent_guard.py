@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from orchestune.claim import next_selector as next_selector_mod
 from orchestune.claim.admission import _detect_parent_issue_failure
 from orchestune.claim.contracts import ClaimFailureReason, ClaimRequest
+from orchestune.claim.lease_contracts import LeaseOperationResult, LeaseOpStatus
+from orchestune.claim.next_selector import run_claim_next_for_workspace
 from orchestune.claim.service import claim_task
 from orchestune.exit_codes import TaskExitCode
 from orchestune.forge import ForgeError, ForgeGraphQLUnavailableError, GitHubForge
 from orchestune.issue_parsing import PARENT_MARKER
-from orchestune.ledger.run_state import load_run_state
+from orchestune.labels import StatusLabel
+from orchestune.ledger.run_state import RunState, load_run_state
 from orchestune.models import IssueRecord
 from tests.claim_helpers import MockForge, _make_issue
 
@@ -28,10 +33,18 @@ class _SubIssueForge(MockForge):
         issues: dict[int, IssueRecord] | None = None,
         sub_issues_by_parent: dict[int, list[IssueRecord]] | None = None,
         sub_issues_error: Exception | None = None,
+        issues_by_label: dict[str, list[IssueRecord]] | None = None,
     ) -> None:
         super().__init__(issues)
         self._sub_issues_by_parent = dict(sub_issues_by_parent or {})
         self._sub_issues_error = sub_issues_error
+        self._issues_by_label = dict(issues_by_label or {})
+
+    def list_issues_by_label(
+        self, label: str, state: str = "open", limit: int = 1000
+    ) -> list[IssueRecord]:
+        del state, limit
+        return list(self._issues_by_label.get(label, []))
 
     def list_sub_issues(self, issue_number: int | str) -> list[IssueRecord]:
         if self._sub_issues_error is not None:
@@ -230,3 +243,63 @@ def test_rest_missing_sub_issues_summary_fails_closed(
         _detect_parent_issue_failure(
             _make_issue(number=903, title="[FEAT] Unknown"), forge
         )
+
+
+def test_claim_next_skips_parent_and_claims_leaf(
+    claim_env: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_root = claim_env["repo_root"]
+    state_path = claim_env["state_path"]
+    monkeypatch.setattr(
+        next_selector_mod,
+        "acquire_remote_lease",
+        lambda _r, rec: LeaseOperationResult(
+            status=LeaseOpStatus.ACQUIRED,
+            ref=f"refs/orchestune/leases/issue-{rec.issue_number}",
+        ),
+    )
+    monkeypatch.setattr(
+        next_selector_mod, "release_remote_lease", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(next_selector_mod, "list_remote_leases", lambda _r: ())
+    parent = _make_issue(number=910, title="[企画] Queued Parent")
+    leaf = _make_issue(number=911, title="[FEAT] Queued Leaf")
+    child = _make_issue(number=912, title="[FEAT] Subtask of 910")
+    forge = _SubIssueForge(
+        {910: parent, 911: leaf, 912: child},
+        sub_issues_by_parent={910: [child], 911: []},
+        issues_by_label={StatusLabel.QUEUED: [parent, leaf]},
+    )
+
+    preview = run_claim_next_for_workspace(
+        repository_root=repo_root,
+        run_state=RunState(),
+        forge=forge,
+        parent_issue_number=None,
+        apply=False,
+        ttl_seconds=3600,
+        claim_fn=lambda req: claim_task(req, forge=forge, cwd=repo_root),
+    )
+    assert preview.success is True
+    assert preview.issue_number == 911
+    assert any(
+        s.issue_number == 910 and s.reason == "parent_issue_not_claimable"
+        for s in preview.skips
+    )
+
+    applied = run_claim_next_for_workspace(
+        repository_root=repo_root,
+        run_state=RunState(),
+        forge=forge,
+        parent_issue_number=None,
+        apply=True,
+        ttl_seconds=3600,
+        claim_fn=lambda req: claim_task(
+            replace(req, dry_run=True, state_path=state_path),
+            forge=forge,
+            cwd=repo_root,
+        ),
+    )
+    assert applied.success is True
+    assert applied.issue_number == 911
