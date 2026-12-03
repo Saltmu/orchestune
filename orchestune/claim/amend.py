@@ -410,6 +410,21 @@ def _compute_amended_footprint(
     return amended, tuple(p for p in amended if p not in previous)
 
 
+def _load_amend_target(
+    run_state_path: Path,
+    issue_number: int,
+    caller_root: Path,
+    forge: Forge,
+    repository_identity: str,
+) -> tuple[RunState, str, ActiveWorktree, IssueRecord]:
+    run_state = load_run_state(run_state_path)
+    key, active = _find_held_reservation(run_state, issue_number)
+    _check_eligibility(active, repository_identity)
+    _authenticate(active, caller_root, run_state_path)
+    issue = _issue_footprint(forge, active)
+    return run_state, key, active, issue
+
+
 def _amend_in_lock(
     issue_number: int,
     caller_root: Path,
@@ -420,12 +435,9 @@ def _amend_in_lock(
     run_state_path: Path,
     repository_identity: str,
 ) -> FootprintAmendOutcome:
-    run_state = load_run_state(run_state_path)
-    key, active = _find_held_reservation(run_state, issue_number)
-    _check_eligibility(active, repository_identity)
-    _authenticate(active, caller_root, run_state_path)
-    issue = _issue_footprint(forge, active)
-
+    run_state, key, active, issue = _load_amend_target(
+        run_state_path, issue_number, caller_root, forge, repository_identity
+    )
     previous = tuple(active.core.declared_footprint)
     amended_footprint, added = _compute_amended_footprint(active, issue, add_paths)
     amended = active.with_core(

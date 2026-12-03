@@ -18,8 +18,11 @@ from orchestune.claim.contracts import (
     ClaimRequest,
 )
 from orchestune.claim.lease_contracts import DEFAULT_REMOTE_LEASE_TTL_SECONDS
-from orchestune.claim.next_selector import infer_parent_issue_from_branch
-from orchestune.claim.service import claim_next_task, claim_task, resume_claim
+from orchestune.claim.next_selector import (
+    claim_next_task,
+    infer_parent_issue_from_branch,
+)
+from orchestune.claim.service import claim_task, resume_claim
 from orchestune.claim.workspace import resolve_claim_workspace
 from orchestune.forge import ForgeGraphQLUnavailableError
 from orchestune.infra.apply_mode import add_apply_switch
@@ -207,6 +210,7 @@ def _run_claim(
             ttl_seconds=args.ttl,
             state_path=args.state,
             timeout_seconds=args.timeout,
+            claim_task_fn=claim_task,
         )
     if args.resume:
         return _resume_or_preview(args, "", observe_external)

@@ -44,12 +44,14 @@ from orchestune.claim.remote_lease import (
     release_remote_lease,
     renew_remote_lease,
 )
+from orchestune.claim.workspace import resolve_claim_workspace
 from orchestune.dependencies.assessment import (
     DependencyAssessment,
     assess_dependencies,
 )
 from orchestune.dependencies.policy import has_pending_dependencies
 from orchestune.dependencies.resolution import resolve_task_dependencies
+from orchestune.forge import Forge, GitHubForge
 from orchestune.infra.git_cli import (
     RemoteRefReadError,
     fetch_remote_ref_blob,
@@ -58,7 +60,7 @@ from orchestune.infra.git_cli import (
 )
 from orchestune.issue_parsing import parse_task_from_issue
 from orchestune.labels import StatusLabel
-from orchestune.ledger.run_state import RunState
+from orchestune.ledger.run_state import RunState, load_run_state
 from orchestune.models import Task
 from orchestune.task_metadata import CycleTask, TaskMetadata
 
@@ -233,6 +235,36 @@ def _has_precedence_conflict(
     )
 
 
+def _post_acquisition_check(
+    repository_root: str | Path,
+    task: TaskMetadata,
+    lease_claim_id: str,
+    refresh_distributed: Callable[[], DistributedOccupancySnapshot | ClaimOutcome],
+) -> tuple[bool, ClaimOutcome, DistributedOccupancySnapshot | None] | None:
+    try:
+        post_acq = refresh_distributed()
+    except Exception:
+        release_remote_lease(
+            repository_root, issue_number=task.issue_number, claim_id=lease_claim_id
+        )
+        raise
+    if isinstance(post_acq, ClaimOutcome):
+        release_remote_lease(
+            repository_root, issue_number=task.issue_number, claim_id=lease_claim_id
+        )
+        return False, post_acq, None
+    if _has_precedence_conflict(task, post_acq):
+        release_remote_lease(
+            repository_root, issue_number=task.issue_number, claim_id=lease_claim_id
+        )
+        return (
+            True,
+            ClaimOutcome(success=False, issue_number=task.issue_number),
+            post_acq,
+        )
+    return None
+
+
 def _try_acquire_and_claim(
     repository_root: str | Path,
     selection: NextClaimSelection,
@@ -253,41 +285,26 @@ def _try_acquire_and_claim(
     if lease_res.status is LeaseOpStatus.CONFLICT:
         return True, ClaimOutcome(success=False, issue_number=task.issue_number), None
     if lease_res.status is not LeaseOpStatus.ACQUIRED:
+        failure = ClaimFailure(
+            ClaimFailureReason.GIT_FETCH_FAILED,
+            f"Failed to acquire remote lease: {lease_res.detail}",
+        )
         return (
             False,
             ClaimOutcome(
                 success=False,
                 issue_number=task.issue_number,
                 skips=selection.skips,
-                failure=ClaimFailure(
-                    ClaimFailureReason.GIT_FETCH_FAILED,
-                    f"Failed to acquire remote lease: {lease_res.detail}",
-                ),
+                failure=failure,
             ),
             None,
         )
     if refresh_distributed is not None:
-        try:
-            post_acq = refresh_distributed()
-        except Exception:
-            release_remote_lease(
-                repository_root, issue_number=task.issue_number, claim_id=lease_claim_id
-            )
-            raise
-        if isinstance(post_acq, ClaimOutcome):
-            release_remote_lease(
-                repository_root, issue_number=task.issue_number, claim_id=lease_claim_id
-            )
-            return False, post_acq, None
-        if _has_precedence_conflict(task, post_acq):
-            release_remote_lease(
-                repository_root, issue_number=task.issue_number, claim_id=lease_claim_id
-            )
-            return (
-                True,
-                ClaimOutcome(success=False, issue_number=task.issue_number),
-                post_acq,
-            )
+        conflict_res = _post_acquisition_check(
+            repository_root, task, lease_claim_id, refresh_distributed
+        )
+        if conflict_res is not None:
+            return conflict_res
     return _invoke_claim_with_rollback(
         repository_root, selection, lease_claim_id, lease_res.ref, claim_fn
     )
@@ -341,6 +358,24 @@ class _SelectionContext:
     dependency_assessments: Mapping[int, DependencyAssessment] | None = None
 
 
+def _next_cas_selection(
+    ctx: _SelectionContext,
+    distributed: DistributedOccupancySnapshot,
+    excluded: set[int],
+    initial_selection: NextClaimSelection,
+) -> NextClaimSelection:
+    if not excluded:
+        return initial_selection
+    return select_next_claim_candidate(
+        tasks=ctx.tasks,
+        run_state=ctx.run_state,
+        distributed=distributed,
+        parent_issue_number=ctx.parent_issue_number,
+        excluded_issue_numbers=frozenset(excluded),
+        dependency_assessments=ctx.dependency_assessments,
+    )
+
+
 def _run_cas_loop(
     *,
     repository_root: str | Path,
@@ -354,18 +389,7 @@ def _run_cas_loop(
     excluded: set[int] = set()
     distributed = ctx.distributed
     for _ in range(_MAX_CAS_FALLBACK_ATTEMPTS):
-        cur_sel = (
-            initial_selection
-            if not excluded
-            else select_next_claim_candidate(
-                tasks=ctx.tasks,
-                run_state=ctx.run_state,
-                distributed=distributed,
-                parent_issue_number=ctx.parent_issue_number,
-                excluded_issue_numbers=frozenset(excluded),
-                dependency_assessments=ctx.dependency_assessments,
-            )
-        )
+        cur_sel = _next_cas_selection(ctx, distributed, excluded, initial_selection)
         if cur_sel.selected is None:
             break
         cas_conflict, outcome, post_acq = _try_acquire_and_claim(
@@ -375,17 +399,16 @@ def _run_cas_loop(
             claim_fn=claim_fn,
             refresh_distributed=refresh_distributed,
         )
-        if cas_conflict:
-            excluded.add(cur_sel.selected.issue_number)
-            if post_acq is not None:
-                distributed = post_acq
-            elif refresh_distributed is not None:
-                refreshed = refresh_distributed()
-                if isinstance(refreshed, ClaimOutcome):
-                    return refreshed
-                distributed = refreshed
-            continue
-        return outcome
+        if not cas_conflict:
+            return outcome
+        excluded.add(cur_sel.selected.issue_number)
+        if post_acq is not None:
+            distributed = post_acq
+        elif refresh_distributed is not None:
+            refreshed = refresh_distributed()
+            if isinstance(refreshed, ClaimOutcome):
+                return refreshed
+            distributed = refreshed
     return ClaimOutcome(
         success=False,
         issue_number=0,
@@ -658,5 +681,41 @@ def run_claim_next_for_workspace(
         claim_fn=claim_fn,
         refresh_distributed=lambda: _collect_workspace_distributed(
             repository_root, run_state, forge
+        ),
+    )
+
+
+def claim_next_task(
+    *,
+    parent_issue_number: int | None = None,
+    apply: bool = False,
+    ttl_seconds: int = DEFAULT_REMOTE_LEASE_TTL_SECONDS,
+    state_path: Path | None = None,
+    timeout_seconds: float | None = None,
+    forge: Forge | None = None,
+    cwd: str | Path | None = None,
+    claim_task_fn: Callable[..., ClaimOutcome] | None = None,
+) -> ClaimOutcome:
+    """Select and optionally claim the next eligible queued task with CAS lease."""
+    workspace = resolve_claim_workspace(cwd, explicit_state_path=state_path)
+    active_forge = forge or GitHubForge()
+    run_state = (
+        load_run_state(workspace.run_state_path)
+        if workspace.run_state_path.exists()
+        else RunState()
+    )
+    assert claim_task_fn is not None
+    return run_claim_next_for_workspace(
+        repository_root=workspace.repository_root,
+        run_state=run_state,
+        forge=active_forge,
+        parent_issue_number=parent_issue_number,
+        apply=apply,
+        ttl_seconds=ttl_seconds,
+        claim_fn=lambda req: claim_task_fn(
+            replace(req, state_path=state_path, timeout_seconds=timeout_seconds),
+            apply=True,
+            forge=active_forge,
+            cwd=cwd,
         ),
     )
