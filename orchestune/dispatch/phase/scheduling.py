@@ -731,9 +731,10 @@ def run_scheduling_phase(
         return SchedulingPhaseResult([], 0, [], skips=skips)
     scheduling = ctx.select_tasks(tuple(candidate_tasks))
     decisions = _collect_selection_skips(ctx, candidate_tasks, scheduling, skips)
-    slots = scheduling.quota_slots_available or 0
-    if slots <= 0:
-        return SchedulingPhaseResult([], 0, decisions, skips=skips)
+    raw_slots = scheduling.quota_slots_available
+    slots = raw_slots or 0
+    if raw_slots is not None and raw_slots <= 0:
+        scheduling = SchedulingResult([], scheduling.decisions, raw_slots)
     selected, _, failure_reasons = _execute_scheduling_launches(
         ctx, scheduling, task_to_base_branch, candidate_tasks, skips
     )
