@@ -1,0 +1,470 @@
+"""L2 next-candidate selector and remote lease lifecycle helpers for `claim --next`."""
+
+from __future__ import annotations
+
+import logging
+import re
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from orchestune.branch_naming import build_task_branch_name
+from orchestune.claim.contracts import (
+    ClaimFailure,
+    ClaimFailureReason,
+    ClaimOutcome,
+    ClaimRequest,
+    NextClaimSelection,
+    OwnerKind,
+    SkipSummaryEntry,
+)
+from orchestune.claim.distributed_footprint import (
+    DistributedOccupancySnapshot,
+    OccupancySource,
+    collect_distributed_occupancies,
+    find_distributed_conflicts,
+)
+from orchestune.claim.lease_contracts import (
+    DEFAULT_REMOTE_LEASE_TTL_SECONDS,
+    LEASE_BLOB_FILENAME,
+    LEASE_SCHEMA_VERSION,
+    LeaseOpStatus,
+    RemoteLeaseEntry,
+    RemoteLeaseRecord,
+    lease_ref_for_issue,
+)
+from orchestune.claim.ownership import new_claim_id, new_owner_token
+from orchestune.claim.remote_lease import (
+    acquire_remote_lease,
+    default_worker_id,
+    list_remote_leases,
+    release_remote_lease,
+    renew_remote_lease,
+)
+from orchestune.dependencies.assessment import DependencyAssessment
+from orchestune.dependencies.policy import has_pending_dependencies
+from orchestune.infra.git_cli import (
+    RemoteRefReadError,
+    fetch_remote_ref_blob,
+    list_remote_refs,
+    run_git,
+)
+from orchestune.issue_parsing import parse_task_from_issue
+from orchestune.labels import StatusLabel
+from orchestune.ledger.run_state import RunState
+from orchestune.task_metadata import CycleTask, TaskMetadata
+
+logger = logging.getLogger(__name__)
+_PARENT_BRANCH_PATTERN = re.compile(r"^parent/issue-([1-9][0-9]*)$")
+_MAX_CAS_FALLBACK_ATTEMPTS = 5
+_PRIORITY_ORDER = {"high": 0, "medium": 1, "low": 2}
+
+
+def infer_parent_issue_from_branch(cwd: str | Path | None = None) -> int | None:
+    """Infer parent issue number from current branch `parent/issue-<N>`, if any."""
+    try:
+        res = run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd, check=False)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    if res.returncode != 0:
+        return None
+    match = _PARENT_BRANCH_PATTERN.fullmatch(res.stdout.strip())
+    return int(match.group(1)) if match is not None else None
+
+
+def has_origin_remote(repository_root: str | Path) -> bool:
+    """Return True if `origin` remote is configured in `repository_root`."""
+    try:
+        res = run_git(["remote"], cwd=repository_root, check=False)
+    except (subprocess.SubprocessError, OSError):
+        return False
+    return res.returncode == 0 and "origin" in res.stdout.splitlines()
+
+
+def _skip_reason_for_task(
+    task: TaskMetadata,
+    *,
+    distributed: DistributedOccupancySnapshot,
+    excluded_issue_numbers: frozenset[int],
+    dependency_assessments: Mapping[int, DependencyAssessment] | None,
+) -> SkipSummaryEntry | None:
+    if task.issue_number in excluded_issue_numbers:
+        return SkipSummaryEntry(task.issue_number, "excluded")
+    if StatusLabel.IN_PROGRESS in task.status_labels:
+        return SkipSummaryEntry(task.issue_number, "already_in_progress")
+    if StatusLabel.EXTERNAL_LOCK in task.status_labels:
+        return SkipSummaryEntry(task.issue_number, "external_lock")
+    if StatusLabel.BLOCKED in task.status_labels:
+        return SkipSummaryEntry(task.issue_number, "blocked")
+    if StatusLabel.QUEUED not in task.status_labels:
+        return SkipSummaryEntry(task.issue_number, "not_queued")
+    if dependency_assessments is not None:
+        assessment = dependency_assessments.get(task.issue_number)
+        if assessment is not None and has_pending_dependencies(assessment):
+            return SkipSummaryEntry(task.issue_number, "dependency_unresolved")
+    conflicts = find_distributed_conflicts(
+        task, distributed, candidate_owner_kind="interactive"
+    )
+    if conflicts:
+        reason = (
+            "remote_lease_held"
+            if any(c.source is OccupancySource.REMOTE_LEASE for c in conflicts)
+            else "footprint_conflict"
+        )
+        return SkipSummaryEntry(task.issue_number, reason)
+    return None
+
+
+def _rank_key(task: TaskMetadata) -> tuple[int, int, str, int]:
+    prio = _PRIORITY_ORDER.get(task.priority.lower(), 1)
+    risk_order = 0 if task.risk else 1
+    return (prio, risk_order, task.created_at, task.issue_number)
+
+
+def select_next_claim_candidate(
+    *,
+    tasks: Sequence[TaskMetadata],
+    run_state: RunState,
+    distributed: DistributedOccupancySnapshot,
+    parent_issue_number: int | None = None,
+    excluded_issue_numbers: frozenset[int] = frozenset(),
+    dependency_assessments: Mapping[int, DependencyAssessment] | None = None,
+) -> NextClaimSelection:
+    """Select the next eligible queued task deterministically."""
+    del run_state  # Reflected in `distributed` snapshot.
+    if distributed.read_error is not None:
+        return NextClaimSelection(
+            selected=None,
+            ranked_candidates=(),
+            skips=(
+                SkipSummaryEntry(0, "remote_lease_read_error", distributed.read_error),
+            ),
+        )
+    eligible: list[TaskMetadata] = []
+    skips: list[SkipSummaryEntry] = []
+    for task in tasks:
+        if (
+            parent_issue_number is not None
+            and task.parent_number != parent_issue_number
+        ):
+            continue
+        skip = _skip_reason_for_task(
+            task,
+            distributed=distributed,
+            excluded_issue_numbers=excluded_issue_numbers,
+            dependency_assessments=dependency_assessments,
+        )
+        (skips.append(skip) if skip is not None else eligible.append(task))
+    if not eligible:
+        return NextClaimSelection(
+            selected=None, ranked_candidates=(), skips=tuple(skips)
+        )
+    ranked = tuple(sorted(eligible, key=_rank_key))
+    selected = ranked[0]
+    return NextClaimSelection(
+        selected=selected,
+        ranked_candidates=ranked,
+        skips=tuple(skips),
+        selection_reason=f"priority={selected.priority}",
+    )
+
+
+def _build_lease_record(
+    task: TaskMetadata, *, claim_id: str, ttl_seconds: int
+) -> RemoteLeaseRecord:
+    now = datetime.now(UTC)
+    expires = now + timedelta(seconds=ttl_seconds)
+    return RemoteLeaseRecord(
+        schema_version=LEASE_SCHEMA_VERSION,
+        issue_number=task.issue_number,
+        parent_issue_number=task.parent_number,
+        owner_kind=OwnerKind.INTERACTIVE.value,
+        claim_id=claim_id,
+        worker_id=default_worker_id(),
+        footprint=task.footprint,
+        shared_contract=task.shared_contract,
+        acquired_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        expires_at=expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+
+
+def _preview_outcome(selection: NextClaimSelection) -> ClaimOutcome:
+    assert selection.selected is not None
+    task = selection.selected
+    base_ref = (
+        f"parent/issue-{task.parent_number}"
+        if task.parent_number is not None
+        else "origin/main"
+    )
+    return ClaimOutcome(
+        success=True,
+        issue_number=task.issue_number,
+        claim_id=new_claim_id(),
+        branch=build_task_branch_name(task.issue_number, task.subtask_id),
+        base_ref=base_ref,
+        owner_kind=OwnerKind.INTERACTIVE,
+        lease_ref=lease_ref_for_issue(task.issue_number),
+        selection_reason=selection.selection_reason,
+        skips=selection.skips,
+    )
+
+
+def _try_acquire_and_claim(
+    repository_root: str | Path,
+    selection: NextClaimSelection,
+    *,
+    ttl_seconds: int,
+    claim_fn: Callable[[ClaimRequest], ClaimOutcome],
+) -> tuple[bool, ClaimOutcome]:
+    """Return `(cas_conflict, outcome)` for the selected candidate."""
+    assert selection.selected is not None
+    task = selection.selected
+    lease_claim_id = new_claim_id()
+    lease_rec = _build_lease_record(
+        task, claim_id=lease_claim_id, ttl_seconds=ttl_seconds
+    )
+    lease_res = acquire_remote_lease(repository_root, lease_rec)
+    if lease_res.status is LeaseOpStatus.CONFLICT:
+        return True, ClaimOutcome(success=False, issue_number=task.issue_number)
+    if lease_res.status is not LeaseOpStatus.ACQUIRED:
+        return False, ClaimOutcome(
+            success=False,
+            issue_number=task.issue_number,
+            skips=selection.skips,
+            failure=ClaimFailure(
+                ClaimFailureReason.GIT_FETCH_FAILED,
+                f"Failed to acquire remote lease: {lease_res.detail}",
+            ),
+        )
+    outcome = claim_fn(
+        ClaimRequest(
+            issue_number=task.issue_number, owner_token=new_owner_token().value
+        )
+    )
+    if not outcome.success:
+        release_remote_lease(
+            repository_root, issue_number=task.issue_number, claim_id=lease_claim_id
+        )
+        return False, outcome
+    return False, replace(
+        outcome,
+        lease_ref=lease_res.ref,
+        selection_reason=selection.selection_reason,
+        skips=selection.skips,
+    )
+
+
+def _run_cas_loop(
+    *,
+    repository_root: str | Path,
+    tasks: Sequence[TaskMetadata],
+    run_state: RunState,
+    distributed: DistributedOccupancySnapshot,
+    parent_issue_number: int | None,
+    ttl_seconds: int,
+    claim_fn: Callable[[ClaimRequest], ClaimOutcome],
+    dependency_assessments: Mapping[int, DependencyAssessment] | None,
+    initial_selection: NextClaimSelection,
+) -> ClaimOutcome:
+    excluded: set[int] = set()
+    for _ in range(_MAX_CAS_FALLBACK_ATTEMPTS):
+        cur_sel = (
+            initial_selection
+            if not excluded
+            else select_next_claim_candidate(
+                tasks=tasks,
+                run_state=run_state,
+                distributed=distributed,
+                parent_issue_number=parent_issue_number,
+                excluded_issue_numbers=frozenset(excluded),
+                dependency_assessments=dependency_assessments,
+            )
+        )
+        if cur_sel.selected is None:
+            break
+        cas_conflict, outcome = _try_acquire_and_claim(
+            repository_root, cur_sel, ttl_seconds=ttl_seconds, claim_fn=claim_fn
+        )
+        if cas_conflict:
+            excluded.add(cur_sel.selected.issue_number)
+            continue
+        return outcome
+    return ClaimOutcome(
+        success=False,
+        issue_number=0,
+        skips=initial_selection.skips,
+        failure=ClaimFailure(
+            ClaimFailureReason.REMOTE_LEASE_CONFLICT,
+            "All eligible candidates lost remote lease CAS race.",
+        ),
+    )
+
+
+def execute_claim_next(
+    *,
+    repository_root: str | Path,
+    tasks: Sequence[TaskMetadata],
+    run_state: RunState,
+    distributed: DistributedOccupancySnapshot,
+    parent_issue_number: int | None = None,
+    apply: bool = False,
+    ttl_seconds: int = DEFAULT_REMOTE_LEASE_TTL_SECONDS,
+    claim_fn: Callable[[ClaimRequest], ClaimOutcome] | None = None,
+    dependency_assessments: Mapping[int, DependencyAssessment] | None = None,
+) -> ClaimOutcome:
+    """Run candidate selection, CAS lease acquisition with fallback, and claim rollback."""
+    selection = select_next_claim_candidate(
+        tasks=tasks,
+        run_state=run_state,
+        distributed=distributed,
+        parent_issue_number=parent_issue_number,
+        dependency_assessments=dependency_assessments,
+    )
+    if selection.selected is None:
+        return ClaimOutcome(
+            success=False,
+            issue_number=0,
+            skips=selection.skips,
+            failure=ClaimFailure(
+                ClaimFailureReason.NO_ELIGIBLE_TASK, "No eligible queued task found."
+            ),
+        )
+    if not apply:
+        return _preview_outcome(selection)
+    assert claim_fn is not None
+    return _run_cas_loop(
+        repository_root=repository_root,
+        tasks=tasks,
+        run_state=run_state,
+        distributed=distributed,
+        parent_issue_number=parent_issue_number,
+        ttl_seconds=ttl_seconds,
+        claim_fn=claim_fn,
+        dependency_assessments=dependency_assessments,
+        initial_selection=selection,
+    )
+
+
+def renew_lease_on_amend(
+    repository_root: str | Path,
+    *,
+    issue_number: int,
+    claim_id: str,
+    footprint: tuple[str, ...],
+) -> None:
+    """Best-effort CAS renewal of a remote lease's footprint after `--amend-footprint`."""
+    if not claim_id or not has_origin_remote(repository_root):
+        return
+    ref = lease_ref_for_issue(issue_number)
+    try:
+        refs = list_remote_refs(repository_root, ref)
+        sha = refs.get(ref)
+        if sha is None:
+            return
+        text = fetch_remote_ref_blob(repository_root, ref, sha, LEASE_BLOB_FILENAME)
+        current = RemoteLeaseRecord.from_json_text(text)
+        updated = replace(current, footprint=footprint)
+        renew_remote_lease(
+            repository_root,
+            issue_number=issue_number,
+            claim_id=claim_id,
+            updated_record=updated,
+        )
+    except Exception as exc:  # noqa: BLE001 best-effort lease renewal
+        logger.warning(
+            "Remote lease renewal after amend failed for #%s: %s", issue_number, exc
+        )
+
+
+def release_lease_on_complete(
+    repository_root: str | Path,
+    *,
+    issue_number: int,
+    claim_id: str,
+) -> None:
+    """Best-effort CAS release of a remote lease after `orchestune complete --apply`."""
+    if not claim_id or not has_origin_remote(repository_root):
+        return
+    try:
+        res = release_remote_lease(
+            repository_root, issue_number=issue_number, claim_id=claim_id
+        )
+        if res.status not in (LeaseOpStatus.RELEASED, LeaseOpStatus.ALREADY_ABSENT):
+            logger.warning(
+                "Remote lease release after complete returned %s for #%s: %s",
+                res.status.value,
+                issue_number,
+                res.detail,
+            )
+    except Exception as exc:  # noqa: BLE001 best-effort lease release
+        logger.warning(
+            "Remote lease release after complete failed for #%s: %s", issue_number, exc
+        )
+
+
+def _read_remote_leases_or_error(
+    repository_root: Path, parent_issue_number: int | None
+) -> tuple[tuple[RemoteLeaseEntry, ...], ClaimOutcome | None]:
+    if not has_origin_remote(repository_root):
+        return (), None
+    try:
+        return list_remote_leases(
+            repository_root, parent_issue_number=parent_issue_number
+        ), None
+    except (RemoteRefReadError, OSError) as exc:
+        return (), ClaimOutcome(
+            success=False,
+            issue_number=0,
+            failure=ClaimFailure(
+                ClaimFailureReason.GIT_FETCH_FAILED,
+                f"Failed to read remote leases: {exc}",
+            ),
+        )
+
+
+def run_claim_next_for_workspace(
+    *,
+    repository_root: Path,
+    run_state: RunState,
+    forge: Any,
+    parent_issue_number: int | None,
+    apply: bool,
+    ttl_seconds: int,
+    claim_fn: Callable[[ClaimRequest], ClaimOutcome],
+) -> ClaimOutcome:
+    """Read remote leases, fetch open issues, and run `claim --next`."""
+    remote_leases, err_outcome = _read_remote_leases_or_error(
+        repository_root, parent_issue_number
+    )
+    if err_outcome is not None:
+        return err_outcome
+    issues = (
+        forge.list_sub_issues(parent_issue_number)
+        if parent_issue_number is not None
+        else [
+            *forge.list_issues_by_label(StatusLabel.QUEUED),
+            *forge.list_issues_by_label(StatusLabel.IN_PROGRESS),
+        ]
+    )
+    tasks = tuple(
+        CycleTask.from_task(parse_task_from_issue(issue))
+        for issue in issues
+        if issue.state.upper() == "OPEN"
+    )
+    in_progress = tuple(t for t in tasks if StatusLabel.IN_PROGRESS in t.status_labels)
+    distributed = collect_distributed_occupancies(
+        run_state=run_state, remote_leases=remote_leases, in_progress_tasks=in_progress
+    )
+    return execute_claim_next(
+        repository_root=repository_root,
+        tasks=tasks,
+        run_state=run_state,
+        distributed=distributed,
+        parent_issue_number=parent_issue_number,
+        apply=apply,
+        ttl_seconds=ttl_seconds,
+        claim_fn=claim_fn,
+    )

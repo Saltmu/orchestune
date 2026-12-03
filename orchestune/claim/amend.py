@@ -21,6 +21,7 @@ from orchestune.claim.contracts import (
     ReservationKind,
 )
 from orchestune.claim.local_identity import caller_claim_id, validate_local_claim
+from orchestune.claim.next_selector import renew_lease_on_amend
 from orchestune.claim.ownership import (
     assess_claim_conflicts,
     has_completion_reservation,
@@ -445,6 +446,12 @@ def _amend_in_lock(
             queued_warnings,
             run_state,
             run_state_path,
+        )
+        renew_lease_on_amend(
+            caller_root,
+            issue_number=issue_number,
+            claim_id=active.claim.claim_id or "",
+            footprint=amended_footprint,
         )
     return FootprintAmendOutcome(
         success=True,

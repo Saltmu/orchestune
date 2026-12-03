@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from orchestune.claim.amend import FootprintAmendOutcome, amend_claim_footprint
 from orchestune.claim.contracts import (
@@ -15,11 +17,35 @@ from orchestune.claim.contracts import (
     ClaimOverlapWarning,
     ClaimRequest,
 )
-from orchestune.claim.service import claim_task, resume_claim
+from orchestune.claim.lease_contracts import DEFAULT_REMOTE_LEASE_TTL_SECONDS
+from orchestune.claim.next_selector import infer_parent_issue_from_branch
+from orchestune.claim.service import claim_next_task, claim_task, resume_claim
 from orchestune.claim.workspace import resolve_claim_workspace
 from orchestune.forge import ForgeGraphQLUnavailableError
 from orchestune.infra.apply_mode import add_apply_switch
 from orchestune.infra.cli_output import CliOutput, make_output
+
+
+def _add_next_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "-p",
+        "--parent-issue",
+        type=int,
+        default=None,
+        help="parent issue number for --next (defaults to current parent/issue-<N> branch)",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="json_output",
+        help="emit a single JSON object on stdout",
+    )
+    parser.add_argument(
+        "--ttl",
+        type=int,
+        default=DEFAULT_REMOTE_LEASE_TTL_SECONDS,
+        help="remote lease TTL in seconds (positive integer)",
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -27,11 +53,18 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="orchestune claim",
         description="Claim an Orchestune task issue.",
     )
-    parser.add_argument("issue_number", type=int, help="GitHub Issue number to claim")
+    parser.add_argument(
+        "issue_number", nargs="?", type=int, help="GitHub Issue number to claim"
+    )
     add_apply_switch(
         parser, help="claim the task and update Git, GitHub, and local state"
     )
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--next",
+        action="store_true",
+        help="select and claim the next eligible queued task",
+    )
     mode.add_argument(
         "--resume", metavar="CLAIM_ID", help="resume an interrupted claim"
     )
@@ -41,6 +74,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="widen the held claim to the Issue footprint and files already changed",
     )
     mode.add_argument("--adopt-pr", type=int, metavar="PR", help="adopt an orphaned PR")
+    _add_next_options(parser)
     parser.add_argument(
         "--add-path",
         action="append",
@@ -166,6 +200,14 @@ def _resume_or_preview(
 def _run_claim(
     args: argparse.Namespace, token_dir: Path, observe_external=None
 ) -> ClaimOutcome:
+    if args.next:
+        return claim_next_task(
+            parent_issue_number=args.parent_issue,
+            apply=args.apply,
+            ttl_seconds=args.ttl,
+            state_path=args.state,
+            timeout_seconds=args.timeout,
+        )
     if args.resume:
         return _resume_or_preview(args, "", observe_external)
     request = ClaimRequest(
@@ -216,7 +258,39 @@ def _render_amend(outcome: FootprintAmendOutcome, *, preview: bool) -> int:
     return 0
 
 
-def _render_outcome(outcome: ClaimOutcome, token_dir: Path, *, preview: bool) -> int:
+def _outcome_json_payload(outcome: ClaimOutcome, *, preview: bool) -> dict[str, Any]:
+    exit_code = 0 if outcome.success else int(outcome.failure.exit_code)  # type: ignore[union-attr]
+    return {
+        "ok": outcome.success,
+        "exit_code": exit_code,
+        "mode": "preview" if preview else "apply",
+        "issue_number": outcome.issue_number if outcome.issue_number > 0 else None,
+        "claim_id": outcome.claim_id,
+        "branch": outcome.branch,
+        "worktree_path": str(outcome.worktree_path) if outcome.worktree_path else None,
+        "base_ref": outcome.base_ref,
+        "lease_ref": outcome.lease_ref,
+        "selection_reason": outcome.selection_reason,
+        "skips": [
+            {"issue_number": s.issue_number, "reason": s.reason, "detail": s.detail}
+            for s in outcome.skips
+        ],
+        "failure_reason": outcome.failure.reason.value if outcome.failure else None,
+        "message": outcome.failure.message if outcome.failure else None,
+    }
+
+
+def _render_outcome(
+    outcome: ClaimOutcome,
+    token_dir: Path,
+    *,
+    preview: bool,
+    json_output: bool = False,
+) -> int:
+    if json_output:
+        payload = _outcome_json_payload(outcome, preview=preview)
+        sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        return int(payload["exit_code"])
     if not outcome.success:
         assert outcome.failure is not None
         _print_failure(outcome.failure)
@@ -243,12 +317,31 @@ def _report_forge_unavailable() -> int:
     return int(failure.exit_code)
 
 
+def _validate_cli_args(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    if args.next and args.issue_number is not None:
+        parser.error("cannot specify both issue_number and --next")
+    if not args.next and args.issue_number is None:
+        parser.error("issue_number is required unless --next is specified")
+    if args.ttl <= 0:
+        parser.error("--ttl must be a positive integer")
+    if args.add_paths and not args.amend_footprint:
+        parser.error("--add-path requires --amend-footprint")
+    if args.next and args.parent_issue is None:
+        inferred = infer_parent_issue_from_branch()
+        if inferred is None:
+            parser.error(
+                "--parent-issue (-p) is required when not on a parent/issue-<N> branch"
+            )
+        args.parent_issue = inferred
+
+
 def main(argv: Sequence[str] | None = None, *, observe_external=None) -> int:
     """Parse a claim request, invoke the service, and render safe diagnostics."""
     parser = _build_parser()
     args = parser.parse_args(argv)
-    if args.add_paths and not args.amend_footprint:
-        parser.error("--add-path requires --amend-footprint")
+    _validate_cli_args(parser, args)
     if args.timeout is not None and args.timeout < 0:
         _print_failure(
             ClaimFailure(
@@ -278,7 +371,9 @@ def main(argv: Sequence[str] | None = None, *, observe_external=None) -> int:
         return 1
     if args.amend_footprint:
         return _render_amend(amended, preview=not args.apply)
-    return _render_outcome(outcome, token_dir, preview=not args.apply)
+    return _render_outcome(
+        outcome, token_dir, preview=not args.apply, json_output=bool(args.json_output)
+    )
 
 
 if __name__ == "__main__":

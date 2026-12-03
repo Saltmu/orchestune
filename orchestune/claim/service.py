@@ -37,6 +37,7 @@ from orchestune.claim.contracts import (
     OwnerKind,
     ReservationKind,
 )
+from orchestune.claim.next_selector import run_claim_next_for_workspace
 from orchestune.claim.ownership import (
     OwnerToken,
     new_owner_token,
@@ -1107,4 +1108,40 @@ def resume_claim(
         cm.__exit__(None, None, None)
 
 
-__all__ = ["ClaimEffects", "claim_task", "resume_claim"]
+def claim_next_task(
+    *,
+    parent_issue_number: int | None = None,
+    apply: bool = False,
+    ttl_seconds: int = 14400,
+    state_path: Path | None = None,
+    timeout_seconds: float | None = None,
+    forge: Forge | None = None,
+    cwd: str | Path | None = None,
+) -> ClaimOutcome:
+    """Select and optionally claim the next eligible queued task with CAS lease."""
+    workspace = resolve_claim_workspace(cwd, explicit_state_path=state_path)
+    active_forge = forge or GitHubForge()
+    run_state = (
+        load_run_state(workspace.run_state_path)
+        if workspace.run_state_path.exists()
+        else RunState()
+    )
+    return run_claim_next_for_workspace(
+        repository_root=workspace.repository_root,
+        run_state=run_state,
+        forge=active_forge,
+        parent_issue_number=parent_issue_number,
+        apply=apply,
+        ttl_seconds=ttl_seconds,
+        claim_fn=lambda req: claim_task(
+            dataclasses.replace(
+                req, state_path=state_path, timeout_seconds=timeout_seconds
+            ),
+            apply=True,
+            forge=active_forge,
+            cwd=cwd,
+        ),
+    )
+
+
+__all__ = ["ClaimEffects", "claim_next_task", "claim_task", "resume_claim"]
