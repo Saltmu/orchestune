@@ -439,3 +439,42 @@ def test_merged_local_and_remote_retains_remote_additions() -> None:
         distributed_occupancies=snap,
     )
     assert cand_remote in lock_scan.to_lock
+
+
+def test_merged_lease_and_github_preserves_both_shared_contracts() -> None:
+    run_state = RunState()
+    snap = collect_distributed_occupancies(
+        run_state=run_state,
+        remote_leases=(_lease_entry(800, ("a.py",), shared_contract="contract-old"),),
+        in_progress_tasks=(
+            _task(
+                800,
+                ("a.py",),
+                shared_contract="contract-new",
+                writes_shared_contract=True,
+                status_labels=(StatusLabel.IN_PROGRESS,),
+            ),
+        ),
+    )
+
+    for contract in ("contract-old", "contract-new"):
+        cand = _task(
+            801, ("disjoint.py",), shared_contract=contract, writes_shared_contract=True
+        )
+        assert (
+            len(
+                find_distributed_conflicts(
+                    cand, snap, candidate_owner_kind="interactive"
+                )
+            )
+            == 1
+        )
+        res = build_reservation(
+            ClaimRequest(801, OwnerKind.INTERACTIVE, "user-1", owner_token="tok-801"),
+            cand,
+        )
+        assessment = assess_claim_conflicts(
+            res, run_state, _StubConflictView({801: cand}), distributed=snap
+        )
+        assert assessment.conflict is not None
+        assert assessment.conflict.reason is ClaimConflictReason.SHARED_CONTRACT

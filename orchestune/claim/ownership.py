@@ -236,8 +236,8 @@ def _conflict_with_distributed_occupancy(
         reservation_task is not None
         and is_contract_writer(reservation_task)
         and occ.writes_shared_contract
-        and occ.shared_contract is not None
-        and occ.shared_contract == reservation_task.shared_contract
+        and reservation_task.shared_contract is not None
+        and reservation_task.shared_contract in occ.all_shared_contracts()
     ):
         return ClaimConflict(
             ClaimConflictReason.SHARED_CONTRACT,
