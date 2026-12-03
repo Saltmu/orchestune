@@ -25,8 +25,8 @@ foreach ($var in $GitEnvVars) {
 }
 
 $RequestedMode = if ($Mode) { $Mode } elseif ($env:ORCHESTUNE_LOCAL_CI_MODE) { $env:ORCHESTUNE_LOCAL_CI_MODE } else { "full" }
-if ($RequestedMode -notin @("full", "fast")) {
-    Write-Host "ERROR: Invalid CI mode '$RequestedMode'. Expected 'full' or 'fast'." -ForegroundColor Red
+if ($RequestedMode -notin @("full", "fast", "pre-push")) {
+    Write-Host "ERROR: Invalid CI mode '$RequestedMode'. Expected 'full', 'fast', or 'pre-push'." -ForegroundColor Red
     exit 2
 }
 $EffectiveMode = $RequestedMode
@@ -195,7 +195,7 @@ Stop-CiPhase 0
 $QuintRequired = $true
 $QuintSummaryRequired = $true
 $SelectedTests = @()
-if ($RequestedMode -eq "fast") {
+if ($RequestedMode -eq "fast" -or $RequestedMode -eq "pre-push") {
     Start-CiPhase "select_tests"
     $SessionTask = if ($env:ORCHESTUNE_ISSUE_NUMBER) { $env:ORCHESTUNE_ISSUE_NUMBER } else { "local" }
     $SelectionSessionDir = (& (Join-Path $PSScriptRoot "create-session-dir.ps1") "local-ci-select" "$SessionTask")
@@ -229,11 +229,23 @@ if ($RequestedMode -eq "fast") {
     $QuintSummaryRequired = ([bool]$SelectionData.quint_required) -or $HasReplayTest
     if ([bool]$SelectionData.fallback_to_full) {
         $ReasonText = (@($SelectionData.fallback_reasons) -join "; ")
-        Write-Host "Fast mode promoting to full mode: $ReasonText"
-        $EffectiveMode = "full"
-        $QuintRequired = $true
-        $QuintSummaryRequired = $true
-        Assert-NodeToolchain
+        if ($RequestedMode -eq "pre-push") {
+            Write-Host "Pre-push mode skipping promotion to full mode: $ReasonText"
+        } else {
+            Write-Host "Fast mode promoting to full mode: $ReasonText"
+            $EffectiveMode = "full"
+            $QuintRequired = $true
+            $QuintSummaryRequired = $true
+            Assert-NodeToolchain
+        }
+    }
+    if ($EffectiveMode -eq "pre-push" -and $QuintRequired) {
+        if (-not (Get-Command node -ErrorAction SilentlyContinue) -or -not (Get-Command npm -ErrorAction SilentlyContinue)) {
+            Write-Host "Pre-push mode: Node.js/npm not found; skipping Quint tests (enforced by remote CI)."
+            $QuintRequired = $false
+            $QuintSummaryRequired = $false
+            $SelectedTests = @($SelectedTests | Where-Object { [System.IO.Path]::GetFileName($_) -notlike "test_quint*" })
+        }
     }
     Stop-CiPhase 0
 }
@@ -374,6 +386,11 @@ Stop-CiPhase 0
 Write-Host "========================================="
 Write-Host "✨ Local CI passed successfully (mode=$EffectiveMode)!"
 Write-Host "========================================="
+
+if ($EffectiveMode -eq "pre-push") {
+    Write-Host "Skipping ci_evidence.json write (mode=pre-push; remote CI enforces full gate)."
+    exit 0
+}
 
 Start-CiPhase "evidence_record"
 $RecordArgs = @("--started-at", $CiStartTime)

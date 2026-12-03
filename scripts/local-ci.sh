@@ -12,7 +12,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --mode)
       if [ "$#" -lt 2 ] || [ -z "$2" ]; then
-        echo "ERROR: --mode requires a value (full or fast)." >&2
+        echo "ERROR: --mode requires a value (full, fast, or pre-push)." >&2
         exit 2
       fi
       CLI_CI_MODE="$2"
@@ -23,7 +23,7 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     *)
-      echo "ERROR: Unknown argument '$1'. Supported: --mode full|fast." >&2
+      echo "ERROR: Unknown argument '$1'. Supported: --mode full|fast|pre-push." >&2
       exit 2
       ;;
   esac
@@ -38,9 +38,9 @@ else
 fi
 
 case "${REQUESTED_CI_MODE}" in
-  full|fast) ;;
+  full|fast|pre-push) ;;
   *)
-    echo "ERROR: Invalid CI mode '${REQUESTED_CI_MODE}'. Expected 'full' or 'fast'." >&2
+    echo "ERROR: Invalid CI mode '${REQUESTED_CI_MODE}'. Expected 'full', 'fast', or 'pre-push'." >&2
     exit 2
     ;;
 esac
@@ -150,7 +150,9 @@ else
     exit 1
   fi
 fi
-uv run --no-sync python -m orchestune.complete.ci_evidence invalidate 2>/dev/null || true
+if [ "${REQUESTED_CI_MODE}" != "pre-push" ]; then
+  uv run --no-sync python -m orchestune.complete.ci_evidence invalidate 2>/dev/null || true
+fi
 ci_phase_end 0
 
 ci_phase_begin python_dependencies
@@ -186,7 +188,7 @@ ci_phase_end 0
 QUINT_REQUIRED="true"
 QUINT_SUMMARY_REQUIRED="true"
 SELECTED_TEST_ARRAY=()
-if [ "${REQUESTED_CI_MODE}" = "fast" ]; then
+if [ "${REQUESTED_CI_MODE}" = "fast" ] || [ "${REQUESTED_CI_MODE}" = "pre-push" ]; then
   ci_phase_begin select_tests
   SELECTION_SESSION_DIR="$(./scripts/create-session-dir.sh local-ci-select "${ORCHESTUNE_ISSUE_NUMBER:-local}")"
   SELECTION_JSON_FILE="${SELECTION_SESSION_DIR}/selection.json"
@@ -220,11 +222,30 @@ print(f"SELECTED_TEST_ARRAY=({items})")
 ' "${SELECTION_JSON_FILE}" "${SELECTION_BASIS_FILE}")"
   eval "${SELECTOR_EVAL}"
   if [ "${FALLBACK_TO_FULL}" = "true" ]; then
-    echo "Fast mode promoting to full mode: ${FALLBACK_REASONS}"
-    EFFECTIVE_CI_MODE="full"
-    QUINT_REQUIRED="true"
-    QUINT_SUMMARY_REQUIRED="true"
-    require_node_toolchain
+    if [ "${REQUESTED_CI_MODE}" = "pre-push" ]; then
+      echo "Pre-push mode skipping promotion to full mode: ${FALLBACK_REASONS}"
+    else
+      echo "Fast mode promoting to full mode: ${FALLBACK_REASONS}"
+      EFFECTIVE_CI_MODE="full"
+      QUINT_REQUIRED="true"
+      QUINT_SUMMARY_REQUIRED="true"
+      require_node_toolchain
+    fi
+  fi
+  if [ "${EFFECTIVE_CI_MODE}" = "pre-push" ] && [ "${QUINT_REQUIRED}" = "true" ]; then
+    if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+      echo "Pre-push mode: Node.js/npm not found; skipping Quint tests (enforced by remote CI)."
+      QUINT_REQUIRED="false"
+      QUINT_SUMMARY_REQUIRED="false"
+      FILTERED_TESTS=()
+      for test_path in ${SELECTED_TEST_ARRAY[@]+"${SELECTED_TEST_ARRAY[@]}"}; do
+        case "$(basename "${test_path}")" in
+          test_quint*) ;;
+          *) FILTERED_TESTS+=("${test_path}") ;;
+        esac
+      done
+      SELECTED_TEST_ARRAY=(${FILTERED_TESTS[@]+"${FILTERED_TESTS[@]}"})
+    fi
   fi
   ci_phase_end 0
 fi
@@ -332,6 +353,11 @@ ci_phase_end 0
 echo "========================================="
 echo "✨ Local CI passed successfully (mode=${EFFECTIVE_CI_MODE})!"
 echo "========================================="
+
+if [ "${EFFECTIVE_CI_MODE}" = "pre-push" ]; then
+  echo "Skipping ci_evidence.json write (mode=pre-push; remote CI enforces full gate)."
+  exit 0
+fi
 
 ci_phase_begin evidence_record
 RECORD_ARGS=("--started-at" "${CI_START_TIME}")
