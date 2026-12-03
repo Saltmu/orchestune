@@ -6,20 +6,24 @@ from __future__ import annotations
 import pytest
 
 from orchestune.branch_naming import (
+    CLOUD_ROUTINE_TASK_BRANCH_PREFIX,
     DEFAULT_TASK_BRANCH_PREFIX,
     ParsedTaskBranch,
     branch_matches_task,
     build_task_branch_name,
+    default_task_branch_prefix,
     parse_task_branch_name,
 )
 
 
 class TestBuildTaskBranchName:
-    def test_default_prefix_matches_historical_claude_convention(self) -> None:
-        """既定値は`claude`のまま。既にpush済みのin-flightタスクのブランチと、
-        Claude Codeクラウドルーチンの`claude/`限定push制限の双方に合わせる。"""
-        assert DEFAULT_TASK_BRANCH_PREFIX == "claude"
-        assert build_task_branch_name(123, "abc") == "claude/issue-123-abc"
+    def test_default_prefix_is_task(self) -> None:
+        """既定値は`task`（#2065）。マルチエージェント対応に合わせ、親ブランチ
+        `parent/issue-<N>` と対になる一般名詞へ変更した。既存の
+        `claude/issue-*` ブランチは prefix 非依存のパーサで読み取り互換を維持し、
+        `claude/` へのフォールバックは `cloud-routine` ターゲット専用。"""
+        assert DEFAULT_TASK_BRANCH_PREFIX == "task"
+        assert build_task_branch_name(123, "abc") == "task/issue-123-abc"
 
     def test_custom_prefix(self) -> None:
         assert (
@@ -27,10 +31,36 @@ class TestBuildTaskBranchName:
         )
 
     def test_none_subtask_id_falls_back_to_task(self) -> None:
-        assert build_task_branch_name(5, None) == "claude/issue-5-task"
+        assert build_task_branch_name(5, None) == "task/issue-5-task"
 
     def test_empty_subtask_id_falls_back_to_task(self) -> None:
-        assert build_task_branch_name(5, "") == "claude/issue-5-task"
+        assert build_task_branch_name(5, "") == "task/issue-5-task"
+
+
+class TestDefaultTaskBranchPrefix:
+    def test_cloud_routine_prefix_constant_is_claude(self) -> None:
+        assert CLOUD_ROUTINE_TASK_BRANCH_PREFIX == "claude"
+
+    @pytest.mark.parametrize(
+        "target_name",
+        [
+            None,
+            "claude-cli",
+            "codex-cli",
+            "agy-cli",
+            "grok-cli",
+            "codex-cloud",
+            "local",
+            "",
+        ],
+    )
+    def test_non_cloud_routine_targets_use_task(self, target_name: str | None) -> None:
+        assert default_task_branch_prefix(target_name) == "task"
+
+    def test_cloud_routine_target_falls_back_to_claude(self) -> None:
+        """Claude Code Cloud Routine のデフォルト push 制限（`claude/` のみ許可）
+        に合わせ、`cloud-routine` ターゲット時のみ `claude` を返す。"""
+        assert default_task_branch_prefix("cloud-routine") == "claude"
 
     def test_rejects_hierarchical_prefix(self) -> None:
         """`parse_task_branch_name`はprefixを単一セグメントとして解釈するため、

@@ -214,7 +214,7 @@ This command verifies that `.orchestune/tmp/` is present in `.gitignore`, preven
    ```
 
 > [!NOTE]
-> The dispatcher always generates branch names in the `claude/issue-<issue_number>-<subtask_id>` format, which matches the routine's default branch-push restriction (only `claude/`-prefixed branches are allowed). You do not need to lift the branch restriction.
+> The dispatcher normally generates branch names in the `task/issue-<issue_number>-<subtask_id>` format, but for this `cloud-routine` target it automatically falls back to `claude/issue-<issue_number>-<subtask_id>` to match the routine's default branch-push restriction (only `claude/`-prefixed branches are allowed). You do not need to lift the branch restriction.
 
 ---
 

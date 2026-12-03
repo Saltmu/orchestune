@@ -313,21 +313,21 @@ def test_status_priority_is_derived_from_issue_and_pr_inputs() -> None:
     prs: list[PrRecord] = [
         make_pr(
             11,
-            head_ref="claude/issue-1-done-and-reviewed",
+            head_ref="task/issue-1-done-and-reviewed",
             is_cross_repository=False,
             review_decision="CHANGES_REQUESTED",
             is_ci_passing=True,
         ),
         make_pr(
             12,
-            head_ref="claude/issue-2-reviewed",
+            head_ref="task/issue-2-reviewed",
             is_cross_repository=False,
             review_decision="CHANGES_REQUESTED",
             is_ci_passing=True,
         ),
         make_pr(
             13,
-            head_ref="claude/issue-3-ci-only",
+            head_ref="task/issue-3-ci-only",
             is_cross_repository=False,
             review_decision="",
             is_ci_passing=True,
@@ -397,7 +397,7 @@ def test_pr_mapping_without_canonical_probe_fails_closed() -> None:
         tasks, [fallback]
     )
 
-    assert branches == {42: "claude/issue-42-task-a"}
+    assert branches == {42: "task/issue-42-task-a"}
     assert ci_passed == set()
     assert changes_requested == set()
     assert resolutions[42].canonical_state is CanonicalBranchState.INDETERMINATE

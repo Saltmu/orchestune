@@ -10,7 +10,10 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
-from orchestune.branch_naming import build_task_branch_name
+from orchestune.branch_naming import (
+    build_task_branch_name,
+    default_task_branch_prefix,
+)
 from orchestune.claim.adopt_pr import duplicate_marker
 from orchestune.claim.contracts import (
     ClaimConflictReason,
@@ -45,6 +48,7 @@ from orchestune.dispatch.launch.state import (
 )
 from orchestune.dispatch.recovery.counters import launch_with_recovery_counters
 from orchestune.dispatch.worktree import LaunchResult, _launch_on_prepared_worktree
+from orchestune.execution_profiles import extract_target_name
 from orchestune.infra.git_cli import run_git
 from orchestune.issue_parsing import (
     backfill_launch_history,
@@ -290,7 +294,16 @@ def _decide_task_launch_plan(
         # 一致しなくなる（二重起動やjournal不整合の原因になる）。claimと
         # 同じフォールバックへ揃える。
         subtask_id = task.subtask_id or f"task-{task.issue_number}"
-        branch_name = build_task_branch_name(task.issue_number, subtask_id)
+        # #2065: 既定プレフィックスは`task/`。`cloud-routine`ターゲット時のみ、
+        # ルーチン側のデフォルトpush制限（`claude/`のみ許可）に合わせて
+        # `default_task_branch_prefix`が`claude/`へフォールバックする。
+        branch_name = build_task_branch_name(
+            task.issue_number,
+            subtask_id,
+            prefix=default_task_branch_prefix(
+                extract_target_name(config.dispatch_target)
+            ),
+        )
         base_branch = task_to_base_branch.get(task.issue_number)
         if base_branch is None:
             base_branch_for_launch = f"parent/issue-{config.parent_issue_number}"

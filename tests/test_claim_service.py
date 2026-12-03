@@ -143,7 +143,7 @@ class TestClaimLifecycleOrderAndSuccess:
         assert outcome.issue_number == 101
         assert outcome.claim_id is not None
         assert outcome.stage == ClaimStage.COMPLETED
-        assert outcome.branch == "claude/issue-101-test-task"
+        assert outcome.branch == "task/issue-101-test-task"
         assert outcome.worktree_path is not None
         assert outcome.owner_token is not None
 

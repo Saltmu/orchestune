@@ -16,13 +16,33 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-#: Default branch prefix. Kept at `claude` for compatibility with every task
-#: branch Orchestune has already assigned and pushed, and because the Claude
-#: Code cloud routine's default branch-push restriction only permits
-#: `claude/`-prefixed branches (see `docs/*/setup.md`). Callers may pass a
-#: different `prefix` to `build_task_branch_name`; no caller does so today,
-#: so no configuration is wired up for it yet (YAGNI).
-DEFAULT_TASK_BRANCH_PREFIX = "claude"
+#: Default branch prefix (#2065). Changed from the historical `claude` to the
+#: generic `task`, pairing with the `parent/issue-<N>` base branches now that
+#: Orchestune dispatches to multiple agent kinds. Reading stays compatible:
+#: `parse_task_branch_name` / `branch_matches_task` accept any single-segment
+#: prefix, so already-assigned `claude/issue-*` branches keep resolving. The
+#: one writer-side exception is the Claude Code cloud routine, whose default
+#: branch-push restriction only permits `claude/`-prefixed branches (see
+#: `docs/*/setup.md`); `default_task_branch_prefix` centralizes that fallback.
+DEFAULT_TASK_BRANCH_PREFIX = "task"
+
+#: Branch prefix used only for the `cloud-routine` dispatch target, whose
+#: default push restriction permits `claude/`-prefixed branches only.
+CLOUD_ROUTINE_TASK_BRANCH_PREFIX = "claude"
+
+
+def default_task_branch_prefix(target_name: str | None = None) -> str:
+    """ディスパッチターゲット別の既定ブランチプレフィックスを返す。
+
+    通常は `DEFAULT_TASK_BRANCH_PREFIX`（`task`）。`cloud-routine` ターゲット
+    のみ、Claude Code Cloud Routine のデフォルト push 制限（`claude/`
+    プレフィックスのみ許可）に合わせて `CLOUD_ROUTINE_TASK_BRANCH_PREFIX`
+    （`claude`）へフォールバックする。
+    """
+    if target_name == "cloud-routine":
+        return CLOUD_ROUTINE_TASK_BRANCH_PREFIX
+    return DEFAULT_TASK_BRANCH_PREFIX
+
 
 _TASK_BRANCH_PATTERN = re.compile(
     r"^(?P<prefix>[^/]+)/issue-(?P<issue_number>\d+)-(?P<subtask_id>.+)$"

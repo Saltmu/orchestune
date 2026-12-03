@@ -193,9 +193,9 @@ class TestRestorationPreservesClaimOwnership:
         assert active.claim.owner_kind == "interactive"
         assert active.claim.claim_id == "claim-recovery-launched-123"
         assert active.claim.reservation_kind == "footprint"
-        assert active.core.branch == "claude/issue-942-interactive-task"
+        assert active.core.branch == "task/issue-942-interactive-task"
         assert active.core.worktree_path == str(
-            tmp_path / "worktrees" / "claude-issue-942-interactive-task"
+            tmp_path / "worktrees" / "task-issue-942-interactive-task"
         )
         assert active.launch.external_id is None
         assert active.launch.launch_attempt_id is None
@@ -256,9 +256,9 @@ class TestRestorationPreservesClaimOwnership:
         assert active.claim.owner_kind == "interactive"
         assert active.claim.claim_id == "claim-recovery-launched-943"
         assert active.claim.reservation_kind == "footprint"
-        assert active.core.branch == "claude/issue-943-task-943"
+        assert active.core.branch == "task/issue-943-task-943"
         assert active.core.worktree_path == str(
-            tmp_path / "worktrees" / "claude-issue-943-task-943"
+            tmp_path / "worktrees" / "task-issue-943-task-943"
         )
         assert active.launch.external_id is None
         assert active.launch.launch_attempt_id is None
@@ -555,9 +555,9 @@ class TestInteractiveClaimSubtaskIdAlignment:
         subject_id, subtask_id, active = candidates[0]
         assert subject_id == "940"
         assert subtask_id == "task-940"
-        assert active.core.branch == "claude/issue-940-task-940"
+        assert active.core.branch == "task/issue-940-task-940"
         assert active.core.worktree_path == str(
-            tmp_path / "worktrees" / "claude-issue-940-task-940"
+            tmp_path / "worktrees" / "task-issue-940-task-940"
         )
         assert active.claim.owner_kind == "interactive"
         assert active.claim.claim_id == "claim-recovery-candidate-940"
@@ -600,7 +600,7 @@ class TestInteractiveClaimSubtaskIdAlignment:
             dependency_resolution={},
             config=config,
         )
-        assert active.core.branch == "claude/issue-940-task-940"
+        assert active.core.branch == "task/issue-940-task-940"
         assert active.core.worktree_path == str(
-            tmp_path / "worktrees" / "claude-issue-940-task-940"
+            tmp_path / "worktrees" / "task-issue-940-task-940"
         )

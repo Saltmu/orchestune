@@ -79,14 +79,14 @@ class TestBranchStacking:
             patch(
                 "orchestune.dispatch.phase.rebase.list_remote_branches",
                 autospec=True,
-                return_value=["origin/claude/issue-1-task-1"],
+                return_value=["origin/task/issue-1-task-1"],
             ),
             patch(
                 "fake_forge_proxy.active_fake_forge.list_open_prs",
                 return_value=[
                     PrRecord(
                         number=10,
-                        head_ref="claude/issue-1-task-1",
+                        head_ref="task/issue-1-task-1",
                         changed_files=("src/a.py",),
                         review_decision="APPROVED",
                         is_ci_passing=True,
@@ -145,7 +145,7 @@ class TestBranchStacking:
                 launch_attempt_id=None,
                 launched=True,
                 pid=4_200_123,
-                branch="claude/issue-2-task-2",
+                branch="task/issue-2-task-2",
                 worktree_path="worktrees/claude-issue-2-task-2",
                 error_message=None,
                 external_id=None,
@@ -157,10 +157,10 @@ class TestBranchStacking:
 
         mock_launch.assert_called_once_with(
             ANY,
-            "claude/issue-2-task-2",
+            "task/issue-2-task-2",
             ANY,
             ANY,
-            "claude/issue-1-task-1",
+            "task/issue-1-task-1",
             execution_selection=ANY,
             launch_context=ANY,
         )
@@ -226,14 +226,14 @@ class TestBranchStacking:
             patch(
                 "orchestune.dispatch.phase.rebase.list_remote_branches",
                 autospec=True,
-                return_value=["origin/claude/issue-1-task-1"],
+                return_value=["origin/task/issue-1-task-1"],
             ),
             patch(
                 "fake_forge_proxy.active_fake_forge.list_open_prs",
                 return_value=[
                     PrRecord(
                         number=10,
-                        head_ref="claude/issue-1-task-1",
+                        head_ref="task/issue-1-task-1",
                         changed_files=("src/a.py",),
                         review_decision="APPROVED",
                         is_ci_passing=True,
@@ -285,7 +285,7 @@ class TestBranchStacking:
                 launch_attempt_id=None,
                 launched=True,
                 pid=4_200_123,
-                branch="claude/issue-2-task-2",
+                branch="task/issue-2-task-2",
                 worktree_path="worktrees/claude-issue-2-task-2",
                 error_message=None,
                 external_id=None,
@@ -297,10 +297,10 @@ class TestBranchStacking:
 
         mock_launch.assert_called_once_with(
             ANY,
-            "claude/issue-2-task-2",
+            "task/issue-2-task-2",
             ANY,
             ANY,
-            "claude/issue-1-task-1",
+            "task/issue-1-task-1",
             execution_selection=ANY,
             launch_context=ANY,
         )
@@ -327,7 +327,7 @@ class TestBranchStacking:
             active_worktrees={
                 "2": make_test_active_worktree(
                     issue_number=2,
-                    branch="claude/issue-2-task-2",
+                    branch="task/issue-2-task-2",
                     worktree_path=str(tmp_path / "worktrees/claude-issue-2-task-2"),
                     pid=4_212_345,
                     started_at=1700000000.0,
@@ -344,14 +344,14 @@ class TestBranchStacking:
             patch(
                 "orchestune.dispatch.phase.rebase.list_remote_branches",
                 autospec=True,
-                return_value=["origin/claude/issue-1-task-1"],
+                return_value=["origin/task/issue-1-task-1"],
             ),
             patch(
                 "fake_forge_proxy.active_fake_forge.list_open_prs",
                 return_value=[
                     PrRecord(
                         number=10,
-                        head_ref="claude/issue-1-task-1",
+                        head_ref="task/issue-1-task-1",
                         changed_files=(),
                         review_decision="APPROVED",
                         is_ci_passing=True,
@@ -375,7 +375,7 @@ class TestBranchStacking:
             patch(
                 "orchestune.dispatch.rebase.resolve_local_or_remote_branch",
                 autospec=True,
-                return_value="claude/issue-1-task-1",
+                return_value="task/issue-1-task-1",
             ),
         ):
 
@@ -413,7 +413,7 @@ class TestBranchStacking:
         # rebase実行の引数チェック（#213: rebase前にWIP退避チェックのgit statusが
         # 挟まるため、"rebase"を含む呼び出しを探して検証する）
         rebase_call = next(c for c in mock_run.call_args_list if "rebase" in c.args[0])
-        assert "claude/issue-1-task-1" in rebase_call.args[0]
+        assert "task/issue-1-task-1" in rebase_call.args[0]
 
         # 新しいPIDで状態が保存されていることを確認
         loaded = load_run_state(config.run_state_path)
@@ -424,7 +424,7 @@ class TestBranchStacking:
     ):
         target = MagicMock()
         target.launch.return_value = DispatchHandle(
-            pid=4_208_888, branch_name="claude/issue-2-task-2"
+            pid=4_208_888, branch_name="task/issue-2-task-2"
         )
         config = DispatcherConfig(
             parent_issue_number=100,
@@ -446,7 +446,7 @@ class TestBranchStacking:
             active_worktrees={
                 "2": make_test_active_worktree(
                     issue_number=2,
-                    branch="claude/issue-2-task-2",
+                    branch="task/issue-2-task-2",
                     worktree_path=str(tmp_path / "worktrees/claude-issue-2-task-2"),
                     pid=4_212_345,
                     started_at=1700000000.0,
@@ -468,14 +468,14 @@ class TestBranchStacking:
             patch(
                 "orchestune.dispatch.phase.rebase.list_remote_branches",
                 autospec=True,
-                return_value=["origin/claude/issue-1-task-1"],
+                return_value=["origin/task/issue-1-task-1"],
             ),
             patch(
                 "fake_forge_proxy.active_fake_forge.list_open_prs",
                 return_value=[
                     PrRecord(
                         number=10,
-                        head_ref="claude/issue-1-task-1",
+                        head_ref="task/issue-1-task-1",
                         changed_files=(),
                         review_decision="APPROVED",
                         is_ci_passing=True,
@@ -496,7 +496,7 @@ class TestBranchStacking:
             patch(
                 "orchestune.dispatch.rebase.resolve_local_or_remote_branch",
                 autospec=True,
-                return_value="claude/issue-1-task-1",
+                return_value="task/issue-1-task-1",
             ),
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -517,7 +517,7 @@ class TestBranchStacking:
 
         target.launch.assert_called_once()
         _, kwargs = target.launch.call_args
-        assert kwargs["base_branch"] == "claude/issue-1-task-1"
+        assert kwargs["base_branch"] == "task/issue-1-task-1"
         assert kwargs["force_push"] is True
         assert kwargs["execution_selection"] is not None
         assert kwargs["execution_selection"].profile == "deep"
@@ -553,8 +553,8 @@ class TestBranchStacking:
                 "orchestune.dispatch.phase.rebase.list_remote_branches",
                 autospec=True,
                 return_value=[
-                    "origin/claude/issue-1-task-1",
-                    "origin/claude/issue-2-task-2",
+                    "origin/task/issue-1-task-1",
+                    "origin/task/issue-2-task-2",
                 ],
             ),
             patch(
@@ -562,7 +562,7 @@ class TestBranchStacking:
                 return_value=[
                     PrRecord(
                         number=10,
-                        head_ref="claude/issue-1-task-1",
+                        head_ref="task/issue-1-task-1",
                         changed_files=("src/a.py",),
                         review_decision="APPROVED",
                         is_ci_passing=True,
@@ -570,7 +570,7 @@ class TestBranchStacking:
                     ),
                     PrRecord(
                         number=11,
-                        head_ref="claude/issue-2-task-2",
+                        head_ref="task/issue-2-task-2",
                         changed_files=("src/b.py",),
                         review_decision="APPROVED",
                         is_ci_passing=True,
@@ -643,7 +643,7 @@ class TestBranchStacking:
             active_worktrees={
                 "1": make_test_active_worktree(
                     issue_number=1,
-                    branch="claude/issue-1-task-1",
+                    branch="task/issue-1-task-1",
                     worktree_path=str(tmp_path / "worktrees/claude-issue-1-task-1"),
                     pid=4_200_123,
                     started_at=1700000000.0,
@@ -662,8 +662,8 @@ class TestBranchStacking:
                 "orchestune.dispatch.phase.rebase.list_remote_branches",
                 autospec=True,
                 return_value=[
-                    "origin/claude/issue-1-task-1",
-                    "origin/claude/issue-2-task-2",
+                    "origin/task/issue-1-task-1",
+                    "origin/task/issue-2-task-2",
                 ],
             ),
             patch(
@@ -671,7 +671,7 @@ class TestBranchStacking:
                 return_value=[
                     PrRecord(
                         number=11,
-                        head_ref="claude/issue-2-task-2",
+                        head_ref="task/issue-2-task-2",
                         changed_files=("src/b.py",),
                         review_decision="APPROVED",
                         is_ci_passing=True,  # 依存先BのPRはCI通過済み
@@ -747,7 +747,7 @@ class TestBranchStacking:
                 launch_attempt_id=None,
                 launched=True,
                 pid=4_200_456,
-                branch="claude/issue-3-task-3",
+                branch="task/issue-3-task-3",
                 worktree_path="worktrees/claude-issue-3-task-3",
                 error_message=None,
                 external_id=None,
@@ -761,10 +761,10 @@ class TestBranchStacking:
         # タスクC（issue 3）がタスクBのブランチをベースにスタッキング起動される
         mock_launch.assert_called_once_with(
             ANY,
-            "claude/issue-3-task-3",
+            "task/issue-3-task-3",
             ANY,
             ANY,
-            "claude/issue-2-task-2",
+            "task/issue-2-task-2",
             execution_selection=ANY,
             launch_context=ANY,
         )
@@ -794,7 +794,7 @@ class TestBranchStacking:
             active_worktrees={
                 "2": make_test_active_worktree(
                     issue_number=2,
-                    branch="claude/issue-2-task-2",
+                    branch="task/issue-2-task-2",
                     worktree_path=str(tmp_path / "worktrees/claude-issue-2-task-2"),
                     pid=4_212_345,
                     started_at=1700000000.0,
@@ -815,14 +815,14 @@ class TestBranchStacking:
             patch(
                 "orchestune.dispatch.phase.rebase.list_remote_branches",
                 autospec=True,
-                return_value=["origin/claude/issue-1-task-1"],
+                return_value=["origin/task/issue-1-task-1"],
             ),
             patch(
                 "fake_forge_proxy.active_fake_forge.list_open_prs",
                 return_value=[
                     PrRecord(
                         number=10,
-                        head_ref="claude/issue-1-task-1",
+                        head_ref="task/issue-1-task-1",
                         changed_files=(),
                         review_decision="APPROVED",
                         is_ci_passing=True,
@@ -835,7 +835,7 @@ class TestBranchStacking:
                 return_value=[
                     PrRecord(
                         number=10,
-                        head_ref="claude/issue-1-task-1",
+                        head_ref="task/issue-1-task-1",
                         changed_files=(),
                         review_decision="APPROVED",
                         is_ci_passing=True,
@@ -860,7 +860,7 @@ class TestBranchStacking:
             patch(
                 "orchestune.dispatch.rebase.resolve_local_or_remote_branch",
                 autospec=True,
-                return_value="claude/issue-1-task-1",
+                return_value="task/issue-1-task-1",
             ),
         ):
             mock_kill.side_effect = lambda pid, sig: (
@@ -920,7 +920,7 @@ class TestBranchStacking:
             active_worktrees={
                 "2": make_test_active_worktree(
                     issue_number=2,
-                    branch="claude/issue-2-task-2",
+                    branch="task/issue-2-task-2",
                     worktree_path=str(tmp_path / "worktrees/claude-issue-2-task-2"),
                     pid=4_212_345,
                     started_at=1700000000.0,
@@ -940,14 +940,14 @@ class TestBranchStacking:
             patch(
                 "orchestune.dispatch.phase.rebase.list_remote_branches",
                 autospec=True,
-                return_value=["origin/claude/issue-1-task-1"],
+                return_value=["origin/task/issue-1-task-1"],
             ),
             patch(
                 "fake_forge_proxy.active_fake_forge.list_open_prs",
                 return_value=[
                     PrRecord(
                         number=10,
-                        head_ref="claude/issue-1-task-1",
+                        head_ref="task/issue-1-task-1",
                         changed_files=(),
                         review_decision="CHANGES_REQUESTED",  # ここがポイント
                         is_ci_passing=True,
