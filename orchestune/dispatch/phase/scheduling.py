@@ -647,11 +647,10 @@ def _acquire_push_leases(
 def _release_unlaunched_leases(
     repo_root: Path,
     acquired_claims: dict[int, str],
-    launched: Sequence[TaskMetadata],
+    retained_ids: set[int],
 ) -> None:
-    launched_ids = {t.issue_number for t in launched}
     for issue_num, claim_id in acquired_claims.items():
-        if issue_num not in launched_ids:
+        if issue_num not in retained_ids:
             release_remote_lease(repo_root, issue_number=issue_num, claim_id=claim_id)
 
 
@@ -686,17 +685,22 @@ def _execute_scheduling_launches(
     )
     selected = list(launch_result)
     if acquired_claims:
+        run_state = getattr(ctx, "_completion_reservation_state", None)
+        active_ids = (
+            {wt.core.issue_number for wt in run_state.active_worktrees.values()}
+            if run_state is not None
+            else set()
+        )
+        retained_ids = {t.issue_number for t in selected} | active_ids
         _release_unlaunched_leases(
             resolve_dispatch_repo_root(ctx.config.run_state_path),
             acquired_claims,
-            selected,
+            retained_ids,
         )
-        launched_claims = {
-            t.issue_number: acquired_claims[t.issue_number]
-            for t in selected
-            if t.issue_number in acquired_claims
+        retained_claims = {
+            num: cid for num, cid in acquired_claims.items() if num in retained_ids
         }
-        record_push_leases(ctx.config.run_state_path, launched_claims)
+        record_push_leases(ctx.config.run_state_path, retained_claims)
     return selected, acquired_claims, getattr(launch_result, "failure_reasons", None)
 
 

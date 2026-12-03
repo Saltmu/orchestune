@@ -635,3 +635,62 @@ def test_integrate_only_guards_apply_auto_rebase(
     )
     rebase_mod._apply_auto_rebase(ctx, "parent/issue-1952")  # type: ignore[arg-type]
     assert called == []
+
+
+def test_retains_remote_lease_for_unknown_launch_outcome(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_forge: Any
+) -> None:
+    cfg = DispatcherConfig(
+        parent_issue_number=1952,
+        apply=True,
+        run_state_path=tmp_path / "run_state.json",
+        events_log_path=tmp_path / "events.jsonl",
+        forge=fake_forge,
+    )
+    t701 = _task(701, ("u.py",))
+    t702 = _task(702, ("v.py",))
+
+    monkeypatch.setattr(
+        scheduling_mod,
+        "acquire_remote_lease",
+        lambda _r, rec, **_kw: LeaseOperationResult(
+            status=LeaseOpStatus.ACQUIRED,
+            ref=lease_ref_for_issue(rec.issue_number),
+            commit_sha="c" * 40,
+            record=rec,
+        ),
+    )
+    released: list[int] = []
+
+    def _fake_rel(
+        _r: str | Path, *, issue_number: int, **_kw: Any
+    ) -> LeaseOperationResult:
+        released.append(issue_number)
+        return LeaseOperationResult(
+            status=LeaseOpStatus.RELEASED, ref=lease_ref_for_issue(issue_number)
+        )
+
+    monkeypatch.setattr(scheduling_mod, "release_remote_lease", _fake_rel)
+
+    # Simulate 701 having an unknown launch outcome (excluded from launch_tasks return,
+    # but preserved in active_worktrees), while 702 is a confirmed non-launch.
+    rs = SimpleNamespace(
+        active_worktrees={
+            "k-701": SimpleNamespace(core=SimpleNamespace(issue_number=701))
+        }
+    )
+    ctx = _FakeSchedulingCtx(cfg, (t701, t702))
+    ctx._completion_reservation_state = rs  # type: ignore[attr-defined]
+    monkeypatch.setattr(ctx, "launch_tasks", lambda _s, _b, _c: ())
+
+    scheduling_mod._execute_scheduling_launches(
+        ctx,  # type: ignore[arg-type]
+        SchedulingResult(selected=[t701, t702], decisions=[], quota_slots_available=2),
+        {},
+        [t701, t702],
+        [],
+    )
+    assert released == [702]
+    recorded = gc_phase_mod._load_push_leases(cfg.run_state_path)
+    assert 701 in recorded
+    assert 702 not in recorded
