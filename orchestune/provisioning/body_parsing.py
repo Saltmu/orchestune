@@ -18,6 +18,7 @@ from orchestune.issue_parsing import (
     normalize_newlines,
     remediation_record_from_body,
 )
+from orchestune.provisioning.adoption import extract_adopted_subtask_marker
 from orchestune.provisioning.rendering import (
     _PLACEHOLDER_PATTERN,
     _render_issue_body,
@@ -449,8 +450,38 @@ def parse_subtask_issue_body(template: str, title: str, body: str) -> dict[str, 
     return _assemble_subtask_result(subtask, fp_keys["parent_issue_number"])
 
 
+def parse_adopted_subtask_issue_body(title: str, body: str) -> dict[str, Any]:
+    """Parse an adopted subtask issue body using its adoption marker and Footprint."""
+    normalized = normalize_newlines(body)
+    marker = extract_adopted_subtask_marker(normalized)
+    if marker is None:
+        raise ValueError("adopted-subtask-v1 marker not found in issue body")
+    b_match = FOOTPRINT_BLOCK_PATTERN.search(normalized)
+    if not b_match:
+        raise ValueError("Footprint block not found in adopted issue body")
+    fp_raw = yaml.load(b_match.group(1), Loader=_UniqueKeyLoader)
+    if not isinstance(fp_raw, dict):
+        raise ValueError("Footprint block must be a YAML mapping")
+    fp_keys = _coerce_footprint_plan_keys(fp_raw)
+    if marker.subtask_id != fp_keys["subtask_id"]:
+        raise ValueError(
+            f"adopted marker subtask_id mismatch: {marker.subtask_id!r} != {fp_keys['subtask_id']!r}"
+        )
+    if marker.parent_issue_number != fp_keys["parent_issue_number"]:
+        raise ValueError(
+            f"adopted marker parent_issue_number mismatch: "
+            f"{marker.parent_issue_number!r} != {fp_keys['parent_issue_number']!r}"
+        )
+    subtask = _create_subtask_model(fp_keys, title.strip(), "", [], [], [])
+    result = _assemble_subtask_result(subtask, fp_keys["parent_issue_number"])
+    result["issue_source"] = "adopted"
+    return result
+
+
 __all__ = [
+    "extract_adopted_subtask_marker",
     "extract_subtask_section",
+    "parse_adopted_subtask_issue_body",
     "parse_bullet_list",
     "parse_subtask_issue_body",
     "validate_reversible_subtask",

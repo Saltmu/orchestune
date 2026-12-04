@@ -297,6 +297,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "ledger.status_machine",
             "pr_link_notice",
             "pr_link_notice_trust",
+            "provisioning.adoption",
             "provisioning.body_parsing",
             "provisioning.parent",
             "provisioning.plan",
