@@ -81,8 +81,10 @@ def _resolve_config_source(
 
 def _load_config(
     checkout_root: Path,
+    *,
+    primary_root: Path | None = None,
 ) -> tuple[dict[str, Any], LoadedRepositoryConfig]:
-    loaded = find_and_load_config_with_sources(checkout_root)
+    loaded = find_and_load_config_with_sources(checkout_root, primary_root=primary_root)
     if not loaded.config:
         return {}, loaded
     return validate_toml_config(loaded.config), loaded
@@ -120,11 +122,11 @@ def _emit(payload: dict[str, str], as_json: bool) -> None:
     print(payload["reviewer"])
 
 
-def _checkout(explicit: Path | None) -> Path:
+def _checkout_roots(explicit: Path | None) -> tuple[Path | None, Path]:
     if explicit is not None:
-        return explicit
-    _primary, checkout = resolve_checkout_roots(Path.cwd())
-    return checkout
+        return None, explicit
+    primary, checkout = resolve_checkout_roots(Path.cwd())
+    return primary, checkout
 
 
 def _payload(
@@ -138,9 +140,11 @@ def _payload(
     }
 
 
-def _with_override(root: Path, target: str, override: str) -> dict[str, str]:
+def _with_override(
+    root: Path, target: str, override: str, *, primary_root: Path | None = None
+) -> dict[str, str]:
     try:
-        _, loaded = _load_config(root)
+        _, loaded = _load_config(root, primary_root=primary_root)
     except ConfigError:
         return _payload(root, target, override, "override", "unreadable")
     return _payload(
@@ -157,12 +161,15 @@ def main(
 ) -> int:
     """Print one reviewer, or exit 1 without guessing when resolution fails."""
     args = _parser().parse_args(argv)
-    root = _checkout(checkout_root)
+    primary_root, root = _checkout_roots(checkout_root)
     if args.override is not None:
-        _emit(_with_override(root, args.target, args.override), args.json)
+        _emit(
+            _with_override(root, args.target, args.override, primary_root=primary_root),
+            args.json,
+        )
         return 0
     try:
-        validated, loaded = _load_config(root)
+        validated, loaded = _load_config(root, primary_root=primary_root)
         reviewer, source = _resolved(validated, args.target)
     except ConfigError as error:
         print(f"orchestune reviewer: {error}", file=sys.stderr)
