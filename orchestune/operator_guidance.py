@@ -73,15 +73,15 @@ def _layer2_next_commands(pr: int, phase: str, esc_reason: str, op_status: str) 
         retry_cmd = f'orchestune review retry --pr {pr} --reason "<why>" --apply'
         if "fix_provider_unavailable" in esc_reason or "unsafe" in esc_reason:
             return (
-                f"{status_cmd}; re-run with --allow-unsafe-agent-execution "
-                f"(or fix manually), then {retry_cmd}"
+                f"{status_cmd} (next: re-run with --allow-unsafe-agent-execution "
+                f"or fix manually, then run `{retry_cmd}`)"
             )
         override_cmd = f'orchestune review override --pr {pr} --reason "<why>" --apply'
-        return f"{status_cmd} | {retry_cmd} | {override_cmd}"
+        return f"{status_cmd} (retry: `{retry_cmd}`, or override: `{override_cmd}`)"
     if phase == "fix_in_progress" and op_status == "indeterminate":
         return (
-            f"{status_cmd}; inspect PR/fix branch or re-run with "
-            "--allow-unsafe-agent-execution"
+            f"{status_cmd} (inspect PR/fix branch or re-run with "
+            "--allow-unsafe-agent-execution)"
         )
     return status_cmd
 

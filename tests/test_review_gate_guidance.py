@@ -100,6 +100,7 @@ def test_review_gate_line_guides_layer2_escalated_with_pr_reason_and_commands() 
     assert "ci_verification_timeout" in line
     assert "orchestune review status --pr 2092" in line
     assert "orchestune review retry --pr 2092" in line
+    assert " | " not in line
 
 
 def test_review_gate_line_guides_fix_provider_unavailable_with_unsafe_hint() -> None:
