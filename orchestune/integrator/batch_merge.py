@@ -130,6 +130,7 @@ def _resolve_candidate_branch(
     task: Task,
     base_branch: str,
     progress: MergeProgressProtocol,
+    verified_base_sha: str,
 ) -> tuple[TaskBranchResolution, str] | None:
     """Resolve and fetch branch for a candidate task, handling fetch and ancestor skips."""
     resolution, already_merged, source_sha, reason = host.resolve_and_fetch_task_branch(
@@ -145,8 +146,10 @@ def _resolve_candidate_branch(
             progress.unavailable,
         )
         return None
+    ref = verified_base_sha if verified_base_sha else "HEAD"
     if already_merged or (
-        source_sha is not None and is_ancestor_commit(host.repository_root, source_sha)
+        source_sha is not None
+        and is_ancestor_commit(host.repository_root, source_sha, ref)
     ):
         host.record_already_merged_task(
             task,
@@ -167,13 +170,50 @@ def _resolve_candidate_branch(
     return resolution, source_sha
 
 
+def _attempt_candidate_merge(
+    host: BatchMergeHost,
+    task: Task,
+    resolution: TaskBranchResolution,
+    source_sha: str,
+    progress: MergeProgressProtocol,
+    has_staged_tasks: bool,
+) -> tuple[StagedTask | None, bool]:
+    merged_ok, pre_merge_sha, reason = host.merge_task_branch(
+        resolution.branch_name, source_sha
+    )
+    if not merged_ok or pre_merge_sha is None:
+        if has_staged_tasks:
+            return None, True
+        host.record_failure(
+            task,
+            reason,
+            True,
+            progress.failed,
+            progress.failed_reasons,
+            progress.unavailable,
+        )
+        return None, False
+
+    return (
+        StagedTask(
+            task=task,
+            resolution=resolution,
+            source_sha=source_sha,
+            pre_merge_sha=pre_merge_sha,
+        ),
+        False,
+    )
+
+
 def _stage_candidate_task(
     host: BatchMergeHost,
     task: Task,
     base_branch: str,
     progress: MergeProgressProtocol,
     dependency_states: DependencyIntegrationStates | None,
-) -> StagedTask | None:
+    verified_base_sha: str,
+    has_staged_tasks: bool,
+) -> tuple[StagedTask | None, bool]:
     """Attempt to resolve, fetch, and merge one candidate task into the temp branch."""
     pre_merge_sha: str | None = None
     try:
@@ -187,32 +227,17 @@ def _stage_candidate_task(
             progress.blocked_reasons[task.subtask_id] = blocked_reason
             progress.blocked.append(task.subtask_id)
             progress.unavailable.add(task.subtask_id)
-            return None
+            return None, False
 
-        resolved = _resolve_candidate_branch(host, task, base_branch, progress)
+        resolved = _resolve_candidate_branch(
+            host, task, base_branch, progress, verified_base_sha
+        )
         if resolved is None:
-            return None
+            return None, False
         resolution, source_sha = resolved
 
-        merged_ok, pre_merge_sha, reason = host.merge_task_branch(
-            resolution.branch_name, source_sha
-        )
-        if not merged_ok or pre_merge_sha is None:
-            host.record_failure(
-                task,
-                reason,
-                True,
-                progress.failed,
-                progress.failed_reasons,
-                progress.unavailable,
-            )
-            return None
-
-        return StagedTask(
-            task=task,
-            resolution=resolution,
-            source_sha=source_sha,
-            pre_merge_sha=pre_merge_sha,
+        return _attempt_candidate_merge(
+            host, task, resolution, source_sha, progress, has_staged_tasks
         )
     except (ExecutionDeadlineExceeded, ExecutionCommandTimeout) as error:
         raise host.abort_for_timeout(
@@ -220,7 +245,7 @@ def _stage_candidate_task(
         ) from error
     except Exception as error:  # noqa: BLE001 - boundary: rollback and record unexpected merge failures as failed tasks
         host.handle_unexpected_merge_error(task, error, pre_merge_sha, True, progress)
-        return None
+        return None, False
 
 
 def _commit_staged_tasks(
@@ -272,6 +297,23 @@ def _run_single_staged_task(
     _commit_staged_tasks(host, [staged], progress)
 
 
+def _drain_deferred_conflicts(
+    host: BatchMergeHost,
+    deferred_conflicts: list[Task],
+    base_branch: str,
+    progress: MergeProgressProtocol,
+    dependency_states: DependencyIntegrationStates | None,
+) -> None:
+    for task in deferred_conflicts:
+        host.merge_one_task(
+            task,
+            base_branch,
+            True,
+            progress=progress,
+            dependency_states=dependency_states,
+        )
+
+
 def _bisect_and_fallback(
     host: BatchMergeHost,
     tasks: list[Task],
@@ -281,14 +323,7 @@ def _bisect_and_fallback(
 ) -> None:
     """Fallback bisect on failed batch tasks to isolate the culprit and rescue healthy tasks."""
     if len(tasks) <= 1:
-        for task in tasks:
-            host.merge_one_task(
-                task,
-                base_branch,
-                True,
-                progress=progress,
-                dependency_states=dependency_states,
-            )
+        _drain_deferred_conflicts(host, tasks, base_branch, progress, dependency_states)
         return
 
     mid = len(tasks) // 2
@@ -296,6 +331,73 @@ def _bisect_and_fallback(
     right = tasks[mid:]
     _integrate_batch_or_bisect(host, left, base_branch, progress, dependency_states)
     _integrate_batch_or_bisect(host, right, base_branch, progress, dependency_states)
+
+
+def _stage_batch_candidates(
+    host: BatchMergeHost,
+    tasks: list[Task],
+    base_branch: str,
+    progress: MergeProgressProtocol,
+    dependency_states: DependencyIntegrationStates | None,
+    pre_batch_sha: str,
+) -> tuple[list[StagedTask], list[Task]]:
+    staged_tasks: list[StagedTask] = []
+    deferred_conflicts: list[Task] = []
+    for task in tasks:
+        staged, defer = _stage_candidate_task(
+            host,
+            task,
+            base_branch,
+            progress,
+            dependency_states,
+            pre_batch_sha,
+            has_staged_tasks=bool(staged_tasks),
+        )
+        if staged is not None:
+            staged_tasks.append(staged)
+        elif defer:
+            deferred_conflicts.append(task)
+    return staged_tasks, deferred_conflicts
+
+
+def _evaluate_batch_ci(
+    host: BatchMergeHost,
+    staged_tasks: list[StagedTask],
+    deferred_conflicts: list[Task],
+    base_branch: str,
+    progress: MergeProgressProtocol,
+    dependency_states: DependencyIntegrationStates | None,
+    pre_batch_sha: str,
+) -> None:
+    target = Target(
+        staged_tasks[0].task.issue_number,
+        staged_tasks[0].task.subtask_id,
+        staged_tasks[0].source_sha,
+    )
+    result = host.run_ci_stages()
+    if result.cause is not None:
+        host.abort_merge()
+        raise host.abort_for_stage(result, pre_batch_sha, target)
+
+    if result.ok:
+        _commit_staged_tasks(host, staged_tasks, progress)
+        _drain_deferred_conflicts(
+            host, deferred_conflicts, base_branch, progress, dependency_states
+        )
+        return
+
+    host.abort_merge()
+    if not host.rollback_to(pre_batch_sha):
+        raise host.abort_for_stage(result, pre_batch_sha, target)
+
+    staged_candidates = [s.task for s in staged_tasks]
+    _bisect_and_fallback(
+        host,
+        staged_candidates + deferred_conflicts,
+        base_branch,
+        progress,
+        dependency_states,
+    )
 
 
 def _integrate_batch_or_bisect(
@@ -307,53 +409,37 @@ def _integrate_batch_or_bisect(
 ) -> None:
     """Attempt batch merge of candidate tasks, falling back to bisect on CI failure."""
     if len(tasks) <= 1:
-        for task in tasks:
-            host.merge_one_task(
-                task,
-                base_branch,
-                True,
-                progress=progress,
-                dependency_states=dependency_states,
-            )
+        _drain_deferred_conflicts(host, tasks, base_branch, progress, dependency_states)
         return
 
     pre_batch_sha = host.current_head_sha()
-    staged_tasks: list[StagedTask] = []
-    for task in tasks:
-        staged = _stage_candidate_task(
-            host, task, base_branch, progress, dependency_states
-        )
-        if staged is not None:
-            staged_tasks.append(staged)
+    if host.execution is not None and tasks:
+        target = Target(tasks[0].issue_number, tasks[0].subtask_id)
+        host.execution.begin_attempt(target, "dependency")
 
+    staged_tasks, deferred = _stage_batch_candidates(
+        host, tasks, base_branch, progress, dependency_states, pre_batch_sha
+    )
     if not staged_tasks:
+        _drain_deferred_conflicts(
+            host, deferred, base_branch, progress, dependency_states
+        )
         return
     if len(staged_tasks) == 1:
         _run_single_staged_task(host, staged_tasks[0], progress)
+        _drain_deferred_conflicts(
+            host, deferred, base_branch, progress, dependency_states
+        )
         return
 
-    target = Target(
-        staged_tasks[0].task.issue_number,
-        staged_tasks[0].task.subtask_id,
-        staged_tasks[0].source_sha,
-    )
-    if host.execution is not None:
-        host.execution.begin_attempt(target, "dependency")
-
-    result = host.run_ci_stages()
-    if result.cause is not None:
-        host.abort_merge()
-        raise host.abort_for_stage(result, pre_batch_sha, target)
-
-    if result.ok:
-        _commit_staged_tasks(host, staged_tasks, progress)
-        return
-
-    host.abort_merge()
-    host.rollback_to(pre_batch_sha)
-    staged_candidates = [s.task for s in staged_tasks]
-    _bisect_and_fallback(
-        host, staged_candidates, base_branch, progress, dependency_states
+    _evaluate_batch_ci(
+        host,
+        staged_tasks,
+        deferred,
+        base_branch,
+        progress,
+        dependency_states,
+        pre_batch_sha,
     )
 
 
