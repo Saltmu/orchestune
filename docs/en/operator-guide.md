@@ -59,10 +59,10 @@ When an interrupted session or another machine leaves an issue stuck in `status:
 orchestune recover --issue <N> --release-abandoned-in-progress
 
 # 2. Apply (returns the issue to status:queued by default)
-orchestune recover --issue <N> --release-abandoned-in-progress --apply
+orchestune recover --issue <N> --release-abandoned-in-progress --reason "Confirmed the issue is orphaned" --apply
 
 # Or route it to human review instead
-orchestune recover --issue <N> --release-abandoned-in-progress --target-status blocked-human-review --apply
+orchestune recover --issue <N> --release-abandoned-in-progress --target-status blocked-human-review --reason "Confirmed the issue is orphaned" --apply
 ```
 
 - If a local active worktree, valid remote lease, remote branch, or open PR still exists, the command **rejects fail-closed**.

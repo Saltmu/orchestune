@@ -59,10 +59,10 @@ orchestune blocked
 orchestune recover --issue <N> --release-abandoned-in-progress
 
 # 2. 問題なければ適用（既定で status:queued へ戻す）
-orchestune recover --issue <N> --release-abandoned-in-progress --apply
+orchestune recover --issue <N> --release-abandoned-in-progress --reason "Confirmed the issue is orphaned" --apply
 
 # 人手確認へ送りたい場合は --target-status を指定
-orchestune recover --issue <N> --release-abandoned-in-progress --target-status blocked-human-review --apply
+orchestune recover --issue <N> --release-abandoned-in-progress --target-status blocked-human-review --reason "Confirmed the issue is orphaned" --apply
 ```
 
 - ローカルの active worktree、有効なリモートリース、リモートブランチ、またはオープン PR が 1 つでも残っている場合は **Fail-Closed で拒否**されます。
