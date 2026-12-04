@@ -141,3 +141,62 @@ def test_unset_and_dry_run_keep_single_argument_call(tmp_path):
         service._run_configured_ci(request)
         configured.assert_not_called()
         run.assert_called_once_with(request)
+
+
+@pytest.mark.parametrize(
+    "pyproject_content, local_content, expected_source, unexpected_source",
+    [
+        (
+            '[tool.orchestune]\nci-command = ""\n',
+            'reviewer-bot = "codex"\n',
+            "pyproject.toml",
+            "orchestune.toml",
+        ),
+        (
+            "[tool.orchestune]\nci-command = 1\n",
+            'reviewer-bot = "codex"\n',
+            "pyproject.toml",
+            "orchestune.toml",
+        ),
+        (
+            "[broken\n",
+            'ci-command = "pytest"\n',
+            "pyproject.toml",
+            "orchestune.toml",
+        ),
+        (
+            '[tool.orchestune]\nci-command = "pytest"\n',
+            'ci-command = ""\n',
+            "orchestune.toml",
+            "pyproject.toml",
+        ),
+    ],
+)
+def test_bad_config_attributes_actual_defining_file_when_both_exist(
+    tmp_path: Path,
+    pyproject_content: str,
+    local_content: str,
+    expected_source: str,
+    unexpected_source: str,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(pyproject_content, encoding="utf-8")
+    (tmp_path / "orchestune.toml").write_text(local_content, encoding="utf-8")
+    with pytest.raises(CiExecutionError) as exc_info:
+        configured_ci_command(tmp_path)
+    message = str(exc_info.value)
+    assert f"in {tmp_path / expected_source}:" in message
+    assert f"in {tmp_path / unexpected_source}:" not in message
+
+
+def test_bad_non_ci_config_with_both_files_lists_both_sources(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.orchestune]\nmax-concurrent = -1\n", encoding="utf-8"
+    )
+    (tmp_path / "orchestune.toml").write_text(
+        'reviewer-bot = "codex"\n', encoding="utf-8"
+    )
+    with pytest.raises(CiExecutionError) as exc_info:
+        configured_ci_command(tmp_path)
+    message = str(exc_info.value)
+    assert str(tmp_path / "pyproject.toml") in message
+    assert str(tmp_path / "orchestune.toml") in message

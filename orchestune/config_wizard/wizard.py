@@ -87,26 +87,38 @@ class WizardResult:
     message: str = ""
 
 
-def _ask_single_question(q: QuestionSpec, current_val: Any, prompt: PromptPort) -> Any:
+def _ask_single_question(
+    q: QuestionSpec,
+    current_val: Any,
+    prompt: PromptPort,
+    *,
+    inherited_val: Any = None,
+) -> Any:
     """Ask a single question and return the new value, or current_val if kept."""
     default_code = q.get_code_default()
-    hint = f" [現在値: {current_val}]" if current_val is not None else ""
-    if current_val is None and default_code is not None:
+    effective_val = current_val if current_val is not None else inherited_val
+    if current_val is not None:
+        hint = f" [現在値: {current_val}]"
+    elif inherited_val is not None:
+        hint = f" [継承値(pyproject.toml): {inherited_val}]"
+    elif default_code is not None:
         hint = f" [既定値: {default_code}]"
+    else:
+        hint = ""
 
     msg = f"{q.label}{hint}\n  {q.help_text}"
 
     if q.input_kind == "choice":
         assert q.choices is not None
-        dflt_str = str(current_val) if current_val is not None else None
+        dflt_str = str(effective_val) if effective_val is not None else None
         return prompt.prompt_choice(
             msg, q.choices, default=dflt_str, allow_empty=q.allow_unset
         )
 
     if q.input_kind == "integer":
         dflt_int = (
-            int(current_val)
-            if current_val is not None
+            int(effective_val)
+            if effective_val is not None
             else (default_code if not q.allow_unset else None)
         )
         return prompt.prompt_integer(
@@ -118,29 +130,51 @@ def _ask_single_question(q: QuestionSpec, current_val: Any, prompt: PromptPort) 
         )
 
     if q.input_kind == "text":
-        dflt_str = str(current_val) if current_val is not None else None
+        dflt_str = str(effective_val) if effective_val is not None else None
         return prompt.prompt_text(msg, default=dflt_str, allow_empty=q.allow_unset)
 
     if q.input_kind == "boolean":
         dflt_bool = (
-            bool(current_val)
-            if current_val is not None
+            bool(effective_val)
+            if effective_val is not None
             else (bool(default_code) if default_code is not None else False)
         )
         return prompt.prompt_confirm(msg, default=dflt_bool)
 
-    return current_val
+    return effective_val
+
+
+def _apply_question_answer(
+    doc: ConfigDocument,
+    q: QuestionSpec,
+    curr: Any,
+    inherited: Any,
+    new_val: Any,
+    *,
+    inherited_display: Any = None,
+) -> None:
+    if curr is None and inherited is not None:
+        expected = inherited_display if inherited_display is not None else inherited
+        if new_val == expected:
+            return
+        if new_val is not None:
+            doc.set_value(q.key, new_val)
+        return
+    if new_val is not None:
+        doc.set_value(q.key, new_val)
+    elif curr is not None and new_val is None and q.allow_unset:
+        doc.delete_value(q.key)
 
 
 def _reviewer_suggestion(doc: ConfigDocument, prompt: PromptPort) -> str | None:
-    target = doc.get_value("dispatch-target")
+    target = doc.get_effective_value("dispatch-target")
     if target is None:
         target = resolve_default_dispatch_target_name(os.environ)
     if target == "auto":
         cli = detect_installed_local_cli(which_fn=shutil.which)
         target = f"{cli}-cli" if cli else "local"
     installed = frozenset(name for name in ("claude", "codex") if shutil.which(name))
-    overrides = doc.get_value("reviewer_by_target") or {}
+    overrides = doc.get_effective_value("reviewer_by_target") or {}
     reviewer = reviewer_for_installed_vendors("auto", target, overrides, installed)
     if reviewer != resolve_reviewer_bot("auto", target, overrides):
         prompt.display_message(
@@ -153,12 +187,16 @@ def _reviewer_suggestion(doc: ConfigDocument, prompt: PromptPort) -> str | None:
 def _run_basic_questions(doc: ConfigDocument, prompt: PromptPort) -> None:
     for q in BASIC_QUESTIONS:
         curr = doc.get_value(q.key)
+        inherited = doc.get_inherited_value(q.key)
         suggested = curr
+        inherited_display = inherited
         if q.key == "ci-command":
             if isinstance(curr, list):
                 suggested = shlex.join(curr)
+            if isinstance(inherited, list):
+                inherited_display = shlex.join(inherited)
             candidates = suggest_ci_commands(doc.target_path.parent)
-            if curr is None and candidates:
+            if curr is None and inherited is None and candidates:
                 suggested = candidates[0]
             if not (doc.target_path.parent / platform_ci_script_relative()).is_file():
                 prompt.display_message(
@@ -166,22 +204,26 @@ def _run_basic_questions(doc: ConfigDocument, prompt: PromptPort) -> None:
                 )
         if q.key == "reviewer-bot":
             reviewer = _reviewer_suggestion(doc, prompt)
-            if curr is None:
+            if curr is None and inherited is None:
                 suggested = reviewer
-        new_val = _ask_single_question(q, suggested, prompt)
+        new_val = _ask_single_question(
+            q, suggested, prompt, inherited_val=inherited_display
+        )
         if q.key == "ci-command" and isinstance(curr, list) and new_val == suggested:
             new_val = curr
-        if new_val is not None:
-            doc.set_value(q.key, new_val)
-        elif curr is not None and new_val is None and q.allow_unset:
-            doc.delete_value(q.key)
+        _apply_question_answer(
+            doc, q, curr, inherited, new_val, inherited_display=inherited_display
+        )
 
 
 def _handle_preview_and_save(
     doc: ConfigDocument, prompt: PromptPort, mode: Literal["init", "edit"]
 ) -> WizardResult | None:
     candidate_str = doc.to_toml_string()
-    ok, errors = validate_candidate_document(candidate_str)
+    ok, errors = validate_candidate_document(
+        candidate_str,
+        base_data=doc.inherited_values or None,
+    )
     if not ok:
         prompt.display_message("\n[エラー] 設定検証に失敗しました。修正が必要です:")
         for err in errors:
@@ -255,6 +297,32 @@ def _wizard_action_loop(
                 return res
 
 
+def _display_wizard_intro(
+    doc: ConfigDocument,
+    project_dir: Path,
+    mode: Literal["init", "edit"],
+    prompt: PromptPort,
+) -> None:
+    prompt.display_message("=== Orchestune 設定ウィザード ===")
+    prompt.display_message(f"対象プロジェクト: {project_dir}")
+    prompt.display_message(f"保存先: {doc.target_path}")
+
+    if doc.source_type == "pyproject.toml":
+        prompt.display_message(
+            "pyproject.toml の [tool.orchestune] を初期値として読み込みました。\n"
+            "保存後、orchestune.toml に記載したキーが pyproject.toml 側の設定を上書きし、未記載のキーは pyproject.toml 側から継承されます。"
+        )
+    elif doc.source_type == "orchestune.toml":
+        prompt.display_message("既存の orchestune.toml を編集します。")
+        if doc.has_inherited_config:
+            prompt.display_message(
+                "pyproject.toml の [tool.orchestune] から継承される設定も実効値として表示・考慮します。\n"
+                "orchestune.toml に未記載のキーは pyproject.toml 側の値がそのまま継承されます。"
+            )
+
+    _apply_runtime_path_defaults_or_notice(doc, mode, project_dir, prompt)
+
+
 def run_config_wizard(
     mode: Literal["init", "edit"],
     project_dir: Path,
@@ -272,21 +340,9 @@ def run_config_wizard(
         raise
 
     try:
-        prompt.display_message("=== Orchestune 設定ウィザード ===")
-        prompt.display_message(f"対象プロジェクト: {project_dir}")
-        prompt.display_message(f"保存先: {doc.target_path}")
+        _display_wizard_intro(doc, project_dir, mode, prompt)
 
-        if doc.source_type == "pyproject.toml":
-            prompt.display_message(
-                "pyproject.toml の [tool.orchestune] を初期値として読み込みました。\n"
-                "保存後、新規の orchestune.toml は pyproject.toml 側の設定全体に優先します。"
-            )
-        elif doc.source_type == "orchestune.toml":
-            prompt.display_message("既存の orchestune.toml を編集します。")
-
-        _apply_runtime_path_defaults_or_notice(doc, mode, project_dir, prompt)
-
-        diagnostics = diagnose_existing_document(doc.doc.unwrap())
+        diagnostics = diagnose_existing_document(doc.effective_data())
         if diagnostics:
             prompt.display_message("\n[警告] 既存設定に診断メッセージがあります:")
             for d in diagnostics:
@@ -317,11 +373,9 @@ def _run_advanced_menu(doc: ConfigDocument, prompt: PromptPort) -> None:
         questions = ADVANCED_QUESTIONS.get(selected, [])
         for q in questions:
             curr = doc.get_value(q.key)
-            new_val = _ask_single_question(q, curr, prompt)
-            if new_val is not None:
-                doc.set_value(q.key, new_val)
-            elif curr is not None and new_val is None and q.allow_unset:
-                doc.delete_value(q.key)
+            inherited = doc.get_inherited_value(q.key)
+            new_val = _ask_single_question(q, curr, prompt, inherited_val=inherited)
+            _apply_question_answer(doc, q, curr, inherited, new_val)
 
 
 def _apply_runtime_path_defaults_or_notice(

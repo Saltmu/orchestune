@@ -288,3 +288,90 @@ def test_cli_help_delegates_to_reviewer(
     text = capsys.readouterr().out
     assert "--target" in text
     assert "--no-apply" not in text
+
+
+def test_config_source_attributes_pyproject_when_local_toml_has_other_keys(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(
+        tmp_path / "pyproject.toml",
+        '[tool.orchestune]\nreviewer-bot = "codex"\n',
+    )
+    _write(tmp_path / "orchestune.toml", 'ci-command = "pytest -q"\n')
+
+    code = main(["resolve", "--target", "claude-cli", "--json"], checkout_root=tmp_path)
+
+    assert code == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "config_source": "pyproject.toml",
+        "reviewer": "codex",
+        "source": "reviewer-bot",
+        "target": "claude-cli",
+    }
+
+
+def test_config_source_attributes_per_target_entry_across_merged_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(
+        tmp_path / "pyproject.toml",
+        """\
+[tool.orchestune]
+reviewer-bot = "auto"
+
+[tool.orchestune.reviewer-by-target]
+codex-cli = "codex"
+""",
+    )
+    _write(
+        tmp_path / "orchestune.toml",
+        """\
+[reviewer_by_target]
+claude-cli = "claude"
+""",
+    )
+
+    code_codex = main(
+        ["resolve", "--target", "codex-cli", "--json"], checkout_root=tmp_path
+    )
+    assert code_codex == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "config_source": "pyproject.toml",
+        "reviewer": "codex",
+        "source": "reviewer_by_target",
+        "target": "codex-cli",
+    }
+
+    code_claude = main(
+        ["resolve", "--target", "claude-cli", "--json"], checkout_root=tmp_path
+    )
+    assert code_claude == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "config_source": "orchestune.toml",
+        "reviewer": "claude",
+        "source": "reviewer_by_target",
+        "target": "claude-cli",
+    }
+
+    code_builtin = main(
+        ["resolve", "--target", "grok-cli", "--json"], checkout_root=tmp_path
+    )
+    assert code_builtin == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "config_source": "pyproject.toml+orchestune.toml",
+        "reviewer": "claude",
+        "source": "builtin",
+        "target": "grok-cli",
+    }
+
+    code_override = main(
+        ["resolve", "--target", "grok-cli", "--override", "skip", "--json"],
+        checkout_root=tmp_path,
+    )
+    assert code_override == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "config_source": "pyproject.toml+orchestune.toml",
+        "reviewer": "skip",
+        "source": "override",
+        "target": "grok-cli",
+    }
