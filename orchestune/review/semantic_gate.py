@@ -489,10 +489,17 @@ def evaluate_semantic_review_transition(
         return _on_escalated(step)
     if observation.mode == SemanticReviewMode.OFF:
         return step.move(_P.SKIPPED_BY_HUMAN, "mode_off")
-    expired = _expired(step)
+    expired = _structural_expired(step)
     if expired is not None:
         return step.escalate(expired)
-    return _PHASE_HANDLERS[state.phase](step)
+    decision = _PHASE_HANDLERS[state.phase](step)
+    if decision.next_state == state or (
+        state.phase == _P.FIX_IN_PROGRESS and decision.reason == "operation_missing"
+    ):
+        phase_expired = _phase_expired(step)
+        if phase_expired is not None:
+            return step.escalate(phase_expired)
+    return decision
 
 
 def _input_change(step: _Step) -> str | None:
@@ -587,28 +594,36 @@ def _parse_time(value: str | None) -> datetime | None:
     return parsed if parsed.tzinfo is not None else None
 
 
-def _expired(step: _Step) -> str | None:
-    """Timeouts from recorded start times; missing/unparsable ones fail closed."""
+def _structural_expired(step: _Step) -> str | None:
+    """Timestamp validity and attempt-level timeout; missing/unparsable fail closed."""
     s, obs = step.state, step.obs
+    started = _parse_time(s.attempt_started_at)
     if s.phase == _P.NOT_STARTED:
-        started = _parse_time(s.attempt_started_at)
         if s.attempt_started_at is not None and started is None:
             return "attempt_started_at_invalid"
-        phase_limit = None
     else:
-        started = _parse_time(s.attempt_started_at)
         if started is None:
             return "attempt_started_at_invalid"
-        phase_started = _parse_time(s.phase_started_at)
-        if phase_started is None:
+        if _parse_time(s.phase_started_at) is None:
             return "phase_started_at_invalid"
-        phase_limit = getattr(obs.limits, _PHASE_TIMEOUTS[s.phase])
-        if (obs.now - phase_started).total_seconds() >= phase_limit:
-            return f"{s.phase.value}_timeout"
     if started is not None and (
         (obs.now - started).total_seconds() >= obs.limits.attempt_timeout_seconds
     ):
         return "attempt_timeout"
+    return None
+
+
+def _phase_expired(step: _Step) -> str | None:
+    """Phase timeout evaluated only when the current phase remains pending/held."""
+    s, obs = step.state, step.obs
+    if s.phase == _P.NOT_STARTED:
+        return None
+    phase_started = _parse_time(s.phase_started_at)
+    if phase_started is None:
+        return "phase_started_at_invalid"
+    phase_limit = getattr(obs.limits, _PHASE_TIMEOUTS[s.phase])
+    if (obs.now - phase_started).total_seconds() >= phase_limit:
+        return f"{s.phase.value}_timeout"
     return None
 
 
