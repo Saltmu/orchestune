@@ -169,7 +169,7 @@ Orchestuneの目標は「常に自動解決する」ことではなく、**収�
 `CycleContext`は1ディスパッチサイクルの公開Session / Unit of Workであり、初期観測と同一サイクル内で確認済みの差分を所有します（永続データの正本はGitHubと`RunState`側に留めます）。`CycleQueries`（実装: L2 `CycleTaskView`）と`CycleActions`（`RunState`所有、Contextへ一度だけbind）は`_CycleState`を通じて同一境界を共有し、全phaseが一貫した依存・状態ビューを参照します。
 
 - `record_*` APIは外部I/Oを行わず、呼出側の成功確認済み事実のみを受理します（`record_transition`は遷移規則より先にIssue・状態・実行主張を検証し、不確定な起動を確定起動として公開しません）。
-- 更新後を読む呼出側は`record_*`後に再queryします。Dispatcherは公開`DispatchSnapshot`や サイクル凍結点は導入しません（分散トランザクションや自動rollbackも非導入）。
+- 更新後を読む呼出側は`record_*`後に再queryします。Dispatcherは公開`DispatchSnapshot`やサイクル凍結点は導入しません（分散トランザクションや自動rollbackも非導入）。
 - 詳細契約: [Identity / Lifecycle / Policyとstack契約](architecture/dag-and-scheduling.md#dependency-three-layers) / [record APIの成功postcondition](architecture/state-recovery.md#dependency-record-postconditions) / [共通target policyとfallback](architecture/integration.md#dependency-target-fallback)
 
 ### 3.5 ディスパッチサイクルレポートと計測
