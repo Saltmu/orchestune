@@ -17,7 +17,7 @@ if TYPE_CHECKING:
         DeviationEvent,
         PromotionEvent,
     )
-    from orchestune.dispatch.cycle.report import CycleReport
+    from orchestune.dispatch.cycle.report import CycleReport, PreIntegrationSnapshot
     from orchestune.dispatch.phase.scheduling import SchedulingPhaseResult
     from orchestune.dispatch.prior_parent_merge import PriorParentMergeReconciliation
     from orchestune.dispatch.rules import CycleContext
@@ -105,3 +105,10 @@ class CycleExecutionDependencies(Generic[RuntimeT, RepairT]):
     build_report: BuildCycleReport
     build_event_log: Callable[[CycleReport, float], dict[str, object]]
     append_event_log: Callable[[dict[str, object], Path], None]
+    reuse_context: (
+        Callable[
+            [RunState, DispatcherConfig, float, PreIntegrationSnapshot],
+            tuple[IssuesByStatus, CycleContext],
+        ]
+        | None
+    ) = None

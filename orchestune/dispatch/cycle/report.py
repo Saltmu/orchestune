@@ -24,7 +24,23 @@ from orchestune.dispatch.scoring import SchedulingDecision, decision_to_dict
 from orchestune.task_metadata import TaskMetadata
 
 if TYPE_CHECKING:
+    from orchestune.dispatch.cycle.context import IssuesByStatus
     from orchestune.dispatch.execution_profiles import ExecutionSelection
+    from orchestune.models import IssueRecord, PrRecord
+
+
+@dataclass(frozen=True, slots=True)
+class PreIntegrationSnapshot:
+    """Reusable read-only snapshot from pre_integration when no state changed (#2117)."""
+
+    issues: IssuesByStatus
+    open_prs: tuple[PrRecord, ...]
+    active_worktree_fingerprint: tuple[tuple[str, int, str | None, str | None], ...]
+    active_deviation_events: tuple[DeviationEvent, ...] = ()
+    completion_events: tuple[CompletionEvent, ...] = ()
+    held_issue_numbers: frozenset[int] = frozenset()
+    completed_issue_numbers: frozenset[int] = frozenset()
+    repair_attempted_issue_numbers: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -78,6 +94,8 @@ class CycleReport:
     stage: str = "scheduling"
     scheduling_deferred_reason: str | None = None
     local_cli_preview: LocalCliPreview | None = None
+    discovered_children: tuple[IssueRecord, ...] | None = None
+    pre_integration_snapshot: PreIntegrationSnapshot | None = None
 
 
 def build_event_log_entry(report: CycleReport, now: float) -> dict[str, object]:

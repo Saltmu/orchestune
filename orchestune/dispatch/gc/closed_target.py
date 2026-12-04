@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,7 +46,7 @@ from orchestune.ledger.run_state import (
     load_run_state_readonly,
     save_run_state,
 )
-from orchestune.models import PrRecord
+from orchestune.models import IssueRecord, PrRecord
 from orchestune.worktree_ops.claim_marker import claim_lock_path
 
 CLOSED_TARGET_STATES = frozenset({"CLOSED", "MERGED"})
@@ -229,6 +229,7 @@ def release_closed_target_claims(
     *,
     now: float | None = None,
     open_prs: Sequence[PrRecord] = (),
+    issues_by_number: Mapping[int, IssueRecord] | None = None,
 ) -> list[InteractiveClosedTargetReleased | InteractiveClosedTargetHeld]:
     """Dispatcher GC step: release closed-target interactive claims once.
 
@@ -251,6 +252,13 @@ def release_closed_target_claims(
         ]
     events: list[InteractiveClosedTargetReleased | InteractiveClosedTargetHeld] = []
     for key, active in candidates:
+        cached = (
+            issues_by_number.get(active.core.issue_number)
+            if issues_by_number is not None
+            else None
+        )
+        if cached is not None and str(cached.state).upper() not in CLOSED_TARGET_STATES:
+            continue
         decision = decide_closed_target(key, active, run_state, workspace, forge)
         if decision.action == "release" and config.apply:
             failure = _persist_release(

@@ -89,6 +89,7 @@ from orchestune.dispatch.cycle.execution import (
 from orchestune.dispatch.cycle.execution_contracts import CycleExecutionDependencies
 from orchestune.dispatch.cycle.report import (
     CycleReport,
+    PreIntegrationSnapshot,
 )
 from orchestune.dispatch.cycle.report import (
     append_event_log as append_event_log,
@@ -1016,11 +1017,42 @@ def _build_execution_dependencies() -> (
         build_report=_pipeline_report,
         build_event_log=build_event_log_entry,
         append_event_log=append_event_log,
+        reuse_context=_reuse_cycle_context,
     )
 
 
-def run_dispatch_cycle(config: DispatcherConfig) -> CycleReport:
-    return execute_cycle(_build_execution_dependencies(), config, stage=CycleStage.FULL)
+def _reuse_cycle_context(
+    run_state: RunState,
+    config: DispatcherConfig,
+    now: float,
+    snapshot: PreIntegrationSnapshot,
+) -> tuple[IssuesByStatus, CycleContext]:
+    actions = CycleActionAdapter(run_state, config, now)
+    ctx = _build_cycle_context(
+        snapshot.issues,
+        run_state,
+        config,
+        prior_parent_merge_hold_issue_numbers=snapshot.held_issue_numbers,
+        prior_parent_merge_completed_issue_numbers=snapshot.completed_issue_numbers,
+        prior_parent_merge_repair_attempted_issue_numbers=snapshot.repair_attempted_issue_numbers,
+        actions=actions,
+        preloaded_prs=snapshot.open_prs,
+    )
+    actions.bind_context(ctx)
+    return snapshot.issues, ctx
+
+
+def run_dispatch_cycle(
+    config: DispatcherConfig,
+    *,
+    pre_integration_snapshot: PreIntegrationSnapshot | None = None,
+) -> CycleReport:
+    return execute_cycle(
+        _build_execution_dependencies(),
+        config,
+        stage=CycleStage.FULL,
+        pre_integration_snapshot=pre_integration_snapshot,
+    )
 
 
 def run_pre_integration_cycle(config: DispatcherConfig) -> CycleReport:

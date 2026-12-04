@@ -73,7 +73,7 @@ from orchestune.dispatch.gc.zombies import (
 from orchestune.infra.git_cli import RemoteRefReadError, run_git
 from orchestune.labels import StatusLabel
 from orchestune.ledger.run_state import ActiveWorktree, RunState
-from orchestune.models import PrRecord
+from orchestune.models import IssueRecord, PrRecord
 from orchestune.task_metadata import TaskMetadata
 
 
@@ -679,6 +679,7 @@ def run_gc_phase(
     open_prs: Sequence[PrRecord] | None = None,
     *,
     now: float | None = None,
+    issues_by_number: Mapping[int, IssueRecord] | None = None,
 ) -> GcPhaseResult:
     observed_now = time.time() if now is None else now
     prs = tuple(open_prs or ())
@@ -693,10 +694,21 @@ def run_gc_phase(
         now=observed_now,
     )
     events: list[CompletionEvent] = list(
-        release_closed_target_claims(run_state, config, now=observed_now, open_prs=prs)
+        release_closed_target_claims(
+            run_state,
+            config,
+            now=observed_now,
+            open_prs=prs,
+            issues_by_number=issues_by_number,
+        )
     )
     events.extend(
-        diagnose_unattended_interactive_claims(run_state, config, open_prs=prs)
+        diagnose_unattended_interactive_claims(
+            run_state,
+            config,
+            open_prs=prs,
+            issues_by_number=issues_by_number,
+        )
     )
     consistency = _run_gc_reclaim_repair(
         run_state, tasks_by_issue, config, completion_events, prs, events, observed_now

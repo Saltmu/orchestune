@@ -14,7 +14,7 @@ from orchestune.dispatch.cycle.execution_contracts import (
     CycleExecutionDependencies,
     RepairCycleAccumulator,
 )
-from orchestune.dispatch.cycle.report import CycleReport
+from orchestune.dispatch.cycle.report import CycleReport, PreIntegrationSnapshot
 from orchestune.dispatch.phase.scheduling import SchedulingPhaseResult
 from orchestune.dispatch.reporting.progress import progress_phase
 from orchestune.dispatch.reporting.promotion import confirm_promotion_reports
@@ -142,33 +142,128 @@ def execute_pipeline(
     )
 
 
+def _run_state_fingerprint(
+    run_state: RunState,
+) -> tuple[tuple[str, int, str | None, str | None], ...]:
+    return tuple(
+        (
+            key,
+            wt.core.issue_number,
+            wt.claim.claim_stage,
+            wt.launch.launch_phase,
+        )
+        for key, wt in sorted(run_state.active_worktrees.items())
+    )
+
+
+def _can_reuse_pre_integration_snapshot(
+    run_state: RunState,
+    snapshot: PreIntegrationSnapshot | None,
+    dependencies: CycleExecutionDependencies[RuntimeT, RepairT],
+    stage: CycleStage,
+) -> bool:
+    return (
+        stage == CycleStage.FULL
+        and snapshot is not None
+        and dependencies.reuse_context is not None
+        and _run_state_fingerprint(run_state) == snapshot.active_worktree_fingerprint
+    )
+
+
+def _execute_reused_scheduling_cycle(
+    dependencies: CycleExecutionDependencies[RuntimeT, RepairT],
+    run_state: RunState,
+    config: DispatcherConfig,
+    now: float,
+    snapshot: PreIntegrationSnapshot,
+) -> tuple[CycleReport, CycleContext, RuntimeT, RepairT]:
+    assert dependencies.reuse_context is not None
+    sink = config.progress
+    sink.emit("prepare_context", "skipped", reason="pre_integration_reused")
+    issues, ctx = dependencies.reuse_context(run_state, config, now, snapshot)
+    with progress_phase(sink, "consistency"):
+        runtime = dependencies.start_consistency(config, run_state, issues, ctx)
+    repair_cycle = dependencies.new_repair_state()
+    report = _execute_scheduling_pipeline(
+        dependencies,
+        ctx,
+        issues,
+        run_state,
+        config,
+        repair_cycle,
+        list(snapshot.active_deviation_events),
+        list(snapshot.completion_events),
+    )
+    report.discovered_children = getattr(issues, "discovered", None) or None
+    return report, ctx, runtime, repair_cycle
+
+
+def _maybe_attach_pre_integration_snapshot(
+    report: CycleReport,
+    stage: CycleStage,
+    issues: IssuesByStatus,
+    ctx: CycleContext,
+    run_state: RunState,
+    prior_merges: Any,
+) -> None:
+    if (
+        stage != CycleStage.PRE_INTEGRATION
+        or report.completion_events
+        or prior_merges.events
+    ):
+        return
+    report.pre_integration_snapshot = PreIntegrationSnapshot(
+        issues=issues,
+        open_prs=tuple(ctx.pull_requests()),
+        active_worktree_fingerprint=_run_state_fingerprint(run_state),
+        active_deviation_events=tuple(report.deviation_events),
+        completion_events=tuple(report.completion_events),
+        held_issue_numbers=prior_merges.held_issue_numbers,
+        completed_issue_numbers=prior_merges.completed_issue_numbers,
+        repair_attempted_issue_numbers=prior_merges.repair_attempted_issue_numbers,
+    )
+
+
 def execute_locked_cycle(
     dependencies: CycleExecutionDependencies[RuntimeT, RepairT],
     config: DispatcherConfig,
     collector: CycleTimingCollector | None = None,
     stage: CycleStage = CycleStage.FULL,
+    pre_integration_snapshot: PreIntegrationSnapshot | None = None,
 ) -> CycleReport:
     sink = config.progress
     with progress_phase(sink, "state_load"):
         run_state = dependencies.load_state(config.run_state_path)
         now = dependencies.now()
-    issues, ctx, recovery_report, prior_merges = dependencies.prepare_context(
-        run_state, config, now
-    )
-    with progress_phase(sink, "consistency"):
-        runtime = dependencies.start_consistency(config, run_state, issues, ctx)
-    repair_cycle = dependencies.new_repair_state()
-    repair_cycle.add_report(recovery_report)
-    report = dependencies.run_pipeline(
-        ctx,
-        issues,
-        run_state,
-        config,
-        now,
-        repair_cycle,
-        prior_merges.events,
-        stage=stage,
-    )
+    if _can_reuse_pre_integration_snapshot(
+        run_state, pre_integration_snapshot, dependencies, stage
+    ):
+        assert pre_integration_snapshot is not None
+        report, ctx, runtime, repair_cycle = _execute_reused_scheduling_cycle(
+            dependencies, run_state, config, now, pre_integration_snapshot
+        )
+    else:
+        issues, ctx, recovery_report, prior_merges = dependencies.prepare_context(
+            run_state, config, now
+        )
+        with progress_phase(sink, "consistency"):
+            runtime = dependencies.start_consistency(config, run_state, issues, ctx)
+        repair_cycle = dependencies.new_repair_state()
+        repair_cycle.add_report(recovery_report)
+        report = dependencies.run_pipeline(
+            ctx,
+            issues,
+            run_state,
+            config,
+            now,
+            repair_cycle,
+            prior_merges.events,
+            stage=stage,
+        )
+        report.discovered_children = getattr(issues, "discovered", None) or None
+        _maybe_attach_pre_integration_snapshot(
+            report, stage, issues, ctx, run_state, prior_merges
+        )
     with progress_phase(sink, "consistency_postprocessing"):
         dependencies.finish_consistency(runtime, report, ctx, now, config, repair_cycle)
     record_cycle_events(dependencies, report, now, config, collector)
@@ -203,6 +298,8 @@ def execute_cycle(
     dependencies: CycleExecutionDependencies[RuntimeT, RepairT],
     config: DispatcherConfig,
     stage: CycleStage = CycleStage.FULL,
+    *,
+    pre_integration_snapshot: PreIntegrationSnapshot | None = None,
 ) -> CycleReport:
     collector = None
     try:
@@ -224,4 +321,10 @@ def execute_cycle(
                         Path(config.run_state_path).with_suffix(".lock")
                     )
                 )
-            return execute_locked_cycle(dependencies, config, collector, stage=stage)
+            return execute_locked_cycle(
+                dependencies,
+                config,
+                collector,
+                stage=stage,
+                pre_integration_snapshot=pre_integration_snapshot,
+            )

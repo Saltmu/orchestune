@@ -547,6 +547,26 @@ def _load_state(config: DispatcherConfig, runtime: _LoopRuntime) -> RunState | N
         return None
 
 
+def _resolve_idle_children(
+    config: DispatcherConfig,
+    runtime: _LoopRuntime,
+    outcome: CycleExecutionOutcome,
+    pending: bool,
+    gate_report: dict | None,
+) -> list[IssueRecord]:
+    if pending or gate_report is not None or not _idle_cycle(outcome):
+        return []
+    run_result = outcome.run_result
+    cached = (
+        getattr(run_result.report, "discovered_children", None)
+        if run_result is not None
+        else None
+    )
+    if cached is not None:
+        return list(cached)
+    return _discover_children(config, runtime)
+
+
 def _after_cycle(
     config: DispatcherConfig,
     options: DispatchLoopOptions,
@@ -564,11 +584,7 @@ def _after_cycle(
     _emit_cycle_notes(session, outcome, config.parent_issue_number)
     pending = _integration_pending(outcome.run_result, config.parent_issue_number)
     gate_report = _review_gate_report(outcome.run_result, config.parent_issue_number)
-    children = (
-        _discover_children(config, runtime)
-        if not pending and gate_report is None and _idle_cycle(outcome)
-        else []
-    )
+    children = _resolve_idle_children(config, runtime, outcome, pending, gate_report)
     # A child can claim or complete while its Forge records are being fetched.
     state = _load_state(config, runtime)
     if gate_report is not None and _review_gate_stalled(outcome, state, gate_report):

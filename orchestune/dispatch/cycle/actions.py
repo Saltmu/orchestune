@@ -480,6 +480,7 @@ class CycleActionAdapter:
     def run_gc(self, events: tuple[CompletionEvent, ...]) -> GcPhaseResult:
         view = self._bound_view()
         tasks_by_issue = {task.issue_number: task for task in view.tasks()}
+        issues_by_number = {record.number: record for record in view.issue_records()}
         result = run_gc_phase(
             self._run_state,
             tasks_by_issue,
@@ -487,6 +488,7 @@ class CycleActionAdapter:
             list(events),
             view.pull_requests(),
             now=self._now,
+            issues_by_number=issues_by_number,
         )
         self._completion_events = list(result.completion_events)
         return result
