@@ -322,6 +322,151 @@ def _category_label(code: str, lang: Lang) -> str:
     return code
 
 
+_FIELD_EN: dict[str, tuple[str, str]] = {
+    "dispatch-target": (
+        "Dispatch Target (dispatch-target)",
+        "Execution target for agents. Auto-selected when unset (auto, local, claude-cli, agy-cli, codex-cli, grok-cli, cloud-routine, codex-cloud).",
+    ),
+    "ci-command": (
+        "CI Command (ci-command)",
+        "CI command run before task completion (e.g. pytest, ./scripts/local-ci.sh).",
+    ),
+    "max-concurrent": (
+        "Max Concurrent Tasks (max-concurrent)",
+        "Maximum concurrent tasks (integer >= 0; 0 means unlimited / scheduler default).",
+    ),
+    "max-launches-per-window": (
+        "Max Launches per Window (max-launches-per-window)",
+        "Maximum new launches per window (unset = unlimited, 0 = block new launches).",
+    ),
+    "window-seconds": (
+        "Launch Window Seconds (window-seconds)",
+        "Window duration in seconds for launch limits (integer >= 1).",
+    ),
+    "reviewer-bot": (
+        "Reviewer Bot (reviewer-bot)",
+        "Bot responsible for automatic PR reviews (unset / auto / claude / codex).",
+    ),
+    "skip-readiness-check": (
+        "Skip Readiness Check (skip-readiness-check)",
+        "Skip orchestune-readiness preflight checks for rules and CI config (default: false).",
+    ),
+    "task-timeout-seconds": (
+        "Task Timeout Seconds",
+        "Per-task timeout in seconds (integer >= 0).",
+    ),
+    "max-task-reclaims": (
+        "Max Task Reclaims",
+        "Maximum automatic reclaims after timeout (integer >= 0).",
+    ),
+    "early-death-window-seconds": (
+        "Early Death Window Seconds",
+        "Window in seconds to detect early process crashes (integer >= 0).",
+    ),
+    "max-early-death-retries": (
+        "Max Early Death Retries",
+        "Maximum retry attempts on early death (integer >= 0).",
+    ),
+    "early-death-backoff-seconds": (
+        "Early Death Backoff Seconds",
+        "Backoff wait in seconds before early-death retry (integer >= 0).",
+    ),
+    "not-needed-review-timeout-seconds": (
+        "Not-Needed Review Timeout Seconds",
+        "Timeout in seconds for not-needed review verdicts (integer >= 0).",
+    ),
+    "integration-dependency-timeout-seconds": (
+        "Integration Dependency Timeout Seconds",
+        "Timeout in seconds for integration dependency resolution (integer >= 1).",
+    ),
+    "integration-ci-timeout-seconds": (
+        "Integration CI Timeout Seconds",
+        "Timeout in seconds for integration CI execution (integer >= 1).",
+    ),
+    "integration-cycle-timeout-seconds": (
+        "Integration Cycle Timeout Seconds",
+        "Overall timeout in seconds for an integration cycle (integer >= 1).",
+    ),
+    "integration-cleanup-timeout-seconds": (
+        "Integration Cleanup Timeout Seconds",
+        "Timeout in seconds for post-integration cleanup (integer >= 1).",
+    ),
+    "integration-command-timeout-seconds": (
+        "Integration Command Timeout Seconds",
+        "Timeout in seconds for individual integration commands (integer >= 1).",
+    ),
+    "max-integration-timeout-retries": (
+        "Max Integration Timeout Retries",
+        "Maximum retries after integration timeout (integer >= 0; 0 stops on first timeout).",
+    ),
+    "integration-timeout-backoff-seconds": (
+        "Integration Timeout Backoff Seconds",
+        "Backoff wait in seconds before integration timeout retry (integer >= 1).",
+    ),
+    "stale-read-gate": (
+        "Stale Read Gate (stale-read-gate)",
+        "Stale-read gate mode: advisory (default) / required / off.",
+    ),
+    "max-tokens-per-window": (
+        "Max Tokens per Window",
+        "Total token budget per window (integer >= 0; unset = unlimited).",
+    ),
+    "max-tokens-per-task": (
+        "Max Tokens per Task",
+        "Per-task token budget (integer >= 0; unset = unlimited).",
+    ),
+    "run-state-path": (
+        "Run State Path (run-state-path)",
+        "Path to Orchestune run-state ledger file (relative path recommended).",
+    ),
+    "worktree-root": (
+        "Worktree Root (worktree-root)",
+        "Root directory for task worktrees (relative path recommended).",
+    ),
+    "log-dir": (
+        "Log Directory (log-dir)",
+        "Directory for agent execution logs (relative path recommended).",
+    ),
+    "events-log-path": (
+        "Events Log Path (events-log-path)",
+        "Path to events log file (relative path recommended).",
+    ),
+    "report-dir": (
+        "Report Directory (report-dir)",
+        "Directory for dispatch reports (relative path recommended).",
+    ),
+    "not-needed-review-state-path": (
+        "Not-Needed Review State Path",
+        "Path to not-needed review state ledger (relative path recommended).",
+    ),
+}
+
+
+def _field_label(q: QuestionSpec, lang: Lang) -> str:
+    if lang == "en" and q.key in _FIELD_EN:
+        return _FIELD_EN[q.key][0]
+    return q.label
+
+
+def _field_help(q: QuestionSpec, lang: Lang, suggestion: str | None) -> str:
+    base = _FIELD_EN[q.key][1] if (lang == "en" and q.key in _FIELD_EN) else q.help_text
+    default_code = q.get_code_default()
+    hints: list[str] = []
+    if default_code is not None:
+        hints.append(_t("default_hint", lang, val=default_code))
+    if suggestion is not None:
+        hints.append(_t("suggest_hint", lang, val=suggestion))
+    return f"{base}\n({' / '.join(hints)})" if hints else base
+
+
+def _label_id(key: str) -> str:
+    return f"label-{key.replace('-', '_')}"
+
+
+def _help_id(key: str) -> str:
+    return f"help-{key.replace('-', '_')}"
+
+
 def _widget_id(key: str) -> str:
     return f"field-{key.replace('-', '_')}"
 
@@ -592,18 +737,15 @@ if _TEXTUAL_AVAILABLE:
             val = self._values.get(q.key)
             default_code = q.get_code_default()
             suggestion = self._session.suggestions.get(q.key)
-            hints: list[str] = []
-            if default_code is not None:
-                hints.append(_t("default_hint", self._lang, val=default_code))
-            if suggestion is not None:
-                hints.append(_t("suggest_hint", self._lang, val=suggestion))
-            help_line = q.help_text
-            if hints:
-                help_line = f"{help_line}\n({' / '.join(hints)})"
+            help_line = _field_help(q, self._lang, suggestion)
 
             with Vertical(classes="field-card"):
-                yield Static(q.label, classes="field-label")
-                yield Static(help_line, classes="field-help")
+                yield Static(
+                    _field_label(q, self._lang),
+                    id=_label_id(q.key),
+                    classes="field-label",
+                )
+                yield Static(help_line, id=_help_id(q.key), classes="field-help")
                 if q.input_kind == "choice":
                     choices = q.choices or []
                     options = [(c, c) for c in choices]
@@ -640,7 +782,8 @@ if _TEXTUAL_AVAILABLE:
             return sum(
                 1
                 for q in cat.questions
-                if self._values.get(q.key) != self._session.initial_values.get(q.key)
+                if q.key in self._field_errors
+                or self._values.get(q.key) != self._session.initial_values.get(q.key)
             )
 
         def _total_modified(self) -> int:
@@ -662,11 +805,21 @@ if _TEXTUAL_AVAILABLE:
                 self.query_one(f"#cat-label-{cat.code}", Label).update(
                     self._format_cat_item(cat)
                 )
+            self._refresh_field_texts()
             self.query_one("#btn-preview", Button).label = _t(
                 "preview_save", self._lang
             )
             self.query_one("#btn-cancel", Button).label = _t("cancel", self._lang)
             self._refresh_status_bar()
+
+        def _refresh_field_texts(self) -> None:
+            for key, q in self._question_by_key.items():
+                self.query_one(f"#{_label_id(key)}", Static).update(
+                    _field_label(q, self._lang)
+                )
+                self.query_one(f"#{_help_id(key)}", Static).update(
+                    _field_help(q, self._lang, self._session.suggestions.get(key))
+                )
 
         def _refresh_status_bar(self) -> None:
             err_count = len(self._field_errors)

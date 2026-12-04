@@ -110,6 +110,12 @@ class TestConfigWizardTuiPilot:
                 await pilot.pause()
                 assert app._lang == "en"
                 assert "Basic" in str(app.query_one("#cat-label-basic").render())
+                assert "CI Command" in str(
+                    app.query_one("#label-ci_command", Static).render()
+                )
+                assert "CI command run before task completion" in str(
+                    app.query_one("#help-ci_command", Static).render()
+                )
 
                 await pilot.press("f3")
                 await pilot.pause()
@@ -132,6 +138,31 @@ class TestConfigWizardTuiPilot:
         assert switched_theme == "tokyo-night"
         assert result is not None and result.status == "cancelled"
         assert not (tmp_path / "orchestune.toml").exists()
+
+    def test_invalid_only_edit_still_prompts_discard_confirmation(
+        self, tmp_path: Path
+    ) -> None:
+        toml_path = tmp_path / "orchestune.toml"
+        toml_path.write_text("max-concurrent = 2\n", encoding="utf-8")
+
+        async def _scenario() -> tuple[bool, WizardResult | None]:
+            session = _prepare_session("edit", tmp_path)
+            app = ConfigWizardApp(session, lang="en")
+            async with app.run_test(size=(120, 40)) as pilot:
+                app.query_one("#field-max_concurrent", Input).value = "2x"
+                await pilot.pause()
+                assert "max-concurrent" in app._field_errors
+
+                await pilot.press("ctrl+q")
+                await pilot.pause()
+                modal_shown = app.screen.query_one("#modal-title", Static) is not None
+                await pilot.click("#btn-confirm-discard")
+                await pilot.pause()
+            return modal_shown, app.return_value
+
+        modal_shown, result = asyncio.run(_scenario())
+        assert modal_shown is True
+        assert result is not None and result.status == "cancelled"
 
 
 class TestConfigCliTuiRouting:
