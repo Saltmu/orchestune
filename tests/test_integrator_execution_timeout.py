@@ -235,7 +235,7 @@ class TestConfirmedTimeout:
     ) -> None:
         integrator_env.set_done_issues(
             make_done_issue(1, subtask_id="task-1"),
-            make_done_issue(2, subtask_id="task-2"),
+            make_done_issue(2, subtask_id="task-2", depends_on=("task-1",)),
         )
         _git(integrator_env)
         # task-1 passes CI, task-2 times out: the whole cycle is abandoned.
@@ -453,8 +453,8 @@ class TestBounds:
     ) -> None:
         integrator_env.set_done_issues(
             make_done_issue(1, subtask_id="task-1"),
-            make_done_issue(2, subtask_id="task-2"),
-            make_done_issue(3, subtask_id="task-3"),
+            make_done_issue(2, subtask_id="task-2", depends_on=("task-1",)),
+            make_done_issue(3, subtask_id="task-3", depends_on=("task-2",)),
         )
         _git(integrator_env)
         limits: list[float] = []
