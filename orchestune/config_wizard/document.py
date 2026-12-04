@@ -388,11 +388,14 @@ class ConfigDocument:
         return self.inherited_values[matched]
 
     def get_effective_value(self, key: str) -> Any:
-        """Retrieve effective value (local override first, then pyproject.toml base)."""
-        val = self.get_value(key)
-        if val is not None:
-            return val
-        return self.get_inherited_value(key)
+        """Retrieve effective value (per-key merged over pyproject.toml base)."""
+        if not self.inherited_values:
+            return self.get_value(key)
+        effective = self.effective_data()
+        matched = self._find_key_in(effective, key)
+        if matched is None:
+            return None
+        return effective[matched]
 
     def effective_data(self) -> dict[str, Any]:
         """Return the effective merged configuration dict for diagnosis/validation."""

@@ -521,3 +521,27 @@ def test_edit_writes_only_overridden_key_while_keeping_other_inherited_keys(
     assert "ci-command" not in saved
     assert "dispatch-target" not in saved
     assert "max-concurrent" not in saved
+
+
+def test_reviewer_suggestion_uses_merged_reviewer_by_target_in_edit_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from orchestune.config_wizard.document import ConfigDocument
+    from orchestune.config_wizard.wizard import _reviewer_suggestion
+
+    monkeypatch.setattr(
+        wizard.shutil, "which", lambda name: "/bin/claude" if name == "claude" else None
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.orchestune]\ndispatch-target = "codex-cli"\n\n'
+        '[tool.orchestune.reviewer-by-target]\ncodex-cli = "codex"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "orchestune.toml").write_text(
+        '[reviewer_by_target]\nclaude-cli = "codex"\n',
+        encoding="utf-8",
+    )
+
+    doc = ConfigDocument.load(tmp_path, mode="edit")
+    prompt = MockPromptPort()
+    assert _reviewer_suggestion(doc, prompt) is None

@@ -172,3 +172,21 @@ def test_edit_mode_exposes_inherited_pyproject_values_without_mutating_target(
     assert doc.effective_data()["ci-command"] == "pytest -q"
     assert doc.effective_data()["reviewer-bot"] == "claude"
     assert doc.to_toml_string() == local_content
+
+
+def test_edit_mode_get_effective_value_merges_nested_tables(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.orchestune.reviewer-by-target]\ncodex-cli = "codex"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "orchestune.toml").write_text(
+        '[reviewer_by_target]\nclaude-cli = "codex"\n',
+        encoding="utf-8",
+    )
+
+    doc = ConfigDocument.load(tmp_path, mode="edit")
+
+    assert doc.get_effective_value("reviewer_by_target") == {
+        "codex-cli": "codex",
+        "claude-cli": "codex",
+    }
