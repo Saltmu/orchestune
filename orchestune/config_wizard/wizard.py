@@ -373,12 +373,9 @@ def _run_advanced_menu(doc: ConfigDocument, prompt: PromptPort) -> None:
         questions = ADVANCED_QUESTIONS.get(selected, [])
         for q in questions:
             curr = doc.get_value(q.key)
-<<<<<<< HEAD
-            new_val = _ask_single_question(q, curr, prompt)
-            if new_val is not None:
-                doc.set_value(q.key, new_val)
-            elif curr is not None and new_val is None and q.allow_unset:
-                doc.delete_value(q.key)
+            inherited = doc.get_inherited_value(q.key)
+            new_val = _ask_single_question(q, curr, prompt, inherited_val=inherited)
+            _apply_question_answer(doc, q, curr, inherited, new_val)
 
 
 def _apply_runtime_path_defaults_or_notice(
@@ -400,8 +397,3 @@ def _apply_runtime_path_defaults_or_notice(
             "  3. orchestune.toml の run-state-path / worktree-root / log-dir / events-log-path / not-needed-review-state-path を更新する\n"
             "  4. orchestune doctor を実行して設定と .gitignore 除外を確認する"
         )
-=======
-            inherited = doc.get_inherited_value(q.key)
-            new_val = _ask_single_question(q, curr, prompt, inherited_val=inherited)
-            _apply_question_answer(doc, q, curr, inherited, new_val)
->>>>>>> af1aa112 (fix(config): align source attribution and config_wizard with per-key merge (#2131))
