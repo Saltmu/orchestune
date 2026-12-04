@@ -104,6 +104,8 @@ class IntegrationReport(TypedDict, total=False):
     semantic_review_dispatched: bool
     read_gate: dict[str, Any]
     semantic_review_phase: str
+    escalation_reason: str | None
+    semantic_operation_status: str | None
     attempt_id: str
     deferred_tasks: list[str]
     newly_included: list[str]

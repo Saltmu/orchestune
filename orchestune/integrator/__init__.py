@@ -256,12 +256,12 @@ class IntegrationPipeline(IntegrationComponent):
             final_report["semantic_review_dispatched"] = ctx.semantic_review_dispatched
             final_report["newly_included"] = ctx.newly_included
             final_report["deferred_tasks"] = list(ctx.deferred_tasks)
-            if ctx.attempt_identity is not None:
-                final_report["attempt_id"] = ctx.attempt_identity.attempt_id
-            if ctx.semantic_review_state is not None:
-                final_report["semantic_review_phase"] = (
-                    ctx.semantic_review_state.phase.value
-                )
+        if ctx.status in (
+            IntegrationStatus.SUCCESS,
+            IntegrationStatus.SEMANTIC_REVIEW_PENDING,
+            IntegrationStatus.REVIEW_GATE_BLOCKED,
+        ):
+            _attach_semantic_context(ctx, final_report)
         if ctx.failed_tasks:
             final_report["failed"] = ctx.failed_tasks
             final_report["failed_reasons"] = ctx.failed_reasons
@@ -452,6 +452,23 @@ class SingleIssueIntegrator(IntegrationComponent):
             report["status"] = IntegrationStatus(outcome.status)
             report["error"] = outcome.failures[0].detail if outcome.failures else ""
         return report
+
+
+def _attach_semantic_context(
+    ctx: IntegrationContext, final_report: IntegrationReport
+) -> None:
+    if ctx.integration_pr_number is not None:
+        final_report["integration_pr_number"] = ctx.integration_pr_number
+    if ctx.attempt_identity is not None:
+        final_report["attempt_id"] = ctx.attempt_identity.attempt_id
+    state = ctx.semantic_review_state
+    if state is None:
+        return
+    final_report["semantic_review_phase"] = state.phase.value
+    if state.escalation_reason:
+        final_report["escalation_reason"] = state.escalation_reason
+    if state.operation_status is not None:
+        final_report["semantic_operation_status"] = state.operation_status.value
 
 
 class Integrator:
