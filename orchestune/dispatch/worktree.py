@@ -255,7 +255,8 @@ def _handle_launch_error(
     if isinstance(e, subprocess.CalledProcessError) and e.stderr:
         error_details = f" (stderr: {e.stderr.strip()})"
     print(
-        f"Error: Failed to create worktree or launch for issue #{task.issue_number}: {e}{error_details}",
+        f"Error: Failed to create worktree or launch for issue #{task.issue_number}: {e}{error_details} "
+        f"(check git worktree list/disk space or run orchestune recover --issue {task.issue_number})",
         file=sys.stderr,
     )
     return LaunchResult(
@@ -534,7 +535,8 @@ def _handle_backup_error(
     )
     print(
         f"Error: Failed to back up uncommitted changes for issue "
-        f"#{issue_number} before recreation: {backup_error}",
+        f"#{issue_number} before recreation: {backup_error} "
+        "(manual action: inspect and commit or stash changes in the worktree before retrying)",
         file=sys.stderr,
     )
     return LaunchResult(
@@ -560,7 +562,8 @@ def _resolve_worktree_or_early_result(
         worktree_path = _resolve_worktree_path(worktree_root, branch_name)
     except ValueError as e:
         print(
-            f"Error: Invalid branch name {branch_name!r} for issue #{task.issue_number}: {e}",
+            f"Error: Invalid branch name {branch_name!r} for issue #{task.issue_number}: {e} "
+            "(manual action: fix subtask_id in the Issue Footprint YAML)",
             file=sys.stderr,
         )
         return None, LaunchResult(

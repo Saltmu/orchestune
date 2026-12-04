@@ -357,7 +357,11 @@ class PushTempBranchStep(IntegrationComponent):
             }
         except (subprocess.CalledProcessError, OSError) as error:
             push_error = getattr(error, "stderr", None) or str(error)
-            print(f"Failed to push temp branch: {push_error}", file=sys.stderr)
+            print(
+                f"Failed to push temp branch: {push_error} "
+                "(will retry next cycle; check git remote push permissions/network)",
+                file=sys.stderr,
+            )
             return {
                 "status": IntegrationStatus.FAILED_TO_PUSH_TEMP_BRANCH,
                 "error": push_error,
@@ -393,7 +397,11 @@ class EnsureIntegrationPrStep(IntegrationComponent):
                 "integration_pr_number": pr_number,
             }
         except Exception as error:  # noqa: BLE001 - boundary: turn preparation failure into a visible integration report
-            print(f"Warning: failed to ensure integration PR: {error}", file=sys.stderr)
+            print(
+                f"Warning: failed to ensure integration PR: {error} "
+                "(will retry next cycle; check gh auth status and PR permissions)",
+                file=sys.stderr,
+            )
             return {"status": IntegrationStatus.SUCCESS, "integration_pr_number": None}
 
 
@@ -679,7 +687,8 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
                 )
             except Exception as error:  # noqa: BLE001 - boundary: report label restoration failure for operator recovery
                 print(
-                    f"Warning: Failed to restore status:blocked-human-review on parent issue #{parent_issue_number}: {error}",
+                    f"Warning: Failed to restore status:blocked-human-review on parent issue #{parent_issue_number}: {error} "
+                    f"(manual action: verify status:blocked-human-review label on issue #{parent_issue_number})",
                     file=sys.stderr,
                 )
 
@@ -726,7 +735,8 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
         except Exception as error:  # noqa: BLE001 - boundary: report review-gate side-effect failures without marking work complete
             print(
                 f"Warning: Failed to escalate parent issue #{parent_issue_number} "
-                f"to status:blocked-human-review: {error}",
+                f"to status:blocked-human-review: {error} "
+                f"(manual action: inspect parent issue #{parent_issue_number} and add status:blocked-human-review if needed)",
                 file=sys.stderr,
             )
 
@@ -765,7 +775,8 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
             return None
         except (subprocess.CalledProcessError, OSError) as error:
             print(
-                f"Warning: Failed to update parent branch for integration PR #{ctx.integration_pr_number}: {error}",
+                f"Warning: Failed to update parent branch for integration PR #{ctx.integration_pr_number}: {error} "
+                f"(will retry next cycle; if diverged, inspect PR #{ctx.integration_pr_number} and rebase)",
                 file=sys.stderr,
             )
             self._comment_on_merge_failure(ctx, error)
@@ -863,7 +874,8 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
                 ctx.forge.delete_branch(ctx.temp_branch)
         except Exception as error:  # noqa: BLE001 - boundary: report temp-branch deletion failure and keep the cleanup pending
             print(
-                f"Warning: Failed to delete remote branch '{ctx.temp_branch}': {error}",
+                f"Warning: Failed to delete remote branch '{ctx.temp_branch}': {error} "
+                "(safe to ignore or delete the stale remote branch manually)",
                 file=sys.stderr,
             )
 
@@ -1039,7 +1051,8 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
             ctx.forge.add_label(parent_issue_number, _PARENT_BRANCH_STALE_LABEL)
         except Exception as error:  # noqa: BLE001 - boundary: report each status or notice write failure for recovery
             print(
-                f"Warning: Failed to mark parent issue #{ctx.config.parent_issue_number} as parent-branch-stale: {error}",
+                f"Warning: Failed to mark parent issue #{ctx.config.parent_issue_number} as parent-branch-stale: {error} "
+                f"(will retry next cycle; inspect parent issue #{ctx.config.parent_issue_number} on GitHub)",
                 file=sys.stderr,
             )
 
@@ -1074,7 +1087,8 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
                 closed_issues.append(task.issue_number)
             except Exception as error:  # noqa: BLE001 - boundary: report child close failure while retaining integration evidence
                 print(
-                    f"Warning: Failed to close issue #{task.issue_number} after auto-merge: {error}",
+                    f"Warning: Failed to close issue #{task.issue_number} after auto-merge: {error} "
+                    f"(will retry next cycle or close issue #{task.issue_number} manually)",
                     file=sys.stderr,
                 )
         return closed_issues

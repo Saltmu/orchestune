@@ -113,3 +113,84 @@ def format_layer2_review_gate_guidance(report: Mapping[str, Any]) -> str | None:
         parts.append(f"op={op_str}")
     commands = _layer2_next_commands(pr, phase_str, esc_str, op_str)
     return f"{' '.join(parts)}; run: {commands}"
+
+
+_INTEGRATOR_WARNING_STATUSES = frozenset(
+    {
+        "execution_cleanup_failed",
+        "execution_retry_exhausted",
+        "execution_indeterminate",
+    }
+)
+_SEMANTIC_WARNING_STATUSES = frozenset(
+    {"held", "escalated", "state_unreadable", "invalidated", "error"}
+)
+
+
+def format_integrator_warning_guidance(
+    report: Mapping[str, Any], *, parent: int | None = None
+) -> str | None:
+    """Format next-step guidance for non-review-gate Integrator warning statuses."""
+    status = str(report.get("status") or "")
+    if status not in _INTEGRATOR_WARNING_STATUSES:
+        return None
+    parts: list[str] = []
+    pr = report.get("integration_pr_number")
+    if isinstance(pr, int) and not isinstance(pr, bool) and pr > 0:
+        parts.append(f"pr=#{pr}")
+    error = report.get("error")
+    if isinstance(error, str) and error.strip():
+        parts.append(f"reason={error.strip().splitlines()[0]}")
+    detail = " ".join(parts) if parts else f"status={status}"
+    commands: list[str] = []
+    if parent is not None and parent > 0:
+        commands.append(f"orchestune status -p {parent}")
+        commands.append(f"orchestune blocked -p {parent} --detail")
+    if isinstance(pr, int) and not isinstance(pr, bool) and pr > 0:
+        commands.append(f"orchestune review status --pr {pr}")
+    if not commands:
+        commands.append("inspect git worktree/branch state and retry")
+    return f"{detail}; run: {' (or '.join(commands[:2]) + (')' if len(commands) >= 2 else '')}"
+
+
+def format_semantic_review_warning_guidance(report: Mapping[str, Any]) -> list[str]:
+    """Format next-step guidance lines for Semantic Review Cycle Report warnings."""
+    lines: list[str] = []
+    for attempt in report.get("attempts", []) or []:
+        if not isinstance(attempt, Mapping):
+            continue
+        status = str(attempt.get("status") or "")
+        if status not in _SEMANTIC_WARNING_STATUSES:
+            continue
+        pr = attempt.get("pr_number")
+        details = attempt.get("details")
+        reason = details.get("reason") if isinstance(details, Mapping) else None
+        pr_part = (
+            f"pr=#{pr} "
+            if isinstance(pr, int) and not isinstance(pr, bool) and pr > 0
+            else ""
+        )
+        reason_part = (
+            f"reason={reason}"
+            if isinstance(reason, str) and reason
+            else f"status={status}"
+        )
+        cmd = (
+            f"orchestune review status --pr {pr}"
+            if isinstance(pr, int) and not isinstance(pr, bool) and pr > 0
+            else "inspect open integration PR comments"
+        )
+        lines.append(f"{pr_part}{reason_part}; run: {cmd}")
+    for entry in report.get("cleanup", []) or []:
+        if not isinstance(entry, Mapping) or str(entry.get("status") or "") != "failed":
+            continue
+        pr = entry.get("pr_number")
+        pr_part = (
+            f"pr=#{pr} "
+            if isinstance(pr, int) and not isinstance(pr, bool) and pr > 0
+            else ""
+        )
+        lines.append(
+            f"{pr_part}semantic review cleanup failed; inspect stale temp branch/worktree manually or retry next cycle"
+        )
+    return lines

@@ -31,7 +31,11 @@ from orchestune.integrator.coordinator import (
     IntegrationCoordinator,
     process_pending_not_needed_reviews,
 )
-from orchestune.operator_guidance import format_layer2_review_gate_guidance
+from orchestune.operator_guidance import (
+    format_integrator_warning_guidance,
+    format_layer2_review_gate_guidance,
+    format_semantic_review_warning_guidance,
+)
 
 _INTEGRATOR_SUCCESS_STATUSES = {
     IntegrationStatus.SUCCESS,
@@ -51,20 +55,23 @@ def _decide_semantic_review_enabled() -> bool:
 
 
 def _emit_layer2_guidance_hint(report: dict) -> None:
+    for line in format_semantic_review_warning_guidance(report):
+        print(f"Hint: semantic_review {line}", file=sys.stderr)
     targets = [report]
     details = report.get("details")
     if isinstance(details, dict):
         targets.extend(v for v in details.values() if isinstance(v, dict))
     for item in targets:
         status = str(item.get("status") or "")
-        if status not in {
+        if status in {
             IntegrationStatus.REVIEW_GATE_BLOCKED.value,
             IntegrationStatus.SEMANTIC_REVIEW_PENDING.value,
         }:
-            continue
-        guidance = format_layer2_review_gate_guidance(item)
-        if guidance is not None:
-            print(f"Hint: {status} {guidance}", file=sys.stderr)
+            guidance = format_layer2_review_gate_guidance(item)
+            if guidance is not None:
+                print(f"Hint: {status} {guidance}", file=sys.stderr)
+        elif (exec_hint := format_integrator_warning_guidance(item)) is not None:
+            print(f"Hint: {status} {exec_hint}", file=sys.stderr)
 
 
 def _run_best_effort_phase(
