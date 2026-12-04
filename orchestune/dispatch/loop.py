@@ -43,6 +43,11 @@ from orchestune.ledger.active_lifecycle import ActiveWorktreeLifecycle, lifecycl
 from orchestune.ledger.active_records import ActiveWorktree
 from orchestune.ledger.run_state import RunState, load_run_state_readonly
 from orchestune.models import IssueRecord
+from orchestune.operator_guidance import (
+    format_integrator_warning_guidance,
+    format_layer2_review_gate_guidance,
+    format_semantic_review_warning_guidance,
+)
 
 
 class DispatchLoopExitCode(IntEnum):
@@ -241,16 +246,21 @@ def _review_gate_line(report: dict[str, Any], parent: int) -> str:
     )
     if failures:
         detail = f"targets={_format_limited(failures)}"
-    else:
-        error = report.get("error")
-        first_line = (
-            error.strip().splitlines()[0]
-            if isinstance(error, str) and error.strip()
-            else "unknown"
+        return (
+            f"[orchestune:loop] review_gate_blocked {detail}; "
+            f"run: orchestune status -p {parent}"
         )
-        detail = f"reason={first_line}"
+    layer2 = format_layer2_review_gate_guidance(report)
+    if layer2 is not None:
+        return f"[orchestune:loop] review_gate_blocked {layer2}"
+    error = report.get("error")
+    first_line = (
+        error.strip().splitlines()[0]
+        if isinstance(error, str) and error.strip()
+        else "unknown"
+    )
     return (
-        f"[orchestune:loop] review_gate_blocked {detail}; "
+        f"[orchestune:loop] review_gate_blocked reason={first_line}; "
         f"run: orchestune status -p {parent}"
     )
 
@@ -276,6 +286,27 @@ def _held_completions(result: Any) -> tuple[list[tuple[int, str]], bool]:
     return held, has_other
 
 
+def _phase_warning_lines(result: Any, parent: int) -> list[str]:
+    lines: list[str] = []
+    seen: set[int] = set()
+    for attr in ("post_cycle_results", "integration_results"):
+        for phase in getattr(result, attr, ()) or ():
+            phase_id = id(phase)
+            if phase_id in seen:
+                continue
+            seen.add(phase_id)
+            report = getattr(phase, "report", None)
+            if not isinstance(report, dict):
+                continue
+            exec_hint = format_integrator_warning_guidance(report, parent=parent)
+            if exec_hint is not None:
+                status = str(report.get("status") or "warning")
+                lines.append(f"[orchestune:loop] {status} {exec_hint}")
+            for sem_line in format_semantic_review_warning_guidance(report):
+                lines.append(f"[orchestune:loop] semantic_review {sem_line}")
+    return lines
+
+
 def _cycle_status_lines(outcome: CycleExecutionOutcome, parent: int) -> list[str]:
     result = outcome.run_result
     if result is None:
@@ -283,12 +314,18 @@ def _cycle_status_lines(outcome: CycleExecutionOutcome, parent: int) -> list[str
     lines: list[str] = []
     if gate_report := _review_gate_report(result, parent):
         lines.append(_review_gate_line(gate_report, parent))
+    lines.extend(_phase_warning_lines(result, parent))
     held, _ = _held_completions(result)
     if held:
         held_items = [
             f"#{num}({reason})" if reason else f"#{num}" for num, reason in held
         ]
-        lines.append(f"[orchestune:loop] handoff_held={_format_limited(held_items)}")
+        first_issue = held[0][0]
+        lines.append(
+            f"[orchestune:loop] handoff_held={_format_limited(held_items)}; "
+            f"run: orchestune blocked -p {parent} --detail "
+            f"(or orchestune recover --issue {first_issue})"
+        )
     skips = getattr(result.report, "skips", ()) or ()
     skip_items = [
         f"#{skip.issue_number}({skip.reason})"
@@ -299,7 +336,10 @@ def _cycle_status_lines(outcome: CycleExecutionOutcome, parent: int) -> list[str
         and skip.reason
     ]
     if skip_items:
-        lines.append(f"[orchestune:loop] skipped={_format_limited(skip_items)}")
+        lines.append(
+            f"[orchestune:loop] skipped={_format_limited(skip_items)}; "
+            f"run: orchestune blocked -p {parent} --detail"
+        )
     return lines
 
 
@@ -597,9 +637,13 @@ def _summary(
             or f"Issue #{parent} has no child issues; specify a parent Issue with -p <N>"
         )
     elif reason == LoopStopReason.LOCK_CONTENDED:
-        action = "Another orchestune dispatch --loop is running in this repository"
+        lock_file = Path(config.run_state_path).with_suffix(".dispatch-loop.lock")
+        action = (
+            "Another orchestune dispatch --loop is running in this repository "
+            f"(lock: {lock_file}; wait for the active process or verify it exited)"
+        )
     elif reason == LoopStopReason.AUTH_ERROR:
-        action = "Check forge credentials before restarting"
+        action = "Check forge credentials before restarting (run: gh auth status)"
     line = (
         f"[orchestune:loop] {reason.value} exit_code={int(_EXIT_CODES[reason])} cycles={session.cycles} "
         f"elapsed={int(elapsed)}s latest_report={session.latest_report or '-'}; {action}"

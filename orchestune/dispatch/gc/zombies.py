@@ -286,7 +286,8 @@ def _record_reclaim(
             run_state.task_reclaim_counts[reclaim.active.core.issue_number] = previous
         print(
             f"Warning: skipping GC reclaim of issue #{reclaim.active.core.issue_number}: "
-            f"failed to persist the reclaim count to {config.run_state_path}: {e}",
+            f"failed to persist the reclaim count to {config.run_state_path}: {e} "
+            "(will retry next cycle; check write access to run_state.json)",
             file=sys.stderr,
         )
         return False
@@ -354,7 +355,8 @@ def _escalate_backup_failure(
     except Exception as e:  # noqa: BLE001 - 1タスクの失敗でサイクルを止めない
         print(
             f"Warning: failed to escalate the GC reclaim of issue "
-            f"#{reclaim.active.core.issue_number} after a WIP backup failure: {e}",
+            f"#{reclaim.active.core.issue_number} after a WIP backup failure: {e} "
+            f"(manual action: back up worktree changes or run orchestune recover --issue {reclaim.active.core.issue_number})",
             file=sys.stderr,
         )
         if not released:
@@ -503,7 +505,8 @@ def _mark_reclaim_for_retry(
     """
     print(
         f"Warning: failed to apply the GC reclaim of issue "
-        f"#{reclaim.active.core.issue_number} on GitHub: {error}",
+        f"#{reclaim.active.core.issue_number} on GitHub: {error} "
+        "(will retry next cycle; run gh auth status if it persists)",
         file=sys.stderr,
     )
     active = run_state.active_worktrees.get(reclaim.key)
@@ -643,7 +646,8 @@ def _execute_reclaim_lifecycle(
             return None
         print(
             f"Warning: applied the GC reclaim of issue "
-            f"#{active.core.issue_number} but a later step failed: {e}",
+            f"#{active.core.issue_number} but a later step failed: {e} "
+            f"(run orchestune gc or orchestune recover --issue {active.core.issue_number} to inspect)",
             file=sys.stderr,
         )
     settle_once()
