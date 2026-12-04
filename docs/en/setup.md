@@ -1,5 +1,9 @@
 # Setup Guide
 
+[English](setup.md) | [日本語](../ja/setup.md)
+
+> **Documentation Layers**: [Quickstart](quickstart.md) (try in 5 minutes) | [Operator Guide](operator-guide.md) (daily operations & troubleshooting) | **Reference** (**Setup Guide (you are here)** / [Usage & Command Reference](usage.md))
+
 This guide describes how to install Orchestune, register its skills with various AI assistants (Claude Code, Codex CLI, Antigravity, Grok CLI), and configure the cloud execution environment (Claude Code Cloud Routine).
 
 ---
@@ -105,11 +109,30 @@ Orchestune natively supports Windows NT/10/11 environments:
 - **File Locking**: Cross-platform lock (`file_lock`) uses `msvcrt` on Windows and `fcntl` on POSIX.
 - **Development & Local CI**: When developing Orchestune itself inside a cloned repository, PowerShell scripts `.\scripts\setup-git-hooks.ps1` and `.\scripts\local-ci.ps1` are available for local CI and Git hook setup (see [CONTRIBUTING.md](../../CONTRIBUTING.md)).
 
+### Automated Setup for 2-CPU Linux VMs (`scripts/setup-vm-env.sh`)
+
+To align a remote Linux VM (such as an Ubuntu 24.04 2-CPU VM or Antigravity VM) with Orchestune's local CI requirements in one idempotent step, use `scripts/setup-vm-env.sh`:
+
+```bash
+# Verify and install any missing components (idempotent)
+./scripts/setup-vm-env.sh
+
+# Read-only check without modifying the environment (exit 0 if ready, 1 if missing)
+./scripts/setup-vm-env.sh --check-only
+```
+
+The script verifies or installs Python dependencies via `uv sync`, a SHA-256-verified Node.js release matching `package.json` `engines.node`, the pinned Quint toolchain (`./scripts/quint-check.sh`), the Git pre-commit hook and `gitleaks` (`./scripts/setup-git-hooks.sh`), and checks `gh` authentication status (advisory warning only). The following environment variables can override defaults when needed:
+
+- `ORCHESTUNE_NODE_VERSION`: Pinned Node.js release (default: `v24.21.0`)
+- `ORCHESTUNE_NODE_DIST_BASE`: Node.js distribution base URL (default: `https://nodejs.org/dist`)
+- `ORCHESTUNE_NODE_LIB_DIR`: Unpack directory for the Node.js archive
+- `ORCHESTUNE_NODE_BIN_DIR`: Symlink directory for `node` / `npm` / `npx`
+
 ---
 
 ## 2. Installing and Managing Skills for AI Assistants
 
-The AI agent needs to know that the `orchestune`, `orchestune-provision`, and `orchestune-dispatch` skills exist. Orchestune provides a dedicated installer (`orchestune skills`) to distribute and manage skills for supported coding agents:
+The AI agent needs to know that the `orchestune`, `orchestune-provision`, `orchestune-dispatch`, `orchestune-worker`, and `orchestune-readiness` skills exist (when adopting Orchestune in another repository, run `orchestune skills install --target all --scope project` from that repository's root directory). Orchestune provides a dedicated installer (`orchestune skills`) to distribute and manage skills for supported coding agents:
 - **Codex CLI**: `.agents/skills/` (project) or `~/.agents/skills/` (user)
 - **Antigravity IDE**: `.agents/skills/` (project) or `~/.gemini/config/skills/` (user)
 - **Antigravity CLI**: `.agents/skills/` (project) or `~/.gemini/antigravity-cli/skills/` (user)

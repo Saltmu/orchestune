@@ -1,5 +1,9 @@
 # Usage & Command Reference
 
+[English](usage.md) | [日本語](../ja/usage.md)
+
+> **Documentation Layers**: [Quickstart](quickstart.md) (try in 5 minutes) | [Operator Guide](operator-guide.md) (daily operations & troubleshooting) | **Reference** ([Setup Guide](setup.md) / **Usage & Command Reference (you are here)**)
+
 ## Preview and apply quick reference
 
 The behavior of a command run with no extra option, and the option that switches between preview and apply, differ by command. Check this table before running one.
@@ -571,7 +575,8 @@ For tasks intended to use high reasoning with `Luna` or `HIGH` with Gemini Flash
 | :--- | :--- | :--- |
 | `reviewer-bot` | `"auto"` | Reviewer requested after implementation (`"auto"`, `"claude"`, `"codex"`). `auto` uses the sole review CLI on PATH when exactly one is installed; otherwise it maps Claude targets to Codex, and Codex/agy/Grok targets to Claude. Override the mapping per target with `[reviewer_by_target]` (below); an explicit `"claude"`/`"codex"` always wins. |
 | `ci-command` | `"./scripts/local-ci.sh"` | The CI command the Integrator runs on the integration branch (a shell-like string parsed with shlex or string list, e.g. `"make ci"`). Set this explicitly when the platform default script is absent; apply dispatch otherwise exits with code 2 before reserving reports. |
-| `ci-evidence-source` | `"local"` | CI evidence source accepted by `orchestune complete` (`"local"`, `"remote"`, `"local-or-remote"`, `"local-fast-and-remote"`). `"local-fast-and-remote"` accepts local `fast` evidence only when remote Required Checks (`full`) also pass during `orchestune complete` (falling back fail-closed to local `full` when offline or remote checks are unavailable). |
+| `ci-evidence-source` | `"local"` | CI evidence source accepted by `orchestune complete` (`"local"`, `"remote"`, `"local-or-remote"`, `"local-fast-and-remote"`). `"local-fast-and-remote"` accepts local `fast` evidence only when remote Required Checks (`full`) also pass during `orchestune complete` (falling back fail-closed to local `full` when offline or remote checks are unavailable; child PRs targeting `parent/**` without Branch Protection require explicit `required-ci-checks`). |
+| `required-ci-checks` | `[]` | List of non-empty remote CI check names required by `orchestune complete` when `ci-evidence-source` is `"remote"`, `"local-or-remote"`, or `"local-fast-and-remote"`. Allows explicit check enforcement even on `parent/**` child PRs without Branch Protection. |
 | `child-review-gate` | `"required"` | Child sub-issue review gate mode (`"required"`, `"off"`). Verifies review evidence (`verdict=pass`, SHA match) before merging to parent branch. `"off"` skips verification with a warning. |
 | `final-acceptance-review` | `"advisory"` | One request per final PR/head, posted after that head's CI has finished; `"off"` disables it. CLI > TOML > `ORCHESTUNE_FINAL_ACCEPTANCE_REVIEW` > default. |
 | `semantic-review-mode` | `"required"` | Layer-2 integration-PR semantic review mode (`"required"`, `"advisory"`, `"off"`). Default is `"required"`. |
@@ -1422,6 +1427,30 @@ orchestune recover --issue <N> --claim-id <ID> --release-to-review --reason "aba
 ```
 
 This verifies that the target Issue is `OPEN`, checks that `claim_id` matches the Issue footprint if present, refuses completed (`status:done`), cancelled (`status:not-needed`), or already-escalated issues, transitions the status label to `status:blocked-human-review`, cleans up the active worktree entry, and records a durable recovery receipt with reason `operator:release-to-review`. If the claim was already released previously, `--release-to-review --apply` updates the status label on GitHub and reconciles the receipt without error.
+
+### Releasing an orphaned `status:in-progress` issue (`--release-abandoned-in-progress`) (#2025)
+
+When an issue is left with `status:in-progress` on GitHub even though no local claim, local worktree, remote task branch, or open PR exists, an operator can release it safely with fail-closed verification:
+
+```bash
+# Preview (default target status: queued)
+orchestune recover --issue <N> --release-abandoned-in-progress --reason "orphaned in-progress issue after crashed worker"
+
+# Apply (transition back to status:queued)
+orchestune recover --issue <N> --release-abandoned-in-progress --reason "orphaned in-progress issue after crashed worker" --apply
+
+# Transition to human review instead (supports --json)
+orchestune recover --issue <N> --release-abandoned-in-progress --target-status blocked-human-review --reason "requires manual check" --json --apply
+```
+
+Before mutating anything, this command verifies all preconditions and stops with `held` if any check fails:
+- The target issue is `OPEN` and currently holds `status:in-progress`.
+- Local `run_state.json` has no active claim, pending completion reservation, or unhanded-off completion journal entry for the issue (if an active claim exists, it directs you to `--release-to-review`).
+- No local Git worktree exists for a task branch matching the issue.
+- No open PR matches the issue or its task branch (if an open PR exists, it directs you to `orchestune claim <N> --adopt-pr <PR> --apply`).
+- No remote task branch for the issue exists on `origin`.
+
+When all preconditions pass with `--apply`, it transitions `status:in-progress` to `--target-status` (`queued` by default, or `blocked-human-review`) and posts an audit comment (`<!-- orchestune:abandoned-in-progress-recovery -->`) recording the verified preconditions.
 
 
 ## Launch control defaults and migration (#1154)

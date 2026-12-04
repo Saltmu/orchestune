@@ -1,5 +1,9 @@
 # セットアップガイド
 
+[English](../en/setup.md) | [日本語](setup.md)
+
+> **ドキュメント案内（3 層構成）**: [Quickstart](quickstart.md)（5 分で試す） | [Operator Guide](operator-guide.md)（日常運用・逆引きトラブルシュート） | **Reference**（**セットアップガイド（現在地）** / [使用方法とコマンドリファレンス](usage.md)）
+
 Orchestuneのインストール方法、各種AIアシスタント（Claude Code, Codex CLI, Antigravity, Grok CLI）へのスキル登録方法、およびクラウド実行（Claude Code Cloud Routine）の設定手順について説明します。
 
 ---
@@ -105,11 +109,30 @@ OrchestuneはWindows NT/10/11環境をネイティブサポートしています
 - **排他ロック**: POSIX環境では `fcntl`、Windows環境では `msvcrt` を用いたクロスプラットフォームな排他ロック (`file_lock`) を提供します。
 - **開発・ローカルCI**: Orchestune自体の開発時（クローンしたリポジトリ内）は、PowerShellから `.\scripts\setup-git-hooks.ps1` および `.\scripts\local-ci.ps1` を使用できます（詳細は [CONTRIBUTING.ja.md](../../CONTRIBUTING.ja.md) を参照）。
 
+### 2 CPU Linux VM 向け環境セットアップ（`scripts/setup-vm-env.sh`）
+
+リモート Linux VM（Ubuntu 24.04・2 CPU 環境や Antigravity VM 等）で Orchestune のローカル CI 要件を一括整備・診断する場合は、冪等なセットアップスクリプト `scripts/setup-vm-env.sh` を使用できます:
+
+```bash
+# 不足コンポーネントの確認と自動セットアップ（冪等）
+./scripts/setup-vm-env.sh
+
+# 書き込みなしの読み取り専用チェック（準備完了なら終了コード 0、不足があれば 1）
+./scripts/setup-vm-env.sh --check-only
+```
+
+このスクリプトは、`uv sync` による Python 依存同期、`package.json` の `engines.node` に一致する Node.js の SHA-256 検証付き導入、`./scripts/quint-check.sh` による Quint ツールチェーン確認、`./scripts/setup-git-hooks.sh` による pre-commit フックおよび `gitleaks` の導入、ならびに `gh` 認証状態の診断（警告のみ）を行います。必要に応じて以下の環境変数で上書きできます:
+
+- `ORCHESTUNE_NODE_VERSION`: 導入する Node.js バージョン（既定: `v24.21.0`）
+- `ORCHESTUNE_NODE_DIST_BASE`: Node.js 配布ベース URL（既定: `https://nodejs.org/dist`）
+- `ORCHESTUNE_NODE_LIB_DIR`: Node.js アーカイブの展開先ディレクトリ
+- `ORCHESTUNE_NODE_BIN_DIR`: `node` / `npm` / `npx` のシンボリックリンク配置先ディレクトリ
+
 ---
 
 ## 2. エージェントへのスキル配布と管理
 
-AIエージェントに `orchestune` / `orchestune-provision` / `orchestune-dispatch` の各スキルの存在を認識させる必要があります。Orchestuneはサポートされる各AIコーディングエージェント向けに専用のインストーラー（`orchestune skills`）を提供しています:
+AIエージェントに `orchestune` / `orchestune-provision` / `orchestune-dispatch` / `orchestune-worker` / `orchestune-readiness` の各スキルの存在を認識させる必要があります（他リポジトリへ導入する場合は、対象リポジトリのルートディレクトリで `orchestune skills install --target all --scope project` を実行します）。Orchestuneはサポートされる各AIコーディングエージェント向けに専用のインストーラー（`orchestune skills`）を提供しています:
 - **Codex CLI**: `.agents/skills/`（プロジェクト）または `~/.agents/skills/`（ユーザー）
 - **Antigravity IDE**: `.agents/skills/`（プロジェクト）または `~/.gemini/config/skills/`（ユーザー）
 - **Antigravity CLI**: `.agents/skills/`（プロジェクト）または `~/.gemini/antigravity-cli/skills/`（ユーザー）

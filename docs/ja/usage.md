@@ -1,5 +1,9 @@
 # 使用方法とコマンドリファレンス
 
+[English](../en/usage.md) | [日本語](usage.md)
+
+> **ドキュメント案内（3 層構成）**: [Quickstart](quickstart.md)（5 分で試す） | [Operator Guide](operator-guide.md)（日常運用・逆引きトラブルシュート） | **Reference**（[セットアップガイド](setup.md) / **使用方法とコマンドリファレンス（現在地）**）
+
 ## コマンドの早見表（プレビューと適用）
 
 コマンドによって、何もつけずに実行したときの動作と、プレビューと適用を切り替えるオプションが異なります。実行前にこの表で確認してください。
@@ -554,6 +558,7 @@ dry-run dispatchを使って各ターゲットの解決結果を確認します�
 | `reviewer-bot` | `"auto"` | 実装後に依頼するレビュアー（`"auto"`, `"claude"`, `"codex"`）。`auto`はレビュー用CLIがPATHに片方だけあればその担当を使い、それ以外はClaude系にCodex、Codex/agy/Grok系にClaudeを割り当てます。割り当ては`[reviewer_by_target]`でターゲットごとに上書きできます（下記）。`"claude"`/`"codex"`の固定指定が常に優先されます。 |
 | `ci-command` | `"./scripts/local-ci.sh"` | Integratorが統合ブランチ上で実行するCIコマンド（shlex構文の文字列または文字列リスト。例: `"make ci"`）。プラットフォームの既定スクリプトが無い場合は設定が必要です。未設定のapply dispatchはレポート予約前に終了コード2で停止します。 |
 | `ci-evidence-source` | `"local"` | `orchestune complete` が受け入れるCI証跡ソース（`"local"`, `"remote"`, `"local-or-remote"`, `"local-fast-and-remote"`）。`"local-fast-and-remote"` はローカル `fast` 証跡を前提としつつ `orchestune complete` でリモート Required Checks（`full`）通過を必須検証します（オフライン・リモート未設定時はローカル `full` 必須へ Fail-Closed フォールバック。なお Branch Protection がない `parent/**` 向け子 PR では `required-ci-checks` の明示指定が必要）。 |
+| `required-ci-checks` | `[]` | `ci-evidence-source` が `"remote"` / `"local-or-remote"` / `"local-fast-and-remote"` のときに `orchestune complete` が必須検証するリモート CI チェック名のリスト（空でない文字列の配列）。Branch Protection が未設定の `parent/**` 向け子 PR でも必要なチェックを明示指定できます。 |
 | `child-review-gate` | `"required"` | 子タスクのレビュー合格証跡（`verdict=pass`、SHA一致）を検証するゲート（`"required"`, `"off"`）。`"off"`で検証をスキップし警告を出力。 |
 | `final-acceptance-review` | `"advisory"` | 最終PR/headごとに、そのheadのCI完了後に1件依頼。`"off"` で無効。CLI > TOML > `ORCHESTUNE_FINAL_ACCEPTANCE_REVIEW` > 既定。 |
 | `semantic-review-mode` | `"required"` | 統合PRの第2層セマンティックレビューモード（`"required"`, `"advisory"`, `"off"`）。既定値は`"required"`。 |
@@ -1376,6 +1381,30 @@ orchestune recover --issue <N> --claim-id <ID> --release-to-review --reason "残
 ```
 
 これは対象の Issue が `OPEN` であることを確認し、Issue 本文に `claim_id` がある場合は一致を検証し、完了済み（`status:done`）、不要（`status:not-needed`）、他の終端エスカレーション状態の Issue は拒絶します。検証通過後、ラベルを `status:blocked-human-review` へ遷移させ、active worktree エントリを削除して理由 `operator:release-to-review` の recovery receipt を記録します。すでに claim が解放済みの場合でも、`--release-to-review --apply` は GitHub のラベル更新と receipt の突合をエラーなく完了します。
+
+### 放置された `status:in-progress` Issue の安全な解放（`--release-abandoned-in-progress`）（#2025）
+
+ローカルの `run_state.json`・worktree・リモートブランチ・オープン PR のいずれも存在しないにもかかわらず、GitHub 側に `status:in-progress` ラベルだけが孤立して残った Issue を、Fail-Closed 検証つきで安全に解放できます:
+
+```bash
+# プレビュー（デフォルトの遷移先は status:queued）
+orchestune recover --issue <N> --release-abandoned-in-progress --reason "orphaned in-progress issue after crashed worker"
+
+# 適用（status:queued へ戻す）
+orchestune recover --issue <N> --release-abandoned-in-progress --reason "orphaned in-progress issue after crashed worker" --apply
+
+# 人手レビューへ遷移させたい場合（JSON 出力にも対応）
+orchestune recover --issue <N> --release-abandoned-in-progress --target-status blocked-human-review --reason "requires manual check" --json --apply
+```
+
+このコマンドは適用前に以下をすべて検証し、1 つでも該当すれば状態を変更せず `held` で停止します:
+- 対象 Issue が `OPEN` であり、`status:in-progress` ラベルが付与されていること。
+- ローカル `run_state.json` に当該 Issue のアクティブな claim、未完了の completion reservation、または未 handoff の completion journal エントリが存在しないこと（存在する場合は `--release-to-review` を案内）。
+- ローカルに当該 Issue のタスクブランチ用 Git worktree が存在しないこと。
+- 当該 Issue またはタスクブランチに紐づくオープン PR が存在しないこと（存在する場合は `orchestune claim <N> --adopt-pr <PR> --apply` を案内）。
+- `origin` に当該 Issue のリモートタスクブランチが存在しないこと。
+
+すべての前提条件を満たした状態で `--apply` を実行すると、`status:in-progress` を `--target-status`（既定 `queued`、または `blocked-human-review`）へ遷移させ、確認済み前提条件を記録した監査コメント（`<!-- orchestune:abandoned-in-progress-recovery -->`）を Issue に投稿します。
 
 
 ## 起動制御の既定値と移行（#1154）

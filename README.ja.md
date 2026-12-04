@@ -6,6 +6,14 @@
 
 Orchestuneは、承認された分解計画を依存関係付きのGitHub Issueへ変換し、分離されたworktreeで動くエージェントの作業を調整します。ブランチ、プルリクエスト、CI結果は元のタスクに紐づきます。Claude Code、Codex CLI、AntigravityなどのAIコーディングアシスタント向けスキルとして動作します。
 
+## ドキュメント
+
+| 層 | 目的 | ドキュメント |
+| :--- | :--- | :--- |
+| **1. Quickstart** | 5 分で試す（`orchestune trial` または既存リポジトリでの最初の 1 タスク） | [クイックスタートガイド](docs/ja/quickstart.md) |
+| **2. Operator Guide** | 日常運用の早見表、`blocked-human-review` 対処、復旧コマンド逆引き | [Operator Guide](docs/ja/operator-guide.md) |
+| **3. Reference** | 詳細仕様・全 CLI オプション・契約の正本 | [セットアップガイド](docs/ja/setup.md)、[使用方法とコマンドリファレンス](docs/ja/usage.md)、[status:* ラベルのライフサイクル](docs/ja/status-labels.md)、[検証契約](docs/ja/verification-contracts.md)、[アーキテクチャと設計思想](docs/ja/architecture.md) |
+
 ## 向いている用途
 
 複数モジュールにまたがる機能、共有インターフェースや依存関係のある変更、エージェント用スキル自体の開発に向いています。席を外している間もまとまった作業を進めたい個人開発者や少人数チームが対象です。
