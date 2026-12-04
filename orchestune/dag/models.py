@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import orchestune.config_contracts as config_contracts
 import orchestune.footprint_paths as footprint_paths
@@ -201,6 +201,11 @@ def is_ignored_footprint(
     )
 
 
+IssueSource = Literal["derived", "adopted"]
+ISSUE_SOURCE_DERIVED: IssueSource = "derived"
+ISSUE_SOURCE_ADOPTED: IssueSource = "adopted"
+
+
 class DagCycleError(ValueError):
     """Raised when a dependency graph contains an unresolvable cycle."""
 
@@ -224,6 +229,7 @@ class SubTask:
     writes_shared_contract_explicit: bool = False
     issue_number: int | None = None
     execution_profile: str | None = None
+    issue_source: IssueSource = ISSUE_SOURCE_DERIVED
 
     def __post_init__(self) -> None:
         normalized = tuple(

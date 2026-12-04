@@ -41,16 +41,25 @@ def project_single_subtask(subtask: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(subtask, dict) or "id" not in subtask:
         raise ValueError("Each subtask in parent plan must be a dict with 'id'")
     reject_retired_model_tier(subtask.get("model_tier"))
-    subtask = {k: v for k, v in subtask.items() if k != "model_tier"}
     subtask_id = str(subtask["id"]).strip()
-    issue_num = subtask.get("issue_number")
+    raw_source = subtask.get("issue_source")
+    if raw_source is not None and raw_source not in ("derived", "adopted"):
+        raise ValueError(
+            f"invalid issue_source in subtask {subtask_id!r}: {raw_source!r}"
+        )
+    cleaned = {
+        k: v
+        for k, v in subtask.items()
+        if k != "model_tier" and not (k == "issue_source" and v != "adopted")
+    }
+    issue_num = cleaned.get("issue_number")
     if issue_num is None:
-        return dict(subtask)
+        return dict(cleaned)
     if isinstance(issue_num, bool) or not isinstance(issue_num, int) or issue_num <= 0:
         raise ValueError(
             f"invalid issue_number in subtask {subtask_id!r}: {issue_num!r}"
         )
-    return {k: v for k, v in subtask.items() if k not in _KEYS_TO_OMIT_FROM_PROVISIONED}
+    return {k: v for k, v in cleaned.items() if k not in _KEYS_TO_OMIT_FROM_PROVISIONED}
 
 
 def project_plan_manifest(plan: dict[str, Any]) -> dict[str, Any]:
