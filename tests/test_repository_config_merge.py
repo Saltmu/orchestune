@@ -9,7 +9,10 @@ import pytest
 from orchestune.complete.service import _configured_ci_evidence_policy
 from orchestune.config_contracts import ConfigError
 from orchestune.config_schema import validate_toml_config
-from orchestune.infra.repository_config import find_and_load_config_file
+from orchestune.infra.repository_config import (
+    find_and_load_config_file,
+    find_and_load_config_with_sources,
+)
 
 
 def test_local_orchestune_toml_merges_over_pyproject_per_key(tmp_path: Path) -> None:
@@ -150,3 +153,86 @@ def test_execution_profile_target_and_setting_aliases_override_cleanly(
 
     assert list(balanced.keys()) == ["codex_cli"]
     assert balanced["codex_cli"] == {"model": "gpt-5", "reasoning-effort": "low"}
+
+
+def test_find_and_load_config_with_sources_tracks_per_key_origin(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.orchestune]\nci-command = "pytest"\n'
+        'reviewer-bot = "codex"\n'
+        '[tool.orchestune.reviewer-by-target]\ncodex-cli = "codex"\nclaude-cli = "codex"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "orchestune.toml").write_text(
+        'reviewer_bot = "claude"\n' '[reviewer_by_target]\nclaude-cli = "claude"\n',
+        encoding="utf-8",
+    )
+
+    loaded = find_and_load_config_with_sources(tmp_path)
+
+    assert loaded.loaded_files == ("pyproject.toml", "orchestune.toml")
+    assert loaded.source_for_key("ci-command") == "pyproject.toml"
+    assert loaded.source_for_key("ci_command") == "pyproject.toml"
+    assert loaded.source_for_key("reviewer-bot") == "orchestune.toml"
+    assert loaded.source_for_key("reviewer_bot") == "orchestune.toml"
+    assert loaded.source_for_key("reviewer_by_target", "codex-cli") == "pyproject.toml"
+    assert (
+        loaded.source_for_key("reviewer-by-target", "claude-cli") == "orchestune.toml"
+    )
+    assert loaded.source_for_key("nonexistent") is None
+
+
+def test_find_and_load_config_with_sources_loaded_files_for_single_or_empty(
+    tmp_path: Path,
+) -> None:
+    no_tool = tmp_path / "no_tool"
+    no_tool.mkdir()
+    (no_tool / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\n', encoding="utf-8"
+    )
+    (no_tool / "orchestune.toml").write_text(
+        'reviewer-bot = "codex"\n', encoding="utf-8"
+    )
+
+    loaded = find_and_load_config_with_sources(no_tool)
+    assert loaded.loaded_files == ("orchestune.toml",)
+    assert loaded.source_for_key("reviewer-bot") == "orchestune.toml"
+
+    only_project_no_tool = tmp_path / "only_project_no_tool"
+    only_project_no_tool.mkdir()
+    (only_project_no_tool / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\n', encoding="utf-8"
+    )
+    loaded_empty = find_and_load_config_with_sources(only_project_no_tool)
+    assert loaded_empty.loaded_files == ()
+    assert loaded_empty.config == {}
+    assert loaded_empty.source_for_key() is None
+
+
+def test_find_and_load_config_with_sources_clears_overwritten_nested_sources_and_keeps_literal_profiles(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.orchestune.reviewer_by_target]\ncodex-cli = "codex"\n'
+        '[tool.orchestune.execution_profiles.fast-run.codex-cli]\nmodel = "gpt-5"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "orchestune.toml").write_text(
+        'reviewer-by-target = "invalid-scalar"\n'
+        '[execution_profiles.fast_run.codex_cli]\nmodel = "gpt-5-mini"\n',
+        encoding="utf-8",
+    )
+
+    loaded = find_and_load_config_with_sources(tmp_path)
+
+    assert loaded.source_for_key("reviewer_by_target") == "orchestune.toml"
+    assert loaded.source_for_key("reviewer_by_target", "codex-cli") is None
+    assert (
+        loaded.source_for_key("execution_profiles", "fast-run", "codex-cli", "model")
+        == "pyproject.toml"
+    )
+    assert (
+        loaded.source_for_key("execution_profiles", "fast_run", "codex-cli", "model")
+        == "orchestune.toml"
+    )

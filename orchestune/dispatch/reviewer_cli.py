@@ -16,7 +16,10 @@ from orchestune.dispatch.config.schema import (
     validate_toml_config,
 )
 from orchestune.dispatch.reviewer import resolve_reviewer_bot
-from orchestune.infra.repository_config import find_and_load_config_file
+from orchestune.infra.repository_config import (
+    LoadedRepositoryConfig,
+    find_and_load_config_with_sources,
+)
 from orchestune.targets.contracts import ReviewerBot, ReviewerBotSetting
 
 _OVERRIDES = ("claude", "codex", "skip")
@@ -52,19 +55,37 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _config_source(checkout_root: Path) -> str:
-    if (checkout_root / "orchestune.toml").exists():
-        return "orchestune.toml"
-    if (checkout_root / "pyproject.toml").exists():
-        return "pyproject.toml"
-    return "none"
+def _format_loaded_files(loaded_files: Sequence[str]) -> str:
+    if not loaded_files:
+        return "none"
+    return "+".join(loaded_files)
 
 
-def _load_config(checkout_root: Path) -> dict[str, Any]:
-    raw = find_and_load_config_file(checkout_root)
-    if not raw:
-        return {}
-    return validate_toml_config(raw)
+def _resolve_config_source(
+    loaded: LoadedRepositoryConfig,
+    source: str,
+    target: str,
+) -> str:
+    if source == "reviewer-bot":
+        return loaded.source_for_key("reviewer_bot") or _format_loaded_files(
+            loaded.loaded_files
+        )
+    if source == "reviewer_by_target":
+        return (
+            loaded.source_for_key("reviewer_by_target", target)
+            or loaded.source_for_key("reviewer_by_target")
+            or _format_loaded_files(loaded.loaded_files)
+        )
+    return _format_loaded_files(loaded.loaded_files)
+
+
+def _load_config(
+    checkout_root: Path,
+) -> tuple[dict[str, Any], LoadedRepositoryConfig]:
+    loaded = find_and_load_config_with_sources(checkout_root)
+    if not loaded.config:
+        return {}, loaded
+    return validate_toml_config(loaded.config), loaded
 
 
 def _selection_source(
@@ -119,10 +140,16 @@ def _payload(
 
 def _with_override(root: Path, target: str, override: str) -> dict[str, str]:
     try:
-        _load_config(root)
+        _, loaded = _load_config(root)
     except ConfigError:
         return _payload(root, target, override, "override", "unreadable")
-    return _payload(root, target, override, "override", _config_source(root))
+    return _payload(
+        root,
+        target,
+        override,
+        "override",
+        _format_loaded_files(loaded.loaded_files),
+    )
 
 
 def main(
@@ -135,7 +162,8 @@ def main(
         _emit(_with_override(root, args.target, args.override), args.json)
         return 0
     try:
-        reviewer, source = _resolved(_load_config(root), args.target)
+        validated, loaded = _load_config(root)
+        reviewer, source = _resolved(validated, args.target)
     except ConfigError as error:
         print(f"orchestune reviewer: {error}", file=sys.stderr)
         return 1
@@ -147,7 +175,13 @@ def main(
         )
         return 1
     _emit(
-        _payload(root, args.target, reviewer, source, _config_source(root)),
+        _payload(
+            root,
+            args.target,
+            reviewer,
+            source,
+            _resolve_config_source(loaded, source, args.target),
+        ),
         args.json,
     )
     return 0

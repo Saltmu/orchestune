@@ -380,3 +380,144 @@ def test_init_with_legacy_run_state_preserves_paths_and_guides_migration(
     joined_messages = "\n".join(prompt.messages)
     assert ".orchestune/runtime/" in joined_messages
     assert "orchestune doctor" in joined_messages
+
+
+def test_init_from_pyproject_explains_per_key_merge_semantics(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.orchestune]\nci-command = "pytest -q"\n',
+        encoding="utf-8",
+    )
+    prompt = MockPromptPort(
+        choice_responses=["auto", "claude", "preview", "cancel"],
+        text_responses=["pytest -q"],
+        integer_responses=[2, None, 3600],
+    )
+
+    result = run_config_wizard(mode="init", project_dir=tmp_path, prompt=prompt)
+
+    assert result.status == "cancelled"
+    joined = "\n".join(prompt.messages)
+    assert "設定全体に優先します" not in joined
+    assert "継承" in joined
+
+
+def test_edit_shows_and_preserves_inherited_pyproject_values_without_diff(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.orchestune]\n"
+        'dispatch-target = "codex-cli"\n'
+        'ci-command = "pytest -q"\n'
+        'reviewer-bot = "codex"\n'
+        "max-concurrent = 4\n"
+        "window-seconds = 1800\n",
+        encoding="utf-8",
+    )
+    local_content = '# local only\nlog-dir = ".orchestune/logs"\n'
+    (tmp_path / "orchestune.toml").write_text(local_content, encoding="utf-8")
+
+    seen_prompts: list[tuple[str, object]] = []
+
+    class RecordingPrompt(MockPromptPort):
+        def prompt_text(self, message, default=None, allow_empty=True):
+            seen_prompts.append((message, default))
+            return super().prompt_text(
+                message, default=default, allow_empty=allow_empty
+            )
+
+        def prompt_choice(self, message, choices, default=None, allow_empty=True):
+            seen_prompts.append((message, default))
+            return super().prompt_choice(
+                message, choices, default=default, allow_empty=allow_empty
+            )
+
+        def prompt_integer(
+            self, message, default=None, min_val=None, max_val=None, allow_empty=True
+        ):
+            seen_prompts.append((message, default))
+            return super().prompt_integer(
+                message,
+                default=default,
+                min_val=min_val,
+                max_val=max_val,
+                allow_empty=allow_empty,
+            )
+
+    prompt = RecordingPrompt(
+        choice_responses=["codex-cli", "codex", "preview"],
+        text_responses=["pytest -q"],
+        integer_responses=[4, None, 1800],
+    )
+
+    result = run_config_wizard(mode="edit", project_dir=tmp_path, prompt=prompt)
+
+    assert result.status == "unchanged"
+    assert (tmp_path / "orchestune.toml").read_text(encoding="utf-8") == local_content
+    assert any("pyproject.toml" in msg and "継承" in msg for msg in prompt.messages)
+    ci_prompt = next(p for p in seen_prompts if "ci-command" in p[0])
+    assert ci_prompt[1] == "pytest -q"
+    assert "継承値(pyproject.toml)" in ci_prompt[0]
+
+
+def test_edit_validates_merged_effective_config_against_pyproject(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.orchestune]\nsemantic-review-mode = "off"\n',
+        encoding="utf-8",
+    )
+    original = 'dispatch-target = "auto"\n'
+    (tmp_path / "orchestune.toml").write_text(original, encoding="utf-8")
+    prompt = MockPromptPort(
+        choice_responses=[
+            "auto",
+            "claude",
+            "advanced",
+            "integration",
+            "required",
+            "back",
+            "preview",
+            "cancel",
+        ],
+        text_responses=["pytest -v"],
+        integer_responses=[2, None, 3600],
+    )
+
+    result = run_config_wizard(mode="edit", project_dir=tmp_path, prompt=prompt)
+
+    assert result.status == "cancelled"
+    assert (tmp_path / "orchestune.toml").read_text(encoding="utf-8") == original
+    assert any("stale_read_gate" in message for message in prompt.messages)
+
+
+def test_edit_writes_only_overridden_key_while_keeping_other_inherited_keys(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.orchestune]\n"
+        'dispatch-target = "codex-cli"\n'
+        'ci-command = ["pytest", "-q"]\n'
+        'reviewer-bot = "codex"\n'
+        "max-concurrent = 4\n"
+        "window-seconds = 1800\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "orchestune.toml").write_text(
+        'log-dir = ".orchestune/logs"\n',
+        encoding="utf-8",
+    )
+
+    prompt = MockPromptPort(
+        choice_responses=["codex-cli", "claude", "preview", "save"],
+        text_responses=["pytest -q"],
+        integer_responses=[4, None, 1800],
+    )
+
+    result = run_config_wizard(mode="edit", project_dir=tmp_path, prompt=prompt)
+
+    assert result.status == "saved"
+    saved = (tmp_path / "orchestune.toml").read_text(encoding="utf-8")
+    assert 'reviewer-bot = "claude"' in saved
+    assert "ci-command" not in saved
+    assert "dispatch-target" not in saved
+    assert "max-concurrent" not in saved

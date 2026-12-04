@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import orchestune.config_contracts as config_contracts
+
+ConfigSourceName = Literal["pyproject.toml", "orchestune.toml"]
 
 _TOML_LOAD_ERRORS = (
     OSError,
@@ -14,6 +18,31 @@ _TOML_LOAD_ERRORS = (
     tomllib.TOMLDecodeError,
     RecursionError,
 )
+
+
+def _normalize_key_path(path: tuple[str, ...]) -> tuple[str, ...]:
+    normalized: list[str] = []
+    for idx, seg in enumerate(path):
+        if idx == 1 and normalized[0] == "execution_profiles":
+            normalized.append(seg)
+        else:
+            normalized.append(seg.replace("-", "_"))
+    return tuple(normalized)
+
+
+@dataclass(frozen=True)
+class LoadedRepositoryConfig:
+    """Merged repository configuration with per-key source file attribution."""
+
+    config: dict[str, Any]
+    key_sources: dict[tuple[str, ...], ConfigSourceName]
+    loaded_files: tuple[ConfigSourceName, ...]
+
+    def source_for_key(self, *path: str) -> ConfigSourceName | None:
+        """Return the defining file for a top-level or nested configuration key."""
+        if not path:
+            return None
+        return self.key_sources.get(_normalize_key_path(path))
 
 
 def resolve_repo_root(plan_path: str | Path) -> Path:
@@ -37,9 +66,11 @@ def resolve_repo_root(plan_path: str | Path) -> Path:
     return plan_parent
 
 
-def _load_pyproject_orchestune_table(pyproject_toml: Path) -> dict[str, Any]:
+def _load_pyproject_orchestune_table_with_presence(
+    pyproject_toml: Path,
+) -> tuple[dict[str, Any], bool]:
     if not pyproject_toml.exists():
-        return {}
+        return {}, False
     try:
         with open(pyproject_toml, "rb") as f:
             data = tomllib.load(f)
@@ -50,24 +81,75 @@ def _load_pyproject_orchestune_table(pyproject_toml: Path) -> dict[str, Any]:
     tool = data.get("tool", {})
     if not isinstance(tool, dict):
         raise config_contracts.ConfigError(f"{pyproject_toml}: [tool] must be a table")
-    config = tool.get("orchestune", {})
+    if "orchestune" not in tool:
+        return {}, False
+    config = tool["orchestune"]
     if not isinstance(config, dict):
         raise config_contracts.ConfigError(
             f"{pyproject_toml}: [tool.orchestune] must be a table"
         )
+    return config, True
+
+
+def load_pyproject_orchestune_table(pyproject_toml: Path) -> dict[str, Any]:
+    """Load the `[tool.orchestune]` table from pyproject.toml, or `{}` if absent."""
+    config, _ = _load_pyproject_orchestune_table_with_presence(pyproject_toml)
     return config
 
 
-def _load_orchestune_toml(orchestune_toml: Path) -> dict[str, Any]:
+def _load_pyproject_orchestune_table(pyproject_toml: Path) -> dict[str, Any]:
+    return load_pyproject_orchestune_table(pyproject_toml)
+
+
+def _load_orchestune_toml_with_presence(
+    orchestune_toml: Path,
+) -> tuple[dict[str, Any], bool]:
     if not orchestune_toml.exists():
-        return {}
+        return {}, False
     try:
         with open(orchestune_toml, "rb") as f:
-            return tomllib.load(f)
+            return tomllib.load(f), True
     except _TOML_LOAD_ERRORS as e:
         raise config_contracts.ConfigError(
             f"failed to load {orchestune_toml}: {e}"
         ) from e
+
+
+def _load_orchestune_toml(orchestune_toml: Path) -> dict[str, Any]:
+    config, _ = _load_orchestune_toml_with_presence(orchestune_toml)
+    return config
+
+
+def _record_table_sources(
+    table: Mapping[str, Any],
+    source: ConfigSourceName,
+    key_sources: dict[tuple[str, ...], ConfigSourceName],
+    *,
+    _path: tuple[str, ...] = (),
+) -> None:
+    normalize_aliases = not (len(_path) == 1 and _path[0] == "execution_profiles")
+    for key, val in table.items():
+        seg = key.replace("-", "_") if normalize_aliases else key
+        current_path = (*_path, seg)
+        if not isinstance(val, dict):
+            stale_prefix_len = len(current_path)
+            for existing in list(key_sources):
+                if (
+                    len(existing) > stale_prefix_len
+                    and existing[:stale_prefix_len] == current_path
+                ):
+                    del key_sources[existing]
+        key_sources[current_path] = source
+        if isinstance(val, dict):
+            _record_table_sources(val, source, key_sources, _path=current_path)
+
+
+def merge_config_tables(
+    base: Mapping[str, Any],
+    override: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Merge override onto base per-key (recursively for nested tables)."""
+    return _merge_config_tables(dict(base), dict(override))
 
 
 def _merge_config_tables(
@@ -113,6 +195,38 @@ def _merge_config_tables(
     return merged
 
 
+def find_and_load_config_with_sources(
+    checkout_root: str | Path,
+) -> LoadedRepositoryConfig:
+    """Load and merge repository configuration with per-key source attribution."""
+    checkout_root = Path(checkout_root)
+    base, has_pyproject = _load_pyproject_orchestune_table_with_presence(
+        checkout_root / "pyproject.toml"
+    )
+    override, has_local = _load_orchestune_toml_with_presence(
+        checkout_root / "orchestune.toml"
+    )
+    loaded_files: list[ConfigSourceName] = []
+    key_sources: dict[tuple[str, ...], ConfigSourceName] = {}
+    if has_pyproject:
+        loaded_files.append("pyproject.toml")
+        _record_table_sources(base, "pyproject.toml", key_sources)
+    if has_local:
+        loaded_files.append("orchestune.toml")
+        _record_table_sources(override, "orchestune.toml", key_sources)
+    if not base:
+        merged = override
+    elif not override:
+        merged = base
+    else:
+        merged = _merge_config_tables(base, override)
+    return LoadedRepositoryConfig(
+        config=merged,
+        key_sources=key_sources,
+        loaded_files=tuple(loaded_files),
+    )
+
+
 def find_and_load_config_file(checkout_root: str | Path) -> dict[str, Any]:
     """Load and merge configuration from pyproject.toml and orchestune.toml.
 
@@ -126,11 +240,4 @@ def find_and_load_config_file(checkout_root: str | Path) -> dict[str, Any]:
     orchestune complete so all agree on the same discovery order and error
     semantics (#404 review, #2127).
     """
-    checkout_root = Path(checkout_root)
-    base = _load_pyproject_orchestune_table(checkout_root / "pyproject.toml")
-    override = _load_orchestune_toml(checkout_root / "orchestune.toml")
-    if not base:
-        return override
-    if not override:
-        return base
-    return _merge_config_tables(base, override)
+    return find_and_load_config_with_sources(checkout_root).config

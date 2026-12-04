@@ -15,6 +15,10 @@ import tomlkit
 from tomlkit.exceptions import ParseError
 
 from orchestune.config_contracts import ConfigError
+from orchestune.infra.repository_config import (
+    load_pyproject_orchestune_table,
+    merge_config_tables,
+)
 
 PROHIBITED_KEYS = frozenset(
     {
@@ -174,18 +178,23 @@ class ConfigDocument:
         source_path: Path | None,
         target_path: Path,
         snapshot: ConfigSnapshot,
+        inherited_values: Mapping[str, Any] | None = None,
     ):
         self.doc = doc
         self.source_type = source_type
         self.source_path = source_path
         self.target_path = target_path
         self.snapshot = snapshot
+        self.inherited_values: dict[str, Any] = (
+            dict(inherited_values) if inherited_values else {}
+        )
 
     @classmethod
     def _load_existing_target(
         cls,
         target_path: Path,
         target_snap: ConfigSnapshot,
+        pyproject_path: Path | None = None,
     ) -> ConfigDocument:
         if not target_path.is_file():
             raise ConfigError(f"'{target_path}' is not a regular file")
@@ -213,12 +222,18 @@ class ConfigDocument:
                 f"'{target_path}' semantic structure mismatch between tomlkit and tomllib"
             )
 
+        inherited = (
+            load_pyproject_orchestune_table(pyproject_path)
+            if pyproject_path is not None
+            else {}
+        )
         return cls(
             doc=doc,
             source_type="orchestune.toml",
             source_path=target_path,
             target_path=target_path,
             snapshot=target_snap,
+            inherited_values=inherited,
         )
 
     @classmethod
@@ -317,7 +332,9 @@ class ConfigDocument:
                 raise ConfigError(
                     f"'{target_path}' already exists; use 'config edit' to edit existing configuration"
                 )
-            return cls._load_existing_target(target_path, target_snap)
+            return cls._load_existing_target(
+                target_path, target_snap, pyproject_path=pyproject_path
+            )
 
         if mode == "edit":
             raise ConfigError(
@@ -336,14 +353,22 @@ class ConfigDocument:
             snapshot=target_snap,
         )
 
-    def _find_key(self, key: str) -> str | None:
-        """Find matching key in document respecting hyphen vs underscore variants."""
-        if key in self.doc:
+    @property
+    def has_inherited_config(self) -> bool:
+        """Return True when pyproject.toml [tool.orchestune] provides inherited settings."""
+        return bool(self.inherited_values)
+
+    def _find_key_in(self, mapping: Mapping[str, Any], key: str) -> str | None:
+        if key in mapping:
             return key
         alt_key = key.replace("_", "-") if "_" in key else key.replace("-", "_")
-        if alt_key in self.doc:
+        if alt_key in mapping:
             return alt_key
         return None
+
+    def _find_key(self, key: str) -> str | None:
+        """Find matching key in document respecting hyphen vs underscore variants."""
+        return self._find_key_in(self.doc, key)
 
     def get_value(self, key: str) -> Any:
         """Retrieve existing value unwrapped, or None."""
@@ -354,6 +379,27 @@ class ConfigDocument:
         if hasattr(val, "unwrap"):
             return val.unwrap()
         return val
+
+    def get_inherited_value(self, key: str) -> Any:
+        """Retrieve inherited value from pyproject.toml [tool.orchestune], or None."""
+        matched = self._find_key_in(self.inherited_values, key)
+        if matched is None:
+            return None
+        return self.inherited_values[matched]
+
+    def get_effective_value(self, key: str) -> Any:
+        """Retrieve effective value (local override first, then pyproject.toml base)."""
+        val = self.get_value(key)
+        if val is not None:
+            return val
+        return self.get_inherited_value(key)
+
+    def effective_data(self) -> dict[str, Any]:
+        """Return the effective merged configuration dict for diagnosis/validation."""
+        local_data = self.doc.unwrap()
+        if not self.inherited_values:
+            return local_data
+        return merge_config_tables(self.inherited_values, local_data)
 
     def set_value(self, key: str, value: Any) -> None:
         """Set value preserving existing hyphen/underscore key format."""

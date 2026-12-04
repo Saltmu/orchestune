@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tomllib
+from collections.abc import Mapping
 from typing import Any
 
 from orchestune.config_contracts import ConfigError
@@ -22,6 +23,7 @@ from orchestune.dispatch.config.schema import (
     validate_toml_config,
 )
 from orchestune.dispatch.execution_profiles import extract_execution_profile_config
+from orchestune.infra.repository_config import merge_config_tables
 
 _KNOWN_SCALAR_KEYS = frozenset(
     BOOLEAN_CONFIG_KEYS
@@ -142,12 +144,17 @@ def _collect_candidate_section_errors(data: dict[str, Any]) -> list[str]:
     return errors
 
 
-def validate_candidate_document(doc_str: str) -> tuple[bool, list[str]]:
+def validate_candidate_document(
+    doc_str: str,
+    *,
+    base_data: Mapping[str, Any] | None = None,
+) -> tuple[bool, list[str]]:
     """Validate full candidate TOML string against all existing schema validators."""
     try:
         data = tomllib.loads(doc_str)
     except tomllib.TOMLDecodeError as exc:
         return False, [f"TOML syntax error: {exc}"]
 
-    errors = _collect_candidate_section_errors(data)
+    effective = merge_config_tables(base_data, data) if base_data else data
+    errors = _collect_candidate_section_errors(effective)
     return len(errors) == 0, errors
