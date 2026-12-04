@@ -129,3 +129,24 @@ def test_nested_table_preserves_literal_execution_profile_names(
 
     assert profiles["fast-run"] == {"model": "fast-a"}
     assert profiles["fast_run"] == {"model": "fast-b"}
+
+
+def test_execution_profile_target_and_setting_aliases_override_cleanly(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.orchestune.execution_profiles.balanced.codex-cli]\n"
+        'reasoning_effort = "high"\n'
+        'model = "gpt-5"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "orchestune.toml").write_text(
+        "[execution_profiles.balanced.codex_cli]\n" 'reasoning-effort = "low"\n',
+        encoding="utf-8",
+    )
+
+    loaded = find_and_load_config_file(tmp_path)
+    balanced = loaded["execution_profiles"]["balanced"]
+
+    assert list(balanced.keys()) == ["codex_cli"]
+    assert balanced["codex_cli"] == {"model": "gpt-5", "reasoning-effort": "low"}

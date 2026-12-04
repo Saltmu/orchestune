@@ -74,24 +74,26 @@ def _merge_config_tables(
     base: dict[str, Any],
     override: dict[str, Any],
     *,
-    normalize_aliases: bool = True,
+    _path: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Merge override onto base per-key (recursively for nested tables).
 
-    Top-level schema keys match hyphen/underscore aliases across files so
-    overrides replace their base alias cleanly without cross-file collisions
-    (while duplicate aliases within a single file remain untouched). Nested
-    tables preserve literal keys (e.g. execution profile names).
+    Schema levels match hyphen/underscore aliases across files so overrides
+    replace their base alias cleanly without cross-file collisions (while
+    duplicate aliases within a single file remain untouched). Direct children
+    of ``execution_profiles`` are literal profile identifiers and are never
+    alias-collapsed, whereas target and setting keys beneath a profile are.
     """
+    normalize_aliases = not (len(_path) == 1 and _path[0] == "execution_profiles")
     merged: dict[str, Any] = dict(base)
     for key, override_val in override.items():
         existing_val: Any = None
         has_existing = False
+        norm = key.replace("-", "_")
         if key in merged:
             existing_val = merged[key]
             has_existing = True
         elif normalize_aliases:
-            norm = key.replace("-", "_")
             for base_key in list(merged):
                 if base_key not in override and base_key.replace("-", "_") == norm:
                     existing_val = merged.pop(base_key)
@@ -102,8 +104,9 @@ def _merge_config_tables(
             and isinstance(existing_val, dict)
             and isinstance(override_val, dict)
         ):
+            next_seg = norm if normalize_aliases else key
             merged[key] = _merge_config_tables(
-                existing_val, override_val, normalize_aliases=False
+                existing_val, override_val, _path=(*_path, next_seg)
             )
         else:
             merged[key] = override_val
