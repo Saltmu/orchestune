@@ -309,6 +309,10 @@ def _append_context_reference(cmd: list[str], relative: str) -> list[str]:
     return updated
 
 
+class LocalLaunchRefusedError(RuntimeError):
+    """Raised before spawning any process when local launch preconditions are unmet."""
+
+
 class LocalProcessDispatchTarget(LocalUsageProvider, DispatchTarget):
     """ローカルマシン上のサブプロセスとしてエージェントを起動する戦略。
 
@@ -349,7 +353,13 @@ class LocalProcessDispatchTarget(LocalUsageProvider, DispatchTarget):
 
     def _refuse_preview_launch(self) -> None:
         if self.preview:
-            raise RuntimeError("preview does not launch local CLI agents")
+            raise LocalLaunchRefusedError("preview does not launch local CLI agents")
+
+    def _refuse_unsafe_opt_in_launch(self) -> None:
+        if self.requires_unsafe_opt_in:
+            raise LocalLaunchRefusedError(
+                "--allow-unsafe-agent-execution is required to launch local CLI agents"
+            )
 
     @property
     def semantic_fix_custom_local_cmd(self) -> str | None:
@@ -463,6 +473,7 @@ class LocalProcessDispatchTarget(LocalUsageProvider, DispatchTarget):
         repo_root: Path | None = None,
     ) -> DispatchHandle | None:
         self._refuse_preview_launch()
+        self._refuse_unsafe_opt_in_launch()
         return launch_local_semantic_fix(
             target=self,
             operation_id=operation_id,
@@ -747,6 +758,7 @@ class TargetBuildConfig:
     reviewer_by_target: Mapping[str, ReviewerBot] = field(default_factory=dict)
     installed_review_vendors: frozenset[str] | None = None
     preview_only: bool = field(default=False, kw_only=True)
+    integrate_only: bool = field(default=False, kw_only=True)
 
 
 def _unsafe_execution_error(target_name: str, auto_detected: bool) -> ValueError:
@@ -790,6 +802,7 @@ def _resolve_target_name(
     allow_unsafe: bool,
     *,
     preview_only: bool = False,
+    integrate_only: bool = False,
 ) -> str:
     is_unsafe = dispatch_target_name in {
         "claude-cli",
@@ -812,7 +825,7 @@ def _resolve_target_name(
             )
             dispatch_target_name = "local"
 
-    if is_unsafe and not allow_unsafe and not preview_only:
+    if is_unsafe and not allow_unsafe and not preview_only and not integrate_only:
         raise _unsafe_execution_error(dispatch_target_name, auto_detected=auto_detected)
     return dispatch_target_name
 
@@ -900,6 +913,7 @@ def _build_dispatch_target(config: TargetBuildConfig) -> DispatchTarget:
         config.dispatch_target_name,
         config.allow_unsafe_agent_execution,
         preview_only=config.preview_only,
+        integrate_only=config.integrate_only,
     )
     reviewer_bot = _configured_reviewer(config, target_name)
     auto_dummy_fallback = (
