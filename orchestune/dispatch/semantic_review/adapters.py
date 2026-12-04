@@ -299,7 +299,8 @@ def _fix_prompt(
         "do not create a pull request (gh pr create), do not push to temp branches, "
         "and do not post review trigger comments.\n"
         "Finally post the SemanticFixResultV1 marker with operation_id, input_sha, "
-        "output_sha (null when unchanged), judgment_comment_id, and status."
+        "output_sha (null when unchanged), judgment_comment_id, and status, "
+        "preceded by a concise one-line human summary so GitHub renders it visibly."
         + (f"\n\n{read_context}" if read_context else "")
     )
 

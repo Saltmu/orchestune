@@ -170,6 +170,29 @@ class TestRetryAndOverride:
         assert code == 0 and "already posted" in out
         assert len(_markers(world, parse_semantic_review_retry_marker)) == 1
 
+    def test_retry_apply_deduplicates_legacy_html_only_marker_but_ignores_quotes(
+        self, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _stopped(world)
+        args = ("retry", "--pr", str(PR), "--reason", "app fixed", "--apply")
+        assert _run(world, *args, capsys=capsys)[0] == 0
+        posted_body = world.comments[PR].pop()["body"]
+        lines = posted_body.splitlines()
+        assert len(lines) == 2 and not lines[0].startswith("<!--")
+        html_only = lines[1]
+
+        # Quoted legacy marker must not block posting.
+        world.post(PR, f"> {html_only}", ALICE)
+        assert _run(world, *args, capsys=capsys)[0] == 0
+        assert len(_markers(world, parse_semantic_review_retry_marker)) == 1
+
+        # Replace posted comment with legacy HTML-only marker; re-applying must deduplicate.
+        world.comments[PR].pop()
+        world.post(PR, html_only, ALICE)
+        code, out, _ = _run(world, *args, capsys=capsys)
+        assert code == 0 and "already posted" in out
+        assert len(_markers(world, parse_semantic_review_retry_marker)) == 1
+
     def test_override_apply_posts_the_bound_marker_and_the_gate_skips(
         self, world: World, capsys: pytest.CaptureFixture[str]
     ) -> None:

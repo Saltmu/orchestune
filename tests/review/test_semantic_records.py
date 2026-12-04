@@ -148,19 +148,25 @@ def full_state() -> SemanticReviewStateV1:
     )
 
 
+def _prefix_lines(text: str, prefix: str) -> str:
+    return "\n".join(f"{prefix}{line}" for line in text.splitlines())
+
+
 def test_state_marker_round_trips_every_field() -> None:
     state = full_state()
     marker = format_semantic_review_state_marker(state)
-    assert "\n" not in marker and marker.count("-->") == 1
+    lines = marker.splitlines()
+    assert len(lines) == 2 and marker.count("-->") == 1
+    assert parse_semantic_review_state_marker(marker) == state
     assert parse_semantic_review_state_marker(f"Status\n\n{marker}\n") == state
     assert SemanticReviewStateV1.from_dict(state.to_dict()) == state
 
 
 def test_quoted_and_fenced_state_markers_are_ignored() -> None:
     marker = format_semantic_review_state_marker(make_state())
-    assert parse_semantic_review_state_marker(f"> {marker}") is None
+    assert parse_semantic_review_state_marker(_prefix_lines(marker, "> ")) is None
     assert parse_semantic_review_state_marker(f"```\n{marker}\n```") is None
-    assert parse_semantic_review_state_marker(f"    {marker}") is None
+    assert parse_semantic_review_state_marker(_prefix_lines(marker, "    ")) is None
     assert parse_semantic_review_state_marker("no marker") is None
 
 
@@ -281,7 +287,7 @@ def test_override_marker_round_trip_and_restore() -> None:
     override = SemanticReviewHumanOverrideV1(IDENTITY.attempt_id, HEAD, "ok", "alice")
     marker = format_semantic_review_override_marker(override)
     assert parse_semantic_review_override_marker(marker) == override
-    assert parse_semantic_review_override_marker(f"> {marker}") is None
+    assert parse_semantic_review_override_marker(_prefix_lines(marker, "> ")) is None
     stale = format_semantic_review_override_marker(replace(override, head_sha=OTHER))
     bodies = [marker, stale, f"```\n{marker}\n```"]
     kwargs = {"attempt_id": IDENTITY.attempt_id}
@@ -310,12 +316,13 @@ def test_invalid_override_markers_raise(payload: str) -> None:
 def test_retry_marker_round_trip_and_restore() -> None:
     request = retry_req("restart", reset_limits=True, actor="alice")
     marker = format_semantic_review_retry_marker(request)
-    assert "\n" not in marker and parse_semantic_review_retry_marker(marker) == request
-    assert parse_semantic_review_retry_marker(f"> {marker}") is None
+    assert len(marker.splitlines()) == 2 and marker.count("-->") == 1
+    assert parse_semantic_review_retry_marker(marker) == request
+    assert parse_semantic_review_retry_marker(_prefix_lines(marker, "> ")) is None
     assert parse_semantic_review_retry_marker(f"```\n{marker}\n```") is None
     older = format_semantic_review_retry_marker(retry_req(request_id="req-0"))
     stale = format_semantic_review_retry_marker(replace(request, head_sha=OTHER))
-    bodies = [older, marker, stale, f"> {older}"]
+    bodies = [older, marker, stale, _prefix_lines(older, "> ")]
     kwargs: dict[str, Any] = {"attempt_id": IDENTITY.attempt_id, "head_sha": HEAD}
     assert restore_latest_retry_request(bodies, consumed_request_ids=(), **kwargs) == (
         request
@@ -359,7 +366,7 @@ FIX_RESULT = SemanticFixResultV1(IDENTITY.attempt_id, OP, HEAD, FIXED, 42, "comp
 def test_fix_result_marker_round_trip_and_restore() -> None:
     marker = format_semantic_fix_result_marker(FIX_RESULT)
     assert parse_semantic_fix_result_marker(marker) == FIX_RESULT
-    assert parse_semantic_fix_result_marker(f"> {marker}") is None
+    assert parse_semantic_fix_result_marker(_prefix_lines(marker, "> ")) is None
     assert parse_semantic_fix_result_marker(f"```\n{marker}\n```") is None
     unchanged = replace(FIX_RESULT, output_sha=None, judgment_comment_id=None)
     newer = format_semantic_fix_result_marker(unchanged)
@@ -414,3 +421,59 @@ def test_fix_result_maps_to_an_operation_observation() -> None:
     assert SemanticOperationObservation.from_fix_result(failed) == (
         SemanticOperationObservation(OP, OK.FAILED, None, HEAD)
     )
+
+
+def test_markers_include_visible_human_summary_line() -> None:
+    state = make_state(
+        phase=P.ESCALATED,
+        round=2,
+        escalation_reason="ci_verification_timeout\n--> <!-- injected",
+    )
+    override = SemanticReviewHumanOverrideV1(
+        IDENTITY.attempt_id, HEAD, "owner reviewed\n--> ok", "alice"
+    )
+    retry = retry_req("retry", actor="alice")
+    fix = FIX_RESULT
+
+    cases = [
+        (
+            format_semantic_review_state_marker(state),
+            parse_semantic_review_state_marker,
+            state,
+            "phase=escalated",
+            "round=2",
+        ),
+        (
+            format_semantic_review_override_marker(override),
+            parse_semantic_review_override_marker,
+            override,
+            "override",
+            "owner reviewed",
+        ),
+        (
+            format_semantic_review_retry_marker(retry),
+            parse_semantic_review_retry_marker,
+            retry,
+            "retry",
+            retry.reason,
+        ),
+        (
+            format_semantic_fix_result_marker(fix),
+            parse_semantic_fix_result_marker,
+            fix,
+            "status=completed",
+            OP,
+        ),
+    ]
+    for body, parser, expected, token1, token2 in cases:
+        lines = body.splitlines()
+        assert len(lines) == 2
+        summary, html_marker = lines
+        assert summary and not summary.startswith("<!--")
+        assert "<!--" not in summary and "-->" not in summary
+        assert token1 in summary and token2 in summary
+        assert html_marker.startswith("<!-- orchestune:")
+        assert html_marker.endswith(" -->")
+        assert body.count("-->") == 1
+        assert parser(body) == expected
+        assert parser(html_marker) == expected  # legacy HTML-only compatibility
