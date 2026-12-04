@@ -288,8 +288,13 @@ def _held_completions(result: Any) -> tuple[list[tuple[int, str]], bool]:
 
 def _phase_warning_lines(result: Any, parent: int) -> list[str]:
     lines: list[str] = []
-    for attr in ("pre_scheduling_phases", "post_cycle_phases"):
+    seen: set[int] = set()
+    for attr in ("post_cycle_results", "integration_results"):
         for phase in getattr(result, attr, ()) or ():
+            phase_id = id(phase)
+            if phase_id in seen:
+                continue
+            seen.add(phase_id)
             report = getattr(phase, "report", None)
             if not isinstance(report, dict):
                 continue

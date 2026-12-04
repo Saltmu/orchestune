@@ -11,8 +11,10 @@ import pytest
 
 from orchestune.dispatch import loop, targets
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.dispatcher import _DispatcherRunResult
 from orchestune.dispatch.pre_scheduling_integration import _run_best_effort_phase
 from orchestune.dispatch.reporting.summary import ForgeFailureCompletion, _warning_text
+from orchestune.dispatch.result import PhaseResult, PhaseStatus
 from orchestune.dispatch.targets import (
     TargetBuildConfig,
     _build_cloud_routine_target,
@@ -188,3 +190,46 @@ def test_target_fallback_warnings_and_forge_warning_include_remediation(
     )
     assert "gh auth status" in warn_text
     assert "rate limit" in warn_text
+
+
+def test_loop_cycle_status_lines_reads_real_dispatcher_run_result_warnings() -> None:
+    exec_phase = PhaseResult(
+        phase_name="run_semantic_integrator",
+        status=PhaseStatus.WARNING,
+        report={
+            "status": "execution_retry_exhausted",
+            "integration_pr_number": 2092,
+            "error": "cleanup timed out",
+        },
+    )
+    sem_phase = PhaseResult(
+        phase_name="advance_pending_semantic_reviews",
+        status=PhaseStatus.WARNING,
+        report={
+            "attempts": [
+                {
+                    "status": "held",
+                    "pr_number": 2092,
+                    "details": {"reason": "operation_in_flight"},
+                }
+            ],
+            "cleanup": [],
+        },
+    )
+    run_result = _DispatcherRunResult(
+        report=SimpleNamespace(completion_events=(), skips=()),
+        post_cycle_results=[exec_phase, sem_phase],
+        integrator_run_report=None,
+        integration_results=[exec_phase, sem_phase],
+    )
+    outcome = SimpleNamespace(run_result=run_result)
+    lines = loop._cycle_status_lines(cast(Any, outcome), parent=1898)  # noqa: SLF001
+    joined = "\n".join(lines)
+    assert lines.count(lines[0]) == 1
+    assert "[orchestune:loop] execution_retry_exhausted pr=#2092" in joined
+    assert "orchestune status -p 1898" in joined
+    assert (
+        "[orchestune:loop] semantic_review pr=#2092 reason=operation_in_flight"
+        in joined
+    )
+    assert "orchestune review status --pr 2092" in joined
