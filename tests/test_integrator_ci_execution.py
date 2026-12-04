@@ -210,11 +210,34 @@ def test_temporary_worktree_cache_paths(
         ("uv.lock", [DEPENDENCY_STAGE, CI_STAGE, DEPENDENCY_STAGE, CI_STAGE]),
     ],
 )
-def test_merges_sync_only_when_dependency_manifests_change(
+def test_cycle_syncs_again_only_when_dependency_manifests_change(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     changed_manifest: str | None,
     expected_stages: list[str],
+) -> None:
+    """Two CI runs in one merger cycle share the fingerprint state.
+
+    The second run skips ``uv sync`` only when neither manifest changed;
+    a merged task that touched ``pyproject.toml`` or ``uv.lock`` forces a
+    re-sync (fail-closed).
+    """
+    repository = _repository(tmp_path)
+    (repository / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    runner = RecordingRunner()
+    merger = IntegrationMerger(repository, repository, ["ci"], process_runner=runner)
+
+    assert merger.run_ci_stages().ok
+    if changed_manifest is not None:
+        with (repository / changed_manifest).open("a", encoding="utf-8") as file:
+            file.write("# second task\n")
+    assert merger.run_ci_stages().ok
+
+    assert [spec.stage for spec in runner.calls] == expected_stages
+
+
+def test_merging_two_tasks_syncs_dependencies_exactly_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repository = _repository(tmp_path)
     (repository / "uv.lock").write_text("version = 1\n", encoding="utf-8")
@@ -228,11 +251,7 @@ def test_merges_sync_only_when_dependency_manifests_change(
     tasks = [make_task(1), make_task(2)]
     for task in tasks:
         run_git(["checkout", "-b", task.subtask_id, "main"], cwd=repository)
-        path = repository / (
-            changed_manifest
-            if task.issue_number == 2 and changed_manifest
-            else task.subtask_id
-        )
+        path = repository / task.subtask_id
         with path.open("a", encoding="utf-8") as file:
             file.write("# child task\n")
         run_git(["add", "."], cwd=repository)
@@ -256,7 +275,8 @@ def test_merges_sync_only_when_dependency_manifests_change(
 
     assert merged == [task.subtask_id for task in tasks]
     assert failed == blocked == []
-    assert [spec.stage for spec in runner.calls] == expected_stages
+    stages = [spec.stage for spec in runner.calls]
+    assert stages.count(DEPENDENCY_STAGE) == 1
 
 
 def test_skipped_sync_still_configures_the_virtualenv(tmp_path: Path) -> None:
