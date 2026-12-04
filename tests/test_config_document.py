@@ -171,7 +171,7 @@ def test_edit_mode_exposes_inherited_pyproject_values_without_mutating_target(
     assert doc.get_effective_value("reviewer-bot") == "claude"
     assert doc.effective_data()["ci-command"] == "pytest -q"
     assert doc.effective_data()["reviewer-bot"] == "claude"
-    assert doc.to_toml_string() == local_content
+    assert doc.to_toml_string().replace("\r\n", "\n") == local_content
 
 
 def test_edit_mode_get_effective_value_merges_nested_tables(tmp_path: Path) -> None:
