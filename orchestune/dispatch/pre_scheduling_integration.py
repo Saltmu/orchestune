@@ -31,6 +31,7 @@ from orchestune.integrator.coordinator import (
     IntegrationCoordinator,
     process_pending_not_needed_reviews,
 )
+from orchestune.operator_guidance import format_layer2_review_gate_guidance
 
 _INTEGRATOR_SUCCESS_STATUSES = {
     IntegrationStatus.SUCCESS,
@@ -47,6 +48,23 @@ _INTEGRATOR_HUMAN_REVIEW_STATUSES = {
 
 def _decide_semantic_review_enabled() -> bool:
     return os.environ.get("ORCHESTUNE_SEMANTIC_REVIEW", "1") != "0"
+
+
+def _emit_layer2_guidance_hint(report: dict) -> None:
+    targets = [report]
+    details = report.get("details")
+    if isinstance(details, dict):
+        targets.extend(v for v in details.values() if isinstance(v, dict))
+    for item in targets:
+        status = str(item.get("status") or "")
+        if status not in {
+            IntegrationStatus.REVIEW_GATE_BLOCKED.value,
+            IntegrationStatus.SEMANTIC_REVIEW_PENDING.value,
+        }:
+            continue
+        guidance = format_layer2_review_gate_guidance(item)
+        if guidance is not None:
+            print(f"Hint: {status} {guidance}", file=sys.stderr)
 
 
 def _run_best_effort_phase(
@@ -66,6 +84,7 @@ def _run_best_effort_phase(
         report = work()
         print(f"{report_label}:", file=sys.stderr)
         print(json.dumps(report, ensure_ascii=False, indent=2), file=sys.stderr)
+        _emit_layer2_guidance_hint(report)
 
         if evaluate_report is not None:
             status, retryable = evaluate_report(report)

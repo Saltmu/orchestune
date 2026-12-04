@@ -43,6 +43,7 @@ from orchestune.ledger.active_lifecycle import ActiveWorktreeLifecycle, lifecycl
 from orchestune.ledger.active_records import ActiveWorktree
 from orchestune.ledger.run_state import RunState, load_run_state_readonly
 from orchestune.models import IssueRecord
+from orchestune.operator_guidance import format_layer2_review_gate_guidance
 
 
 class DispatchLoopExitCode(IntEnum):
@@ -241,16 +242,21 @@ def _review_gate_line(report: dict[str, Any], parent: int) -> str:
     )
     if failures:
         detail = f"targets={_format_limited(failures)}"
-    else:
-        error = report.get("error")
-        first_line = (
-            error.strip().splitlines()[0]
-            if isinstance(error, str) and error.strip()
-            else "unknown"
+        return (
+            f"[orchestune:loop] review_gate_blocked {detail}; "
+            f"run: orchestune status -p {parent}"
         )
-        detail = f"reason={first_line}"
+    layer2 = format_layer2_review_gate_guidance(report)
+    if layer2 is not None:
+        return f"[orchestune:loop] review_gate_blocked {layer2}"
+    error = report.get("error")
+    first_line = (
+        error.strip().splitlines()[0]
+        if isinstance(error, str) and error.strip()
+        else "unknown"
+    )
     return (
-        f"[orchestune:loop] review_gate_blocked {detail}; "
+        f"[orchestune:loop] review_gate_blocked reason={first_line}; "
         f"run: orchestune status -p {parent}"
     )
 
