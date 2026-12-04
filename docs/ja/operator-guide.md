@@ -18,7 +18,7 @@
 | 親・子の全体状況を見る | `orchestune status -p <EPIC>` | 親ダッシュボード・直近の統合観測・滞留確認 | [usage.md — status](usage.md#ディスパッチ状態orchestune-status) |
 | 人手停止の原因を集計する | `orchestune blocked` | `status:blocked-human-review` の原因マーカー一覧 | [usage.md — blocked](usage.md#人手レビュー停止のマーカー集計orchestune-blocked) |
 | 次のワークフロー手順を確認 | `orchestune workflow next --issue <N> --session-dir <dir> --json` | 現在のステージと推奨次アクション（読み取り専用） | [usage.md — workflow next](usage.md#次のワークフロー操作orchestune-workflow-next) |
-| 完了前の前提ゲートを点検 | `orchestune workflow check --issue <N> --session-dir <dir>` | PR・CI・レビュー・read 証跡の充足を事前確認 | [usage.md — workflow check](usage.md#ワークフローの読み取り専用チェックorchestune-workflow-check) |
+| 完了前の前提ゲートを点検 | `orchestune workflow check pre-complete --issue <N> --session-dir <dir>` | PR・CI・レビュー・read 証跡の充足を事前確認 | [usage.md — workflow check](usage.md#ワークフローの読み取り専用チェックorchestune-workflow-check) |
 | 空き子タスクを Pull 取得 | `orchestune claim --next -p <EPIC> --apply --json` | 依存関係・分散 Footprint・リースを検証して 1 件確保（`orchestune-worker` 併用可） | [usage.md — Pull 型ワーカー](usage.md#pull-型参加ワーカーorchestune-claim---next-と-orchestune-worker) |
 | 親ブランチ統合と GC に専念 | `orchestune-dispatch --apply --integrate-only -p <EPIC>` | Pull ワーカー完了後の自動統合・子クローズ・GC | [usage.md — Pull 型ワーカー](usage.md#pull-型参加ワーカーorchestune-claim---next-と-orchestune-worker) |
 | 完了済み worktree を回収 | `orchestune gc --apply` | `handoff-ready` 状態の worktree と一時資源を整理 | [usage.md — gc](usage.md#9-handoff-readyタスクのgcorchestune-gc) |
