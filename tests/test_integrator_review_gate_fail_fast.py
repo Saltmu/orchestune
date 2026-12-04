@@ -203,3 +203,68 @@ def test_child_review_gate_outcome_is_memoized_across_cycle_steps(
     assert second.passed
     assert third is None
     assert fetch_mock.call_count == 1
+
+
+def test_merge_step_preflight_excludes_dependency_blocked_child(
+    tmp_path: Path, monkeypatch
+) -> None:
+    ctx, _ = _make_context(tmp_path, child_review_gate="required")
+    eligible_task = _make_task(issue_number=101, subtask_id="task-a")
+    blocked_task = _make_task(issue_number=102, subtask_id="task-b")
+    ctx.active_done_tasks = [eligible_task, blocked_task]
+
+    merger = MagicMock()
+    merger._check_task_blocking.side_effect = (
+        lambda task, *_a, **_kw: "blocked by unmerged dependency"
+        if task.subtask_id == "task-b"
+        else None
+    )
+    resolution = TaskBranchResolution(
+        issue_number=101,
+        branch_name="task/issue-101-task-a",
+        source=ResolutionSource.CANONICAL,
+        canonical_branch="task/issue-101-task-a",
+        canonical_state=CanonicalBranchState.PRESENT,
+        pr=None,
+    )
+    merger._resolve_and_fetch_task_branch.return_value = (
+        resolution,
+        False,
+        CHILD_SHA,
+        "",
+    )
+    merger.create_temp_branch.return_value = True
+    merger.merge_and_test_tasks.return_value = (
+        ["task-a"],
+        [],
+        ["task-b"],
+        {},
+        {"task-b": "blocked by unmerged dependency"},
+    )
+    merger.merged_task_proofs = {}
+
+    monkeypatch.setattr(
+        MergeAndTestStep, "_new_merger", staticmethod(lambda _c: merger)
+    )
+    monkeypatch.setattr(
+        steps_mod, "prepare_attempt_context", lambda _c, _m: (None, None)
+    )
+    monkeypatch.setattr(
+        steps_mod,
+        "run_git",
+        lambda *_a, **_kw: MagicMock(stdout=BASE_SHA + "\n"),
+    )
+    monkeypatch.setattr(steps_mod, "set_new_attempt_identity", lambda _c: None)
+
+    def _fetch(_forge, issue_number: int) -> OutcomeLookupResult:
+        return _passing_outcome(CHILD_SHA) if issue_number == 101 else _absent_outcome()
+
+    fetch_mock = MagicMock(side_effect=_fetch)
+    monkeypatch.setattr(review_gate_mod, "fetch_child_review_gate_outcome", fetch_mock)
+    monkeypatch.setattr(steps_mod, "fetch_child_review_gate_outcome", fetch_mock)
+
+    report = MergeAndTestStep().execute(ctx)
+
+    assert report["status"] == IntegrationStatus.SUCCESS
+    assert fetch_mock.call_count == 1
+    merger.merge_and_test_tasks.assert_called_once()

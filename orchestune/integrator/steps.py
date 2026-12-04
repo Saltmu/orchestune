@@ -287,7 +287,15 @@ class MergeAndTestStep(IntegrationComponent):
         if ctx.config.child_review_gate == "off" or not ctx.active_done_tasks:
             return None
         gate_inputs: list[ChildReviewGateInput] = []
+        unavailable: set[str] = set()
+        eligible_ids: set[str] = set()
         for task in ctx.active_done_tasks:
+            blocked_reason = merger._check_task_blocking(  # noqa: SLF001
+                task, unavailable, ctx.dependency_states, merged_ids=eligible_ids
+            )
+            if isinstance(blocked_reason, str) and blocked_reason:
+                unavailable.add(task.subtask_id)
+                continue
             resolved = merger._resolve_and_fetch_task_branch(  # noqa: SLF001
                 task, ctx.base_branch
             )
@@ -295,7 +303,9 @@ class MergeAndTestStep(IntegrationComponent):
                 continue
             resolution, _already_merged, source_sha, _reason = resolved
             if resolution is None or not source_sha:
+                unavailable.add(task.subtask_id)
                 continue
+            eligible_ids.add(task.subtask_id)
             gate_inputs.append(
                 ChildReviewGateInput(
                     issue_number=task.issue_number,
