@@ -18,7 +18,9 @@ from orchestune.review.semantic_gate import (
     SemanticCiObservation,
     SemanticFixResultV1,
     SemanticJudgmentDecision,
+    SemanticOperationKind,
     SemanticOperationObservation,
+    SemanticOperationStatus,
     SemanticRetryKind,
     SemanticReviewHumanOverrideV1,
     SemanticReviewLimits,
@@ -976,3 +978,61 @@ def test_fix_promotion_clears_old_digest_and_requires_new_round() -> None:
 def test_read_binding_defaults_preserve_advisory_off(mode: SemanticReviewMode) -> None:
     state = active(P.PASSED, read_report_digest=READ_DIGEST)
     assert_hold(state, "terminal_passed", mode=mode, read_report_digest=NEW_READ_DIGEST)
+
+
+def test_completed_observations_take_precedence_over_phase_timeout() -> None:
+    """Confirmed CI/review/fix outcomes must advance even after phase timeout elapsed."""
+    expired_start = "2026-10-18T10:00:00Z"  # 2h before NOW (exceeds all phase timeouts)
+
+    # 1. ci_verification with CI_OK -> PASSED (not ci_verification_timeout)
+    ci_pass_state = active(
+        P.CI_VERIFICATION,
+        reviewed_sha=HEAD,
+        judgment_digest=PASS.digest,
+        phase_started_at=expired_start,
+        attempt_started_at="2026-10-18T11:30:00Z",
+    )
+    ci_pass_decision = run(ci_pass_state, ci=CI_OK, **EVIDENCE, judgments=PASS)
+    assert ci_pass_decision.next_phase == P.PASSED
+    assert ci_pass_decision.reason == "passed"
+
+    # 2. ci_verification with CI_FAIL -> FIX_IN_PROGRESS retry
+    ci_fail_decision = run(ci_pass_state, ci=CI_FAIL, **EVIDENCE, judgments=PASS)
+    assert ci_fail_decision.next_phase == P.FIX_IN_PROGRESS
+    assert ci_fail_decision.reason == "ci_failed"
+
+    # 3. ci_verification with pending CI still times out
+    ci_pending = SemanticCiObservation(HEAD, SemanticCiConclusion.PENDING)
+    ci_timeout_decision = run(ci_pass_state, ci=ci_pending)
+    assert ci_timeout_decision.next_phase == P.ESCALATED
+    assert ci_timeout_decision.reason == "ci_verification_timeout"
+
+    # 4. review_pending with completed review -> FIX_IN_PROGRESS
+    review_state = active(
+        P.REVIEW_PENDING,
+        phase_started_at=expired_start,
+        attempt_started_at="2026-10-18T11:30:00Z",
+    )
+    review_decision = run(review_state, review_complete=True, reviewed_sha=HEAD)
+    assert review_decision.next_phase == P.FIX_IN_PROGRESS
+    assert review_decision.reason == "review_completed"
+
+    # 5. fix_in_progress with completed operation -> CI_VERIFICATION
+    fix_state = active(
+        P.FIX_IN_PROGRESS,
+        operation_id="op-1",
+        operation_kind=SemanticOperationKind.FIX,
+        operation_status=SemanticOperationStatus.DISPATCHING,
+        fix_input_sha=HEAD,
+        phase_started_at=expired_start,
+        attempt_started_at="2026-10-18T11:30:00Z",
+    )
+    fix_done = SemanticOperationObservation(
+        "op-1",
+        SemanticOperationStatus.COMPLETED,
+        output_sha=OTHER,
+        input_sha=HEAD,
+    )
+    fix_decision = run(fix_state, observed_head_sha=OTHER, operation=fix_done)
+    assert fix_decision.next_phase == P.CI_VERIFICATION
+    assert fix_decision.reason == "head_changed_by_operation"
