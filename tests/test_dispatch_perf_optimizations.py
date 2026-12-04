@@ -124,6 +124,13 @@ def test_integration_boundary_changed_state_detects_no_change_vs_mutations() -> 
     assert dispatcher_mod._integration_boundary_changed_state(
         no_change_results, {"status": IntegrationStatus.SUCCESS}
     )
+    assert dispatcher_mod._integration_boundary_changed_state(
+        no_change_results,
+        {
+            "status": IntegrationStatus.NO_DONE_TASKS,
+            "retried_closed_issues": [101],
+        },
+    )
     with_attempts = [
         PhaseResult(
             phase_name="advance_pending_semantic_reviews",

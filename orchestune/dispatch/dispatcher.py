@@ -273,17 +273,32 @@ def _integration_boundary_changed_state(
                 )
             ):
                 return True
-    if integrator_report.get("status") != IntegrationStatus.NO_DONE_TASKS:
+    if _integrator_entry_changed_state(integrator_report):
         return True
     details = integrator_report.get("details")
     if isinstance(details, dict):
         for item in details.values():
-            if (
-                not isinstance(item, dict)
-                or item.get("status") != IntegrationStatus.NO_DONE_TASKS
-            ):
+            if not isinstance(item, dict) or _integrator_entry_changed_state(item):
                 return True
     return False
+
+
+_INTEGRATOR_MUTATION_KEYS = (
+    "retried_closed_issues",
+    "retried_deleted_branches",
+    "closed_issues",
+    "deleted_branches",
+    "merged_tasks",
+    "failed_tasks",
+    "newly_included",
+    "escalated_issues",
+)
+
+
+def _integrator_entry_changed_state(entry: dict[str, Any]) -> bool:
+    if entry.get("status") != IntegrationStatus.NO_DONE_TASKS:
+        return True
+    return any(bool(entry.get(key)) for key in _INTEGRATOR_MUTATION_KEYS)
 
 
 def _run_scheduling_cycle_stage(
