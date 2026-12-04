@@ -12,6 +12,7 @@ from orchestune.config_contracts import ConfigError
 from orchestune.config_schema import validate_toml_config
 from orchestune.dispatch.config.loader import load_and_resolve_config
 from orchestune.dispatch.reviewer_cli import main as reviewer_main
+from orchestune.forge import Forge
 from orchestune.infra.repository_config import (
     find_and_load_config_file,
     find_and_load_config_with_sources,
@@ -172,7 +173,7 @@ def test_completion_policy_dispatch_reviewer_and_maintenance_agree_in_linked_wor
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    fake_forge: object,
+    fake_forge: Forge,
 ) -> None:
     primary, worktree = _create_primary_and_worktree(tmp_path)
     (primary / "orchestune.toml").write_text(
