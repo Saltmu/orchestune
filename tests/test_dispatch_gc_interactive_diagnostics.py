@@ -20,15 +20,26 @@ from tests.dispatch_test_support import make_test_active_worktree
 
 
 class MockForge(FakeForge):
-    def __init__(self, states: dict[int, str] | None = None) -> None:
+    def __init__(
+        self,
+        states: dict[int, str] | None = None,
+        labels: dict[int, tuple[str, ...]] | None = None,
+    ) -> None:
         super().__init__()
         self.states = states or {}
+        self.labels = labels or {}
         self.raise_on_get: bool = False
+        self.raise_on_labels: bool = False
 
     def get_issue_state(self, issue_number: int | str) -> str:
         if self.raise_on_get:
             raise RuntimeError("Forge connection failure")
         return self.states.get(int(issue_number), "OPEN")
+
+    def get_issue_labels(self, issue_number: int | str) -> tuple[str, ...]:
+        if self.raise_on_labels:
+            raise RuntimeError("Forge label lookup failure")
+        return self.labels.get(int(issue_number), ())
 
 
 def _active(
@@ -253,3 +264,85 @@ def test_dispatch_cycle_reports_unattended_interactive_claim(
     assert inspection_events[0].issue_number == 1629
     assert inspection_events[0].claim_id == "claim-1629"
     assert inspection_events[0].process_state == "unknown"
+
+
+def test_diagnose_done_interactive_claim_does_not_recommend_release_to_review(
+    tmp_path: Path,
+) -> None:
+    """#2104: status:done interactive claim awaiting integration must not suggest --release-to-review."""
+    active = _active(2085, pid=None, claim_id="claim-2085")
+    run_state = RunState(active_worktrees={"2085": active})
+    forge = MockForge(
+        states={2085: "OPEN"},
+        labels={2085: ("status:done",)},
+    )
+    config = DispatcherConfig(
+        parent_issue_number=1898,
+        events_log_path=tmp_path / "events.jsonl",
+        run_state_path=tmp_path / "run_state.json",
+        worktree_root=tmp_path / "worktrees",
+        forge=forge,
+    )
+
+    events = diagnose_unattended_interactive_claims(run_state, config, forge=forge)
+
+    assert len(events) == 1
+    event = events[0]
+    assert event.issue_number == 2085
+    assert event.action == "interactive_claim_inspection_required"
+    assert "--release-to-review" not in event.recovery_command
+    assert "worker stopped" not in event.recovery_command
+    assert "orchestune status -p 1898" in event.recovery_command
+    assert "status:done" in event.reason
+    assert "closed_target" in event.reason
+
+
+def test_diagnose_in_progress_interactive_claim_keeps_release_to_review(
+    tmp_path: Path,
+) -> None:
+    """#2104: status:in-progress interactive claim retains --release-to-review guidance."""
+    active = _active(2086, pid=None, claim_id="claim-2086")
+    run_state = RunState(active_worktrees={"2086": active})
+    forge = MockForge(
+        states={2086: "OPEN"},
+        labels={2086: ("status:in-progress",)},
+    )
+    config = DispatcherConfig(
+        parent_issue_number=1898,
+        events_log_path=tmp_path / "events.jsonl",
+        run_state_path=tmp_path / "run_state.json",
+        worktree_root=tmp_path / "worktrees",
+        forge=forge,
+    )
+
+    events = diagnose_unattended_interactive_claims(run_state, config, forge=forge)
+
+    assert len(events) == 1
+    event = events[0]
+    assert (
+        "orchestune recover --issue 2086 --claim-id claim-2086 --release-to-review"
+        in event.recovery_command
+    )
+
+
+def test_diagnose_label_lookup_failure_is_held_as_unknown(tmp_path: Path) -> None:
+    """#2104: label lookup failure fails closed without recommending --release-to-review."""
+    active = _active(2087, pid=4444, claim_id="claim-2087")
+    run_state = RunState(active_worktrees={"2087": active})
+    forge = MockForge(states={2087: "OPEN"})
+    forge.raise_on_labels = True
+    config = DispatcherConfig(
+        parent_issue_number=1898,
+        events_log_path=tmp_path / "events.jsonl",
+        run_state_path=tmp_path / "run_state.json",
+        worktree_root=tmp_path / "worktrees",
+        forge=forge,
+    )
+
+    events = diagnose_unattended_interactive_claims(run_state, config, forge=forge)
+
+    assert len(events) == 1
+    assert events[0].process_state == "unknown"
+    assert "Forge" in events[0].reason or "forge" in events[0].reason.lower()
+    assert "--release-to-review" not in events[0].recovery_command
+    assert "orchestune status -p 1898" in events[0].recovery_command
