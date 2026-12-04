@@ -22,6 +22,7 @@ from orchestune.infra.managed_process import ProcessRunner
 from orchestune.infra.process_utils import default_ci_command
 from orchestune.integrator.ci_execution import (
     CiStageResult,
+    DependencySyncState,
     prepare_environment,
     run_ci_command,
     run_ci_stages,
@@ -131,6 +132,7 @@ class IntegrationMerger:
             or IntegrationExecutionPolicy()
         )
         self.process_runner = process_runner
+        self._dependency_sync = DependencySyncState()
         # The HEAD saved just before the current task's merge, kept on the merger so a
         # merge that times out (and never returns) can still be rolled back to it.
         self._pre_merge_sha: str | None = None
@@ -178,6 +180,7 @@ class IntegrationMerger:
             policy=self.policy,
             scope=self.scope,
             runner=self.process_runner,
+            dependency_sync=self._dependency_sync,
         )
         return env, None if failure is None else failure.message
 
@@ -204,6 +207,7 @@ class IntegrationMerger:
             policy=self.policy,
             scope=self.scope,
             runner=self.process_runner,
+            dependency_sync=self._dependency_sync,
         )
 
     def run_ci_in_worktree(self) -> tuple[bool, str]:
@@ -507,6 +511,7 @@ class IntegrationMerger:
         dependency_states: DependencyIntegrationStates | None = None,
     ) -> tuple[list[str], list[str], list[str], dict[str, str], dict[str, str]]:
         self.merged_task_proofs = {}
+        self._dependency_sync.fingerprint = None
         progress = MergeProgress()
         if apply:
             self.ensure_git_identity()

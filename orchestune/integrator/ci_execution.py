@@ -9,7 +9,9 @@ The legacy ``(ok, message)`` text is derived from it for existing callers.
 
 from __future__ import annotations
 
+import hashlib
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,7 +41,22 @@ ENVIRONMENT_STAGE = "environment"
 _ORCHESTUNE_ENV_PREFIX = "ORCHESTUNE_"
 # Documented local-CI resource settings, not parent task state, so CI still sees them.
 # ORCHESTUNE_LOCAL_CI_MODE is intentionally excluded so Integrator always enforces full CI.
-_CI_RESOURCE_ENV = frozenset({"ORCHESTUNE_TEST_WORKERS"})
+_CI_RESOURCE_ENV = frozenset(
+    {
+        "ORCHESTUNE_TEST_WORKERS",
+        "ORCHESTUNE_SHARED_MYPY_CACHE",
+        "ORCHESTUNE_LOCAL_CI_TIMING",
+    }
+)
+
+type DependencyFingerprint = tuple[str | None, str | None]
+
+
+@dataclass
+class DependencySyncState:
+    """Fingerprint of the sync inputs from the last successful preparation."""
+
+    fingerprint: DependencyFingerprint | None = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +160,16 @@ def _prepare_environment_vars(
         if not key.startswith(_ORCHESTUNE_ENV_PREFIX) or key in _CI_RESOURCE_ENV
     }
     env["PYTHON_KEYRING_BACKEND"] = "keyring.backends.null.Keyring"
+    if repository_root != original_root:
+        # Share only tool caches from the original checkout across temp worktrees.
+        cache_root = original_root.absolute()
+        if not env.get("RUFF_CACHE_DIR"):
+            env["RUFF_CACHE_DIR"] = str(cache_root / ".ruff_cache")
+        if (
+            not env.get("MYPY_CACHE_DIR")
+            and env.get("ORCHESTUNE_SHARED_MYPY_CACHE") != "0"
+        ):
+            env["MYPY_CACHE_DIR"] = str(cache_root / ".mypy_cache")
     return env
 
 
@@ -157,6 +184,27 @@ def configure_virtualenv(
             env["PATH"] = f"{bin_path.resolve()}{os.pathsep}{env.get('PATH', '')}"
 
 
+def _manifest_digest(path: Path) -> str | None:
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise OSError(f"Dependency manifest is not a regular file: {path}")
+        with path.open("rb") as manifest:
+            return hashlib.file_digest(manifest, "sha256").hexdigest()
+    except FileNotFoundError:
+        return None
+
+
+def _dependency_fingerprint(repository_root: Path) -> DependencyFingerprint | None:
+    try:
+        return (
+            _manifest_digest(repository_root / "pyproject.toml"),
+            _manifest_digest(repository_root / "uv.lock"),
+        )
+    except OSError:
+        # An unreadable manifest cannot establish that the inputs are unchanged.
+        return None
+
+
 def prepare_environment(
     repository_root: Path,
     original_root: Path,
@@ -164,21 +212,31 @@ def prepare_environment(
     policy: IntegrationExecutionPolicy,
     scope: ExecutionScope | None = None,
     runner: ProcessRunner | None = None,
+    dependency_sync: DependencySyncState | None = None,
 ) -> tuple[dict[str, str], CiStageResult | None]:
     """Sync dependencies (bounded) and resolve the virtualenv; ``None`` result means ready."""
+    previous = None
+    if dependency_sync is not None:
+        previous = dependency_sync.fingerprint
+        dependency_sync.fingerprint = None
     env = _prepare_environment_vars(repository_root, original_root)
     configured = float(policy.integration_dependency_timeout_seconds)
     expired = _expired(DEPENDENCY_STAGE, configured, scope)
     if expired is not None:
         return env, expired
-    effective = _stage_limit(configured, scope)
-    process = sync_dependencies(
-        repository_root,
-        env,
-        timeout_seconds=effective,
-        cleanup=None if scope is None else scope.cleanup,
-        runner=runner or get_default_runner(),
+    reuse_sync = (
+        previous is not None and _dependency_fingerprint(repository_root) == previous
     )
+    effective = _stage_limit(configured, scope)
+    process = None
+    if not reuse_sync:
+        process = sync_dependencies(
+            repository_root,
+            env,
+            timeout_seconds=effective,
+            cleanup=None if scope is None else scope.cleanup,
+            runner=runner or get_default_runner(),
+        )
     if process is not None and not process.ok:
         return env, CiStageResult(
             ok=False,
@@ -189,6 +247,11 @@ def prepare_environment(
             effective_limit_seconds=effective,
         )
     configure_virtualenv(env, repository_root, original_root)
+    if dependency_sync is not None and (reuse_sync or process is not None):
+        # uv sync can rewrite uv.lock, so record the manifests it left on disk.
+        dependency_sync.fingerprint = (
+            previous if reuse_sync else _dependency_fingerprint(repository_root)
+        )
     return env, None
 
 
@@ -243,10 +306,16 @@ def run_ci_stages(
     policy: IntegrationExecutionPolicy,
     scope: ExecutionScope | None = None,
     runner: ProcessRunner | None = None,
+    dependency_sync: DependencySyncState | None = None,
 ) -> CiStageResult:
     """Prepare the environment, then run CI; each stage at most once."""
     env, failure = prepare_environment(
-        repository_root, original_root, policy=policy, scope=scope, runner=runner
+        repository_root,
+        original_root,
+        policy=policy,
+        scope=scope,
+        runner=runner,
+        dependency_sync=dependency_sync,
     )
     if failure is not None:
         return failure
@@ -259,6 +328,7 @@ __all__ = [
     "CI_STAGE",
     "ENVIRONMENT_STAGE",
     "CiStageResult",
+    "DependencySyncState",
     "configure_virtualenv",
     "prepare_environment",
     "run_ci_command",
