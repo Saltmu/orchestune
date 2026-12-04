@@ -179,3 +179,101 @@ def test_fix_provider_error_allows_non_local_target_without_unsafe_flag(
         which_fn=lambda binary: f"/usr/bin/{binary}",
     )
     assert preflight.ok is True, preflight
+
+
+def test_integrate_only_apply_without_unsafe_flag_emits_startup_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    load_and_resolve_config(
+        [
+            "-p",
+            "1898",
+            "--apply",
+            "--integrate-only",
+            "--dispatch-target",
+            "codex-cli",
+        ],
+        cwd=tmp_path,
+        forge=MagicMock(),
+        load_config_fn=lambda _p: {},
+    )
+    err = capsys.readouterr().err
+    assert "Warning:" in err
+    assert "fix_provider_unavailable" in err
+    assert "--allow-unsafe-agent-execution" in err
+    assert "codex-cli" in err
+
+
+def test_integrate_only_apply_with_unsafe_flag_emits_no_startup_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    load_and_resolve_config(
+        [
+            "-p",
+            "1898",
+            "--apply",
+            "--integrate-only",
+            "--allow-unsafe-agent-execution",
+            "--dispatch-target",
+            "codex-cli",
+        ],
+        cwd=tmp_path,
+        forge=MagicMock(),
+        load_config_fn=lambda _p: {},
+    )
+    err = capsys.readouterr().err
+    assert "fix_provider_unavailable" not in err
+
+
+def test_integrate_only_apply_with_semantic_review_off_emits_no_startup_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    load_and_resolve_config(
+        [
+            "-p",
+            "1898",
+            "--apply",
+            "--integrate-only",
+            "--semantic-review-mode",
+            "off",
+            "--dispatch-target",
+            "codex-cli",
+        ],
+        cwd=tmp_path,
+        forge=MagicMock(),
+        load_config_fn=lambda _p: {},
+    )
+    err = capsys.readouterr().err
+    assert "fix_provider_unavailable" not in err
+
+
+def test_integrate_only_preview_or_cloud_fix_provider_emits_no_startup_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    load_and_resolve_config(
+        [
+            "-p",
+            "1898",
+            "--integrate-only",
+            "--dispatch-target",
+            "codex-cli",
+        ],
+        cwd=tmp_path,
+        forge=MagicMock(),
+        load_config_fn=lambda _p: {},
+    )
+    load_and_resolve_config(
+        [
+            "-p",
+            "1898",
+            "--apply",
+            "--integrate-only",
+            "--dispatch-target",
+            "codex-cli",
+        ],
+        cwd=tmp_path,
+        forge=MagicMock(),
+        load_config_fn=lambda _p: {"semantic-fix-provider": "codex-cloud"},
+    )
+    err = capsys.readouterr().err
+    assert "fix_provider_unavailable" not in err

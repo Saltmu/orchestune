@@ -8,13 +8,14 @@ guide operators to explicit recovery.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Literal
 
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import InteractiveClaimInspectionRequired
 from orchestune.forge import Forge
 from orchestune.infra import process_utils
+from orchestune.labels import StatusLabel
 from orchestune.ledger.active_lifecycle import (
     ActiveWorktreeLifecycle,
     has_completion_reservation,
@@ -40,8 +41,53 @@ def _check_issue_state(
         return None, str(exc)
 
 
+def _check_issue_labels(
+    forge: Forge | None, issue_number: int
+) -> tuple[frozenset[str] | None, str | None]:
+    """Return (labels, error_message). labels is None on error."""
+    if forge is None:
+        return None, "Forge is not configured"
+    try:
+        raw_labels = forge.get_issue_labels(issue_number)
+    except Exception as exc:  # noqa: BLE001 - boundary: diagnostic Forge reads return the error as diagnostic data
+        return None, str(exc)
+    if isinstance(raw_labels, str | bytes) or not isinstance(raw_labels, Iterable):
+        return frozenset(), None
+    return frozenset(str(label) for label in raw_labels), None
+
+
+def _status_inspection_command(parent_issue_number: int | None) -> str:
+    if parent_issue_number is not None:
+        return f"orchestune status -p {parent_issue_number}"
+    return "orchestune status"
+
+
+def _release_to_review_command(issue_number: int, claim_id: str) -> str:
+    return (
+        f"orchestune recover --issue {issue_number} "
+        f"--claim-id {claim_id} --release-to-review "
+        f'--reason "worker stopped" --apply'
+    )
+
+
+def _observe_process_state(
+    pid: int | None,
+) -> tuple[Literal["alive", "dead", "unknown"], str]:
+    if pid is None:
+        return (
+            "unknown",
+            "PID not recorded; process state unknown; manual inspection required",
+        )
+    if process_utils.is_process_alive(pid):
+        return "alive", f"Worker process {pid} is running; claim retained"
+    return "dead", f"Worker process {pid} is not running; inspect and release if safe"
+
+
 def _diagnose_single_interactive_claim(
-    active: ActiveWorktree, forge: Forge | None
+    active: ActiveWorktree,
+    forge: Forge | None,
+    *,
+    parent_issue_number: int | None = None,
 ) -> InteractiveClaimInspectionRequired | None:
     issue_number = active.core.issue_number
     claim_id = active.claim.claim_id or ""
@@ -51,26 +97,28 @@ def _diagnose_single_interactive_claim(
         # Handled by closed_target GC
         return None
 
+    labels: frozenset[str] | None = None
+    if forge_error is None:
+        labels, label_error = _check_issue_labels(forge, issue_number)
+        if label_error is not None:
+            forge_error = label_error
+
     pid = active.launch.pid if active.launch is not None else None
     process_state: Literal["alive", "dead", "unknown"]
     if forge_error is not None:
         process_state = "unknown"
         reason = f"Forge check failed ({forge_error}); claim retained"
-    elif pid is None:
-        process_state = "unknown"
-        reason = "PID not recorded; process state unknown; manual inspection required"
-    elif process_utils.is_process_alive(pid):
-        process_state = "alive"
-        reason = f"Worker process {pid} is running; claim retained"
+        recovery_command = _status_inspection_command(parent_issue_number)
+    elif labels is not None and StatusLabel.DONE.value in labels:
+        process_state, _ = _observe_process_state(pid)
+        reason = (
+            "Issue is status:done (awaiting integration); "
+            "claim will be auto-released by closed_target GC after integration PR merges"
+        )
+        recovery_command = _status_inspection_command(parent_issue_number)
     else:
-        process_state = "dead"
-        reason = f"Worker process {pid} is not running; inspect and release if safe"
-
-    recovery_command = (
-        f"orchestune recover --issue {issue_number} "
-        f"--claim-id {claim_id} --release-to-review "
-        f'--reason "worker stopped" --apply'
-    )
+        process_state, reason = _observe_process_state(pid)
+        recovery_command = _release_to_review_command(issue_number, claim_id)
 
     return InteractiveClaimInspectionRequired(
         issue_number=issue_number,
@@ -106,7 +154,11 @@ def diagnose_unattended_interactive_claims(
         }:
             continue
 
-        diag = _diagnose_single_interactive_claim(active, active_forge)
+        diag = _diagnose_single_interactive_claim(
+            active,
+            active_forge,
+            parent_issue_number=config.parent_issue_number,
+        )
         if diag is not None:
             events.append(diag)
 

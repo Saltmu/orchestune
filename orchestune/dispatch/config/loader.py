@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Protocol, TypedDict, cast
@@ -721,9 +722,18 @@ def load_and_resolve_config(
         exec_profile_cfg,
         forge=forge,
     )
+    _finalize_loaded_config(config, target_cwd, installed_review_vendors)
+    return config
+
+
+def _finalize_loaded_config(
+    config: DispatcherConfig,
+    target_cwd: Path,
+    installed_review_vendors: frozenset[str],
+) -> None:
     config.installed_review_vendors = installed_review_vendors
     _resolve_report_override(config, target_cwd)
-    return config
+    _warn_integrate_only_unsafe_semantic_fix(config)
 
 
 def _resolve_report_override(config: DispatcherConfig, target_cwd: Path) -> None:
@@ -741,3 +751,36 @@ def _resolve_report_override(config: DispatcherConfig, target_cwd: Path) -> None
             _check_target(config.report_path, config)
         except ValueError as exc:
             raise config_contracts.ConfigError(str(exc)) from exc
+
+
+_LOCAL_UNSAFE_FIX_PROVIDERS = frozenset(
+    {"claude-cli", "codex-cli", "agy-cli", "grok-cli"}
+)
+
+
+def _warn_integrate_only_unsafe_semantic_fix(config: DispatcherConfig) -> None:
+    """Warn immediately on startup when --integrate-only lacks unsafe opt-in for Layer-2 fix."""
+    if not config.apply or not config.integrate_only:
+        return
+    if config.semantic_review_mode not in {"required", "advisory"}:
+        return
+    target = config.dispatch_target
+    if not getattr(target, "requires_unsafe_opt_in", False):
+        return
+    target_name = getattr(target, "target_name", None)
+    resolved_target = target_name if isinstance(target_name, str) else "local"
+    fix_provider = (
+        resolved_target
+        if config.semantic_fix_provider == "auto"
+        else config.semantic_fix_provider
+    )
+    if fix_provider not in _LOCAL_UNSAFE_FIX_PROVIDERS:
+        return
+    print(
+        "Warning: --integrate-only is running without --allow-unsafe-agent-execution "
+        f"for local semantic fix provider {fix_provider!r}; Layer-2 semantic review "
+        "auto-fix cannot launch and will stop with 'fix_provider_unavailable' if "
+        "required. Re-run with --allow-unsafe-agent-execution to enable auto-fix "
+        "(or --semantic-review-mode off to skip Layer-2 review).",
+        file=sys.stderr,
+    )
