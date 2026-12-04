@@ -820,7 +820,8 @@ def _resolve_target_name(
         else:
             print(
                 "警告: PATH上にclaude/agy/codex/grokのいずれのCLIも見つかりませんでした。"
-                "ローカルのダミー起動にフォールバックします。",
+                "ローカルのダミー起動にフォールバックします。"
+                "対策: 対象CLIを導入するか、--dispatch-target または orchestune.toml でターゲットを指定してください。",
                 file=sys.stderr,
             )
             dispatch_target_name = "local"
@@ -844,7 +845,8 @@ def _build_cloud_routine_target(
     print(
         f"警告: {ROUTINE_ID_ENV_VAR}/{ROUTINE_TOKEN_ENV_VAR}"
         "が未設定のため、クラウドルーチンへのディスパッチはできません。"
-        "ローカルのダミー起動にフォールバックします。",
+        "ローカルのダミー起動にフォールバックします。"
+        "対策: 環境変数または orchestune.toml を設定するか、--dispatch-target で別ターゲットを指定してください。",
         file=sys.stderr,
     )
     return None
@@ -862,7 +864,8 @@ def _build_codex_cloud_target(
         )
     print(
         f"警告: {CODEX_CLOUD_ENV_VAR}が未設定のため、Codex Cloudへの"
-        "ディスパッチはできません。ローカルのダミー起動にフォールバックします。",
+        "ディスパッチはできません。ローカルのダミー起動にフォールバックします。"
+        "対策: 環境変数または orchestune.toml に codex-cloud-env を設定するか、--dispatch-target で別ターゲットを指定してください。",
         file=sys.stderr,
     )
     return None

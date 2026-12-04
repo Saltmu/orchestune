@@ -223,7 +223,8 @@ def record_denial(
         except Exception as error:  # noqa: BLE001 - boundary: report denial-record failure for later operator recovery
             print(
                 "Warning: Failed to record a refused child-branch deletion for "
-                f"#{proof.issue_number}: {error}",
+                f"#{proof.issue_number}: {error} "
+                "(will retry next cycle; check GitHub API permissions)",
                 file=sys.stderr,
             )
             return DenialVerdict.UNKNOWN
@@ -308,7 +309,8 @@ def escalate_terminal(
         forge.add_label(proof.issue_number, BLOCKED_LABEL)
     except Exception as error:  # noqa: BLE001 - boundary: report each escalation write failure and preserve retry state
         print(
-            f"Warning: Failed to label #{proof.issue_number} {BLOCKED_LABEL}: {error}",
+            f"Warning: Failed to label #{proof.issue_number} {BLOCKED_LABEL}: {error} "
+            f"(will retry next cycle; inspect issue #{proof.issue_number} on GitHub)",
             file=sys.stderr,
         )
         return False
@@ -352,7 +354,8 @@ def _remove_blocked_label(forge: Forge, issue_number: int) -> bool:
         forge.remove_label(issue_number, BLOCKED_LABEL)
     except Exception as error:  # noqa: BLE001 - boundary: report label removal failure and retain retry state
         print(
-            f"Warning: Failed to remove {BLOCKED_LABEL} from #{issue_number}: {error}",
+            f"Warning: Failed to remove {BLOCKED_LABEL} from #{issue_number}: {error} "
+            "(will retry next cycle or remove the label manually)",
             file=sys.stderr,
         )
         return False

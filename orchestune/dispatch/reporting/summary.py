@@ -243,7 +243,10 @@ def _warning_text(warning: ForgeFailureCompletion | WorktreeCompletionHold) -> s
     subject = f"issue #{issue_number}" if issue_number else "the repository"
     operation = warning.operation if warning.operation is not None else "unknown"
     error = warning.error if warning.error is not None else "unknown error"
-    return f"forge API call '{operation}' failed for " f"{subject}: {error}"
+    return (
+        f"forge API call '{operation}' failed for {subject}: {error} "
+        "(will retry if transient; check gh auth status and GitHub API rate limit)"
+    )
 
 
 def render_forge_warnings_text(

@@ -214,7 +214,8 @@ def _persist(
     except Exception as error:  # noqa: BLE001 - fail closed: reconsidered next cycle
         print(
             f"Warning: could not persist the session-limit state to "
-            f"{config.run_state_path}: {error}",
+            f"{config.run_state_path}: {error} "
+            "(will retry next cycle; check write access to run_state.json)",
             file=sys.stderr,
         )
         return False
@@ -418,7 +419,8 @@ def _retire_worktree(active: ActiveWorktree) -> str | None:
     if backup_error is not None:
         print(
             f"Warning: kept issue #{active.core.issue_number}'s worktree: WIP backup "
-            f"failed: {backup_error}",
+            f"failed: {backup_error} "
+            f"(manual action: back up uncommitted changes, then run orchestune recover --issue {active.core.issue_number})",
             file=sys.stderr,
         )
         return "wip_backup_failed"
@@ -426,7 +428,8 @@ def _retire_worktree(active: ActiveWorktree) -> str | None:
     if not removal.success and os.path.exists(path):
         print(
             f"Warning: kept issue #{active.core.issue_number}'s worktree: removal "
-            f"failed: {removal.rejection_reason or removal.error}",
+            f"failed: {removal.rejection_reason or removal.error} "
+            "(manual action: close processes using the worktree and remove it or run orchestune gc --apply)",
             file=sys.stderr,
         )
         return "worktree_removal_failed"
@@ -466,7 +469,7 @@ def _requeue(
         if not settled:
             print(
                 f"Warning: could not requeue issue #{issue} after a session limit: "
-                f"{error}",
+                f"{error} (will retry next cycle; run gh auth status if it persists)",
                 file=sys.stderr,
             )
             return replace(event, action="usage_limit_held", reason="requeue_failed")
@@ -520,7 +523,7 @@ def _escalate(
         if not settled:
             print(
                 f"Warning: could not escalate issue #{issue} after a session limit: "
-                f"{error}",
+                f"{error} (will retry next cycle; inspect issue on GitHub if it persists)",
                 file=sys.stderr,
             )
             return replace(event, action="usage_limit_held", reason="escalation_failed")
