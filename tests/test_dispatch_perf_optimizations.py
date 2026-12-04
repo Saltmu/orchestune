@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 from orchestune.consistency.supervisor import ConsistencyCycleReport, ConsistencyMode
 from orchestune.dispatch import dispatcher as dispatcher_mod
 from orchestune.dispatch.config.model import DispatcherConfig
-from orchestune.dispatch.cycle.context import IssuesByStatus
+from orchestune.dispatch.cycle.context import _group_by_status
 from orchestune.dispatch.cycle.events import (
     CompletionEvent,
     DeviationEvent,
@@ -134,15 +134,29 @@ def test_integration_boundary_changed_state_detects_no_change_vs_mutations() -> 
     assert dispatcher_mod._integration_boundary_changed_state(
         with_attempts, {"status": IntegrationStatus.NO_DONE_TASKS}
     )
+    for key in ("reopened", "timed_out", "closed"):
+        mutated = [
+            PhaseResult(
+                phase_name="poll_pending_not_needed_reviews",
+                status=PhaseStatus.SUCCESS,
+                report={"closed": [], "reopened": [], "timed_out": [], key: [101]},
+            ),
+            PhaseResult(
+                phase_name="run_semantic_integrator",
+                status=PhaseStatus.SUCCESS,
+                report={"status": IntegrationStatus.NO_DONE_TASKS},
+            ),
+        ]
+        assert dispatcher_mod._integration_boundary_changed_state(
+            mutated, {"status": IntegrationStatus.NO_DONE_TASKS}
+        )
 
 
 def test_execute_locked_cycle_reuses_snapshot_and_falls_back_on_state_change(
     tmp_path: Path,
 ) -> None:
     issue = _make_issue(101, labels=("status:queued",))
-    issues = IssuesByStatus(
-        queued=[issue], locked=[], in_progress=[], blocked=[], done=[], not_needed=[]
-    )
+    issues = _group_by_status([issue])
     state = RunState()
     config = DispatcherConfig(
         parent_issue_number=99,
@@ -331,3 +345,10 @@ def test_dispatch_loop_reuses_discovered_children_from_cycle_report(
     # report.discovered_children instead of calling find_children_by_parent again.
     assert exit_code == 3
     assert find_children_mock.call_count == 1
+
+
+def test_group_by_status_preserves_blocked_human_review_in_discovered() -> None:
+    human_only = _make_issue(301, state="OPEN", labels=("status:blocked-human-review",))
+    grouped = _group_by_status([human_only])
+    assert grouped.all() == []
+    assert grouped.discovered == (human_only,)

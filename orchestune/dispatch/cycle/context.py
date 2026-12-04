@@ -69,6 +69,7 @@ class IssuesByStatus:
     done: list[IssueRecord]
     not_needed: list[IssueRecord]
     closed_unterminated: list[IssueRecord] = field(default_factory=list)
+    discovered: tuple[IssueRecord, ...] = ()
 
     def all(self) -> list[IssueRecord]:
         return [
@@ -240,6 +241,7 @@ def _group_by_status(issues: list[IssueRecord]) -> IssuesByStatus:
         done=done,
         not_needed=not_needed,
         closed_unterminated=closed_unterminated,
+        discovered=tuple(issues),
     )
 
 

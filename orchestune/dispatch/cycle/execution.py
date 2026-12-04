@@ -194,7 +194,7 @@ def _execute_reused_scheduling_cycle(
         list(snapshot.active_deviation_events),
         list(snapshot.completion_events),
     )
-    report.discovered_children = tuple(issues.all())
+    report.discovered_children = issues.discovered or None
     return report, ctx, runtime, repair_cycle
 
 
@@ -260,7 +260,7 @@ def execute_locked_cycle(
             prior_merges.events,
             stage=stage,
         )
-        report.discovered_children = tuple(issues.all())
+        report.discovered_children = issues.discovered or None
         _maybe_attach_pre_integration_snapshot(
             report, stage, issues, ctx, run_state, prior_merges
         )

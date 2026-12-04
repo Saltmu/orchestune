@@ -262,7 +262,15 @@ def _integration_boundary_changed_state(
         elif result.phase_name == "poll_pending_not_needed_reviews":
             if any(
                 rep.get(key)
-                for key in ("processed", "resolved", "merged", "closed", "updated")
+                for key in (
+                    "closed",
+                    "reopened",
+                    "timed_out",
+                    "processed",
+                    "resolved",
+                    "merged",
+                    "updated",
+                )
             ):
                 return True
     if integrator_report.get("status") != IntegrationStatus.NO_DONE_TASKS:
