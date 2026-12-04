@@ -110,3 +110,22 @@ def test_complete_ci_evidence_policy_sees_pyproject_remote_when_local_toml_exist
 
     assert source == "remote"
     assert required == ("ci (ubuntu-latest)",)
+
+
+def test_nested_table_preserves_literal_execution_profile_names(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.orchestune.execution_profiles.fast-run]\nmodel = "fast-a"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "orchestune.toml").write_text(
+        '[execution_profiles.fast_run]\nmodel = "fast-b"\n',
+        encoding="utf-8",
+    )
+
+    loaded = find_and_load_config_file(tmp_path)
+    profiles = loaded["execution_profiles"]
+
+    assert profiles["fast-run"] == {"model": "fast-a"}
+    assert profiles["fast_run"] == {"model": "fast-b"}

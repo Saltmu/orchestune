@@ -71,14 +71,17 @@ def _load_orchestune_toml(orchestune_toml: Path) -> dict[str, Any]:
 
 
 def _merge_config_tables(
-    base: dict[str, Any], override: dict[str, Any]
+    base: dict[str, Any],
+    override: dict[str, Any],
+    *,
+    normalize_aliases: bool = True,
 ) -> dict[str, Any]:
     """Merge override onto base per-key (recursively for nested tables).
 
-    When override defines a key using a different hyphen/underscore spelling
-    than base, the shadowed alias key from base is replaced so schema validation
-    never sees a cross-file alias collision, while duplicate aliases within a
-    single file remain untouched for validation.
+    Top-level schema keys match hyphen/underscore aliases across files so
+    overrides replace their base alias cleanly without cross-file collisions
+    (while duplicate aliases within a single file remain untouched). Nested
+    tables preserve literal keys (e.g. execution profile names).
     """
     merged: dict[str, Any] = dict(base)
     for key, override_val in override.items():
@@ -87,7 +90,7 @@ def _merge_config_tables(
         if key in merged:
             existing_val = merged[key]
             has_existing = True
-        else:
+        elif normalize_aliases:
             norm = key.replace("-", "_")
             for base_key in list(merged):
                 if base_key not in override and base_key.replace("-", "_") == norm:
@@ -99,7 +102,9 @@ def _merge_config_tables(
             and isinstance(existing_val, dict)
             and isinstance(override_val, dict)
         ):
-            merged[key] = _merge_config_tables(existing_val, override_val)
+            merged[key] = _merge_config_tables(
+                existing_val, override_val, normalize_aliases=False
+            )
         else:
             merged[key] = override_val
     return merged
