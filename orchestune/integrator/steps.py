@@ -81,6 +81,7 @@ from orchestune.ledger.escalation import (
 )
 from orchestune.ledger.status_labels import transition_status_label
 from orchestune.models import Task
+from orchestune.outcome_record import OutcomeLookupResult
 from orchestune.task_branch_resolution import BranchCapability, TaskBranchResolver
 from orchestune.worktree_ops.temp_branches import (
     prune_stale_integration_temp_branches,
@@ -252,6 +253,9 @@ class MergeAndTestStep(IntegrationComponent):
                     ["rev-parse", "--verify", ctx.base_branch],
                     cwd=ctx.repository_root,
                 ).stdout.strip()
+                blocked = self._preflight_child_review_gate(ctx, merger)
+                if blocked is not None:
+                    return blocked
             if not merger.create_temp_branch(
                 ctx.temp_branch, ctx.base_branch, ctx.config.apply
             ):
@@ -275,6 +279,40 @@ class MergeAndTestStep(IntegrationComponent):
                 "status": IntegrationStatus.FAILURE,
                 "error": f"Error during merge and test: {error}",
             }
+
+    @staticmethod
+    def _preflight_child_review_gate(
+        ctx: IntegrationContext, merger: IntegrationMerger
+    ) -> IntegrationReport | None:
+        if ctx.config.child_review_gate == "off" or not ctx.active_done_tasks:
+            return None
+        gate_inputs: list[ChildReviewGateInput] = []
+        for task in ctx.active_done_tasks:
+            resolved = merger._resolve_and_fetch_task_branch(  # noqa: SLF001
+                task, ctx.base_branch
+            )
+            if not isinstance(resolved, tuple) or len(resolved) != 4:
+                continue
+            resolution, _already_merged, source_sha, _reason = resolved
+            if resolution is None or not source_sha:
+                continue
+            gate_inputs.append(
+                ChildReviewGateInput(
+                    issue_number=task.issue_number,
+                    subtask_id=task.subtask_id,
+                    expected_commit_oid=source_sha,
+                    lookup_result=_get_cached_child_review_gate_outcome(
+                        ctx, task.issue_number
+                    ),
+                )
+            )
+        if not gate_inputs:
+            return None
+        decision = decide_child_review_gate(gate_inputs)
+        if decision.passed:
+            return None
+        AutoMergeChildIntegrationStep().handle_review_gate_block(ctx, decision)
+        return project_child_review_gate_report(ctx, decision)
 
     @staticmethod
     def _new_merger(ctx: IntegrationContext) -> IntegrationMerger:
@@ -441,7 +479,12 @@ class SemanticReviewStep(IntegrationComponent):
                 "semantic_review_dispatched": dispatched,
                 "read_gate": read_gate_diagnostics(ctx),
             }
-        status = start_required_review(ctx, fetch_child_review_gate_outcome)
+        status = start_required_review(
+            ctx,
+            lambda _forge, issue_number: _get_cached_child_review_gate_outcome(
+                ctx, issue_number
+            ),
+        )
         return {
             "status": IntegrationStatus(status),
             "read_gate": read_gate_diagnostics(ctx),
@@ -456,6 +499,17 @@ class LabelIncludedStep(IntegrationComponent):
             "status": IntegrationStatus.SUCCESS,
             "newly_included": ctx.newly_included,
         }
+
+
+def _get_cached_child_review_gate_outcome(
+    ctx: IntegrationContext, issue_number: int
+) -> OutcomeLookupResult:
+    cached = ctx.child_review_gate_cache.get(issue_number)
+    if cached is not None:
+        return cached
+    result = fetch_child_review_gate_outcome(ctx.forge, issue_number)
+    ctx.child_review_gate_cache[issue_number] = result
+    return result
 
 
 def _build_child_review_gate_inputs(
@@ -495,8 +549,8 @@ def _build_child_review_gate_inputs(
                 issue_number=task.issue_number,
                 subtask_id=subtask_id,
                 expected_commit_oid=expected_sha,
-                lookup_result=fetch_child_review_gate_outcome(
-                    ctx.forge, task.issue_number
+                lookup_result=_get_cached_child_review_gate_outcome(
+                    ctx, task.issue_number
                 ),
             )
         )

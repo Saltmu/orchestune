@@ -48,7 +48,7 @@ from orchestune.integrator.timeout_policy import (
     build_integration_execution_policy,
 )
 from orchestune.models import Task
-from orchestune.outcome_record import VALID_CHILD_REVIEW_GATE_MODES
+from orchestune.outcome_record import VALID_CHILD_REVIEW_GATE_MODES, OutcomeLookupResult
 from orchestune.read_dependencies.contracts import ReadGateDecision, StaleReadReportV1
 from orchestune.review.semantic_gate import (
     VALID_SEMANTIC_REVIEW_MODES,
@@ -280,6 +280,10 @@ class IntegrationContext:
     # #820: set by ``SingleIssueIntegrator`` for an applying cycle.
     execution: ExecutionState | None = None
     execution_failures: list[dict[str, Any]] = field(default_factory=list)
+    # #2114: cycle-scoped memoization for fetch_child_review_gate_outcome.
+    child_review_gate_cache: dict[int, OutcomeLookupResult] = field(
+        default_factory=dict
+    )
 
     @property
     def forge(self) -> Forge:
