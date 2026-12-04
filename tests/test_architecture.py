@@ -547,6 +547,9 @@ def test_pyproject_uses_pep621_metadata_and_hatchling() -> None:
             "tree-sitter-rust>=0.23.0,<1.0.0",
             "tree-sitter-go>=0.23.0,<1.0.0",
         ],
+        "optional-dependencies": {
+            "tui": ["textual>=1.0.0,<9.0.0"],
+        },
         "scripts": {
             "orchestune": "orchestune.cli:main",
             "orchestune-dispatch": "orchestune.dispatch.dispatcher:main",
@@ -566,6 +569,7 @@ def test_pyproject_uses_pep621_metadata_and_hatchling() -> None:
         "types-pyyaml>=6.0.12.20240311,<7.0.0",
         "pytest-xdist>=3.8.0,<4.0.0",
         "hypothesis>=6.100.0,<7.0.0",
+        "textual>=1.0.0,<9.0.0",
     }
 
 

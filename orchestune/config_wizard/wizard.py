@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -258,8 +259,12 @@ def run_config_wizard(
     mode: Literal["init", "edit"],
     project_dir: Path,
     prompt: PromptPort,
+    *,
+    runner: Callable[[Literal["init", "edit"], Path], WizardResult] | None = None,
 ) -> WizardResult:
     """Run the interactive configuration wizard."""
+    if runner is not None:
+        return runner(mode, project_dir)
     try:
         doc = ConfigDocument.load(project_dir, mode=mode)
     except Exception as exc:  # noqa: BLE001 - boundary: display the load failure before preserving its original exception
@@ -279,23 +284,7 @@ def run_config_wizard(
         elif doc.source_type == "orchestune.toml":
             prompt.display_message("既存の orchestune.toml を編集します。")
 
-        has_existing_orchestune_toml = (project_dir / "orchestune.toml").exists()
-        has_legacy_run_state = (project_dir / "run_state.json").exists()
-        if (
-            mode == "init"
-            and not has_existing_orchestune_toml
-            and not has_legacy_run_state
-        ):
-            doc.apply_default_values(RECOMMENDED_RUNTIME_PATHS)
-        elif has_existing_orchestune_toml or has_legacy_run_state:
-            prompt.display_message(
-                "\n[案内] 既存環境のためランタイムパス設定は変更せず維持します（暗黙マイグレーションは行いません）。\n"
-                ".orchestune/runtime/ 配下へ移行する場合は、以下の手順で手動移行してください:\n"
-                "  1. 稼働中の dispatcher / エージェント等の制御実行者を停止する\n"
-                "  2. 既存ファイル（run_state.json, events.jsonl, not_needed_review_state.json, logs/, worktrees/）を .orchestune/runtime/ 配下へ移動する\n"
-                "  3. orchestune.toml の run-state-path / worktree-root / log-dir / events-log-path / not-needed-review-state-path を更新する\n"
-                "  4. orchestune doctor を実行して設定と .gitignore 除外を確認する"
-            )
+        _apply_runtime_path_defaults_or_notice(doc, mode, project_dir, prompt)
 
         diagnostics = diagnose_existing_document(doc.doc.unwrap())
         if diagnostics:
@@ -333,3 +322,24 @@ def _run_advanced_menu(doc: ConfigDocument, prompt: PromptPort) -> None:
                 doc.set_value(q.key, new_val)
             elif curr is not None and new_val is None and q.allow_unset:
                 doc.delete_value(q.key)
+
+
+def _apply_runtime_path_defaults_or_notice(
+    doc: ConfigDocument,
+    mode: Literal["init", "edit"],
+    project_dir: Path,
+    prompt: PromptPort,
+) -> None:
+    has_existing_orchestune_toml = (project_dir / "orchestune.toml").exists()
+    has_legacy_run_state = (project_dir / "run_state.json").exists()
+    if mode == "init" and not has_existing_orchestune_toml and not has_legacy_run_state:
+        doc.apply_default_values(RECOMMENDED_RUNTIME_PATHS)
+    elif has_existing_orchestune_toml or has_legacy_run_state:
+        prompt.display_message(
+            "\n[案内] 既存環境のためランタイムパス設定は変更せず維持します（暗黙マイグレーションは行いません）。\n"
+            ".orchestune/runtime/ 配下へ移行する場合は、以下の手順で手動移行してください:\n"
+            "  1. 稼働中の dispatcher / エージェント等の制御実行者を停止する\n"
+            "  2. 既存ファイル（run_state.json, events.jsonl, not_needed_review_state.json, logs/, worktrees/）を .orchestune/runtime/ 配下へ移動する\n"
+            "  3. orchestune.toml の run-state-path / worktree-root / log-dir / events-log-path / not-needed-review-state-path を更新する\n"
+            "  4. orchestune doctor を実行して設定と .gitignore 除外を確認する"
+        )

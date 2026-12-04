@@ -4,18 +4,28 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Literal
 
 from orchestune.config_contracts import ConfigError
 from orchestune.config_wizard.storage import (
     ConfigConflictError,
     ConfigStorageError,
 )
+from orchestune.config_wizard.tui import run_config_tui
 from orchestune.config_wizard.wizard import (
     PromptPort,
+    WizardResult,
     run_config_wizard,
 )
 from orchestune.infra.cli_output import Level, make_output
+from orchestune.tui.i18n import Lang, resolve_lang
+from orchestune.tui.runtime import (
+    TuiMode,
+    missing_textual_guidance,
+    resolve_tui_launch,
+)
 
 
 def _report_error(text: str) -> None:
@@ -181,27 +191,34 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "Project directory (nearest Git root, or the current directory when omitted)."
     )
 
-    init_parser = subparsers.add_parser(
-        "init",
-        help="Create a new orchestune.toml interactively.",
-    )
-    init_parser.add_argument(
-        "--project-dir",
-        type=Path,
-        default=None,
-        help=project_dir_help,
-    )
-
-    edit_parser = subparsers.add_parser(
-        "edit",
-        help="Edit an existing orchestune.toml interactively.",
-    )
-    edit_parser.add_argument(
-        "--project-dir",
-        type=Path,
-        default=None,
-        help=project_dir_help,
-    )
+    for name, help_text in (
+        ("init", "Create a new orchestune.toml interactively."),
+        ("edit", "Edit an existing orchestune.toml interactively."),
+    ):
+        sub = subparsers.add_parser(name, help=help_text)
+        sub.add_argument(
+            "--project-dir",
+            type=Path,
+            default=None,
+            help=project_dir_help,
+        )
+        ui_group = sub.add_mutually_exclusive_group()
+        ui_group.add_argument(
+            "--tui",
+            action="store_true",
+            help="Launch the Textual TUI (requires orchestune[tui]).",
+        )
+        ui_group.add_argument(
+            "--no-tui",
+            action="store_true",
+            help="Use the classic line-by-line interactive prompt instead of TUI.",
+        )
+        sub.add_argument(
+            "--lang",
+            choices=("ja", "en"),
+            default=None,
+            help="UI language for TUI mode (ja or en).",
+        )
 
     return parser
 
@@ -218,15 +235,22 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    runner, use_tui, error_code = _resolve_wizard_runner(args)
+    if error_code is not None:
+        return error_code
+
     project_dir = resolve_project_dir(args.project_dir)
     prompt = TerminalPromptPort()
 
     try:
-        run_config_wizard(
+        result = run_config_wizard(
             mode=args.subcommand,
             project_dir=project_dir,
             prompt=prompt,
+            runner=runner,
         )
+        if use_tui and result is not None:
+            _emit_tui_summary(result)
         return 0
     except ConfigConflictError as exc:
         _report_error(f"競合エラー: {exc}")
@@ -250,3 +274,43 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001 - boundary: report unexpected wizard failures at the CLI boundary
         _report_error(f"予期しないエラー: {exc}")
         return 1
+
+
+def _emit_tui_summary(result: WizardResult) -> None:
+    out = make_output(sys.stdout)
+    if result.status == "saved":
+        out.message(Level.SUCCESS, "設定を保存しました。")
+        if result.receipt and result.receipt.backup_path:
+            out.emit(out.text_block(f"バックアップ: {result.receipt.backup_path}"))
+    elif result.status == "unchanged":
+        out.emit(out.text_block("変更はありませんでした。"))
+    else:
+        out.emit(out.text_block("取消。設定は保存していません。"))
+
+
+def _resolve_wizard_runner(
+    args: argparse.Namespace,
+) -> tuple[
+    Callable[[Literal["init", "edit"], Path], WizardResult] | None, bool, int | None
+]:
+    tui_mode: TuiMode = "tui" if args.tui else ("plain" if args.no_tui else "auto")
+    lang: Lang = resolve_lang(args.lang)
+    availability = resolve_tui_launch(
+        tui_mode,
+        stdin_tty=sys.stdin.isatty(),
+        stdout_tty=sys.stdout.isatty(),
+    )
+    if tui_mode == "tui" and not availability.available:
+        _report_error(
+            missing_textual_guidance(
+                lang, fallback_command=f"orchestune config {args.subcommand} --no-tui"
+            )
+        )
+        return None, False, 2
+    if not availability.use_tui:
+        return None, False, None
+
+    def _run_tui(mode, target_dir):
+        return run_config_tui(mode, target_dir, lang=lang)
+
+    return _run_tui, True, None
