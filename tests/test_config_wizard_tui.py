@@ -164,6 +164,30 @@ class TestConfigWizardTuiPilot:
         assert modal_shown is True
         assert result is not None and result.status == "cancelled"
 
+    def test_preview_renders_bracketed_toml_verbatim(self, tmp_path: Path) -> None:
+        toml_path = tmp_path / "orchestune.toml"
+        toml_path.write_text(
+            'max-concurrent = 2\n\n[reviewer_by_target]\nclaude-cli = "codex"\n',
+            encoding="utf-8",
+        )
+
+        async def _scenario() -> str:
+            session = _prepare_session("edit", tmp_path)
+            app = ConfigWizardApp(session, lang="en")
+            async with app.run_test(size=(120, 40)) as pilot:
+                app.query_one("#field-max_concurrent", Input).value = "3"
+                await pilot.pause()
+                await pilot.press("ctrl+s")
+                await pilot.pause()
+                diff_widget = app.screen.query_one("#modal-diff", Static)
+                rendered = str(diff_widget.render())
+                await pilot.click("#btn-discard")
+                await pilot.pause()
+                return rendered
+
+        rendered = asyncio.run(_scenario())
+        assert "[reviewer_by_target]" in rendered
+
 
 class TestConfigCliTuiRouting:
     def test_explicit_tui_without_textual_exits_2_with_guidance(

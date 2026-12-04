@@ -606,7 +606,7 @@ if _TEXTUAL_AVAILABLE:
                 if self._errors:
                     header = _t("validation_failed", self._lang)
                     body = "\n".join(f"• {err}" for err in self._errors)
-                    yield Static(f"{header}\n{body}", id="modal-errors")
+                    yield Static(f"{header}\n{body}", id="modal-errors", markup=False)
                 with VerticalScroll(id="modal-diff-scroll"):
                     if self._unchanged:
                         yield Static(_t("no_changes", self._lang))
@@ -614,7 +614,9 @@ if _TEXTUAL_AVAILABLE:
                         prefix = (
                             f"{_t('new_file', self._lang)}\n" if self._is_new else ""
                         )
-                        yield Static(f"{prefix}{self._diff_text}")
+                        yield Static(
+                            f"{prefix}{self._diff_text}", id="modal-diff", markup=False
+                        )
                 with Horizontal(id="modal-buttons"):
                     yield Button(_t("back", self._lang), id="btn-back")
                     yield Button(
@@ -705,7 +707,9 @@ if _TEXTUAL_AVAILABLE:
         def compose(self) -> ComposeResult:
             yield Header(show_clock=False)
             if self._session.notices:
-                yield Static("\n".join(self._session.notices), id="notice-banner")
+                yield Static(
+                    "\n".join(self._session.notices), id="notice-banner", markup=False
+                )
             with Horizontal(id="main-body"):
                 with Vertical(id="category-pane"):
                     yield Static(_t("categories", self._lang), id="category-title")
