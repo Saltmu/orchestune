@@ -688,8 +688,9 @@ def load_and_resolve_config(
     primary_root, checkout_root = claim_workspace.resolve_checkout_roots(target_cwd)
 
     if load_config_fn is None:
-        load_config_fn = find_and_load_config_file
-    raw_toml = load_config_fn(checkout_root)
+        raw_toml = find_and_load_config_file(checkout_root, primary_root=primary_root)
+    else:
+        raw_toml = load_config_fn(checkout_root)
     toml_data = validate_toml_config(raw_toml) if raw_toml else {}
 
     parent_issue = resolve_parent_issue(args.parent_issue, target_cwd)

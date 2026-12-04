@@ -66,6 +66,57 @@ def resolve_repo_root(plan_path: str | Path) -> Path:
     return plan_parent
 
 
+def resolve_primary_checkout_root(checkout_root: str | Path) -> Path:
+    """Return the primary checkout root when `checkout_root` is a linked worktree.
+
+    Inspects `<checkout_root>/.git` without spawning Git subprocesses:
+    - Normal checkouts (`.git` directory) and non-Git directories return the
+      resolved `checkout_root` unchanged.
+    - Linked worktrees (`.git` file pointing inside `<common_dir>/worktrees/...`)
+      resolve to `<common_dir>.parent` when `common_dir.name == ".git"`.
+    - Submodules and standalone separate-git-dir checkouts whose gitdir does not
+      live under `<common_dir>/worktrees` return `checkout_root` unchanged.
+    """
+    root = Path(checkout_root).resolve()
+    git_marker = root / ".git"
+    if not git_marker.is_file():
+        return root
+    try:
+        marker = git_marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        return root
+    prefix, _, raw_git_dir = marker.partition(":")
+    if prefix != "gitdir" or not raw_git_dir.strip():
+        return root
+    git_dir = Path(raw_git_dir.strip())
+    git_dir = (
+        (root / git_dir).resolve() if not git_dir.is_absolute() else git_dir.resolve()
+    )
+
+    commondir_file = git_dir / "commondir"
+    common_dir: Path | None = None
+    if commondir_file.is_file():
+        try:
+            raw_common = commondir_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            raw_common = ""
+        if raw_common:
+            common_path = Path(raw_common)
+            common_dir = (
+                (git_dir / common_path).resolve()
+                if not common_path.is_absolute()
+                else common_path.resolve()
+            )
+    elif git_dir.parent.name == "worktrees":
+        common_dir = git_dir.parent.parent.resolve()
+
+    if common_dir is None or not git_dir.is_relative_to(common_dir / "worktrees"):
+        return root
+    if common_dir.name == ".git":
+        return common_dir.parent.resolve()
+    return root
+
+
 def _load_pyproject_orchestune_table_with_presence(
     pyproject_toml: Path,
 ) -> tuple[dict[str, Any], bool]:
@@ -197,29 +248,61 @@ def _merge_config_tables(
 
 def find_and_load_config_with_sources(
     checkout_root: str | Path,
+    *,
+    primary_root: str | Path | None = None,
 ) -> LoadedRepositoryConfig:
-    """Load and merge repository configuration with per-key source attribution."""
-    checkout_root = Path(checkout_root)
+    """Load and merge repository configuration with per-key source attribution.
+
+    Precedence order (lowest to highest):
+    1. `<checkout_root>/pyproject.toml` `[tool.orchestune]`
+    2. `<primary_root>/orchestune.toml` (when `checkout_root` is a linked worktree)
+    3. `<checkout_root>/orchestune.toml` (worktree-local override when present)
+    """
+    checkout = Path(checkout_root)
+    primary = (
+        Path(primary_root)
+        if primary_root is not None
+        else resolve_primary_checkout_root(checkout)
+    )
+    is_linked_worktree = primary.resolve() != checkout.resolve()
+
     base, has_pyproject = _load_pyproject_orchestune_table_with_presence(
-        checkout_root / "pyproject.toml"
+        checkout / "pyproject.toml"
     )
-    override, has_local = _load_orchestune_toml_with_presence(
-        checkout_root / "orchestune.toml"
+    primary_local: dict[str, Any] = {}
+    has_primary_local = False
+    if is_linked_worktree:
+        primary_local, has_primary_local = _load_orchestune_toml_with_presence(
+            primary / "orchestune.toml"
+        )
+    checkout_local, has_checkout_local = _load_orchestune_toml_with_presence(
+        checkout / "orchestune.toml"
     )
+
     loaded_files: list[ConfigSourceName] = []
     key_sources: dict[tuple[str, ...], ConfigSourceName] = {}
+    merged: dict[str, Any] = {}
+
     if has_pyproject:
         loaded_files.append("pyproject.toml")
         _record_table_sources(base, "pyproject.toml", key_sources)
-    if has_local:
-        loaded_files.append("orchestune.toml")
-        _record_table_sources(override, "orchestune.toml", key_sources)
-    if not base:
-        merged = override
-    elif not override:
         merged = base
-    else:
-        merged = _merge_config_tables(base, override)
+
+    if has_primary_local:
+        loaded_files.append("orchestune.toml")
+        _record_table_sources(primary_local, "orchestune.toml", key_sources)
+        merged = (
+            _merge_config_tables(merged, primary_local) if merged else primary_local
+        )
+
+    if has_checkout_local:
+        if "orchestune.toml" not in loaded_files:
+            loaded_files.append("orchestune.toml")
+        _record_table_sources(checkout_local, "orchestune.toml", key_sources)
+        merged = (
+            _merge_config_tables(merged, checkout_local) if merged else checkout_local
+        )
+
     return LoadedRepositoryConfig(
         config=merged,
         key_sources=key_sources,
@@ -227,17 +310,24 @@ def find_and_load_config_with_sources(
     )
 
 
-def find_and_load_config_file(checkout_root: str | Path) -> dict[str, Any]:
+def find_and_load_config_file(
+    checkout_root: str | Path,
+    *,
+    primary_root: str | Path | None = None,
+) -> dict[str, Any]:
     """Load and merge configuration from pyproject.toml and orchestune.toml.
 
     Uses `<checkout_root>/pyproject.toml`'s `[tool.orchestune]` table as the
-    repository base and overlays keys from `<checkout_root>/orchestune.toml` on
-    top (#2127). Keys present only in `pyproject.toml` remain active even when a
-    local `orchestune.toml` exists; matching keys in `orchestune.toml` take
+    repository base and overlays git-ignored `orchestune.toml` on top (#2127,
+    #2130). When invoked from a linked worktree (`primary_root != checkout_root`),
+    `<primary_root>/orchestune.toml` is applied first and an explicit
+    `<checkout_root>/orchestune.toml` overlays it per-key with highest
     precedence. Missing files return an empty dict.
 
     Shared by orchestune-dag, orchestune-dispatch, orchestune-provision, and
     orchestune complete so all agree on the same discovery order and error
-    semantics (#404 review, #2127).
+    semantics (#404 review, #2127, #2130).
     """
-    return find_and_load_config_with_sources(checkout_root).config
+    return find_and_load_config_with_sources(
+        checkout_root, primary_root=primary_root
+    ).config
