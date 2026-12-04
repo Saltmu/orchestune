@@ -376,7 +376,6 @@ def _evaluate_batch_ci(
     )
     result = host.run_ci_stages()
     if result.cause is not None:
-        host.abort_merge()
         raise host.abort_for_stage(result, pre_batch_sha, target)
 
     if result.ok:
@@ -388,7 +387,22 @@ def _evaluate_batch_ci(
 
     host.abort_merge()
     if not host.rollback_to(pre_batch_sha):
-        raise host.abort_for_stage(result, pre_batch_sha, target)
+        reason = (
+            "CI verification failed. さらに、merge前のコミット"
+            f"({pre_batch_sha})へのrollbackにも失敗しました。"
+            "統合ブランチの状態を手動で確認してください。"
+        )
+        for s in staged_tasks:
+            host.record_failure(
+                s.task,
+                reason,
+                True,
+                progress.failed,
+                progress.failed_reasons,
+                progress.unavailable,
+                ci_output=result.message,
+            )
+        return
 
     staged_candidates = [s.task for s in staged_tasks]
     _bisect_and_fallback(
