@@ -165,6 +165,7 @@ def test_cycle_dependency_builder_returns_frozen_contract() -> None:
         "build_report",
         "build_event_log",
         "append_event_log",
+        "reuse_context",
     ]
     with pytest.raises(FrozenInstanceError):
         field_name = "now"

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import argparse
 import os
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -68,6 +68,7 @@ from orchestune.dispatch.targets import (
 from orchestune.forge import ForgeAuthError
 from orchestune.infra.process_utils import platform_ci_script_relative
 from orchestune.infra.repository_config import find_and_load_config_file
+from orchestune.integrator import IntegrationStatus
 from orchestune.integrator.types import CHILD_REVIEW_REPORT_REASONS
 from orchestune.status_snapshot import observe_repository_id
 
@@ -245,17 +246,66 @@ def _run_integration_boundary(
     )
 
 
+def _integration_boundary_changed_state(
+    integration_results: Sequence[PhaseResult],
+    integrator_report: Any | None,
+) -> bool:
+    if integrator_report is None or not isinstance(integrator_report, dict):
+        return True
+    for result in integration_results:
+        if result.status != PhaseStatus.SUCCESS:
+            return True
+        rep = result.report or {}
+        if result.phase_name == "advance_pending_semantic_reviews":
+            if rep.get("attempts") or rep.get("cleanup"):
+                return True
+        elif result.phase_name == "poll_pending_not_needed_reviews":
+            if any(
+                rep.get(key)
+                for key in ("processed", "resolved", "merged", "closed", "updated")
+            ):
+                return True
+    if integrator_report.get("status") != IntegrationStatus.NO_DONE_TASKS:
+        return True
+    details = integrator_report.get("details")
+    if isinstance(details, dict):
+        for item in details.values():
+            if (
+                not isinstance(item, dict)
+                or item.get("status") != IntegrationStatus.NO_DONE_TASKS
+            ):
+                return True
+    return False
+
+
 def _run_scheduling_cycle_stage(
     config: DispatcherConfig,
     run_dispatch_fn: Callable[[DispatcherConfig], CycleReport],
     pre_integration_report: CycleReport,
     stopped: bool,
     auth_error: ForgeAuthError | None,
+    *,
+    integration_results: Sequence[PhaseResult] = (),
+    integrator_report: Any | None = None,
 ) -> tuple[CycleReport, str | None, bool]:
     if stopped or auth_error is not None:
         config.progress.emit("cycle", "skipped", reason="prior_failure")
         return pre_integration_report, "prior_failure", False
+    snapshot = (
+        pre_integration_report.pre_integration_snapshot
+        if run_dispatch_fn is run_dispatch_cycle
+        and not _integration_boundary_changed_state(
+            integration_results, integrator_report
+        )
+        else None
+    )
     try:
+        if snapshot is not None:
+            return (
+                run_dispatch_cycle(config, pre_integration_snapshot=snapshot),
+                None,
+                False,
+            )
         return run_dispatch_fn(config), None, False
     except RuntimeError as exc:
         err_msg = str(exc)
@@ -320,7 +370,13 @@ def _run_dispatcher(config: DispatcherConfig) -> _DispatcherRunResult:
     ) = _run_integration_boundary(config, _decide_semantic_review_enabled)
 
     scheduling_report, deferred_reason, lock_contended = _run_scheduling_cycle_stage(
-        config, run_dispatch_cycle, pre_integration_report, stopped, auth_error
+        config,
+        run_dispatch_cycle,
+        pre_integration_report,
+        stopped,
+        auth_error,
+        integration_results=integration_results,
+        integrator_report=integrator_report,
     )
 
     post_results, post_auth_error = _run_post_cycle_phases(

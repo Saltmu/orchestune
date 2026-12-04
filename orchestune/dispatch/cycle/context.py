@@ -21,7 +21,7 @@ from orchestune.integrator.coordinator import (
 from orchestune.issue_parsing import find_children_by_parent
 from orchestune.labels import StatusLabel
 from orchestune.ledger.run_state import RunState
-from orchestune.models import IssueRecord
+from orchestune.models import IssueRecord, PrRecord
 from orchestune.task_branch_resolution import (
     BranchCapability,
     CanonicalBranchState,
@@ -368,12 +368,17 @@ def _build_cycle_context(
     prior_parent_merge_completed_issue_numbers: frozenset[int] = frozenset(),
     prior_parent_merge_repair_attempted_issue_numbers: frozenset[int] = frozenset(),
     actions: CycleActions | None = None,
+    preloaded_prs: Sequence[PrRecord] | None = None,
 ) -> CycleContext:
     all_issues = issues.all()
     tasks_by_issue, _, _ = _build_task_mappings(all_issues)
     dependency_resolution = resolve_all_dependencies(tasks_by_issue)
 
-    prs = config.resolved_forge.list_open_prs(paginate_files=True)
+    prs = (
+        list(preloaded_prs)
+        if preloaded_prs is not None
+        else config.resolved_forge.list_open_prs(paginate_files=True)
+    )
     (
         ci_passed_pr_issue_numbers,
         changes_requested_issue_numbers,
@@ -399,11 +404,7 @@ def _build_cycle_context(
         not_needed_review_dispatcher=_dispatch_not_needed_review,
         issue_records_by_number={issue.number: issue for issue in all_issues},
         prior_parent_merge_hold_issue_numbers=prior_parent_merge_hold_issue_numbers,
-        prior_parent_merge_completed_issue_numbers=(
-            prior_parent_merge_completed_issue_numbers
-        ),
-        prior_parent_merge_repair_attempted_issue_numbers=(
-            prior_parent_merge_repair_attempted_issue_numbers
-        ),
+        prior_parent_merge_completed_issue_numbers=prior_parent_merge_completed_issue_numbers,
+        prior_parent_merge_repair_attempted_issue_numbers=prior_parent_merge_repair_attempted_issue_numbers,
         actions=actions,
     )
