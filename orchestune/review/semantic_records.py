@@ -496,8 +496,16 @@ def semantic_fix_output_branch(operation_id: str) -> str:
     return f"integration/semantic-fix/{operation_id}"
 
 
-def _format_marker(name: str, data: Mapping[str, Any]) -> str:
-    return f"<!-- {name} {_canonical_json(data)} -->"
+def _summary_text(value: str, *, max_length: int = 120) -> str:
+    """Single-line human summary text that can never break or mimic an HTML marker."""
+    cleaned = " ".join(value.split()).replace("<!--", "").replace("-->", "").strip()
+    if len(cleaned) > max_length:
+        return f"{cleaned[: max_length - 1].rstrip()}…"
+    return cleaned
+
+
+def _format_marker(name: str, data: Mapping[str, Any], *, summary: str) -> str:
+    return f"{summary}\n<!-- {name} {_canonical_json(data)} -->"
 
 
 def _marker_payload(comment_body: str, name: str) -> dict[str, Any] | None:
@@ -528,7 +536,15 @@ def _marker_payload(comment_body: str, name: str) -> dict[str, Any] | None:
 
 
 def format_semantic_review_state_marker(state: SemanticReviewStateV1) -> str:
-    return _format_marker(_STATE_MARKER, state.to_dict())
+    details = f"round={state.round}, head={state.head_sha[:12]}"
+    if state.phase is SemanticReviewPhase.ESCALATED and state.escalation_reason:
+        reason = _summary_text(state.escalation_reason)
+        if reason:
+            details = f"{details}, reason={reason}"
+    summary = (
+        f"🤖 Orchestune semantic review state: phase={state.phase.value} ({details})"
+    )
+    return _format_marker(_STATE_MARKER, state.to_dict(), summary=summary)
 
 
 def parse_semantic_review_state_marker(
@@ -579,7 +595,12 @@ def restore_latest_semantic_review_state(
 def format_semantic_review_override_marker(
     override: SemanticReviewHumanOverrideV1,
 ) -> str:
-    return _format_marker(_OVERRIDE_MARKER, override.to_dict())
+    reason = _summary_text(override.reason)
+    detail = f": {reason}" if reason else ""
+    summary = (
+        f"⏭️ Orchestune semantic review override (head={override.head_sha[:12]}){detail}"
+    )
+    return _format_marker(_OVERRIDE_MARKER, override.to_dict(), summary=summary)
 
 
 def parse_semantic_review_override_marker(
@@ -605,7 +626,13 @@ def restore_latest_human_override(
 
 
 def format_semantic_review_retry_marker(request: SemanticReviewRetryV1) -> str:
-    return _format_marker(_RETRY_MARKER, request.to_dict())
+    reason = _summary_text(request.reason)
+    detail = f": {reason}" if reason else ""
+    summary = (
+        f"🔁 Orchestune review {request.kind} requested "
+        f"(head={request.head_sha[:12]}){detail}"
+    )
+    return _format_marker(_RETRY_MARKER, request.to_dict(), summary=summary)
 
 
 def parse_semantic_review_retry_marker(
@@ -639,7 +666,11 @@ def restore_latest_retry_request(
 
 
 def format_semantic_fix_result_marker(result: SemanticFixResultV1) -> str:
-    return _format_marker(_FIX_RESULT_MARKER, result.to_dict())
+    details = f"op={result.operation_id}"
+    if result.output_sha:
+        details = f"{details}, output={result.output_sha[:12]}"
+    summary = f"🛠️ Orchestune semantic fix result: status={result.status} ({details})"
+    return _format_marker(_FIX_RESULT_MARKER, result.to_dict(), summary=summary)
 
 
 def parse_semantic_fix_result_marker(comment_body: str) -> SemanticFixResultV1 | None:

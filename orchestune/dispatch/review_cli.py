@@ -29,6 +29,7 @@ from orchestune.dispatch.semantic_review.postcycle import SemanticReviewCycleRun
 from orchestune.forge import Forge, GitHubForge
 from orchestune.infra.cli_output import CliOutput, make_output
 from orchestune.integrator.attempt import OpenAttempt, find_open_attempts
+from orchestune.review.rounds import effective_lines
 from orchestune.review.semantic_gate import (
     TERMINAL_PASSED_PHASES,
     SemanticReviewHumanOverrideV1,
@@ -166,10 +167,13 @@ def _request_id(state: SemanticReviewStateV1, kind: str, reason: str) -> str:
 
 
 def _posted(forge: Forge, pr_number: int, marker: str) -> bool:
-    return any(
-        str(c.get("body") or "").strip() == marker
-        for c in forge.list_all_issue_comments(pr_number)
-    )
+    target = marker.strip()
+    marker_line = target.splitlines()[-1]
+    for comment in forge.list_all_issue_comments(pr_number):
+        body = str(comment.get("body") or "").strip()
+        if body == target or marker_line in effective_lines(body):
+            return True
+    return False
 
 
 def _plan(forge: Forge, parent: int, pr_number: int, kind: str, reason: str) -> _Plan:
