@@ -20,6 +20,7 @@ from orchestune.infra.git_cli import (
 )
 from orchestune.infra.managed_process import ProcessRunner
 from orchestune.infra.process_utils import default_ci_command
+from orchestune.integrator.batch_merge import batch_merge_task_list
 from orchestune.integrator.ci_execution import (
     CiStageResult,
     prepare_environment,
@@ -536,14 +537,23 @@ class IntegrationMerger:
         **kwargs: Any,
     ) -> None:
         progress = _resolve_merge_progress(progress, kwargs, "_merge_task_list")
-        for task in tasks:
-            self._merge_one_task(
-                task,
-                base_branch,
-                apply,
-                progress=progress,
-                dependency_states=dependency_states,
-            )
+        if not apply or len(tasks) < 2:
+            for task in tasks:
+                self._merge_one_task(
+                    task,
+                    base_branch,
+                    apply,
+                    progress=progress,
+                    dependency_states=dependency_states,
+                )
+            return
+        batch_merge_task_list(
+            self,
+            tasks,
+            base_branch,
+            progress=progress,
+            dependency_states=dependency_states,
+        )
 
     def _merge_one_task(
         self,
@@ -820,3 +830,129 @@ class IntegrationMerger:
             handle_merge_failure(task, reason, apply, ci_output, forge=self.forge)
         failed.append(task.subtask_id)
         unavailable.add(task.subtask_id)
+
+    # Aliases supporting BatchMergeHost protocol without private member access
+    def resolve_and_fetch_task_branch(
+        self, task: Task, base_branch: str
+    ) -> tuple[TaskBranchResolution | None, bool, str | None, str]:
+        return self._resolve_and_fetch_task_branch(task, base_branch)
+
+    def record_fetch_failure(
+        self,
+        task: Task,
+        reason: str,
+        apply: bool,
+        failed: list[str],
+        failed_reasons: dict[str, str],
+        unavailable: set[str],
+    ) -> None:
+        self._record_fetch_failure(
+            task, reason, apply, failed, failed_reasons, unavailable
+        )
+
+    def record_already_merged_task(
+        self,
+        task: Task,
+        resolution: TaskBranchResolution,
+        source_sha: str | None,
+        apply: bool,
+        merged: list[str],
+        failed: list[str],
+        failed_reasons: dict[str, str],
+        unavailable: set[str],
+    ) -> None:
+        self._record_already_merged_task(
+            task,
+            resolution,
+            source_sha,
+            apply,
+            merged,
+            failed,
+            failed_reasons,
+            unavailable,
+        )
+
+    def record_missing_source_sha(
+        self,
+        task: Task,
+        apply: bool,
+        failed: list[str],
+        failed_reasons: dict[str, str],
+        unavailable: set[str],
+    ) -> None:
+        self._record_missing_source_sha(
+            task, apply, failed, failed_reasons, unavailable
+        )
+
+    def check_task_blocking(
+        self,
+        task: Task,
+        unavailable_ids: set[str],
+        dependency_states: DependencyIntegrationStates | None,
+        merged_ids: set[str],
+    ) -> str | None:
+        return self._check_task_blocking(
+            task, unavailable_ids, dependency_states, merged_ids=merged_ids
+        )
+
+    def merge_task_branch(
+        self, branch_name: str, source_sha: str
+    ) -> tuple[bool, str | None, str]:
+        return self._merge_task_branch(branch_name, source_sha)
+
+    def record_failure(
+        self,
+        task: Task,
+        reason: str,
+        apply: bool,
+        failed: list[str],
+        reasons: dict[str, str],
+        unavailable: set[str],
+        ci_output: str | None = None,
+    ) -> None:
+        self._record_failure(
+            task, reason, apply, failed, reasons, unavailable, ci_output
+        )
+
+    def abort_for_timeout(
+        self, error: BaseException, pre_merge_sha: str | None, target: Target
+    ) -> IntegrationExecutionAbort:
+        return self._abort_for_timeout(error, pre_merge_sha, target)
+
+    def handle_unexpected_merge_error(
+        self,
+        task: Task,
+        error: Exception,
+        pre_merge_sha: str | None,
+        apply: bool,
+        progress: Any,
+    ) -> None:
+        self._handle_unexpected_merge_error(task, error, pre_merge_sha, apply, progress)
+
+    def verify_ci_and_rollback(
+        self, pre_merge_sha: str, target: Target | None = None
+    ) -> tuple[bool, str, str | None]:
+        return self._verify_ci_and_rollback(pre_merge_sha, target)
+
+    def merge_one_task(
+        self,
+        task: Task,
+        base_branch: str,
+        apply: bool,
+        progress: Any = None,
+        dependency_states: DependencyIntegrationStates | None = None,
+        **kwargs: Any,
+    ) -> None:
+        self._merge_one_task(
+            task,
+            base_branch,
+            apply,
+            progress=progress,
+            dependency_states=dependency_states,
+            **kwargs,
+        )
+
+    def abort_for_stage(
+        self, result: CiStageResult, pre_merge_sha: str, target: Target | None
+    ) -> IntegrationExecutionAbort:
+        return self._abort_for_stage(result, pre_merge_sha, target)

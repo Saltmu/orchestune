@@ -256,6 +256,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "integrator.attempt_cleanup",
             "integrator.attempt_cleanup_effects",
             "integrator.attempt_cleanup_plan",
+            "integrator.batch_merge",
             "integrator.ci_execution",
             "integrator.execution",
             "integrator.finalization",
