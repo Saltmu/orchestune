@@ -18,7 +18,10 @@ from orchestune.issue_parsing import (
     normalize_newlines,
     remediation_record_from_body,
 )
-from orchestune.provisioning.adoption import extract_adopted_subtask_marker
+from orchestune.provisioning.adoption import (
+    extract_adopted_footprint_yaml,
+    extract_adopted_subtask_marker,
+)
 from orchestune.provisioning.rendering import (
     _PLACEHOLDER_PATTERN,
     _render_issue_body,
@@ -456,10 +459,10 @@ def parse_adopted_subtask_issue_body(title: str, body: str) -> dict[str, Any]:
     marker = extract_adopted_subtask_marker(normalized)
     if marker is None:
         raise ValueError("adopted-subtask-v1 marker not found in issue body")
-    b_match = FOOTPRINT_BLOCK_PATTERN.search(normalized)
-    if not b_match:
+    raw_yaml = extract_adopted_footprint_yaml(normalized)
+    if raw_yaml is None:
         raise ValueError("Footprint block not found in adopted issue body")
-    fp_raw = yaml.load(b_match.group(1), Loader=_UniqueKeyLoader)
+    fp_raw = yaml.load(raw_yaml, Loader=_UniqueKeyLoader)
     if not isinstance(fp_raw, dict):
         raise ValueError("Footprint block must be a YAML mapping")
     fp_keys = _coerce_footprint_plan_keys(fp_raw)

@@ -12,13 +12,17 @@ import yaml
 
 from orchestune.dag.models import ISSUE_SOURCE_ADOPTED, SubTask
 from orchestune.footprint_paths import normalize_footprint_path
-from orchestune.issue_parsing import FOOTPRINT_BLOCK_PATTERN, normalize_newlines
+from orchestune.issue_parsing import normalize_newlines
 
 GITHUB_ISSUE_BODY_LIMIT = 65536
 
 ADOPTED_SUBTASK_MARKER_PREFIX = "<!-- orchestune:adopted-subtask-v1 "
 ADOPTED_SUBTASK_MARKER_PATTERN = re.compile(
     r"<!--\s*orchestune:adopted-subtask-v1\s+(\{.*?\})\s*-->"
+)
+_ADOPTED_FOOTPRINT_SECTION_PATTERN = re.compile(
+    r"(?:^|\n)## Footprint\n+```ya?ml[ \t]*\n(.*?)\n```",
+    re.DOTALL,
 )
 
 
@@ -143,11 +147,24 @@ def validate_adopted_subtask(subtask: SubTask) -> None:
         )
 
 
-def _normalized_footprint_from_body(body: str) -> dict[str, Any] | None:
-    match = FOOTPRINT_BLOCK_PATTERN.search(normalize_newlines(body))
-    if not match:
+def extract_adopted_footprint_yaml(body: str) -> str | None:
+    """Extract the YAML text from the ``## Footprint`` block preceding the marker."""
+    normalized = normalize_newlines(body)
+    marker_match = ADOPTED_SUBTASK_MARKER_PATTERN.search(normalized)
+    if marker_match is None:
         return None
-    data = yaml.safe_load(match.group(1))
+    prefix = normalized[: marker_match.start()].rstrip()
+    matches = list(_ADOPTED_FOOTPRINT_SECTION_PATTERN.finditer(prefix))
+    if not matches or matches[-1].end() != len(prefix):
+        return None
+    return matches[-1].group(1)
+
+
+def _normalized_footprint_from_body(body: str) -> dict[str, Any] | None:
+    raw_yaml = extract_adopted_footprint_yaml(body)
+    if raw_yaml is None:
+        return None
+    data = yaml.safe_load(raw_yaml)
     if not isinstance(data, dict):
         return None
     raw_fp = data.get("footprint")
@@ -225,6 +242,7 @@ __all__ = [
     "AdoptedSubtaskMarker",
     "append_adopted_subtask_metadata",
     "expected_adopted_footprint",
+    "extract_adopted_footprint_yaml",
     "extract_adopted_subtask_marker",
     "format_adopted_subtask_marker",
     "is_already_adopted",

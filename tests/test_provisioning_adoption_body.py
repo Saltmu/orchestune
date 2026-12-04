@@ -363,3 +363,27 @@ class TestParseAdoptedSubtaskIssueBody:
         tampered_id = body.replace('"subtask_id":"adopt-task"', '"subtask_id":"other"')
         with pytest.raises(ValueError, match="subtask_id"):
             parse_adopted_subtask_issue_body("Title", tampered_id)
+
+    def test_append_and_parse_ignore_existing_yaml_fences_in_issue_body(self) -> None:
+        subtask = _make_adopted_subtask()
+        existing_with_yaml = (
+            "Bug report with config example:\n\n"
+            "```yaml\n"
+            "foo: bar\n"
+            "nested:\n"
+            "  - item\n"
+            "```\n\n"
+            "Please fix this."
+        )
+        new_body = append_adopted_subtask_metadata(
+            existing_with_yaml,
+            subtask,
+            1899,
+            adopted_at="2026-12-04T00:00:00Z",
+        )
+        assert new_body.startswith(existing_with_yaml + "\n\n## Footprint\n")
+        assert is_already_adopted(new_body, subtask, 1899) is True
+        parsed = parse_adopted_subtask_issue_body("Bug Title", new_body)
+        assert parsed["subtask_id"] == "adopt-task"
+        assert parsed["parent_issue_number"] == 1899
+        assert parsed["footprint"] == ["orchestune/foo.py"]
