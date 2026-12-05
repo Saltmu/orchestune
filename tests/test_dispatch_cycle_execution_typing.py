@@ -6,6 +6,7 @@ import dataclasses
 import functools
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +15,23 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _CACHE_DIR = _REPO_ROOT / ".pytest_cache" / "typing_cache"
+
+
+def _mypy_cache_dir() -> Path:
+    configured = os.environ.get("MYPY_CACHE_DIR", "").strip()
+    return Path(configured) if configured else _REPO_ROOT / ".mypy_cache"
+
+
+def _mypy_command(source: str) -> list[str]:
+    return [
+        sys.executable,
+        "-m",
+        "mypy",
+        "--cache-dir",
+        str(_mypy_cache_dir()),
+        "-c",
+        source,
+    ]
 
 
 def _cache_digest(source: str, repo_root: Path = _REPO_ROOT) -> str:
@@ -40,7 +58,7 @@ def _run_mypy(source: str) -> subprocess.CompletedProcess[str]:
         try:
             data = json.loads(cache_file.read_text(encoding="utf-8"))
             return subprocess.CompletedProcess(
-                args=[sys.executable, "-m", "mypy", "--no-incremental", "-c", source],
+                args=_mypy_command(source),
                 returncode=data["returncode"],
                 stdout=data["stdout"],
                 stderr=data["stderr"],
@@ -59,14 +77,7 @@ def _run_mypy(source: str) -> subprocess.CompletedProcess[str]:
                 try:
                     data = json.loads(cache_file.read_text(encoding="utf-8"))
                     return subprocess.CompletedProcess(
-                        args=[
-                            sys.executable,
-                            "-m",
-                            "mypy",
-                            "--no-incremental",
-                            "-c",
-                            source,
-                        ],
+                        args=_mypy_command(source),
                         returncode=data["returncode"],
                         stdout=data["stdout"],
                         stderr=data["stderr"],
@@ -83,7 +94,7 @@ def _run_mypy(source: str) -> subprocess.CompletedProcess[str]:
 
     try:
         proc = subprocess.run(
-            [sys.executable, "-m", "mypy", "--no-incremental", "-c", source],
+            _mypy_command(source),
             cwd=_REPO_ROOT,
             capture_output=True,
             text=True,
