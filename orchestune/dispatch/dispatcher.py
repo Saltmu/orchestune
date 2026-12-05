@@ -787,13 +787,18 @@ def _execute_and_save_with_outcome(
     config.progress.emit(
         "execution", "completed" if code == 0 else "failed", reason=f"exit_code={code}"
     )
+    lock_contended_only = (
+        result.lock_contended
+        and error_message is None
+        and _post_cycle_exit_code(result.post_cycle_results, lock_contended=False) == 0
+    )
     return CycleExecutionOutcome(
         code,
         result,
         result.auth_error,
         saved_path,
         error_message,
-        lock_contended=result.lock_contended,
+        lock_contended=lock_contended_only,
     )
 
 

@@ -933,3 +933,41 @@ def test_pre_integration_lock_contention_returns_exit_2_and_lock_contended(
     result = dispatcher._execute_and_save_with_outcome(config, output)
     assert result.exit_code == 2
     assert result.lock_contended is True
+
+
+def test_contended_cycle_with_phase_or_report_failure_still_counts_as_error(
+    config, tmp_path, monkeypatch
+):
+    from orchestune.dispatch.reporting.report_output import ReportOutput
+
+    empty = outcome().run_result.report
+    failed_phase = PhaseResult("post_event_log_comment", PhaseStatus.FATAL_FAILURE)
+    contended_with_phase_fail = dispatcher._DispatcherRunResult(
+        report=empty,
+        post_cycle_results=[failed_phase],
+        integrator_run_report=None,
+        lock_contended=True,
+    )
+    monkeypatch.setattr(
+        dispatcher, "_run_dispatcher", lambda _cfg: contended_with_phase_fail
+    )
+    output = ReportOutput(tmp_path / "result.json")
+    res = dispatcher._execute_and_save_with_outcome(config, output)
+    assert res.exit_code == 1
+    assert res.lock_contended is False
+
+    contended_only = dispatcher._DispatcherRunResult(
+        report=empty,
+        post_cycle_results=[],
+        integrator_run_report=None,
+        lock_contended=True,
+    )
+    monkeypatch.setattr(dispatcher, "_run_dispatcher", lambda _cfg: contended_only)
+    monkeypatch.setattr(
+        dispatcher,
+        "_save_cycle_report",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("disk full")),
+    )
+    res2 = dispatcher._execute_and_save_with_outcome(config, output)
+    assert res2.exit_code == 1
+    assert res2.lock_contended is False
