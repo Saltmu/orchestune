@@ -30,7 +30,7 @@ Stage data is guidance, never approval or executable state.
 
 ## Reviewer Resolution
 
-- Resolve reviewer bot right after the start request and before claim: `orchestune reviewer resolve --target <target> [--override <claude|codex|skip>]` (record in plan).
+- Resolve reviewer bot right after the start request and before claim: `orchestune review resolve-bot --target <target> [--override <claude|codex|skip>]` (record in plan).
 - Prompt explicit `claude` / `codex` / `skip` overrides config via `--override` (`orchestune.toml` then `pyproject.toml` `[tool.orchestune]`: `reviewer-bot`, `[reviewer_by_target]`).
 - Targets: Claude Code → `claude-cli`, Codex CLI → `codex-cli`, Antigravity → `agy-cli`, Grok → `grok-cli`.
 - Do not pass `auto` or guess a target; do not reimplement the mapping; non-zero exit does not guess `claude` or `codex`; unresolved uses `--bot-name skip` without asking user.

@@ -185,6 +185,9 @@ class RepoAdminForge(Protocol):
     def check_auth(self) -> None:
         """認証が利用できない場合はForgeAuthErrorを送出する。"""
 
+    def list_existing_label_names(self) -> set[str]:
+        """リポジトリに存在するラベル名の一覧を返す（読み取り専用）。"""
+
     def ensure_labels(self, labels: tuple[LabelSpec, ...]) -> BootstrapResult:
         """未作成のラベルのみ作成する（既存ラベルは変更しない）。"""
 

@@ -142,7 +142,7 @@ The AI agent needs to know that the `orchestune`, `orchestune-provision`, `orche
 > [!NOTE]
 > Codex, Antigravity IDE, and Antigravity CLI share the canonical `.agents/skills/` directory at project scope. Orchestune automatically deduplicates targets to prevent redundant copies.
 >
-> Grok CLI also reads `~/.agents/skills/` (the Codex user location) and Claude Code skills, so skills installed for Codex or Claude can appear to Grok as well; the official documentation does not state which copy wins when names collide, and Orchestune does not skip any placement automatically. To place skills for Grok only, pass `--target grok`. `--target all` includes Grok. The deprecated `orchestune setup` does not install to Grok; use `orchestune skills install --target grok`.
+> Grok CLI also reads `~/.agents/skills/` (the Codex user location) and Claude Code skills, so skills installed for Codex or Claude can appear to Grok as well; the official documentation does not state which copy wins when names collide, and Orchestune does not skip any placement automatically. To place skills for Grok only, pass `--target grok`. `--target all` includes Grok. Use `orchestune skills install --target grok` to install skills for Grok.
 
 ### Installing Skills (`orchestune skills install`)
 
@@ -196,7 +196,7 @@ orchestune skills doctor --target all --scope project --offline
 ```
 
 > [!TIP]
-> **Migrating legacy symlinks/copies**: If skills were previously linked or copied using the older `orchestune setup` command or manual symlinks, run `orchestune skills install --target all --scope user --migrate-legacy` to safely upgrade them into managed skill directories. The legacy `orchestune setup` command is deprecated. It does not go through `orchestune skills install`: it links the skills straight into the Claude Code, Codex CLI and Antigravity user skill directories (copying them on Windows without symlink privilege), and nothing records them in a manifest. Use `orchestune skills install` instead.
+> **Migrating legacy symlinks/copies**: If skills were previously linked or copied using manual symlinks or an earlier Orchestune version, run `orchestune skills install --target all --scope user --migrate-legacy` to safely upgrade them into manifest-managed skill directories.
 
 ### Creating Scratch Directories (`orchestune scratch create`)
 
@@ -321,7 +321,7 @@ You can configure how child PR reviews are executed using `review-backend` in `o
 - **Logs and usage**: Output is written as NDJSON (`--output-format streaming-json`) to `logs/<branch-slug>.log`. The JSON schema is not published, so only the generic usage parser applies. If it finds no `usage.input_tokens` / `output_tokens`, usage is unavailable and a configured `max_tokens_per_task` evaluates to `unknown` (never `allowed`). Model names and costs are never guessed.
 - **Not supported**: session-limit detection (#1270) is `claude-cli` only, so a Grok limit is handled as a normal early-death / reclaim.
 
-There is no separate permission-file setup step required; `orchestune bootstrap` only ensures the required GitHub labels exist.
+There is no separate permission-file setup step required; `orchestune doctor --fix` initializes an empty repository if needed and ensures the required GitHub labels exist.
 
 ### Bridging to an agent without a CLI (Muse bridge, experimental)
 

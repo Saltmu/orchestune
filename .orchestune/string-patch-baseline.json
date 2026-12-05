@@ -1,6 +1,5 @@
 {
   "counts": {
-    "orchestune.bootstrap": 2,
     "orchestune.claim.admission": 2,
     "orchestune.claim.amend": 4,
     "orchestune.claim.cli": 36,
@@ -114,8 +113,6 @@
     "orchestune.remediation.operations": 1,
     "orchestune.replan.cli": 16,
     "orchestune.scratch.cli": 1,
-    "orchestune.setup_skills": 18,
-    "orchestune.setup_skills.sys": 4,
     "orchestune.targets.cloud_routine": 13,
     "orchestune.targets.cloud_routine.time": 3,
     "orchestune.targets.cloud_routine.urllib.request": 12,
@@ -126,6 +123,6 @@
     "orchestune.worktree_ops.preparation": 46,
     "orchestune.worktree_ops.temp_branches": 3
   },
-  "total": 1841,
+  "total": 1817,
   "version": 1
 }

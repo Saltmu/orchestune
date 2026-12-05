@@ -64,7 +64,7 @@ GitHub Issue と worktree を使って、既存のプロジェクトで最初の
 
 ```bash
 gh auth status
-orchestune bootstrap
+orchestune doctor --fix
 ```
 
 2. **AI アシスタントへスキルを配布する**（推奨: プロジェクト単位で共有）
@@ -73,7 +73,7 @@ orchestune bootstrap
 orchestune skills install --target all --scope project
 ```
 
-> 詳細は [セットアップガイド §2 エージェントへのスキル配布と管理](setup.md#2-エージェントへのスキル配布と管理) を参照してください（旧コマンド `orchestune setup` は非推奨です）。
+> 詳細は [セットアップガイド §2 エージェントへのスキル配布と管理](setup.md#2-エージェントへのスキル配布と管理) を参照してください。
 
 3. **最小の `orchestune.toml` を作成する**（対話作成: `orchestune config init`）
 
