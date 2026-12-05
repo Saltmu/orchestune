@@ -526,10 +526,9 @@ def test_blocks_git_push_to_github_remote_url(
 
 
 def test_blocks_git_push_to_named_github_remote(
-    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+    github_access_isolation: GitHubAccessMonitor, git_repo_factory
 ) -> None:
-    repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    repo = git_repo_factory("repo", with_initial_commit=False)
     subprocess.run(
         [
             "git",
@@ -546,19 +545,11 @@ def test_blocks_git_push_to_named_github_remote(
         subprocess.run(["git", "push", "origin", "main"], cwd=repo, check=False)
 
 
-def test_allows_git_push_to_local_bare_remote(tmp_path: Path) -> None:
+def test_allows_git_push_to_local_bare_remote(tmp_path: Path, git_repo_factory) -> None:
     bare = tmp_path / "origin.git"
-    clone = tmp_path / "clone"
     subprocess.run(["git", "init", "--bare", str(bare)], check=True)
-    subprocess.run(["git", "init", "-b", "main", str(clone)], check=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=clone, check=True)
-    subprocess.run(
-        ["git", "config", "user.email", "test@example.com"], cwd=clone, check=True
-    )
+    clone = git_repo_factory("clone")
     subprocess.run(["git", "remote", "add", "origin", str(bare)], cwd=clone, check=True)
-    (clone / "file.txt").write_text("hello\n", encoding="utf-8")
-    subprocess.run(["git", "add", "file.txt"], cwd=clone, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=clone, check=True)
 
     result = subprocess.run(
         ["git", "push", "-u", "origin", "main"],
@@ -571,10 +562,9 @@ def test_allows_git_push_to_local_bare_remote(tmp_path: Path) -> None:
 
 
 def test_blocks_git_push_scp_style_and_dash_c(
-    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+    github_access_isolation: GitHubAccessMonitor, tmp_path: Path, git_repo_factory
 ) -> None:
-    repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    repo = git_repo_factory("repo", with_initial_commit=False)
     subprocess.run(
         [
             "git",
@@ -602,12 +592,11 @@ def test_blocks_git_push_scp_style_and_dash_c(
 
 
 def test_blocks_git_push_after_force_with_lease_and_pushurl(
-    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+    github_access_isolation: GitHubAccessMonitor, tmp_path: Path, git_repo_factory
 ) -> None:
     bare = tmp_path / "local.git"
-    repo = tmp_path / "repo"
     subprocess.run(["git", "init", "--bare", str(bare)], check=True)
-    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    repo = git_repo_factory("repo", with_initial_commit=False)
     subprocess.run(["git", "remote", "add", "origin", str(bare)], cwd=repo, check=True)
     subprocess.run(
         [
@@ -639,10 +628,9 @@ def test_blocks_git_push_after_force_with_lease_and_pushurl(
 
 
 def test_blocks_git_push_with_dash_c_remote_config_override(
-    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+    github_access_isolation: GitHubAccessMonitor, git_repo_factory
 ) -> None:
-    repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    repo = git_repo_factory("repo", with_initial_commit=False)
     github_access_isolation.expect("git_push")
     with pytest.raises(GitHubAccessBlocked):
         subprocess.run(
@@ -660,10 +648,9 @@ def test_blocks_git_push_with_dash_c_remote_config_override(
 
 
 def test_blocks_git_push_recurse_submodules_and_push_default(
-    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+    github_access_isolation: GitHubAccessMonitor, git_repo_factory
 ) -> None:
-    repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    repo = git_repo_factory("repo", with_initial_commit=False)
     github_access_isolation.expect("git_push", 2)
     with pytest.raises(GitHubAccessBlocked):
         subprocess.run(
@@ -696,12 +683,11 @@ def test_blocks_git_push_recurse_submodules_and_push_default(
 
 
 def test_blocks_git_push_slash_remote_relative_git_dir_and_branch_push_remote(
-    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+    github_access_isolation: GitHubAccessMonitor, tmp_path: Path, git_repo_factory
 ) -> None:
     bare = tmp_path / "local.git"
-    repo = tmp_path / "repo"
     subprocess.run(["git", "init", "--bare", str(bare)], check=True)
-    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    repo = git_repo_factory("repo", with_initial_commit=False)
     subprocess.run(
         [
             "git",
@@ -739,19 +725,11 @@ def test_blocks_git_push_slash_remote_relative_git_dir_and_branch_push_remote(
 
 
 def test_git_push_config_env_and_local_pushurl_with_https_fetch(
-    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+    github_access_isolation: GitHubAccessMonitor, tmp_path: Path, git_repo_factory
 ) -> None:
     bare = tmp_path / "local.git"
-    repo = tmp_path / "repo"
     subprocess.run(["git", "init", "--bare", str(bare)], check=True)
-    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
-    subprocess.run(
-        ["git", "config", "user.email", "test@example.com"], cwd=repo, check=True
-    )
-    (repo / "file.txt").write_text("hi\n", encoding="utf-8")
-    subprocess.run(["git", "add", "file.txt"], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True)
+    repo = git_repo_factory("repo")
     subprocess.run(
         ["git", "remote", "add", "origin", "https://github.com/Saltmu/orchestune.git"],
         cwd=repo,
@@ -791,20 +769,12 @@ def test_git_push_config_env_and_local_pushurl_with_https_fetch(
 
 
 def test_git_push_file_url_host_validation(
-    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+    github_access_isolation: GitHubAccessMonitor, tmp_path: Path, git_repo_factory
 ) -> None:
     bare = tmp_path / "github.com" / "local.git"
     bare.parent.mkdir(parents=True)
-    repo = tmp_path / "repo"
     subprocess.run(["git", "init", "--bare", str(bare)], check=True)
-    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
-    subprocess.run(
-        ["git", "config", "user.email", "test@example.com"], cwd=repo, check=True
-    )
-    (repo / "file.txt").write_text("hi\n", encoding="utf-8")
-    subprocess.run(["git", "add", "file.txt"], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True)
+    repo = git_repo_factory("repo")
 
     res = subprocess.run(
         ["git", "push", bare.as_uri(), "main"],
