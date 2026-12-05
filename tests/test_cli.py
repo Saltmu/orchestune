@@ -633,7 +633,6 @@ Agent and advanced commands
   scratch      Create scratch session directories for task artifacts
   workflow     Check read-only advisory workflow gates
   context      Rebuild and export the local context index
-  reviewer     Resolve the interactive review bot (read-only)
 Deprecated
   setup        Deprecated: use 'orchestune skills install' instead.
 """

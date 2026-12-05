@@ -343,7 +343,7 @@ def test_setup_skills_with_workflow_skill_distributes_modern_portability_procedu
         and "agy-cli" in skill_md
         and "grok-cli" in skill_md
     )
-    assert "orchestune reviewer resolve --target" in skill_md
+    assert "orchestune review resolve-bot --target" in skill_md
     assert "--bot-name skip" in skill_md
 
     # references completeness

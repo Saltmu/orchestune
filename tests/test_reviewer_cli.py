@@ -1,4 +1,4 @@
-"""`orchestune reviewer resolve` reads checkout config and does not guess."""
+"""`orchestune review resolve-bot` reads checkout config and does not guess."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from orchestune.cli import main as cli_main
-from orchestune.dispatch.reviewer_cli import main
+from orchestune.dispatch.review_cli import main
 
 _AUTO_CODEX = """\
 reviewer-bot = "auto"
@@ -27,7 +27,7 @@ def test_auto_table_entry_prints_codex(
 ) -> None:
     _write(tmp_path / "orchestune.toml", _AUTO_CODEX)
 
-    code = main(["resolve", "--target", "codex-cli"], checkout_root=tmp_path)
+    code = main(["resolve-bot", "--target", "codex-cli"], checkout_root=tmp_path)
 
     out, err = capsys.readouterr()
     assert code == 0
@@ -48,7 +48,9 @@ codex-cli = "codex"
 """,
     )
 
-    code = main(["resolve", "--target", "codex-cli", "--json"], checkout_root=tmp_path)
+    code = main(
+        ["resolve-bot", "--target", "codex-cli", "--json"], checkout_root=tmp_path
+    )
 
     assert code == 0
     assert json.loads(capsys.readouterr().out) == {
@@ -64,7 +66,9 @@ def test_unlisted_target_uses_the_builtin_rule(
 ) -> None:
     _write(tmp_path / "orchestune.toml", _AUTO_CODEX)
 
-    code = main(["resolve", "--target", "grok-cli", "--json"], checkout_root=tmp_path)
+    code = main(
+        ["resolve-bot", "--target", "grok-cli", "--json"], checkout_root=tmp_path
+    )
 
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
@@ -77,11 +81,12 @@ def test_local_without_an_entry_is_unresolved(
 ) -> None:
     _write(tmp_path / "orchestune.toml", 'reviewer-bot = "auto"\n')
 
-    code = main(["resolve", "--target", "local"], checkout_root=tmp_path)
+    code = main(["resolve-bot", "--target", "local"], checkout_root=tmp_path)
 
     out, err = capsys.readouterr()
     assert code == 1
     assert out == ""
+    assert "orchestune review resolve-bot:" in err
     assert "local" in err
     assert "claude" not in out
     assert "codex" not in out
@@ -100,7 +105,7 @@ local = "codex"
 """,
     )
 
-    code = main(["resolve", "--target", "local", "--json"], checkout_root=tmp_path)
+    code = main(["resolve-bot", "--target", "local", "--json"], checkout_root=tmp_path)
 
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
@@ -115,7 +120,7 @@ def test_override_beats_config(
     _write(tmp_path / "orchestune.toml", _AUTO_CODEX)
 
     code = main(
-        ["resolve", "--target", "local", "--override", override, "--json"],
+        ["resolve-bot", "--target", "local", "--override", override, "--json"],
         checkout_root=tmp_path,
     )
 
@@ -139,7 +144,9 @@ codex-cli = "codex"
 """,
     )
 
-    code = main(["resolve", "--target", "codex-cli", "--json"], checkout_root=tmp_path)
+    code = main(
+        ["resolve-bot", "--target", "codex-cli", "--json"], checkout_root=tmp_path
+    )
 
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
@@ -161,7 +168,9 @@ codex-cli = "codex"
 """,
     )
 
-    code = main(["resolve", "--target", "codex-cli", "--json"], checkout_root=tmp_path)
+    code = main(
+        ["resolve-bot", "--target", "codex-cli", "--json"], checkout_root=tmp_path
+    )
 
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
@@ -178,7 +187,7 @@ def test_orchestune_toml_wins_over_pyproject(
         '[tool.orchestune]\nreviewer-bot = "codex"\n',
     )
 
-    code = main(["resolve", "--target", "codex-cli"], checkout_root=tmp_path)
+    code = main(["resolve-bot", "--target", "codex-cli"], checkout_root=tmp_path)
 
     assert code == 0
     assert capsys.readouterr().out == "claude\n"
@@ -187,7 +196,9 @@ def test_orchestune_toml_wins_over_pyproject(
 def test_missing_config_uses_the_builtin_rule(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code = main(["resolve", "--target", "codex-cli", "--json"], checkout_root=tmp_path)
+    code = main(
+        ["resolve-bot", "--target", "codex-cli", "--json"], checkout_root=tmp_path
+    )
 
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
@@ -204,12 +215,12 @@ def test_invalid_toml_exits_without_a_reviewer(
 ) -> None:
     _write(tmp_path / "orchestune.toml", "reviewer-bot = [\n")
 
-    code = main(["resolve", "--target", "codex-cli"], checkout_root=tmp_path)
+    code = main(["resolve-bot", "--target", "codex-cli"], checkout_root=tmp_path)
 
     out, err = capsys.readouterr()
     assert code == 1
     assert out == ""
-    assert "orchestune reviewer:" in err
+    assert "orchestune review resolve-bot:" in err
 
 
 def test_invalid_reviewer_value_exits_without_a_reviewer(
@@ -217,7 +228,7 @@ def test_invalid_reviewer_value_exits_without_a_reviewer(
 ) -> None:
     _write(tmp_path / "orchestune.toml", 'reviewer-bot = "skip"\n')
 
-    code = main(["resolve", "--target", "codex-cli"], checkout_root=tmp_path)
+    code = main(["resolve-bot", "--target", "codex-cli"], checkout_root=tmp_path)
 
     out, err = capsys.readouterr()
     assert code == 1
@@ -230,11 +241,12 @@ def test_unknown_target_is_unresolved(
 ) -> None:
     _write(tmp_path / "orchestune.toml", 'reviewer-bot = "auto"\n')
 
-    code = main(["resolve", "--target", "not-a-target"], checkout_root=tmp_path)
+    code = main(["resolve-bot", "--target", "not-a-target"], checkout_root=tmp_path)
 
-    out, _err = capsys.readouterr()
+    out, err = capsys.readouterr()
     assert code == 1
     assert out == ""
+    assert "orchestune review resolve-bot:" in err
 
 
 def test_override_still_prints_when_config_is_unreadable(
@@ -243,7 +255,7 @@ def test_override_still_prints_when_config_is_unreadable(
     _write(tmp_path / "orchestune.toml", "reviewer-bot = [\n")
 
     code = main(
-        ["resolve", "--target", "codex-cli", "--override", "skip", "--json"],
+        ["resolve-bot", "--target", "codex-cli", "--override", "skip", "--json"],
         checkout_root=tmp_path,
     )
 
@@ -258,7 +270,7 @@ def test_resolve_help_lists_the_read_only_options(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     with pytest.raises(SystemExit) as exc:
-        main(["resolve", "--help"])
+        main(["resolve-bot", "--help"])
 
     assert exc.value.code == 0
     text = capsys.readouterr().out
@@ -270,16 +282,16 @@ def test_resolve_help_lists_the_read_only_options(
 
 def test_target_is_required(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
-        main(["resolve"])
+        main(["resolve-bot"])
 
     assert exc.value.code == 2
     assert capsys.readouterr().out == ""
 
 
-def test_cli_help_delegates_to_reviewer(
+def test_cli_help_delegates_to_review_resolve_bot(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("sys.argv", ["orchestune", "reviewer", "resolve", "--help"])
+    monkeypatch.setattr("sys.argv", ["orchestune", "review", "resolve-bot", "--help"])
 
     with pytest.raises(SystemExit) as exc:
         cli_main()
@@ -288,6 +300,20 @@ def test_cli_help_delegates_to_reviewer(
     text = capsys.readouterr().out
     assert "--target" in text
     assert "--no-apply" not in text
+
+
+def test_top_level_reviewer_command_is_removed(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "sys.argv", ["orchestune", "reviewer", "resolve", "--target", "codex-cli"]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        cli_main()
+
+    assert exc.value.code == 1
+    assert "Unknown command: reviewer" in capsys.readouterr().out
 
 
 def test_config_source_attributes_pyproject_when_local_toml_has_other_keys(
@@ -299,7 +325,9 @@ def test_config_source_attributes_pyproject_when_local_toml_has_other_keys(
     )
     _write(tmp_path / "orchestune.toml", 'ci-command = "pytest -q"\n')
 
-    code = main(["resolve", "--target", "claude-cli", "--json"], checkout_root=tmp_path)
+    code = main(
+        ["resolve-bot", "--target", "claude-cli", "--json"], checkout_root=tmp_path
+    )
 
     assert code == 0
     assert json.loads(capsys.readouterr().out) == {
@@ -332,7 +360,7 @@ claude-cli = "claude"
     )
 
     code_codex = main(
-        ["resolve", "--target", "codex-cli", "--json"], checkout_root=tmp_path
+        ["resolve-bot", "--target", "codex-cli", "--json"], checkout_root=tmp_path
     )
     assert code_codex == 0
     assert json.loads(capsys.readouterr().out) == {
@@ -343,7 +371,7 @@ claude-cli = "claude"
     }
 
     code_claude = main(
-        ["resolve", "--target", "claude-cli", "--json"], checkout_root=tmp_path
+        ["resolve-bot", "--target", "claude-cli", "--json"], checkout_root=tmp_path
     )
     assert code_claude == 0
     assert json.loads(capsys.readouterr().out) == {
@@ -354,7 +382,7 @@ claude-cli = "claude"
     }
 
     code_builtin = main(
-        ["resolve", "--target", "grok-cli", "--json"], checkout_root=tmp_path
+        ["resolve-bot", "--target", "grok-cli", "--json"], checkout_root=tmp_path
     )
     assert code_builtin == 0
     assert json.loads(capsys.readouterr().out) == {
@@ -365,7 +393,7 @@ claude-cli = "claude"
     }
 
     code_override = main(
-        ["resolve", "--target", "grok-cli", "--override", "skip", "--json"],
+        ["resolve-bot", "--target", "grok-cli", "--override", "skip", "--json"],
         checkout_root=tmp_path,
     )
     assert code_override == 0
