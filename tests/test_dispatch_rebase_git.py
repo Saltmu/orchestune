@@ -107,7 +107,7 @@ class TestApplyAutoRebase:
         return_value="main",
     )
     def test_updates_base_branch_on_success(
-        self, mock_resolve, mock_run, mock_kill, tmp_path
+        self, mock_resolve, mock_run, mock_kill, tmp_path, fake_forge
     ):
         from orchestune.dispatch.rebase import _apply_auto_rebase
 
@@ -132,6 +132,7 @@ class TestApplyAutoRebase:
             worktree_root=tmp_path / "worktrees",
             dispatch_target=mock_target,
             apply=True,
+            forge=fake_forge,
         )
 
         _apply_auto_rebase(_context(active, task, run_state, config), "parent-branch")
@@ -157,7 +158,7 @@ class TestApplyAutoRebase:
         return_value="main",
     )
     def test_push_failure_after_successful_rebase_is_reported_distinctly(
-        self, mock_resolve, mock_run, mock_kill, tmp_path
+        self, mock_resolve, mock_run, mock_kill, tmp_path, fake_forge
     ):
         """#384: rebase自体は成功した後のpush失敗（non-fast-forward等）は、
         「コンフリクト」ではなくpush失敗として原因をIssueへ正しく報告すること。"""
@@ -193,12 +194,13 @@ class TestApplyAutoRebase:
             worktree_root=tmp_path / "worktrees",
             dispatch_target=mock_target,
             apply=True,
+            forge=fake_forge,
         )
 
         with (
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_comment,
+            patch.object(fake_forge, "remove_label"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "add_comment") as mock_comment,
         ):
             _apply_auto_rebase(
                 _context(active, task, run_state, config), "parent-branch"
@@ -217,7 +219,7 @@ class TestApplyAutoRebase:
         return_value="main",
     )
     def test_keeps_original_base_branch_on_failure(
-        self, mock_resolve, mock_run, mock_kill, tmp_path
+        self, mock_resolve, mock_run, mock_kill, tmp_path, fake_forge
     ):
         import subprocess
 
@@ -240,12 +242,13 @@ class TestApplyAutoRebase:
             worktree_root=tmp_path / "worktrees",
             dispatch_target=mock_target,
             apply=True,
+            forge=fake_forge,
         )
 
         with (
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_comment"),
+            patch.object(fake_forge, "remove_label"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "add_comment"),
         ):
             _apply_auto_rebase(
                 _context(active, task, run_state, config), "parent-branch"
@@ -262,7 +265,7 @@ class TestApplyAutoRebase:
         return_value="main",
     )
     def test_failure_adds_manual_merge_before_removing_in_progress(
-        self, mock_resolve, mock_run, mock_kill, tmp_path
+        self, mock_resolve, mock_run, mock_kill, tmp_path, fake_forge
     ):
         # #381: 途中でクラッシュしてもIssueが必ずいずれかのstatus:*ラベルを
         # 持ち続けるよう、addがremoveより先に呼ばれなければならない。
@@ -284,19 +287,22 @@ class TestApplyAutoRebase:
             worktree_root=tmp_path / "worktrees",
             dispatch_target=MagicMock(),
             apply=True,
+            forge=fake_forge,
         )
         call_order: list[tuple[str, str]] = []
 
         with (
-            patch(
-                "fake_forge_proxy.active_fake_forge.remove_label",
+            patch.object(
+                fake_forge,
+                "remove_label",
                 side_effect=lambda issue, label: call_order.append(("remove", label)),
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.add_label",
+            patch.object(
+                fake_forge,
+                "add_label",
                 side_effect=lambda issue, label: call_order.append(("add", label)),
             ),
-            patch("fake_forge_proxy.active_fake_forge.add_comment"),
+            patch.object(fake_forge, "add_comment"),
         ):
             _apply_auto_rebase(
                 _context(active, task, run_state, config), "parent-branch"
@@ -327,7 +333,7 @@ class TestApplyAutoRebase:
         return_value="main",
     )
     def test_ci_failure_after_successful_rebase_is_reported_distinctly_windows(
-        self, mock_resolve, mock_ci_command, mock_run, mock_kill, tmp_path
+        self, mock_resolve, mock_ci_command, mock_run, mock_kill, tmp_path, fake_forge
     ):
         """#427: WindowsではdefaultCiCommand()がpowershell経由のコマンドを
         返すため、cmd_args[0]（"powershell"）だけを見ると「local-ci.sh」に
@@ -368,12 +374,13 @@ class TestApplyAutoRebase:
             worktree_root=tmp_path / "worktrees",
             dispatch_target=MagicMock(),
             apply=True,
+            forge=fake_forge,
         )
 
         with (
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_comment,
+            patch.object(fake_forge, "remove_label"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "add_comment") as mock_comment,
         ):
             _apply_auto_rebase(
                 _context(active, task, run_state, config), "parent-branch"
@@ -398,7 +405,7 @@ class TestApplyAutoRebase:
         return_value="main",
     )
     def test_ci_failure_after_successful_rebase_is_reported_distinctly_posix(
-        self, mock_resolve, mock_ci_command, mock_run, mock_kill, tmp_path
+        self, mock_resolve, mock_ci_command, mock_run, mock_kill, tmp_path, fake_forge
     ):
         """POSIX側（cmd_args == ["./scripts/local-ci.sh"]）でも引き続き
         CI失敗として正しく分類されること（回帰防止）。"""
@@ -436,12 +443,13 @@ class TestApplyAutoRebase:
             worktree_root=tmp_path / "worktrees",
             dispatch_target=MagicMock(),
             apply=True,
+            forge=fake_forge,
         )
 
         with (
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_comment,
+            patch.object(fake_forge, "remove_label"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "add_comment") as mock_comment,
         ):
             _apply_auto_rebase(
                 _context(active, task, run_state, config), "parent-branch"
@@ -466,7 +474,7 @@ class TestApplyAutoRebase:
         return_value="main",
     )
     def test_rebase_conflict_against_branch_named_like_ci_command_is_not_misclassified(
-        self, mock_resolve, mock_ci_command, mock_run, mock_kill, tmp_path
+        self, mock_resolve, mock_ci_command, mock_run, mock_kill, tmp_path, fake_forge
     ):
         """レビュー指摘(#440): rebase対象のブランチ名がたまたま"local-ci"を含む
         場合でも、cmd全体をdefault_ci_command()と部分一致ではなく厳密一致で
@@ -502,12 +510,13 @@ class TestApplyAutoRebase:
             worktree_root=tmp_path / "worktrees",
             dispatch_target=MagicMock(),
             apply=True,
+            forge=fake_forge,
         )
 
         with (
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_comment,
+            patch.object(fake_forge, "remove_label"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "add_comment") as mock_comment,
         ):
             _apply_auto_rebase(
                 _context(active, task, run_state, config), "parent-branch"
@@ -526,7 +535,7 @@ class TestApplyAutoRebase:
         return_value="main",
     )
     def test_backs_up_wip_before_rebase_when_dirty(
-        self, mock_resolve, mock_run, mock_backup, mock_kill, tmp_path
+        self, mock_resolve, mock_run, mock_backup, mock_kill, tmp_path, fake_forge
     ):
         """#213: dirtyなworktreeでは、rebaseを試みる前にWIP退避が呼ばれること。"""
         from orchestune.dispatch.rebase import _apply_auto_rebase
@@ -551,6 +560,7 @@ class TestApplyAutoRebase:
             worktree_root=tmp_path / "worktrees",
             dispatch_target=mock_target,
             apply=True,
+            forge=fake_forge,
         )
 
         _apply_auto_rebase(_context(active, task, run_state, config), "parent-branch")
@@ -571,7 +581,7 @@ class TestApplyAutoRebase:
     @patch("orchestune.dispatch.rebase.dispatch_gc.backup_wip_commit", autospec=True)
     @patch("orchestune.dispatch.rebase.subprocess.run")
     def test_backup_failure_skips_rebase_and_escalates_to_manual_merge(
-        self, mock_run, mock_backup, mock_kill, tmp_path
+        self, mock_run, mock_backup, mock_kill, tmp_path, fake_forge
     ):
         """#213: WIP退避自体が失敗した場合、rebaseを試みずmanual-merge-requiredへ
         エスカレーションし、未コミット作業の消失を防ぐ。"""
@@ -593,12 +603,13 @@ class TestApplyAutoRebase:
             worktree_root=tmp_path / "worktrees",
             dispatch_target=mock_target,
             apply=True,
+            forge=fake_forge,
         )
 
         with (
-            patch("fake_forge_proxy.active_fake_forge.remove_label") as mock_remove,
-            patch("fake_forge_proxy.active_fake_forge.add_label") as mock_add_label,
-            patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_comment,
+            patch.object(fake_forge, "remove_label") as mock_remove,
+            patch.object(fake_forge, "add_label") as mock_add_label,
+            patch.object(fake_forge, "add_comment") as mock_comment,
         ):
             _apply_auto_rebase(
                 _context(active, task, run_state, config), "parent-branch"
@@ -626,7 +637,7 @@ class TestApplyAutoRebase:
     @patch("orchestune.dispatch.rebase.dispatch_gc.backup_wip_commit", autospec=True)
     @patch("orchestune.dispatch.rebase.subprocess.run")
     def test_backup_failure_adds_manual_merge_before_removing_in_progress(
-        self, mock_run, mock_backup, mock_kill, tmp_path
+        self, mock_run, mock_backup, mock_kill, tmp_path, fake_forge
     ):
         # #381: 途中でクラッシュしてもIssueが必ずいずれかのstatus:*ラベルを
         # 持ち続けるよう、addがremoveより先に呼ばれなければならない。
@@ -646,19 +657,22 @@ class TestApplyAutoRebase:
             worktree_root=tmp_path / "worktrees",
             dispatch_target=MagicMock(),
             apply=True,
+            forge=fake_forge,
         )
         call_order: list[tuple[str, str]] = []
 
         with (
-            patch(
-                "fake_forge_proxy.active_fake_forge.remove_label",
+            patch.object(
+                fake_forge,
+                "remove_label",
                 side_effect=lambda issue, label: call_order.append(("remove", label)),
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.add_label",
+            patch.object(
+                fake_forge,
+                "add_label",
                 side_effect=lambda issue, label: call_order.append(("add", label)),
             ),
-            patch("fake_forge_proxy.active_fake_forge.add_comment"),
+            patch.object(fake_forge, "add_comment"),
         ):
             _apply_auto_rebase(
                 _context(active, task, run_state, config), "parent-branch"
@@ -677,7 +691,7 @@ class TestApplyAutoRebase:
         return_value="main",
     )
     def test_configured_ci_command_failure_is_not_misclassified_as_conflict(
-        self, mock_resolve, mock_run, mock_kill, tmp_path
+        self, mock_resolve, mock_run, mock_kill, tmp_path, fake_forge
     ):
         """設定された ci_command が失敗したとき、cmd と default_ci_command() の不一致によって
         コンフリクトと誤認されず、CI失敗メッセージが投稿されること。"""
@@ -710,12 +724,13 @@ class TestApplyAutoRebase:
             dispatch_target=MagicMock(),
             ci_command=custom_ci,
             apply=True,
+            forge=fake_forge,
         )
 
         with (
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_comment,
+            patch.object(fake_forge, "remove_label"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "add_comment") as mock_comment,
         ):
             _apply_auto_rebase(
                 _context(active, task, run_state, config), "parent-branch"
@@ -735,7 +750,7 @@ class TestApplyAutoRebase:
         return_value="main",
     )
     def test_rebase_ci_uses_configured_ci_command(
-        self, mock_resolve, mock_run, mock_kill, tmp_path
+        self, mock_resolve, mock_run, mock_kill, tmp_path, fake_forge
     ):
         """DispatcherConfig.ci_command が設定されている場合、そのコマンドが実行されること。"""
         import subprocess
@@ -771,6 +786,7 @@ class TestApplyAutoRebase:
             dispatch_target=mock_target,
             ci_command=custom_ci,
             apply=True,
+            forge=fake_forge,
         )
 
         _apply_auto_rebase(_context(active, task, run_state, config), "parent-branch")
@@ -786,7 +802,7 @@ class TestApplyAutoRebase:
         return_value="main",
     )
     def test_rebase_ci_timeout_reported_as_ci_failure(
-        self, mock_resolve, mock_run, mock_kill, tmp_path
+        self, mock_resolve, mock_run, mock_kill, tmp_path, fake_forge
     ):
         """CIタイムアウトが発生した場合、プロセスが停止しCI失敗コメントが投稿されること。サイクルは中断しない。"""
         import subprocess
@@ -816,12 +832,13 @@ class TestApplyAutoRebase:
             worktree_root=tmp_path / "worktrees",
             dispatch_target=MagicMock(),
             apply=True,
+            forge=fake_forge,
         )
 
         with (
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_comment,
+            patch.object(fake_forge, "remove_label"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "add_comment") as mock_comment,
             patch("orchestune.dispatch.rebase.logger.warning") as mock_log_warn,
         ):
             _apply_auto_rebase(
@@ -841,7 +858,7 @@ class TestApplyAutoRebase:
         return_value="main",
     )
     def test_rebase_ci_sync_dependencies_failure_reported_as_ci_failure(
-        self, mock_resolve, mock_run, mock_kill, tmp_path
+        self, mock_resolve, mock_run, mock_kill, tmp_path, fake_forge
     ):
         """pyproject.toml が存在して uv sync が失敗した場合も、CI失敗コメントとして処理されること。"""
         import subprocess
@@ -879,12 +896,13 @@ class TestApplyAutoRebase:
             worktree_root=tmp_path / "worktrees",
             dispatch_target=MagicMock(),
             apply=True,
+            forge=fake_forge,
         )
 
         with (
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_comment,
+            patch.object(fake_forge, "remove_label"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "add_comment") as mock_comment,
         ):
             _apply_auto_rebase(
                 _context(active, task, run_state, config), "parent-branch"
@@ -902,7 +920,7 @@ class TestApplyAutoRebase:
         return_value="main",
     )
     def test_rebase_ci_environment_variables(
-        self, mock_resolve, mock_run, mock_kill, tmp_path, monkeypatch
+        self, mock_resolve, mock_run, mock_kill, tmp_path, monkeypatch, fake_forge
     ):
         """ORCHESTUNE_* は ORCHESTUNE_TEST_WORKERS 以外が除去され、PYTHON_KEYRING_BACKEND が設定されること。"""
         import subprocess
@@ -939,6 +957,7 @@ class TestApplyAutoRebase:
             worktree_root=tmp_path / "worktrees",
             dispatch_target=mock_target,
             apply=True,
+            forge=fake_forge,
         )
 
         _apply_auto_rebase(_context(active, task, run_state, config), "parent-branch")

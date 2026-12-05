@@ -36,76 +36,65 @@ class TestRebaseContext:
 
 
 class TestNotifyRecompute:
-    def test_dry_run_reports_without_calling_github(self):
+    def test_dry_run_reports_without_calling_github(self, fake_forge):
         conflict = FootprintConflict(
             subtask_id="task-a",
             other_subtask_id="task-b",
             similarity=0.5,
             blocked_subtask_id="task-b",
         )
-        with (
-            patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_comment,
-            patch("fake_forge_proxy.active_fake_forge.add_label") as mock_label,
-        ):
-            bodies = notify_recompute(
-                conflict,
-                "作業内容の要約",
-                parent_issue_number=181,
-                apply=False,
-                issue_number_by_subtask_id={"task-a": 1, "task-b": 2},
-            )
-        mock_comment.assert_not_called()
-        mock_label.assert_not_called()
+        bodies = notify_recompute(
+            conflict,
+            "作業内容の要約",
+            parent_issue_number=181,
+            apply=False,
+            issue_number_by_subtask_id={"task-a": 1, "task-b": 2},
+            forge=fake_forge,
+        )
+        fake_forge.add_comment.assert_not_called()
+        fake_forge.add_label.assert_not_called()
         assert len(bodies) >= 2
 
-    def test_apply_posts_comments_and_labels_blocked_subtask(self):
+    def test_apply_posts_comments_and_labels_blocked_subtask(self, fake_forge):
         conflict = FootprintConflict(
             subtask_id="task-a",
             other_subtask_id="task-b",
             similarity=0.5,
             blocked_subtask_id="task-b",
         )
-        with (
-            patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_comment,
-            patch("fake_forge_proxy.active_fake_forge.add_label") as mock_label,
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
-        ):
-            notify_recompute(
-                conflict,
-                "作業内容の要約",
-                parent_issue_number=181,
-                apply=True,
-                issue_number_by_subtask_id={"task-a": 1, "task-b": 2},
-            )
-        assert mock_comment.call_count >= 3  # task-a issue, task-b issue, parent issue
-        mock_label.assert_any_call(2, "status:blocked-recompute")
+        notify_recompute(
+            conflict,
+            "作業内容の要約",
+            parent_issue_number=181,
+            apply=True,
+            issue_number_by_subtask_id={"task-a": 1, "task-b": 2},
+            forge=fake_forge,
+        )
+        assert (
+            fake_forge.add_comment.call_count >= 3
+        )  # task-a issue, task-b issue, parent issue
+        fake_forge.add_label.assert_any_call(2, "status:blocked-recompute")
 
-    def test_apply_removes_queued_and_adds_blocked_labels(self):
+    def test_apply_removes_queued_and_adds_blocked_labels(self, fake_forge):
         conflict = FootprintConflict(
             subtask_id="task-a",
             other_subtask_id="task-b",
             similarity=0.5,
             blocked_subtask_id="task-b",
         )
-        with (
-            patch("fake_forge_proxy.active_fake_forge.add_comment"),
-            patch("fake_forge_proxy.active_fake_forge.add_label") as mock_add_label,
-            patch(
-                "fake_forge_proxy.active_fake_forge.remove_label"
-            ) as mock_remove_label,
-        ):
-            notify_recompute(
-                conflict,
-                "作業内容の要約",
-                parent_issue_number=181,
-                apply=True,
-                issue_number_by_subtask_id={"task-a": 1, "task-b": 2},
-            )
-        mock_remove_label.assert_any_call(2, "status:queued")
-        mock_add_label.assert_any_call(2, "status:blocked")
-        mock_add_label.assert_any_call(2, "status:blocked-recompute")
+        notify_recompute(
+            conflict,
+            "作業内容の要約",
+            parent_issue_number=181,
+            apply=True,
+            issue_number_by_subtask_id={"task-a": 1, "task-b": 2},
+            forge=fake_forge,
+        )
+        fake_forge.remove_label.assert_any_call(2, "status:queued")
+        fake_forge.add_label.assert_any_call(2, "status:blocked")
+        fake_forge.add_label.assert_any_call(2, "status:blocked-recompute")
 
-    def test_adds_blocked_labels_before_removing_queued(self):
+    def test_adds_blocked_labels_before_removing_queued(self, fake_forge):
         # #381: 途中でクラッシュしてもIssueが必ずいずれかのstatus:*ラベルを
         # 持ち続けるよう、addがremoveより先に呼ばれなければならない。
         conflict = FootprintConflict(
@@ -116,13 +105,14 @@ class TestNotifyRecompute:
         )
         call_order: list[tuple[str, str]] = []
         with (
-            patch("fake_forge_proxy.active_fake_forge.add_comment"),
-            patch(
-                "fake_forge_proxy.active_fake_forge.add_label",
+            patch.object(
+                fake_forge,
+                "add_label",
                 side_effect=lambda issue, label: call_order.append(("add", label)),
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.remove_label",
+            patch.object(
+                fake_forge,
+                "remove_label",
                 side_effect=lambda issue, label: call_order.append(("remove", label)),
             ),
         ):
@@ -132,6 +122,7 @@ class TestNotifyRecompute:
                 parent_issue_number=181,
                 apply=True,
                 issue_number_by_subtask_id={"task-a": 1, "task-b": 2},
+                forge=fake_forge,
             )
         assert call_order == [
             ("add", "status:blocked"),
@@ -143,28 +134,28 @@ class TestNotifyRecompute:
 class TestNotifyForceSerial:
     """#200: リトライ上限超過時の強制直列化フォールバック通知。"""
 
-    def test_dry_run_does_not_call_github(self):
-        with patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_comment:
-            body = notify_force_serial(
-                "task-a",
-                issue_number=1,
-                parent_issue_number=181,
-                retry_count=2,
-                apply=False,
-            )
-        mock_comment.assert_not_called()
+    def test_dry_run_does_not_call_github(self, fake_forge):
+        body = notify_force_serial(
+            "task-a",
+            issue_number=1,
+            parent_issue_number=181,
+            retry_count=2,
+            apply=False,
+            forge=fake_forge,
+        )
+        fake_forge.add_comment.assert_not_called()
         assert "task-a" in body
 
-    def test_apply_posts_comment_to_parent_issue(self):
-        with patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_comment:
-            notify_force_serial(
-                "task-a",
-                issue_number=1,
-                parent_issue_number=181,
-                retry_count=2,
-                apply=True,
-            )
-        mock_comment.assert_called_once_with(181, ANY)
+    def test_apply_posts_comment_to_parent_issue(self, fake_forge):
+        notify_force_serial(
+            "task-a",
+            issue_number=1,
+            parent_issue_number=181,
+            retry_count=2,
+            apply=True,
+            forge=fake_forge,
+        )
+        fake_forge.add_comment.assert_called_once_with(181, ANY)
 
 
 class TestNotifyForceSerialWithFakeForge:

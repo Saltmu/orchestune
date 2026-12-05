@@ -30,7 +30,9 @@ from tests.dispatch_test_support import (
 
 
 class TestBranchStacking:
-    def test_stacking_blocked_task_when_dependency_pr_ci_passes(self, tmp_path):
+    def test_stacking_blocked_task_when_dependency_pr_ci_passes(
+        self, tmp_path, fake_forge
+    ):
         config = DispatcherConfig(
             parent_issue_number=100,
             events_log_path=tmp_path / "events.jsonl",
@@ -42,6 +44,7 @@ class TestBranchStacking:
             log_dir=tmp_path / "logs",
             apply=True,
             dispatch_target=MagicMock(target_name="claude-cli"),
+            forge=fake_forge,
         )
         blocked_issue = _issue(
             2,
@@ -73,16 +76,15 @@ class TestBranchStacking:
                 issue2_body["current"] = body
 
         with (
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_issues_by_label"
-            ) as mock_list,
+            patch.object(fake_forge, "list_issues_by_label") as mock_list,
             patch(
                 "orchestune.dispatch.phase.rebase.list_remote_branches",
                 autospec=True,
                 return_value=["origin/task/issue-1-task-1"],
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_open_prs",
+            patch.object(
+                fake_forge,
+                "list_open_prs",
                 return_value=[
                     PrRecord(
                         number=10,
@@ -94,18 +96,18 @@ class TestBranchStacking:
                     )
                 ],
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.get_issue",
+            patch.object(
+                fake_forge,
+                "get_issue",
                 side_effect=_get_issue,
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.update_issue_body",
+            patch.object(
+                fake_forge,
+                "update_issue_body",
                 side_effect=_update_issue2_body,
             ),
-            patch("fake_forge_proxy.active_fake_forge.add_label") as mock_add_label,
-            patch(
-                "fake_forge_proxy.active_fake_forge.remove_label"
-            ) as mock_remove_label,
+            patch.object(fake_forge, "add_label") as mock_add_label,
+            patch.object(fake_forge, "remove_label") as mock_remove_label,
             _patch_gc_process_alive(return_value=True),
             # #943: claim_task自身のworktree準備（`prepare_task_worktree`、
             # `allow_force=False`の安全経路）が実際に`git worktree add`等を
@@ -169,7 +171,7 @@ class TestBranchStacking:
         mock_add_label.assert_any_call(2, "status:in-progress")
         assert len(report.selected) == 1
 
-    def test_stacking_depth_limit_of_one(self, tmp_path):
+    def test_stacking_depth_limit_of_one(self, tmp_path, fake_forge):
         config = DispatcherConfig(
             parent_issue_number=100,
             events_log_path=tmp_path / "events.jsonl",
@@ -181,6 +183,7 @@ class TestBranchStacking:
             log_dir=tmp_path / "logs",
             apply=True,
             dispatch_target=MagicMock(target_name="claude-cli"),
+            forge=fake_forge,
         )
         issue_a = _issue(
             1,
@@ -220,16 +223,15 @@ class TestBranchStacking:
                 issue2_body["current"] = body
 
         with (
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_issues_by_label"
-            ) as mock_list,
+            patch.object(fake_forge, "list_issues_by_label") as mock_list,
             patch(
                 "orchestune.dispatch.phase.rebase.list_remote_branches",
                 autospec=True,
                 return_value=["origin/task/issue-1-task-1"],
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_open_prs",
+            patch.object(
+                fake_forge,
+                "list_open_prs",
                 return_value=[
                     PrRecord(
                         number=10,
@@ -241,16 +243,18 @@ class TestBranchStacking:
                     )
                 ],
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.get_issue",
+            patch.object(
+                fake_forge,
+                "get_issue",
                 side_effect=_get_issue,
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.update_issue_body",
+            patch.object(
+                fake_forge,
+                "update_issue_body",
                 side_effect=_update_issue2_body,
             ),
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "remove_label"),
             _patch_gc_process_alive(return_value=True),
             # #943: claim_task自身のworktree準備が実際に`git worktree add`等を
             # 実行しようとするため、実gitリポジトリを持たないこのテストでも
@@ -305,7 +309,7 @@ class TestBranchStacking:
             launch_context=ANY,
         )
 
-    def test_auto_rebase_success(self, tmp_path):
+    def test_auto_rebase_success(self, tmp_path, fake_forge):
         config = DispatcherConfig(
             parent_issue_number=100,
             events_log_path=tmp_path / "events.jsonl",
@@ -313,6 +317,7 @@ class TestBranchStacking:
             worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
             apply=True,
+            forge=fake_forge,
         )
         # BはAに依存。AはPR状態、Bは実行中（active_worktrees）
         issue_a = _issue(1, labels=("status:in-progress",), subtask_id="task-1")
@@ -338,16 +343,15 @@ class TestBranchStacking:
         save_run_state(run_state, config.run_state_path)
 
         with (
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_issues_by_label"
-            ) as mock_list,
+            patch.object(fake_forge, "list_issues_by_label") as mock_list,
             patch(
                 "orchestune.dispatch.phase.rebase.list_remote_branches",
                 autospec=True,
                 return_value=["origin/task/issue-1-task-1"],
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_open_prs",
+            patch.object(
+                fake_forge,
+                "list_open_prs",
                 return_value=[
                     PrRecord(
                         number=10,
@@ -365,8 +369,8 @@ class TestBranchStacking:
                 autospec=True,
                 return_value=[],
             ),
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "remove_label"),
             # os.kill と Popen のモック（リブートプロセスのため）
             patch("orchestune.dispatch.rebase.os.kill") as mock_kill,
             patch("orchestune.dispatch.worktree.subprocess.Popen") as mock_popen,
@@ -420,7 +424,7 @@ class TestBranchStacking:
         assert loaded.active_worktrees["2"].launch.pid == 4_299_999
 
     def test_auto_rebase_passes_base_branch_and_execution_selection_to_dispatch_target(
-        self, tmp_path
+        self, tmp_path, fake_forge
     ):
         target = MagicMock()
         target.launch.return_value = DispatchHandle(
@@ -434,6 +438,7 @@ class TestBranchStacking:
             log_dir=tmp_path / "logs",
             apply=True,
             dispatch_target=target,
+            forge=fake_forge,
         )
         issue_a = _issue(1, labels=("status:in-progress",), subtask_id="task-1")
         issue_b = _issue(
@@ -461,17 +466,16 @@ class TestBranchStacking:
         save_run_state(run_state, config.run_state_path)
 
         with (
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_issues_by_label"
-            ) as mock_list,
+            patch.object(fake_forge, "list_issues_by_label") as mock_list,
             patch("orchestune.dispatch.rebase.is_process_alive", return_value=False),
             patch(
                 "orchestune.dispatch.phase.rebase.list_remote_branches",
                 autospec=True,
                 return_value=["origin/task/issue-1-task-1"],
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_open_prs",
+            patch.object(
+                fake_forge,
+                "list_open_prs",
                 return_value=[
                     PrRecord(
                         number=10,
@@ -489,8 +493,8 @@ class TestBranchStacking:
                 autospec=True,
                 return_value=[],
             ),
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "remove_label"),
             patch("orchestune.dispatch.rebase.os.kill", return_value=None),
             patch("orchestune.infra.git_cli.subprocess.run") as mock_run,
             patch(
@@ -524,7 +528,9 @@ class TestBranchStacking:
         assert kwargs["execution_selection"].model == "claude-3-7-sonnet"
         assert kwargs["execution_selection"].reasoning_effort == "high"
 
-    def test_stacking_blocked_when_multiple_dependencies_unmerged(self, tmp_path):
+    def test_stacking_blocked_when_multiple_dependencies_unmerged(
+        self, tmp_path, fake_forge
+    ):
         config = DispatcherConfig(
             parent_issue_number=100,
             events_log_path=tmp_path / "events.jsonl",
@@ -535,6 +541,7 @@ class TestBranchStacking:
             worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
             apply=True,
+            forge=fake_forge,
         )
         issue_a = _issue(1, labels=("status:in-progress",), subtask_id="task-1")
         issue_b = _issue(2, labels=("status:in-progress",), subtask_id="task-2")
@@ -546,9 +553,7 @@ class TestBranchStacking:
         )
 
         with (
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_issues_by_label"
-            ) as mock_list,
+            patch.object(fake_forge, "list_issues_by_label") as mock_list,
             patch(
                 "orchestune.dispatch.phase.rebase.list_remote_branches",
                 autospec=True,
@@ -557,8 +562,9 @@ class TestBranchStacking:
                     "origin/task/issue-2-task-2",
                 ],
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_open_prs",
+            patch.object(
+                fake_forge,
+                "list_open_prs",
                 return_value=[
                     PrRecord(
                         number=10,
@@ -578,8 +584,8 @@ class TestBranchStacking:
                     ),
                 ],
             ),
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "remove_label"),
             _patch_gc_process_alive(return_value=True),
             patch(
                 "orchestune.dispatch.launch.service._launch_on_prepared_worktree",
@@ -599,7 +605,7 @@ class TestBranchStacking:
         mock_launch.assert_not_called()
 
     def test_stacking_blocked_task_when_dependency_completes_in_same_cycle(
-        self, tmp_path
+        self, tmp_path, fake_forge
     ):
         config = DispatcherConfig(
             parent_issue_number=100,
@@ -612,6 +618,7 @@ class TestBranchStacking:
             log_dir=tmp_path / "logs",
             apply=True,
             dispatch_target=MagicMock(target_name="claude-cli"),
+            forge=fake_forge,
         )
         # タスクC(3) は タスクB(2) に依存、タスクB(2) は タスクA(1) に依存
         issue_a = _issue(1, labels=("status:in-progress",), subtask_id="task-1")
@@ -655,9 +662,7 @@ class TestBranchStacking:
         save_run_state(run_state, config.run_state_path)
 
         with (
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_issues_by_label"
-            ) as mock_list,
+            patch.object(fake_forge, "list_issues_by_label") as mock_list,
             patch(
                 "orchestune.dispatch.phase.rebase.list_remote_branches",
                 autospec=True,
@@ -666,8 +671,9 @@ class TestBranchStacking:
                     "origin/task/issue-2-task-2",
                 ],
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_open_prs",
+            patch.object(
+                fake_forge,
+                "list_open_prs",
                 return_value=[
                     PrRecord(
                         number=11,
@@ -682,16 +688,16 @@ class TestBranchStacking:
             # #292: このシナリオのラベル遷移はdispatch_cycleの
             # Supervisor-owned blocked promotion（Forge注入経由）が行うため、
             # dispatch_rebase.github経由ではなくGitHubForge側をパッチする。
-            patch("fake_forge_proxy.active_fake_forge.add_label") as mock_add_label,
-            patch(
-                "fake_forge_proxy.active_fake_forge.remove_label"
-            ) as mock_remove_label,
-            patch(
-                "fake_forge_proxy.active_fake_forge.get_issue",
+            patch.object(fake_forge, "add_label") as mock_add_label,
+            patch.object(fake_forge, "remove_label") as mock_remove_label,
+            patch.object(
+                fake_forge,
+                "get_issue",
                 side_effect=_get_issue,
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.update_issue_body",
+            patch.object(
+                fake_forge,
+                "update_issue_body",
                 side_effect=_update_issue3_body,
             ),
             # #943: claim_task自身のworktree準備が実際に`git worktree add`等を
@@ -720,7 +726,7 @@ class TestBranchStacking:
             ),
             # Completion now also consults the all-state PR list to rule out
             # an abandoned (closed-unmerged) PR before finalizing.
-            patch("fake_forge_proxy.active_fake_forge.list_prs", return_value=[]),
+            patch.object(fake_forge, "list_prs", return_value=[]),
             patch(
                 "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
                 autospec=True,
@@ -773,7 +779,7 @@ class TestBranchStacking:
         mock_add_label.assert_any_call(3, "status:in-progress")
         assert len(report.selected) == 1
 
-    def test_auto_rebase_conflict(self, tmp_path):
+    def test_auto_rebase_conflict(self, tmp_path, fake_forge):
         config = DispatcherConfig(
             parent_issue_number=100,
             events_log_path=tmp_path / "events.jsonl",
@@ -781,6 +787,7 @@ class TestBranchStacking:
             worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
             apply=True,
+            forge=fake_forge,
         )
         issue_a = _issue(1, labels=("status:in-progress",), subtask_id="task-1")
         issue_b = _issue(
@@ -805,8 +812,9 @@ class TestBranchStacking:
         save_run_state(run_state, config.run_state_path)
 
         with (
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_issues_by_label",
+            patch.object(
+                fake_forge,
+                "list_issues_by_label",
                 side_effect=lambda label, **_: (
                     [issue_a, issue_b] if label == "status:in-progress" else []
                 ),
@@ -817,8 +825,9 @@ class TestBranchStacking:
                 autospec=True,
                 return_value=["origin/task/issue-1-task-1"],
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_open_prs",
+            patch.object(
+                fake_forge,
+                "list_open_prs",
                 return_value=[
                     PrRecord(
                         number=10,
@@ -830,8 +839,9 @@ class TestBranchStacking:
                     )
                 ],
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_prs",
+            patch.object(
+                fake_forge,
+                "list_prs",
                 return_value=[
                     PrRecord(
                         number=10,
@@ -843,18 +853,16 @@ class TestBranchStacking:
                     )
                 ],
             ),
-            patch("fake_forge_proxy.active_fake_forge.list_comments", return_value=[]),
+            patch.object(fake_forge, "list_comments", return_value=[]),
             _patch_gc_process_alive(return_value=True),
             patch(
                 "orchestune.dispatch.rebase.check_footprint_deviation",
                 autospec=True,
                 return_value=[],
             ),
-            patch("fake_forge_proxy.active_fake_forge.add_label") as mock_add_label,
-            patch(
-                "fake_forge_proxy.active_fake_forge.remove_label"
-            ) as mock_remove_label,
-            patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_add_comment,
+            patch.object(fake_forge, "add_label") as mock_add_label,
+            patch.object(fake_forge, "remove_label") as mock_remove_label,
+            patch.object(fake_forge, "add_comment") as mock_add_comment,
             patch("orchestune.dispatch.rebase.os.kill") as mock_kill,
             patch("orchestune.infra.git_cli.subprocess.run") as mock_run,
             patch(
@@ -898,7 +906,7 @@ class TestBranchStacking:
         loaded = load_run_state(config.run_state_path)
         assert "2" not in loaded.active_worktrees
 
-    def test_changes_requested_escalation(self, tmp_path):
+    def test_changes_requested_escalation(self, tmp_path, fake_forge):
         config = DispatcherConfig(
             parent_issue_number=100,
             events_log_path=tmp_path / "events.jsonl",
@@ -906,6 +914,7 @@ class TestBranchStacking:
             worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
             apply=True,
+            forge=fake_forge,
         )
         # BはAに依存。AはPR状態(CHANGES_REQUESTED)、Bは実行中（active_worktrees）
         issue_a = _issue(1, labels=("status:in-progress",), subtask_id="task-1")
@@ -931,8 +940,9 @@ class TestBranchStacking:
         save_run_state(run_state, config.run_state_path)
 
         with (
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_issues_by_label",
+            patch.object(
+                fake_forge,
+                "list_issues_by_label",
                 side_effect=lambda label, **_: (
                     [issue_a, issue_b] if label == "status:in-progress" else []
                 ),
@@ -942,8 +952,9 @@ class TestBranchStacking:
                 autospec=True,
                 return_value=["origin/task/issue-1-task-1"],
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_open_prs",
+            patch.object(
+                fake_forge,
+                "list_open_prs",
                 return_value=[
                     PrRecord(
                         number=10,
@@ -964,11 +975,9 @@ class TestBranchStacking:
             # #292: CHANGES_REQUESTEDエスカレーションはdispatch_escalationの
             # apply_human_review_escalationがForge注入経由で呼ぶため、
             # dispatch_rebase.github経由ではなくGitHubForge側をパッチする。
-            patch("fake_forge_proxy.active_fake_forge.add_label") as mock_add_label,
-            patch(
-                "fake_forge_proxy.active_fake_forge.remove_label"
-            ) as mock_remove_label,
-            patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_add_comment,
+            patch.object(fake_forge, "add_label") as mock_add_label,
+            patch.object(fake_forge, "remove_label") as mock_remove_label,
+            patch.object(fake_forge, "add_comment") as mock_add_comment,
             patch("orchestune.dispatch.rebase.os.kill") as mock_kill,
             patch("orchestune.infra.git_cli.subprocess.run"),
         ):
