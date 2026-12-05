@@ -669,7 +669,7 @@ conflicts require manual resolution.
 - Target: the **parent Issue** (`--parent-issue`), not the child Issue.
 - Condition: with `child-review-gate` set to `required` (the default), at least one child in the merge lacks passing review evidence for the commit being merged (reasons `legacy`, `skipped`, `not_pass`, `sha_mismatch`, `absent`, `lookup_unknown`, `integration_evidence_missing`). The parent branch is not updated and no child Issue is closed.
 - Mechanism: delegates to `apply_human_review_escalation` (add `status:blocked-human-review` first so the Issue never has no status if the process fails midway, then remove the current `status:*` label, then post a comment carrying the marker `<!-- orchestune:child-review-gate digest=… -->`). It is idempotent: a comment with the same digest is not posted again, and if only the label is missing it is restored.
-- Not cleared by the gate: this step never removes the label itself, even after the evidence is fixed and a later cycle integrates the child. Resume and migration steps: [Usage §4.5](./usage.md#45-child-review-evidence-gate).
+- Not cleared by the gate: this step never removes the label itself, even after the evidence is fixed and a later cycle integrates the child. Resume and migration steps: [Dispatch & Integration §2.5](./usage/dispatch-and-integration.md#25-child-review-evidence-gate-and-layer-2-semantic-review-gate).
 
 ### 15. `status:in-progress` → `status:blocked-human-review` (operator recovery of abandoned interactive claim) (#1643)
 - Source: `apply_release_review_label` in `orchestune/recovery/release_review.py` via `orchestune recover --release-to-review`
@@ -801,7 +801,7 @@ Recommended operations:
   unknown uses the saved operator confirmation for that execution generation.
   Pending/handed-off completion keeps active for completion resume/GC; invalid
   completion refuses. Replays preserve the first record and distinguish released,
-  retained and already-absent active entries (see [usage](./usage.md#operator-confirmed-external-stop)).
+  retained and already-absent active entries (see [Recovery & Runtime Maintenance](./usage/recovery-and-maintenance.md#operator-confirmed-external-stop)).
 - Finished but unconfirmed external executions: when the PR/Outcome shows the work is
   complete but the run cannot be confirmed stopped (for example Cloud Routine), the slot
   stays occupied and the labels are left as they are; the reason is posted once as an

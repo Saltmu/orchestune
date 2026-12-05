@@ -132,7 +132,7 @@ Orchestuneの目標は「常に自動解決する」ことではなく、**収�
 
 - **第1層（子PRレビュー証跡ゲート）**: 開発スキルが子PR上でレビューループを実行して指摘ごとの判断を記録し、`orchestune complete --apply --result done`がPRの最新レビュー状態・レビュー対象SHAと照合してdone Outcome Recordへ保存します。検証失敗時は投稿せず拒否します。
 - **第2層（統合PRセマンティックレビューゲート）**: 複数タスク統合PRに対し、post-cycleの`SemanticReviewCycleRunner`がセマンティックレビュー・修正ループを駆動し（既定`required`）、Integratorが確定します（単一タスク時はFast-Pathで即時統合）。ローカルCLIターゲット使用時、fixエージェントは`dispatch.local_semantic_fix`が管理する入力SHAからの専用detached worktreeで実行され、終了時に削除されます。
-- 既定の`required`では合格証跡が欠ける子が1件でもあればfail-closedで停止し、親Issueを`status:blocked-human-review`へ遷移させます（詳細: [integration.md](architecture/integration.md)、運用: [使い方 §4.5](usage.md#45-子レビュー証跡ゲートと第2層セマンティックレビューゲート)）。
+- 既定の`required`では合格証跡が欠ける子が1件でもあればfail-closedで停止し、親Issueを`status:blocked-human-review`へ遷移させます（詳細: [integration.md](architecture/integration.md)、運用: [ディスパッチ・統合・監視 §2.5](usage/dispatch-and-integration.md#25-子レビュー証跡ゲートと第2層セマンティックレビューゲート)）。
 
 ---
 
