@@ -23,12 +23,12 @@ Run diagnosis from the primary checkout. Preview is read-only:
 
 ```bash
 orchestune recover --issue <N>
-orchestune recover --issue <N> --claim-id <ID> --reason "worker stopped" --apply
+orchestune recover --issue <N> --reason "worker stopped" --apply
 # Repair a missing marker before resuming a pending completion:
 orchestune recover --issue <N> --to restore-marker --apply
 ```
 
-Use the claim ID from diagnosis. Apply repeats checks under the shared state lock
+Diagnosis automatically identifies the active claim and generation. Apply repeats checks under the shared state lock
 and worktree lock. Live workers, uncertain/external launches, changed generations,
 foreign repositories and unfinished completion publication are held. Reconcile
 uncertain launches with Dispatcher; restore the marker and resume publication with
@@ -59,17 +59,17 @@ First stop the execution on the provider side, verify its execution ID, terminal
 state and artifacts, and keep it stopped. From the primary checkout, preview:
 
 ```bash
-orchestune recover --issue <N> --claim-id <CLAIM> --external-id <EXECUTION> \
-  --launch-attempt-id <ATTEMPT> --confirm-external-stopped \
+orchestune recover --issue <N> --confirm-external-stopped \
   --reason "execution URL and verified stop result"
 # Add --apply to the same arguments after inspecting the preview.
 ```
 
-Claim/external IDs and a nonblank reason are required even for preview. Supply
-the exact attempt ID when the active ledger has one; omit the option when it
-does not. This command sends no stop/cancel request, kills no PID, and cannot be
-combined with `--to restore-marker`. It retains worktree, branch, marker and GitHub
-state. `--state` follows the usual shared-workspace path rules.
+A nonblank reason is required when confirming an external stop (with or without
+`--apply`). The active claim's recorded claim, external, and attempt IDs are
+resolved automatically from the ledger. This command sends no stop/cancel request,
+kills no PID, and cannot be combined with `--to restore-marker`. It retains
+worktree, branch, marker and GitHub state. `--state` follows the usual
+shared-workspace path rules.
 
 Inspect `runtime_state`, `stop_evidence_source` and
 `provider_observation_reason`: fresh `running` always refuses recovery, `stopped`

@@ -57,7 +57,7 @@ For an open issue, preview the explicit ledger release with the following comman
 Add `--apply` when ready to release the claim.
 
 ```bash
-orchestune recover --issue <N> --claim-id <ID> --reason "moved to another VM" --allow-repo-mismatch
+orchestune recover --issue <N> --reason "moved to another VM" --allow-repo-mismatch
 ```
 
 Both paths require the recorded worktree to be absent when the repository

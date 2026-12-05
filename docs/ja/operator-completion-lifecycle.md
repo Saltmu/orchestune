@@ -20,7 +20,7 @@ orchestune gc --apply
 オープンな Issue については、次のコマンドで明示的な台帳解放をプレビューします。claim を解放する準備ができたら `--apply` を追加してください。
 
 ```bash
-orchestune recover --issue <N> --claim-id <ID> --reason "moved to another VM" --allow-repo-mismatch
+orchestune recover --issue <N> --reason "moved to another VM" --allow-repo-mismatch
 ```
 
 いずれの経路でも、リポジトリ ID が異なる場合は記録された worktree が不在であることが要求されます。既存の worktree は保持され、実行中プロセス・不確定または外部の実行・未完了の完了処理を持つ claim は保留されます。解放に成功するとレシートが記録され、ブランチとマーカーはそのまま残ります。

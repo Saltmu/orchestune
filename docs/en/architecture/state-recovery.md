@@ -117,12 +117,12 @@ Run diagnostics from the primary checkout. The default mode is a preview with no
 
 ```bash
 orchestune recover --issue <N>
-orchestune recover --issue <N> --claim-id <ID> --reason "worker process stopped" --apply
+orchestune recover --issue <N> --reason "worker process stopped" --apply
 # Repair a missing marker and resume uncompleted completion:
 orchestune recover --issue <N> --to restore-marker --apply
 ```
 
-Specify the claim ID discovered in diagnostics. When applying, the command re-evaluates preconditions under shared state and worktree locks.
+Diagnosis automatically identifies the active claim and generation. When applying, the command re-evaluates preconditions under shared state and worktree locks.
 Active workers, ambiguous or external launches, generation mismatches, different repositories, and pending completion publication are held rather than touched.
 If execution status is uncertain, verify via Dispatcher. If publication is midway, restore the marker and resume completion with the original completion ID. Both interactive and dispatch claims are supported after confirming process termination.
 Use `--state <path>` to target the same ledger file as the Dispatcher.

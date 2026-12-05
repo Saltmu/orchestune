@@ -112,12 +112,12 @@ primary checkoutから診断してください。既定は変更を行わないp
 
 ```bash
 orchestune recover --issue <N>
-orchestune recover --issue <N> --claim-id <ID> --reason "worker停止を確認" --apply
+orchestune recover --issue <N> --reason "worker停止を確認" --apply
 # marker欠損時は修復し、未完了のcompleteを再開する:
 orchestune recover --issue <N> --to restore-marker --apply
 ```
 
-診断で確認したclaim IDを指定します。適用時も共有state lockとworktree lock内で再検証します。
+診断で対象の claim と世代が自動的に特定されます。適用時も共有state lockとworktree lock内で再検証します。
 稼働中worker、不確かな起動・外部起動、世代変更、別repository、未完了のcompletion公開は保留します。
 起動状況が不確かな場合はDispatcherで照合してください。公開途中ならmarkerを修復し、
 元のcompletion IDでcompleteを再開します。停止確認後のinteractive / dispatch双方を扱えます。

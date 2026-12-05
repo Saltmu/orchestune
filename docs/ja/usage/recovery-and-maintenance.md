@@ -21,12 +21,12 @@ primary checkoutから診断してください。既定は変更を行わないp
 
 ```bash
 orchestune recover --issue <N>
-orchestune recover --issue <N> --claim-id <ID> --reason "worker停止を確認" --apply
+orchestune recover --issue <N> --reason "worker停止を確認" --apply
 # marker欠損時は修復し、未完了のcompleteを再開する:
 orchestune recover --issue <N> --to restore-marker --apply
 ```
 
-診断で確認したclaim IDを指定します。適用時も共有state lockとworktree lock内で再検証します。
+診断で対象の claim と世代が自動的に特定されます。適用時も共有state lockとworktree lock内で再検証します。
 稼働中worker、不確かな起動・外部起動、世代変更、別repository、未完了のcompletion公開は保留します。
 起動状況が不確かな場合はDispatcherで照合してください。公開途中ならmarkerを修復し、
 元のcompletion IDでcompleteを再開します。停止確認後のinteractive / dispatch双方を扱えます。
@@ -50,16 +50,16 @@ provider 側で当該実行を停止し、実行 ID・終端状態・成果物�
 primary checkout から台帳に記録された ID でプレビューしてください。
 
 ```bash
-orchestune recover --issue <N> --claim-id <CLAIM> --external-id <EXECUTION> \
-  --launch-attempt-id <ATTEMPT> --confirm-external-stopped \
+orchestune recover --issue <N> --confirm-external-stopped \
   --reason "確認した実行URLと停止結果"
 # 表示を確認後、同じ引数に --apply を追加して適用します。
 ```
 
-claim/external ID と空白だけでない理由はプレビューでも必須です。active に attempt ID があれば
-完全一致する値を指定し、なければオプション自体を省略します。このコマンドは停止・取消要求や PID kill を
-行いません。`--to restore-marker` と併用できず、worktree・branch・marker・GitHub は保持します。
-`--state` は既存の共有ワークスペースのパス解決に従います。
+外部実行の停止確認には空白だけでない `--reason` が必須です。active に記録された
+claim ID・external ID・attempt ID は台帳から自動的に解決されます。このコマンドは
+停止・取消要求や PID kill を行いません。`--to restore-marker` と併用できず、
+worktree・branch・marker・GitHub は保持します。`--state` は既存の共有ワークスペースの
+パス解決に従います。
 
 `runtime_state`、`stop_evidence_source`、`provider_observation_reason` で根拠を確認してください。
 fresh な `running` は必ず拒否し、`stopped` は provider、`unknown` は操作者の申告を根拠にします。
