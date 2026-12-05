@@ -734,3 +734,55 @@ def test_blocks_git_push_slash_remote_relative_git_dir_and_branch_push_remote(
         )
     with pytest.raises(GitHubAccessBlocked):
         subprocess.run(["git", "push"], cwd=repo, check=False)
+
+
+def test_git_push_config_env_and_local_pushurl_with_https_fetch(
+    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+) -> None:
+    bare = tmp_path / "local.git"
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "--bare", str(bare)], check=True)
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"], cwd=repo, check=True
+    )
+    (repo / "file.txt").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "add", "file.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://github.com/Saltmu/orchestune.git"],
+        cwd=repo,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "remote", "set-url", "--push", "origin", str(bare)],
+        cwd=repo,
+        check=True,
+    )
+    res = subprocess.run(
+        ["git", "push", "origin", "main"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+
+    github_access_isolation.expect("git_push")
+    with pytest.raises(GitHubAccessBlocked):
+        subprocess.run(
+            [
+                "git",
+                "--config-env=remote.probe.url=REVIEW_REMOTE_URL",
+                "push",
+                "probe",
+                "HEAD",
+            ],
+            cwd=repo,
+            env={
+                "PATH": os.environ.get("PATH", ""),
+                "REVIEW_REMOTE_URL": "https://github.com/Saltmu/orchestune.git",
+            },
+            check=False,
+        )

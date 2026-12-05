@@ -339,6 +339,7 @@ def _run_git_query(
     popen_cls: type[subprocess.Popen[Any]],
     base: Sequence[str],
     *args: str,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[int, str]:
     try:
         proc = popen_cls(
@@ -346,6 +347,7 @@ def _run_git_query(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            env=dict(env) if env is not None else None,
         )
         stdout, _ = proc.communicate(timeout=5)
         return proc.returncode, stdout
@@ -357,27 +359,35 @@ def _resolve_default_push_remote(
     popen_cls: type[subprocess.Popen[Any]],
     cwd: Path | None,
     config_args: Sequence[str] = (),
+    env: Mapping[str, str] | None = None,
 ) -> str:
     base = ["git"]
     if cwd is not None:
         base.extend(["-C", str(cwd)])
     base.extend(config_args)
     rc, branch_out = _run_git_query(
-        popen_cls, base, "symbolic-ref", "--quiet", "--short", "HEAD"
+        popen_cls, base, "symbolic-ref", "--quiet", "--short", "HEAD", env=env
     )
     branch = branch_out.strip() if rc == 0 else ""
     if branch:
         rc, val = _run_git_query(
-            popen_cls, base, "config", "--get", f"branch.{branch}.pushRemote"
+            popen_cls,
+            base,
+            "config",
+            "--get",
+            f"branch.{branch}.pushRemote",
+            env=env,
         )
         if rc == 0 and val.strip():
             return val.strip()
-    rc, out = _run_git_query(popen_cls, base, "config", "--get", "remote.pushDefault")
+    rc, out = _run_git_query(
+        popen_cls, base, "config", "--get", "remote.pushDefault", env=env
+    )
     if rc == 0 and out.strip():
         return out.strip()
     if branch:
         rc, val = _run_git_query(
-            popen_cls, base, "config", "--get", f"branch.{branch}.remote"
+            popen_cls, base, "config", "--get", f"branch.{branch}.remote", env=env
         )
         if rc == 0 and val.strip():
             return val.strip()
@@ -389,22 +399,23 @@ def _resolve_git_remote_urls(
     remote_name: str,
     cwd: Path | None,
     config_args: Sequence[str] = (),
+    env: Mapping[str, str] | None = None,
 ) -> list[str]:
     base = ["git"]
     if cwd is not None:
         base.extend(["-C", str(cwd)])
     base.extend(config_args)
-    queries = (
+    for query in (
         ("remote", "get-url", "--push", "--all", remote_name),
         ("config", "--get-all", f"remote.{remote_name}.pushurl"),
         ("config", "--get-all", f"remote.{remote_name}.url"),
-    )
-    urls: list[str] = []
-    for query in queries:
-        rc, stdout = _run_git_query(popen_cls, base, *query)
+    ):
+        rc, stdout = _run_git_query(popen_cls, base, *query, env=env)
         if rc == 0:
-            urls.extend(line.strip() for line in stdout.splitlines() if line.strip())
-    return urls
+            urls = [line.strip() for line in stdout.splitlines() if line.strip()]
+            if urls:
+                return urls
+    return []
 
 
 def _would_push_non_local_git_remote(
@@ -414,6 +425,7 @@ def _would_push_non_local_git_remote(
     cwd: Any = None,
     shell: bool = False,
     popen_cls: type[subprocess.Popen[Any]] | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> bool:
     if shell:
         return False
@@ -430,13 +442,15 @@ def _would_push_non_local_git_remote(
     if target is None:
         if popen_cls is None:
             return False
-        target = _resolve_default_push_remote(popen_cls, effective_cwd, config_args)
+        target = _resolve_default_push_remote(
+            popen_cls, effective_cwd, config_args, env=env
+        )
     if not _is_local_git_remote_target(target):
         return True
     if popen_cls is None:
         return False
     resolved_urls = _resolve_git_remote_urls(
-        popen_cls, target, effective_cwd, config_args
+        popen_cls, target, effective_cwd, config_args, env=env
     )
     return any(not _is_local_git_remote_target(url) for url in resolved_urls)
 
@@ -510,15 +524,17 @@ def _make_popen_guard(
             shell=values.get("shell", False),
         ):
             _blocked("cli", "CLI process")
+        child_env = _child_environment(values.get("env"))
         if _would_push_non_local_git_remote(
             values.get("args"),
             values.get("executable"),
             cwd=values.get("cwd"),
             shell=values.get("shell", False),
             popen_cls=original,
+            env=child_env,
         ):
             _blocked("git_push", "git push to non-local remote")
-        values["env"] = _child_environment(values.get("env"))
+        values["env"] = child_env
         original.__init__(*bound.args, **bound.kwargs)
 
     return type(
