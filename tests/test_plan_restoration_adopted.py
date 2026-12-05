@@ -415,3 +415,50 @@ def test_restore_fails_closed_when_adopted_child_changes_concurrently(
     with pytest.raises(ValueError, match="changed concurrently"):
         restore_plan_file_from_parent(forge, 100, output_path=out_path)
     assert not out_path.exists()
+
+
+def test_restore_treats_null_issue_source_as_derived() -> None:
+    parent_plan = {
+        "plan_format": "manifest-v1",
+        "title": "Legacy Null Source EPIC",
+        "parent_issue_number": 100,
+        "subtasks": [
+            {
+                "id": "derived-null",
+                "issue_source": None,
+                "issue_number": 201,
+                "description": "Derived with null source",
+                "depends_on": [],
+            },
+            {
+                "id": "unprovisioned-null",
+                "issue_source": None,
+                "issue_number": None,
+                "description": "Unprovisioned with null source",
+                "depends_on": ["derived-null"],
+                "overview": "Unprovisioned",
+                "proposed_changes": ["Change"],
+                "acceptance_criteria": ["Criteria"],
+                "verification_plan": ["Verify"],
+                "footprint": ["orchestune/other.py"],
+                "symbols": [],
+            },
+        ],
+    }
+    parent_body = embed_decomposition_plan_in_parent_body("# EPIC", parent_plan)
+    derived_body = _make_derived_child_body(
+        subtask_id="derived-null",
+        description="Derived with null source",
+        parent_issue_number=100,
+    )
+    forge = _InMemoryAdoptedForge(
+        {
+            100: _issue(100, "EPIC", parent_body),
+            201: _issue(
+                201, "[FEAT] derived-null: Derived with null source", derived_body
+            ),
+        }
+    )
+
+    restored_plan, _, _ = restore_plan_from_parent(forge, 100)
+    assert len(restored_plan["subtasks"]) == 2

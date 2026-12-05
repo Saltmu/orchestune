@@ -195,16 +195,23 @@ def _validate_concurrent_modifications(
             )
 
 
+def _resolve_entry_issue_source(entry: dict[str, Any]) -> str:
+    raw_source = entry.get("issue_source")
+    if raw_source is None:
+        return ISSUE_SOURCE_DERIVED
+    if raw_source not in {ISSUE_SOURCE_DERIVED, ISSUE_SOURCE_ADOPTED}:
+        raise ValueError(
+            f"Unsupported issue_source for {entry['id']!r}: {raw_source!r}"
+        )
+    return str(raw_source)
+
+
 def _parse_child_issue_for_entry(
     entry: dict[str, Any],
     child: IssueRecord,
     template_content: str,
 ) -> dict[str, Any]:
-    raw_source = entry.get("issue_source", ISSUE_SOURCE_DERIVED)
-    if raw_source not in {ISSUE_SOURCE_DERIVED, ISSUE_SOURCE_ADOPTED}:
-        raise ValueError(
-            f"Unsupported issue_source for {entry['id']!r}: {raw_source!r}"
-        )
+    raw_source = _resolve_entry_issue_source(entry)
     marker = extract_adopted_subtask_marker(child.body)
     if raw_source == ISSUE_SOURCE_ADOPTED and marker is None:
         raise ValueError(
@@ -228,11 +235,7 @@ def _restore_single_subtask(
     fetched_children: dict[int, IssueRecord],
 ) -> dict[str, Any]:
     entry = {k: v for k, v in entry.items() if k != "model_tier"}
-    raw_source = entry.get("issue_source", ISSUE_SOURCE_DERIVED)
-    if raw_source not in {ISSUE_SOURCE_DERIVED, ISSUE_SOURCE_ADOPTED}:
-        raise ValueError(
-            f"Unsupported issue_source for {entry['id']!r}: {raw_source!r}"
-        )
+    raw_source = _resolve_entry_issue_source(entry)
     issue_num = entry.get("issue_number")
     if issue_num is None:
         if raw_source == ISSUE_SOURCE_ADOPTED:
@@ -280,7 +283,7 @@ def _validate_restored_dag(subtasks: list[dict[str, Any]]) -> None:
             shared_contract=t.get("shared_contract"),
             writes_shared_contract=bool(t.get("writes_shared_contract", False)),
             issue_number=t.get("issue_number"),
-            issue_source=t.get("issue_source", ISSUE_SOURCE_DERIVED),
+            issue_source=t.get("issue_source") or ISSUE_SOURCE_DERIVED,
             execution_profile=t.get("execution_profile"),
         )
         for t in subtasks
