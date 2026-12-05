@@ -15,6 +15,7 @@ from orchestune.issue_parsing import (
     find_children_by_parent,
 )
 from orchestune.labels import StatusLabel
+from orchestune.ledger.status_machine import lifecycle_labels
 from orchestune.models import IssueRecord
 from orchestune.plan_writer import write_issue_numbers
 from orchestune.provisioning.adoption import (
@@ -68,6 +69,20 @@ def _ensure_reused_issue_is_discoverable(
         return False
 
 
+def _add_missing_adopted_labels(
+    forge: IssueForge,
+    number: int,
+    desired_labels: tuple[str, ...],
+    existing_labels: set[str],
+    has_lifecycle: bool,
+) -> None:
+    for label in desired_labels:
+        if has_lifecycle and label in (StatusLabel.QUEUED, StatusLabel.BLOCKED):
+            continue
+        if label not in existing_labels:
+            forge.add_label(number, label)
+
+
 def _adopt_subtask(
     forge: IssueForge,
     subtask: SubTask,
@@ -83,19 +98,31 @@ def _adopt_subtask(
         raise ValueError(f"adopted issue #{number} for {subtask.id!r} was not found")
     all_deps_done = all(dependencies_done.get(dep, False) for dep in subtask.depends_on)
     desired_labels = _derive_labels(subtask, dependencies_done=all_deps_done)
-    existing_labels = set(fetched.labels)
-    if is_already_adopted(fetched.body, subtask, parent_issue_number):
-        for label in desired_labels:
-            if label not in existing_labels:
-                forge.add_label(number, label)
+    existing_lifecycle = lifecycle_labels(fetched.labels)
+    desired_status = (
+        StatusLabel.BLOCKED
+        if subtask.depends_on and not all_deps_done
+        else StatusLabel.QUEUED
+    )
+    already = is_already_adopted(fetched.body, subtask, parent_issue_number)
+    if not already and existing_lifecycle and desired_status not in existing_lifecycle:
+        names = ", ".join(sorted(lbl.value for lbl in existing_lifecycle))
+        raise ValueError(
+            f"adopted issue #{number} has conflicting lifecycle label(s) ({names}) "
+            f"for desired status {desired_status.value}"
+        )
+    if already:
+        _add_missing_adopted_labels(
+            forge, number, desired_labels, set(fetched.labels), bool(existing_lifecycle)
+        )
         return number, True, StatusLabel.DONE in forge.get_issue_labels(number), True
     new_body = append_adopted_subtask_metadata(
         fetched.body, subtask, parent_issue_number
     )
     forge.update_issue_body(number, new_body)
-    for label in desired_labels:
-        if label not in existing_labels:
-            forge.add_label(number, label)
+    _add_missing_adopted_labels(
+        forge, number, desired_labels, set(fetched.labels), bool(existing_lifecycle)
+    )
     write_issue_numbers(plan_path, {subtask.id: number})
     return number, False, False, True
 

@@ -37,7 +37,10 @@ from orchestune.plan_writer import (
 from orchestune.provisioning.adoption import validate_adopted_subtask
 from orchestune.provisioning.adoption_preview import (
     AdoptionPreviewResult,
+    ParentSnapshot,
     build_adoption_preview,
+    collect_adoption_snapshots,
+    compute_adoption_preview_token,
     verify_adoption_confirm_token,
 )
 from orchestune.provisioning.body_parsing import validate_reversible_subtask
@@ -499,24 +502,36 @@ def _run_adoption_preview(
     raw_frontmatter, _ = extract_frontmatter_and_body(
         Path(plan_path).read_text(encoding="utf-8")
     )
-    effective_parent = (
-        validated_parent
-        if validated_parent is not None
-        else metadata.parent_issue_number
+    candidate_number, candidate_body = inspect_candidate_parent(
+        resolved_forge, metadata, validated_parent
     )
     parent_source = (
         "adopted"
         if validated_parent is not None
         else (metadata.parent_issue_source or "derived")
     )
-    return build_adoption_preview(
+    preview = build_adoption_preview(
         resolved_forge,
         subtasks,
-        effective_parent,
+        candidate_number,
         parent_issue_source=parent_source,
         raw_frontmatter=raw_frontmatter,
         repo_root=resolved_repo_root,
     )
+    if candidate_number is None and preview.ok:
+        _, snapshots = collect_adoption_snapshots(
+            resolved_forge,
+            subtasks,
+            None,
+            parent_issue_source=parent_source,
+            repo_root=resolved_repo_root,
+        )
+        bound_parent = ParentSnapshot(
+            None, parent_source, "OPEN", f"[EPIC] {metadata.title}", candidate_body, ()
+        )
+        token = compute_adoption_preview_token(bound_parent, subtasks, snapshots)
+        return dataclasses.replace(preview, parent=bound_parent, token=token)
+    return preview
 
 
 def _validate_adoption_before_apply(

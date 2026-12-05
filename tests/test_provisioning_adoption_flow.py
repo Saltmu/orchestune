@@ -506,3 +506,74 @@ class TestAdoptionPreviewAndApply:
         assert applied.applied is True
         assert applied.created["only-derived"] == 101
         assert all(s.issue_source == ISSUE_SOURCE_DERIVED for s in load_plan(plan)[0])
+
+    def test_rejects_conflicting_lifecycle_label_before_mutating_issue(
+        self, tmp_path: Path
+    ) -> None:
+        tpl = _write_template(tmp_path)
+        forge = _AdoptionFakeForge()
+        forge.seed_issue(
+            500,
+            title="[EPIC] Existing Parent",
+            body=f"Parent overview\n\n{PARENT_MARKER}",
+        )
+        forge.seed_issue(
+            10,
+            title="Already blocked",
+            body="Original body.",
+            labels=(StatusLabel.BLOCKED,),
+        )
+        plan = _write_mixed_plan(
+            tmp_path, parent_number=500, parent_source="adopted", adopted_number=10
+        )
+        preview = provision_issues(
+            plan, forge=forge, apply=False, template_path=tpl, repo_root=tmp_path
+        )
+        assert preview.adoption_preview and preview.adoption_preview.token
+
+        with pytest.raises(ValueError, match="conflicting lifecycle label"):
+            provision_issues(
+                plan,
+                forge=forge,
+                apply=True,
+                template_path=tpl,
+                repo_root=tmp_path,
+                confirm_preview=preview.adoption_preview.token,
+            )
+
+        assert forge.update_body_calls == []
+        assert forge.add_label_calls == []
+        assert forge.issues[10]["labels"] == [StatusLabel.BLOCKED]
+
+    def test_derived_parent_title_change_invalidates_confirm_token(
+        self, tmp_path: Path
+    ) -> None:
+        tpl = _write_template(tmp_path)
+        forge = _AdoptionFakeForge()
+        forge.seed_issue(10, title="Open issue", body="Body.")
+        plan = _write_mixed_plan(tmp_path, adopted_number=10)
+
+        preview = provision_issues(
+            plan, forge=forge, apply=False, template_path=tpl, repo_root=tmp_path
+        )
+        assert preview.adoption_preview and preview.adoption_preview.token
+        token = preview.adoption_preview.token
+
+        plan.write_text(
+            plan.read_text(encoding="utf-8").replace(
+                'title: "Mixed Adoption EPIC"', 'title: "Changed EPIC Title"'
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(ValueError, match="mismatch"):
+            provision_issues(
+                plan,
+                forge=forge,
+                apply=True,
+                template_path=tpl,
+                repo_root=tmp_path,
+                confirm_preview=token,
+            )
+        assert forge.create_issue_calls == []
+        assert forge.update_body_calls == []
