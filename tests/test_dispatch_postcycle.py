@@ -16,6 +16,7 @@ from orchestune.dispatch.cycle.events import (
     AlreadyForcedSerialDeviation,
     ExternalExecutionHeldCompletion,
     ForcedSerialDeviation,
+    InteractiveClaimInspectionRequired,
     PriorMergeEvidenceCompletion,
     PromotionEvent,
     RecomputedDeviation,
@@ -984,12 +985,16 @@ class TestCycleReportImprovements:
             discovered_children=tuple(discovered_children),
         )
 
+    @staticmethod
+    def _forge_config(tmp_path):
+        forge = MagicMock()
+        forge.list_comments.return_value = []
+        return forge, make_dispatcher_config(tmp_path, apply=True, forge=forge)
+
     def test_skips_duplicate_cycle_report_with_completions_and_in_progress(
         self, tmp_path
     ):
-        forge = MagicMock()
-        forge.list_comments.return_value = []
-        config = make_dispatcher_config(tmp_path, apply=True, forge=forge)
+        forge, config = self._forge_config(tmp_path)
         report = self._report(
             completion_events=[
                 PriorMergeEvidenceCompletion(
@@ -1022,9 +1027,7 @@ class TestCycleReportImprovements:
         forge.add_comment.assert_not_called()
 
     def test_posts_new_comment_when_in_progress_or_completion_changes(self, tmp_path):
-        forge = MagicMock()
-        forge.list_comments.return_value = []
-        config = make_dispatcher_config(tmp_path, apply=True, forge=forge)
+        forge, config = self._forge_config(tmp_path)
         report1 = self._report(
             discovered_children=(
                 self._issue(
@@ -1082,6 +1085,16 @@ class TestCycleReportImprovements:
                     total_tokens=1234,
                 ),
             ),
+            InteractiveClaimInspectionRequired(
+                issue_number=2083,
+                claim_id="c-2083",
+                branch="task/issue-2083",
+                worktree="wt-2083",
+                pid=None,
+                process_state="dead",
+                reason="needs inspection",
+                recovery_command="orchestune recover --issue 2083",
+            ),
         ]
         rendered = "\n".join(render_completions_markdown(events))
         assert "| Issue | サブタスクID | アクション | 詳細 |" in rendered
@@ -1093,39 +1106,33 @@ class TestCycleReportImprovements:
             "| #2080 | `held-task` | `external_execution_held` | pipe \\| and newline |"
             in rendered
         )
-        assert "`wt-task`" in rendered
-        assert "claude-sonnet" in rendered
-        assert "1,234 tokens" in rendered
+        assert (
+            "`wt-task`" in rendered
+            and "claude-sonnet" in rendered
+            and "1,234 tokens" in rendered
+        )
+        assert "command: `orchestune recover --issue 2083`" in rendered
         assert "{" not in rendered  # no raw dict dump
 
-    def test_in_progress_section_deduplicates_selected_and_avoids_volatile_fields(
-        self, tmp_path
-    ):
+    def test_in_progress_section_deduplicates_selected_and_avoids_volatile_fields(self):
+        selected_task = Task(
+            issue_number=2078,
+            subtask_id="adopt-flow-and-cli",
+            footprint=(),
+            symbols=(),
+            risk=False,
+            priority="medium",
+            progress_partial=False,
+            status_labels=(),
+            created_at="2026-01-01T00:00:00+00:00",
+        )
+        in_prog = (StatusLabel.IN_PROGRESS.value,)
         report = self._report(
-            selected=[
-                Task(
-                    issue_number=2078,
-                    subtask_id="adopt-flow-and-cli",
-                    footprint=(),
-                    symbols=(),
-                    risk=False,
-                    priority="medium",
-                    progress_partial=False,
-                    status_labels=(),
-                    created_at="2026-01-01T00:00:00+00:00",
-                )
-            ],
+            selected=[selected_task],
             discovered_children=(
-                self._issue(
-                    2078, "adopt-flow-and-cli", (StatusLabel.IN_PROGRESS.value,)
-                ),
-                self._issue(2079, "other-active", (StatusLabel.IN_PROGRESS.value,)),
-                self._issue(
-                    2082,
-                    "closed-task",
-                    (StatusLabel.IN_PROGRESS.value,),
-                    state="CLOSED",
-                ),
+                self._issue(2078, "adopt-flow-and-cli", in_prog),
+                self._issue(2079, "other-active", in_prog),
+                self._issue(2082, "closed-task", in_prog, state="CLOSED"),
             ),
         )
         rendered = _format_event_log_comment(report, [])
@@ -1143,36 +1150,24 @@ class TestCycleReportImprovements:
 
         from orchestune.dispatch import postcycle
 
-        forge = MagicMock()
-        forge.list_comments.return_value = []
-        config = make_dispatcher_config(tmp_path, apply=True, forge=forge)
+        forge, config = self._forge_config(tmp_path)
         config.run_state_path.write_text("{}", encoding="utf-8")
+        core = SimpleNamespace(issue_number=2078, branch="task/issue-2078", pid=99999)
+        claim = SimpleNamespace(owner_kind="interactive")
         fake_state = SimpleNamespace(
-            active_worktrees={
-                "2078": SimpleNamespace(
-                    core=SimpleNamespace(
-                        issue_number=2078,
-                        branch="task/issue-2078-adopt-flow-and-cli",
-                        pid=99999,
-                    ),
-                    claim=SimpleNamespace(owner_kind="interactive"),
-                )
-            }
+            active_worktrees={"2078": SimpleNamespace(core=core, claim=claim)}
         )
-        report = self._report(
-            discovered_children=(
-                self._issue(
-                    2078, "adopt-flow-and-cli", (StatusLabel.IN_PROGRESS.value,)
-                ),
-            )
+        child = self._issue(
+            2078, "adopt-flow-and-cli", (StatusLabel.IN_PROGRESS.value,)
         )
+        report = self._report(discovered_children=(child,))
         monkeypatch.setattr(postcycle, "load_run_state_readonly", lambda _: fake_state)
         result = _post_event_log_comment(config, report)
 
         assert result.status == PhaseStatus.SUCCESS
         posted_body = forge.add_comment.call_args.args[1]
         assert (
-            "| #2078 | `adopt-flow-and-cli` | `interactive` (`task/issue-2078-adopt-flow-and-cli`) |"
+            "| #2078 | `adopt-flow-and-cli` | `interactive` (`task/issue-2078`) |"
             in posted_body
         )
         assert "99999" not in posted_body

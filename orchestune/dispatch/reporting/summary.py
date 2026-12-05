@@ -336,6 +336,9 @@ def _format_completion_detail(event: CompletionEvent) -> str:
         raw = getattr(event, attr, None)
         if isinstance(raw, str) and raw.strip() and raw != action:
             parts.append(_escape_markdown_cell(raw))
+    recovery_command = getattr(event, "recovery_command", None)
+    if isinstance(recovery_command, str) and recovery_command.strip():
+        parts.append(f"command: `{_escape_markdown_cell(recovery_command)}`")
     return ", ".join(parts) if parts else "-"
 
 
