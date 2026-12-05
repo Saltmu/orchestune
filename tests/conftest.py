@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import os
 import subprocess
 import tempfile
 import threading
+import uuid
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -245,23 +247,78 @@ def require_git_hooks_path() -> None:
         )
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _install_github_guards_session() -> Iterator[None]:
+    """Install session-wide GitHub isolation stdlib/subprocess guards."""
+    from tests.github_isolation import _install_guards
+
+    mp = pytest.MonkeyPatch()
+    _install_guards(mp.setattr)
+    try:
+        yield
+    finally:
+        mp.undo()
+
+
 @pytest.fixture(autouse=True)
 def github_access_isolation(
     request: pytest.FixtureRequest,
-    monkeypatch: pytest.MonkeyPatch,
     _isolate_github_env: None,
 ) -> Iterator[Any]:
     """Guard every test and inherited Python/shell child against live GitHub access."""
-    from tests.github_isolation import configure_test_isolation
+    from tests.github_isolation import (
+        _BIN_ENV,
+        _LOG_ENV,
+        _PROCESS_ENV,
+        _PROJECT_ENV,
+        _PYTHON_ENV,
+        GitHubAccessMonitor,
+    )
 
     workspace = request.getfixturevalue("_github_isolation_workspace")
-    with configure_test_isolation(
-        monkeypatch.setenv,
-        monkeypatch.setattr,
-        Path(__file__).resolve().parents[1],
-        workspace=workspace,
-    ) as monitor:
+    project_root = workspace.project_root
+    log_path = workspace.scratch / f"blocked-{uuid.uuid4().hex}.log"
+    env_updates = {
+        _LOG_ENV: str(log_path),
+        _PROCESS_ENV: "parent",
+        _BIN_ENV: str(workspace.bin_dir),
+        _PYTHON_ENV: str(workspace.python_dir),
+        _PROJECT_ENV: str(project_root),
+        "GH_CONFIG_DIR": str(workspace.config_dir),
+        "PATH": os.pathsep.join(
+            filter(None, (str(workspace.bin_dir), os.environ.get("PATH", "")))
+        ),
+        "PYTHONPATH": os.pathsep.join(
+            filter(
+                None,
+                (
+                    str(workspace.python_dir),
+                    str(project_root),
+                    os.environ.get("PYTHONPATH", ""),
+                ),
+            )
+        ),
+    }
+    saved_env = {k: os.environ.get(k) for k in env_updates}
+    os.environ.update(env_updates)
+
+    monitor = GitHubAccessMonitor(log_path)
+    try:
         yield monitor
+    finally:
+        try:
+            monitor.assert_expected()
+        finally:
+            for k, prev in saved_env.items():
+                if prev is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = prev
+            try:
+                workspace.cleanup_log(log_path)
+                workspace.reset_config_dir()
+            except OSError:
+                pass
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -445,11 +502,51 @@ _CLAIM_WORKSPACE_STUB_TESTS = frozenset(
 )
 
 
+_claim_workspace_stub_tmp_path: Path | None = None
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _install_claim_workspace_stubs_session() -> Iterator[None]:
+    """Install session-wide claim workspace git repo wrappers controlled by per-test tmp_path."""
+    from orchestune.claim import service as claim_service
+    from orchestune.claim import workspace as claim_workspace
+    from orchestune.infra.git_cli import GitResult
+
+    orig_get_git_repository_paths = claim_workspace.get_git_repository_paths
+    orig_run_git = claim_service.run_git
+
+    def _get_git_repository_paths_wrapper(*args: Any, **kwargs: Any) -> Any:
+        if _claim_workspace_stub_tmp_path is not None:
+            return (
+                _claim_workspace_stub_tmp_path,
+                _claim_workspace_stub_tmp_path / ".git",
+            )
+        return orig_get_git_repository_paths(*args, **kwargs)
+
+    def _run_git_wrapper(*args: Any, **kwargs: Any) -> Any:
+        if _claim_workspace_stub_tmp_path is not None:
+            return GitResult(returncode=0, stdout="", stderr="")
+        return orig_run_git(*args, **kwargs)
+
+    with (
+        patch.object(
+            claim_workspace,
+            "get_git_repository_paths",
+            _get_git_repository_paths_wrapper,
+        ),
+        patch.object(
+            claim_service,
+            "run_git",
+            _run_git_wrapper,
+        ),
+    ):
+        yield
+
+
 @pytest.fixture(autouse=True)
 def stub_claim_workspace_git_repo(
     request: pytest.FixtureRequest,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+) -> Iterator[None]:
     """#943: dispatchのlaunchがclaim_task経由になったことで、これらのテストは
     `orchestune.claim.workspace.resolve_claim_workspace`（内部で
     `get_git_repository_paths`によるgit rev-parse呼び出しを伴う）と、claimの
@@ -474,24 +571,16 @@ def stub_claim_workspace_git_repo(
     を常に成功させる。
     """
     if request.path.name not in _CLAIM_WORKSPACE_STUB_TESTS:
+        yield
         return
 
-    tmp_path = request.getfixturevalue("tmp_path")
-
-    from orchestune.claim import service as claim_service
-    from orchestune.claim import workspace as claim_workspace
-    from orchestune.infra.git_cli import GitResult
-
-    monkeypatch.setattr(
-        claim_workspace,
-        "get_git_repository_paths",
-        lambda cwd=None: (tmp_path, tmp_path / ".git"),
-    )
-    monkeypatch.setattr(
-        claim_service,
-        "run_git",
-        lambda *args, **kwargs: GitResult(returncode=0, stdout="", stderr=""),
-    )
+    global _claim_workspace_stub_tmp_path
+    prev = _claim_workspace_stub_tmp_path
+    _claim_workspace_stub_tmp_path = request.getfixturevalue("tmp_path")
+    try:
+        yield
+    finally:
+        _claim_workspace_stub_tmp_path = prev
 
 
 def real_claim_fn(config: DispatcherConfig) -> Callable[[Any, str], Any]:
@@ -929,9 +1018,8 @@ def _install_config_guards_session():
 
 
 @pytest.fixture(autouse=True)
-def _guard_events_log_path(monkeypatch: pytest.MonkeyPatch):
+def _guard_events_log_path():
     """Ensure tests do not create or modify 'events.jsonl' in the repository root."""
-    _ = monkeypatch
     state_before = _events_log_state(_ROOT_EVENTS_LOG)
     yield
     state_after = _events_log_state(_ROOT_EVENTS_LOG)
@@ -961,45 +1049,92 @@ def _guard_forge_fallback(request: pytest.FixtureRequest):
         _allow_real_forge = False
 
 
-@pytest.fixture(autouse=True)
-def _guard_dispatch_cycle_ensure_parent_branch(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-):
-    """Ensure unit tests do not execute real git operations via unmocked ensure_parent_branch during dispatch cycles."""
-    if request.node.get_closest_marker("integration") is not None:
-        yield
-        return
+_parent_branch_guard_active: bool = False
+_parent_branch_guard_test_name: str = ""
+_isolate_parent_branch_ready: bool = False
 
-    def guarded_ensure(parent_issue_number: int, **_kwargs: Any) -> None:
-        pytest.fail(
-            f"Test '{request.node.name}' called unmocked `ensure_parent_branch({parent_issue_number})`. "
-            "Dispatch cycle and claim tests must patch `orchestune.dispatch.phase.rebase.ensure_parent_branch` "
-            "or `orchestune.claim.base_branch.ensure_parent_branch` "
-            "to prevent accidental git branch creation/push to remote origin."
-        )
 
-    def isolate_parent_branch_ready(_config: DispatcherConfig) -> None:
+@pytest.fixture(scope="session", autouse=True)
+def _install_parent_branch_guards_session() -> Iterator[None]:
+    """Install session-wide parent branch isolation wrappers controlled by per-test flags."""
+    import orchestune.claim.base_branch as claim_base_branch
+    from orchestune.dispatch.cycle import run as cycle_run
+    from orchestune.dispatch.phase import rebase as phase_rebase
+
+    orig_rebase_ensure = phase_rebase.ensure_parent_branch
+    orig_claim_ensure = claim_base_branch.ensure_parent_branch
+    orig_ensure_ready = cycle_run.ensure_parent_branch_ready
+
+    def _make_guarded_ensure(orig_fn: Callable[..., Any]) -> Callable[..., Any]:
+        def guarded_ensure(parent_issue_number: int, **kwargs: Any) -> Any:
+            if _parent_branch_guard_active:
+                pytest.fail(
+                    f"Test '{_parent_branch_guard_test_name}' called unmocked `ensure_parent_branch({parent_issue_number})`. "
+                    "Dispatch cycle and claim tests must patch `orchestune.dispatch.phase.rebase.ensure_parent_branch` "
+                    "or `orchestune.claim.base_branch.ensure_parent_branch` "
+                    "to prevent accidental git branch creation/push to remote origin."
+                )
+            return orig_fn(parent_issue_number, **kwargs)
+
+        return guarded_ensure
+
+    def isolate_parent_branch_ready(config: DispatcherConfig) -> Any:
         """Keep generic cycle tests independent of parent-branch provisioning.
 
         Parent-branch validation and provisioning have dedicated tests.  Every
         other unit test reaches the cycle through its scheduling behavior, and
         must not invoke the external branch operation guarded above.
         """
+        if _isolate_parent_branch_ready:
+            return None
+        return orig_ensure_ready(config)
 
-    import orchestune.claim.base_branch as claim_base_branch
-
-    monkeypatch.setattr(
-        "orchestune.dispatch.phase.rebase.ensure_parent_branch", guarded_ensure
-    )
-    monkeypatch.setattr(claim_base_branch, "ensure_parent_branch", guarded_ensure)
-    if request.node.cls is None or (
-        request.node.cls.__name__ != "TestRunDispatchCycleParentIssueValidation"
-    ):
-        monkeypatch.setattr(
-            "orchestune.dispatch.cycle.run.ensure_parent_branch_ready",
+    with (
+        patch.object(
+            phase_rebase,
+            "ensure_parent_branch",
+            _make_guarded_ensure(orig_rebase_ensure),
+        ),
+        patch.object(
+            claim_base_branch,
+            "ensure_parent_branch",
+            _make_guarded_ensure(orig_claim_ensure),
+        ),
+        patch.object(
+            cycle_run,
+            "ensure_parent_branch_ready",
             isolate_parent_branch_ready,
-        )
-    yield
+        ),
+    ):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _guard_dispatch_cycle_ensure_parent_branch(request: pytest.FixtureRequest):
+    """Ensure unit tests do not execute real git operations via unmocked ensure_parent_branch during dispatch cycles."""
+    global \
+        _parent_branch_guard_active, \
+        _parent_branch_guard_test_name, \
+        _isolate_parent_branch_ready
+    if request.node.get_closest_marker("integration") is not None:
+        yield
+        return
+
+    prev_active = _parent_branch_guard_active
+    prev_name = _parent_branch_guard_test_name
+    prev_isolate = _isolate_parent_branch_ready
+    _parent_branch_guard_active = True
+    _parent_branch_guard_test_name = request.node.name
+    _isolate_parent_branch_ready = (
+        request.node.cls is None
+        or request.node.cls.__name__ != "TestRunDispatchCycleParentIssueValidation"
+    )
+    try:
+        yield
+    finally:
+        _parent_branch_guard_active = prev_active
+        _parent_branch_guard_test_name = prev_name
+        _isolate_parent_branch_ready = prev_isolate
 
 
 @pytest.fixture(scope="session")
