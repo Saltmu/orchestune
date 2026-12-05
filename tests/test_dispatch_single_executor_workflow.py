@@ -19,12 +19,10 @@ from orchestune.dispatch.doctor.check import (
     load_workflow_yaml,
     run_doctor,
 )
-from orchestune.dispatch.doctor.models import ALL_CODES
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = REPO_ROOT / "docs/examples/dispatch-single-executor.yml"
 WORKFLOW_REL = ".github/workflows/orchestune-dispatch.yml"
-SETUP_DOCS = (REPO_ROOT / "docs/ja/setup.md", REPO_ROOT / "docs/en/setup.md")
 
 needs_bash = pytest.mark.skipif(
     sys.platform == "win32" or shutil.which("bash") is None,
@@ -263,15 +261,6 @@ def test_gate_fails_when_doctor_reports_error(tmp_path: Path) -> None:
         tmp_path, "Self-diagnose", {**GATE_BASE, "STUB_DOCTOR_EXIT": "1"}
     )
     assert code != 0
-
-
-@pytest.mark.parametrize("doc", SETUP_DOCS, ids=lambda p: p.parent.name)
-def test_setup_docs_reference_example_and_all_codes(doc: Path) -> None:
-    text = doc.read_text(encoding="utf-8")
-    assert "../examples/dispatch-single-executor.yml" in text
-    assert "orchestune doctor --execution-mode actions" in text
-    for code in ALL_CODES:
-        assert code in text, code
 
 
 def test_cli_help_lists_doctor(

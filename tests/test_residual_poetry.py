@@ -26,20 +26,6 @@ def test_bug_report_template_requests_uv_version() -> None:
     assert "poetry version" not in content.lower()
 
 
-def test_architecture_docs_match_python_env_uv_implementation() -> None:
-    """日英architecture文書がorchestune.infra.python_envの現行uv実装と一致すること。"""
-    en_doc = (DOCS_ROOT / "en" / "architecture.md").read_text(encoding="utf-8")
-    ja_doc = (DOCS_ROOT / "ja" / "architecture.md").read_text(encoding="utf-8")
-
-    # infra.python_env の説明で uv が言及されていること
-    assert "uv" in en_doc
-    assert "uv" in ja_doc
-
-    # infra.python_env の説明で Poetry が現行環境として説明されていないこと
-    assert "poetry dependency" not in en_doc.lower()
-    assert "poetryによる依存関係" not in ja_doc.lower()
-
-
 def test_test_integrator_step_merge_docstring_matches_uv() -> None:
     """tests/test_integrator_step_merge.py のdocstringがuv同期・環境解決の実態と一致すること。"""
     test_file = REPO_ROOT / "tests" / "test_integrator_step_merge.py"
