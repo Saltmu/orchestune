@@ -43,6 +43,11 @@ usage-limit-reset-grace-seconds = 30
 zombie-gc = true
 integrate-only = false
 remote-lease-ttl-seconds = 14400
+# Dispatcher remote exclusive lock over Git ref CAS (refs/orchestune/dispatch-locks/parent-issue-<N>).
+# "auto" requires the remote lock when `origin` exists and falls back to local lock otherwise;
+# use "required" on Cloud Run Jobs / GitHub Actions, or "off" to disable remote locking.
+dispatch-remote-lock = "auto"
+dispatch-lock-ttl-seconds = 900
 
 # Skip pre-flight readiness check (discipline docs and CI) in orchestune-readiness skill.
 # Standalone orchestune doctor and dispatch preflight checks remain active.

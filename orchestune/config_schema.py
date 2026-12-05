@@ -27,6 +27,7 @@ from orchestune.targets.cloud_routine import ROUTINE_TOKEN_ENV_VAR
 from orchestune.targets.contracts import ReviewerBot
 
 VALID_FINAL_ACCEPTANCE_REVIEW_MODES = frozenset({"advisory", "off"})
+VALID_DISPATCH_REMOTE_LOCK_MODES = frozenset({"auto", "required", "off"})
 VALID_REVIEW_BACKENDS = frozenset({"github-app", "local-cli", "subagent", "auto"})
 VALID_CI_EVIDENCE_SOURCES = frozenset(
     {"local", "remote", "local-or-remote", "local-fast-and-remote"}
@@ -141,6 +142,7 @@ POSITIVE_INT_KEYS = frozenset(
         "semantic_ci_timeout_seconds",
         "semantic_attempt_timeout_seconds",
         "remote_lease_ttl_seconds",
+        "dispatch_lock_ttl_seconds",
     }
 )
 
@@ -256,6 +258,10 @@ def _validate_numeric_entry(normalized_key: str, raw_key: str, value: Any) -> An
         raise config_contracts.ConfigError(
             f"{raw_key!r} must be less than or equal to {MAX_REVIEW_ROUNDS}"
         )
+    if normalized_key == "dispatch_lock_ttl_seconds" and value < 60:
+        raise config_contracts.ConfigError(
+            f"{raw_key!r} must be greater than or equal to 60"
+        )
     return value
 
 
@@ -272,6 +278,7 @@ _CHOICE_CONFIG_MAP: dict[str, frozenset[str]] = {
     "semantic_review_provider": _SEMANTIC_REVIEW_PROVIDER_CHOICES,
     "semantic_fix_provider": _SEMANTIC_FIX_PROVIDER_CHOICES,
     "semantic_review_trigger": _SEMANTIC_REVIEW_TRIGGER_CHOICES,
+    "dispatch_remote_lock": VALID_DISPATCH_REMOTE_LOCK_MODES,
 }
 
 
