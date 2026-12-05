@@ -88,33 +88,7 @@ def _non_negative_int(value: str) -> int:
     return result
 
 
-def _build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="orchestune status",
-        description=(
-            "Show dispatched AI sessions (active_worktrees in run_state.json)."
-        ),
-    )
-    parser.add_argument("--run-state-path", type=Path, default=Path("run_state.json"))
-    parser.add_argument("--log-dir", type=Path, default=Path("logs"))
-    parser.add_argument(
-        "--tail-lines",
-        type=_non_negative_int,
-        default=3,
-        help="Log lines to show per task (default 3; 0 hides the log tail).",
-    )
-    parser.add_argument(
-        "--watch",
-        "-w",
-        action="store_true",
-        help="Refresh the screen every interval seconds until Ctrl+C.",
-    )
-    parser.add_argument(
-        "--interval",
-        type=_positive_int,
-        default=3,
-        help="Refresh interval in seconds when --watch is set (default 3, integer >= 1).",
-    )
+def _add_parent_and_detail_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-p",
         "--parent-issue",
@@ -151,6 +125,36 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Dispatch report directory for the parent dashboard.",
     )
+
+
+def _build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="orchestune status",
+        description=(
+            "Show dispatched AI sessions (active_worktrees in run_state.json)."
+        ),
+    )
+    parser.add_argument("--run-state-path", type=Path, default=Path("run_state.json"))
+    parser.add_argument("--log-dir", type=Path, default=Path("logs"))
+    parser.add_argument(
+        "--tail-lines",
+        type=_non_negative_int,
+        default=3,
+        help="Log lines to show per task (default 3; 0 hides the log tail).",
+    )
+    parser.add_argument(
+        "--watch",
+        "-w",
+        action="store_true",
+        help="Refresh the screen every interval seconds until Ctrl+C.",
+    )
+    parser.add_argument(
+        "--interval",
+        type=_positive_int,
+        default=3,
+        help="Refresh interval in seconds when --watch is set (default 3, integer >= 1).",
+    )
+    _add_parent_and_detail_args(parser)
     return parser
 
 
