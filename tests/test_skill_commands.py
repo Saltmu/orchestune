@@ -461,15 +461,24 @@ def test_local_ci_developer_structure():
             forbidden_label not in skill_content
         ), f"SKILL.md must not contain direct label string {forbidden_label}"
 
-    md_files = list(skill_dir.rglob("*.md"))
+    md_files = sorted(skill_dir.rglob("*.md"))
     total_lines = sum(len(p.read_text(encoding="utf-8").splitlines()) for p in md_files)
     assert (
-        total_lines <= 350
-    ), f"local-ci-developer must stay at or below 350 lines, got {total_lines}"
+        total_lines <= 320
+    ), f"local-ci-developer must stay at or below 320 lines, got {total_lines}"
     total_bytes = sum(len(p.read_bytes()) for p in md_files)
     assert (
-        total_bytes <= 30000
-    ), f"local-ci-developer must stay at or below 30000 bytes, got {total_bytes}"
+        total_bytes <= 28000
+    ), f"local-ci-developer must stay at or below 28000 bytes, got {total_bytes}"
+    long_lines = [
+        (str(p.relative_to(REPO_ROOT)), lineno, len(line))
+        for p in md_files
+        for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
+        if len(line) > 400
+    ]
+    assert (
+        not long_lines
+    ), f"local-ci-developer lines must be <= 400 chars: {long_lines}"
 
 
 def test_workflow_template_structure():
@@ -1076,3 +1085,56 @@ def test_read_evidence_completion_command_is_documented(skill_name):
         for path in [skill / "SKILL.md", *sorted((skill / "references").glob("*.md"))]
     )
     assert "orchestune agent complete" in combined and "--read-evidence" in combined
+
+
+def _github_heading_slug(heading: str) -> str:
+    slug = heading.strip().lower()
+    slug = re.sub(r"[^a-z0-9\s-]", "", slug)
+    return re.sub(r"\s", "-", slug)
+
+
+def test_review_loop_external_protocol_links_resolve_to_headings():
+    """review-loop.md から docs/en/review-protocols.md へのアンカーリンク先見出しの存在を検証する。"""
+    loop = (
+        SKILLS_ROOT / "local-ci-developer" / "references" / "review-loop.md"
+    ).read_text(encoding="utf-8")
+    anchors = re.findall(
+        r"\.\./\.\./\.\./docs/en/review-protocols\.md#([a-z0-9-]+)", loop
+    )
+    assert "local-cli-and-subagent-review-backends-without-github-app" in anchors
+
+    protocol_text = _REVIEW_PROTOCOLS_PATH.read_text(encoding="utf-8")
+    heading_slugs = {
+        _github_heading_slug(m.group(1))
+        for m in re.finditer(r"^#{1,6}\s+(.+)$", protocol_text, re.MULTILINE)
+    }
+    missing = [anchor for anchor in anchors if anchor not in heading_slugs]
+    assert not missing, f"Broken review-protocols.md anchors: {missing}"
+
+
+@pytest.mark.parametrize("skill_name", ["local-ci-developer", "workflow-template"])
+def test_review_loop_defines_local_cli_and_subagent_backends_contract(skill_name: str):
+    """Local CLI / Subagent レビューバックエンドの機械可読コマンド契約を検証する。"""
+    source = _review_protocol_source(skill_name)
+    section = _section_after_heading(
+        source, "Local CLI and Subagent Review Backends (without GitHub App)"
+    )
+    for token in (
+        "orchestune review local",
+        "orchestune review record-subagent",
+        "--local-review-evidence",
+        "local-review-evidence.json",
+        "subagent-review-input.json",
+        "orchestune-review-judgments",
+    ):
+        assert token in section, token
+
+    if skill_name == "local-ci-developer":
+        loop = (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
+            encoding="utf-8"
+        )
+        assert (
+            "../../../docs/en/review-protocols.md"
+            "#local-cli-and-subagent-review-backends-without-github-app"
+        ) in loop
+        assert "### Local CLI and Subagent Review Backends" not in loop

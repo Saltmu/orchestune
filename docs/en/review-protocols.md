@@ -60,3 +60,11 @@ parent_issue_number: null
    After confirming posting, run `orchestune agent complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> --review-reply <session-dir>/review-reply.md`; the gate re-validates each follow-up (a lookup failure is `evidence_missing`) and records `required_deferred`. If `complete` fails, do not repost.
 5. Fallback (blocked): when HEAD already differs from the reviewed HEAD after the final round (a skipped step, noticed via Exit 12, or a trigger beyond the limit), the done gate rejects it as head mismatch: post the final judgments as above, then run `orchestune agent complete --apply --issue <N> --result blocked --reason review-round-limit`.
    A limit lowered with `--max-rounds` is not the final round: its exhaustion ends in this blocked escalation, never in deferred required findings.
+
+## Local CLI and Subagent Review Backends (without GitHub App)
+
+When `review-backend` is `"local-cli"`, `"subagent"`, or `"auto"` after a GitHub App Exit 20/21 fallback:
+
+1. **Local CLI (`local-cli`)**: run `orchestune review local --pr <PR_NUMBER> --reviewer <claude|codex|agy|grok> [--round <n>] --output <session-dir>/local-review-evidence.json`.
+2. **Subagent (`subagent`)**: invoke an independent subagent (never self-review) to write findings JSON (including `reviewed_head_sha`) to `<session-dir>/subagent-review-input.json`, then run `orchestune review record-subagent --pr <PR_NUMBER> --input <session-dir>/subagent-review-input.json --output <session-dir>/local-review-evidence.json [--reviewer <name>] [--round <n>] [--expected-head <sha>]` (`--expected-head <sha>` is required if omitted from the input JSON).
+3. **Judgments & HEAD re-verification**: write `<session-dir>/review-reply.md` (`orchestune-review-judgments` table), post as a PR comment (`<!-- orchestune:review-reply -->` if no re-review), and if a fix advances HEAD, re-run CI, push, and re-run the backend command before `orchestune agent complete --apply --issue <N> --pr <PR> --result done --reviewer <reviewer> --review-reply <session-dir>/review-reply.md --local-review-evidence <session-dir>/local-review-evidence.json`.
