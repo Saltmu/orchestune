@@ -4,7 +4,7 @@
 
 - **大きな作業の分解・起票・自動並列ディスパッチ（Push 統括）**: [orchestune スキル](../skills/orchestune/SKILL.md)
 - **Issue 番号付きの実装指示（例: `impl #xxxx`）**:
-  - 着手前に対象 Issue `#xxxx` を確認し、**親 Issue（`[EPIC]`＋親マーカー、または sub-issues／子 Issue を持つ親）であれば親自体を実装・`claim` せず [orchestune-worker スキル](../skills/orchestune-worker/SKILL.md) へ自動フォールバック**して `orchestune claim --next -p <xxxx> --apply --json` で次の着手可能な子タスクを引き取る（取得した `worktree_path` 内で下の `local-ci-developer` を実行）。
+  - 着手前に対象 Issue `#xxxx` を確認し、**親 Issue（`[EPIC]`＋親マーカー、または sub-issues／子 Issue を持つ親）であれば親自体を実装・`claim` せず [orchestune-worker スキル](../skills/orchestune-worker/SKILL.md) へ自動フォールバック**して `orchestune agent claim --next -p <xxxx> --apply --json` で次の着手可能な子タスクを引き取る（取得した `worktree_path` 内で下の `local-ci-developer` を実行）。
   - 通常の個別 Issue・子 Issue・単発修正であれば、そのまま [local-ci-developer スキル](../skills/local-ci-developer/SKILL.md) を実行する。
 
 実ファイルを作成・修正する前に [local-ci-developer スキル](../skills/local-ci-developer/SKILL.md) を全文読み、標準開発ワークフローに従うこと。調査・質問から実装へ移る場合も適用し、Issue・PR・レビュー・Outcome まで進める。開発手順の正本は同スキルと以下の参照先であり、本ファイルには重複して記述しない。

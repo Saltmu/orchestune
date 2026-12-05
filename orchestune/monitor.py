@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -12,16 +13,22 @@ from pathlib import Path
 from rich.cells import cell_len, chop_cells
 from rich.console import Group, RenderableType
 
+from orchestune.blocked_report import CATEGORIES, BlockedIssueTriage
 from orchestune.forge import Forge, GitHubForge
+from orchestune.infra.cli_guidance import quote_command
 from orchestune.infra.cli_output import Block, CliOutput, make_output
 from orchestune.infra.cli_progress import progress
 from orchestune.operator_guidance import EvidenceState
 from orchestune.parent_status import (
+    BlockedTriageError,
     ParentObservationCache,
     ParentStatusRequest,
     ParentStatusSnapshot,
+    blocked_triage_rows,
     build_parent_status_snapshot,
+    collect_blocked_triage,
     compact_parent_attention,
+    format_blocked_triage_lines,
     format_parent_status_report,
 )
 from orchestune.status_snapshot import (
@@ -48,10 +55,14 @@ _PARENT_SECTION_TITLES = (
     "稼働中セッション",
     "統合・レビュー状態",
     "次の操作案内",
+    "blocked-human-review 詳細トリアージ",
 )
 _CHILD_MEMBERSHIP_UNKNOWN = "子 Issue の所属は不明です。"
 _DISPATCH_REPORT_ERROR = (
     "--dispatch-report は --parent-issue と同時に指定し、--watch とは併用できません"
+)
+_DETAIL_WATCH_ERROR = (
+    "--detail と --json は --watch や --dispatch-report と併用できません"
 )
 
 
@@ -75,6 +86,45 @@ def _non_negative_int(value: str) -> int:
             f"{value!r} must be a non-negative integer (>= 0)"
         )
     return result
+
+
+def _add_parent_and_detail_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "-p",
+        "--parent-issue",
+        type=_positive_int,
+        default=None,
+        help=(
+            "Parent Issue to show. With --dispatch-report, show that saved file. "
+            "Without it, show the parent dashboard."
+        ),
+    )
+    parser.add_argument(
+        "-d",
+        "--detail",
+        action="store_true",
+        help=(
+            "Show detailed triage (causes and next commands) for "
+            "status:blocked-human-review issues."
+        ),
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print blocked-human-review triage as a JSON object.",
+    )
+    parser.add_argument(
+        "--dispatch-report",
+        type=Path,
+        default=None,
+        help="Result JSON saved by dispatch. Pass it together with --parent-issue.",
+    )
+    parser.add_argument(
+        "--report-dir",
+        type=Path,
+        default=None,
+        help="Dispatch report directory for the parent dashboard.",
+    )
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
@@ -104,28 +154,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=3,
         help="Refresh interval in seconds when --watch is set (default 3, integer >= 1).",
     )
-    parser.add_argument(
-        "-p",
-        "--parent-issue",
-        type=_positive_int,
-        default=None,
-        help=(
-            "Parent Issue to show. With --dispatch-report, show that saved file. "
-            "Without it, show the parent dashboard."
-        ),
-    )
-    parser.add_argument(
-        "--dispatch-report",
-        type=Path,
-        default=None,
-        help="Result JSON saved by dispatch. Pass it together with --parent-issue.",
-    )
-    parser.add_argument(
-        "--report-dir",
-        type=Path,
-        default=None,
-        help="Dispatch report directory for the parent dashboard.",
-    )
+    _add_parent_and_detail_args(parser)
     return parser
 
 
@@ -276,6 +305,8 @@ def _reject_dispatch_report_args(
     parser: argparse.ArgumentParser, args: argparse.Namespace
 ) -> None:
     """`--dispatch-report` is only valid with a parent and without `--watch`."""
+    if (args.detail or args.json) and (args.watch or args.dispatch_report is not None):
+        parser.error(_DETAIL_WATCH_ERROR)
     if args.dispatch_report is None:
         return
     if args.parent_issue is not None and not args.watch:
@@ -394,6 +425,14 @@ def parent_status_block(
         parts.append(
             out.table_block(_STATUS_HEADERS, rows, title="稼働中セッション").rich
         )
+    if snapshot.blocked_triage:
+        parts.append(
+            out.table_block(
+                ("Issue", "Title", "Reason", "Next Command", "Note"),
+                blocked_triage_rows(snapshot.blocked_triage),
+                title="blocked-human-review 詳細トリアージ",
+            ).rich
+        )
     parts.extend(_parent_sections(report))
     full = _rich_block(plain, parts, out, footer)
     if footer is None or _fits_screen(out, full.rich):
@@ -407,6 +446,86 @@ def parent_status_block(
         footer,
         _parent_overflow_notice(snapshot.parent_issue),
     )
+
+
+def _triage_json_payload(
+    entries: tuple[BlockedIssueTriage, ...],
+    totals: dict[str, int] | None = None,
+) -> str:
+    ordered_totals = (
+        {name: totals[name] for name in CATEGORIES}
+        if totals is not None
+        else {
+            name: sum(entry.counts.get(name, 0) for entry in entries)
+            for name in CATEGORIES
+        }
+    )
+    payload = {
+        "totals": ordered_totals,
+        "issues": [
+            {
+                "issue_number": entry.issue_number,
+                "title": entry.title,
+                "has_done_label": entry.has_done_label,
+                "has_comments": entry.has_comments,
+                "counts": dict(entry.counts),
+                "recommended_command": quote_command(entry.recommended_command),
+                "recommended_note": entry.recommended_note,
+            }
+            for entry in entries
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def _emit_cross_repo_triage(
+    out: CliOutput,
+    forge: Forge | None,
+    *,
+    as_json: bool,
+) -> int:
+    resolved = forge if forge is not None else GitHubForge()
+    try:
+        report = collect_blocked_triage(resolved)
+    except BlockedTriageError as error:
+        print(error, file=sys.stderr)
+        return 1
+    if as_json:
+        out.payload(_triage_json_payload(report.entries, dict(report.totals)))
+        return 0
+    if not report.entries:
+        out.emit(
+            out.text_block(
+                "blocked-human-review 詳細トリアージ\n  対象の Issue はありません"
+            )
+        )
+        return 0
+    if out.policy.rich:
+        out.emit(
+            out.table_block(
+                ("Issue", "Title", "Reason", "Next Command", "Note"),
+                blocked_triage_rows(report.entries),
+                title="blocked-human-review 詳細トリアージ",
+            )
+        )
+        return 0
+    lines = [
+        "blocked-human-review 詳細トリアージ",
+        *format_blocked_triage_lines(report.entries),
+    ]
+    out.emit(out.text_block("\n".join(lines)))
+    return 0
+
+
+def _emit_parent_triage_json(out: CliOutput, snapshot: ParentStatusSnapshot) -> int:
+    if snapshot.blocked_triage is None:
+        print(
+            snapshot.blocked_triage_note or "status: failed to collect triage",
+            file=sys.stderr,
+        )
+        return 1
+    out.payload(_triage_json_payload(snapshot.blocked_triage))
+    return 0
 
 
 def _emit_parent_dashboard(
@@ -429,11 +548,21 @@ def _emit_parent_dashboard(
             resolved,
             cache=cache,
             label_cache=label_cache,
+            detail=bool(args.detail or args.json),
         )
 
+    if args.json:
+        return _emit_parent_triage_json(out, take_snapshot(now_fn()))
     if not args.watch:
         now = now_fn()
-        out.emit(parent_status_block(out, take_snapshot(now), now))
+        snapshot = take_snapshot(now)
+        out.emit(parent_status_block(out, snapshot, now))
+        if args.detail and snapshot.blocked_triage is None:
+            print(
+                snapshot.blocked_triage_note or "status: failed to collect triage",
+                file=sys.stderr,
+            )
+            return 1
         return 0
     footer = f"{args.interval}秒ごとに自動更新します。Ctrl+Cで終了してください。"
     try:
@@ -475,11 +604,13 @@ def main(
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
     _reject_dispatch_report_args(parser, args)
-    out = output if output is not None else make_output()
+    out = output if output is not None else make_output(machine=args.json)
     if args.dispatch_report is not None:
         return _emit_parent_integration(args, out)
     if args.parent_issue is not None:
         return _emit_parent_dashboard(args, out, forge, clock, sleep)
+    if args.json:
+        return _emit_cross_repo_triage(out, forge, as_json=True)
     now_fn = clock if clock is not None else time.time
     sleep_fn = sleep if sleep is not None else time.sleep
     label_cache: dict[int, tuple[float, tuple[str, ...]]] = {}
@@ -497,6 +628,8 @@ def main(
     if not args.watch:
         now = now_fn()
         out.emit(status_block(out, take_snapshot(now), now))
+        if args.detail:
+            return _emit_cross_repo_triage(out, forge, as_json=False)
         return 0
 
     footer = f"{args.interval}秒ごとに自動更新します。Ctrl+Cで終了してください。"

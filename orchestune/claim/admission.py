@@ -145,8 +145,8 @@ def _enrich_already_in_progress_failure(
     if active is not None:
         claim_id = active.claim.claim_id or "<claim_id>"
         next_actions: tuple[str, ...] = (
-            f"orchestune claim {issue_number} --apply --resume {claim_id}",
-            f'orchestune recover --issue {issue_number} --claim-id {claim_id} --release-to-review --reason "<reason>"',
+            f"orchestune agent claim {issue_number} --apply --resume {claim_id}",
+            f"orchestune recover --issue {issue_number} --to blocked-human-review --apply",
         )
         return dataclasses.replace(failure, next_actions=next_actions)
 
@@ -168,12 +168,10 @@ def _enrich_already_in_progress_failure(
     ]
     if matching_prs:
         next_actions = (
-            f"orchestune claim {issue_number} --adopt-pr {matching_prs[0]} --apply",
+            f"orchestune agent claim {issue_number} --adopt-pr {matching_prs[0]} --apply",
         )
     else:
-        next_actions = (
-            f'orchestune recover --issue {issue_number} --release-abandoned-in-progress --reason "<reason>"',
-        )
+        next_actions = (f"orchestune recover --issue {issue_number} --apply",)
     return dataclasses.replace(failure, next_actions=next_actions)
 
 
@@ -217,11 +215,11 @@ def _detect_parent_issue_failure(
         reason=ClaimFailureReason.PARENT_ISSUE_NOT_CLAIMABLE,
         message=(
             f"Issue #{issue.number} is a parent/EPIC issue and cannot be claimed directly. "
-            "Pull an eligible child task with `orchestune claim --next` (or the `orchestune-worker` skill)."
+            "Pull an eligible child task with `orchestune agent claim --next` (or the `orchestune-worker` skill)."
         ),
         next_actions=(
-            f"orchestune claim --next -p {issue.number} --json",
-            f"orchestune claim --next -p {issue.number} --apply --json",
+            f"orchestune agent claim --next -p {issue.number} --json",
+            f"orchestune agent claim --next -p {issue.number} --apply --json",
         ),
     )
 

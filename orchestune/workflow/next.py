@@ -185,7 +185,7 @@ def _stage_checks(
                 status="unmet",
                 evidence=(),
                 missing=(
-                    "Run orchestune complete --apply for the current claim generation",
+                    "Run orchestune agent complete --apply for the current claim generation",
                 ),
             ),
         )

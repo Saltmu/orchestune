@@ -21,7 +21,7 @@ The mapping below is a design baseline for the follow-up implementation. “Impl
 | Workflow item | Current behavior | Status for workflow guidance |
 |---|---|---|
 | Claim generation and ownership | Claim/complete contracts, active ledger records, and worktree ownership are maintained by existing commands. | Implemented source of truth; derive, do not duplicate. |
-| Clean worktree and final completion | `orchestune complete --result done` checks the current claim generation and task worktree and rejects a dirty worktree. | Implemented; expose the result and evidence. |
+| Clean worktree and final completion | `orchestune agent complete --result done` checks the current claim generation and task worktree and rejects a dirty worktree. | Implemented; expose the result and evidence. |
 | CI freshness | CI evidence binds the HEAD, tree, base, CI definition and lockfile digests, environment, and clean worktree. The local CI script invalidates prior evidence before running. | Implemented in `orchestune/complete/ci_evidence.py`; reuse its read-only validator. |
 | Review freshness and findings | Completion validates judgment-table source coverage and that `review_target_sha` equals the current HEAD. | Implemented in `orchestune/complete/review_evidence.py`; reuse the validator and current PR evidence. |
 | Review acquisition | `scripts/wait_for_review.py` posts/validates triggers and acquires review content; exit 0 means acquired, not approved. | Implemented procedure; next/check only report its evidence and point to the procedure. |
@@ -47,7 +47,7 @@ Stages are display values inferred from current evidence. They are not persisted
 | `implement` | Impact table is recorded and no current-head local CI evidence exists. | Follow the applicable Red/Green or documentation fast path, implement, commit, then run local CI. |
 | `pr` | Pre-PR evidence is ready and there is no target PR. | Create the PR with the resolved base and completed template. |
 | `review` | A target PR exists, but current-head review acquisition, judgments, or required reply evidence is missing or stale. | Use the existing bounded review procedure. |
-| `complete` | Pre-complete evidence is ready for the active claim generation and current PR. | Run the established `orchestune complete` command. |
+| `complete` | Pre-complete evidence is ready for the active claim generation and current PR. | Run the established `orchestune agent complete` command. |
 | `blocked` | A canonical blocked Outcome exists for the current claim generation. | Show the recorded reason and recovery reference; do not automatically restart. |
 | `handed-off` | A canonical `handed_off` receipt exists for the current claim. | Report completion and point to the existing GC handoff. |
 
@@ -95,8 +95,8 @@ Unknown, unreadable, partial, stale, or contradictory evidence cannot satisfy a 
 Names are the planned public interface for the follow-up implementation:
 
 ```text
-orchestune workflow next --issue N --session-dir PATH [--json]
-orchestune workflow check <pre-claim|pre-edit|pre-pr|pre-complete> --issue N --session-dir PATH [--pr N] [--pr-body PATH] [--review-reply PATH] [--json]
+orchestune agent workflow next --issue N --session-dir PATH [--json]
+orchestune agent workflow check <pre-claim|pre-edit|pre-pr|pre-complete> --issue N --session-dir PATH [--pr N] [--pr-body PATH] [--review-reply PATH] [--json]
 ```
 
 The session directory is explicit. Do not choose the most recently modified directory or infer a session from unrelated files. `check` validates the requested gate only; `next` reports the earliest stage whose exit conditions remain and its next actions. Neither command creates or updates `workflow-state.json`. An actor performing the documented action updates the state and artifacts through the normal workflow.
@@ -257,7 +257,7 @@ This interface keeps the next/check commands advisory while the existing complet
 | Mechanism | What it can enforce | What it cannot establish |
 |---|---|---|
 | `workflow check` | Report whether the evidence visible to this invocation meets the selected structural and mechanical checks. | It cannot stop a user or agent from ignoring the result. It cannot prove a person read instructions or that semantic classifications are correct. |
-| Existing `orchestune complete --result done` | Enforce current claim/worktree, clean state, CI evidence, PR, review judgments, review target SHA, and completion receipt conditions. | It cannot prove plan approval, reviewer choice was made at task start, impact-scope reasoning was sound, or CI ran before a PR was opened. |
+| Existing `orchestune agent complete --result done` | Enforce current claim/worktree, clean state, CI evidence, PR, review judgments, review target SHA, and completion receipt conditions. | It cannot prove plan approval, reviewer choice was made at task start, impact-scope reasoning was sound, or CI ran before a PR was opened. |
 | Existing CI workflow | Re-run local CI against a PR head before integration under current repository automation. | It does not enforce the full local sequence or advisory plan/scope requirements. |
 | Direct `gh`, `git push`, or GitHub MCP writes | These remain available paths for users with credentials. | Local advice cannot prevent opening/updating a PR, pushing a branch, or writing comments through another client. The pre-push hook is not a workflow enforcement boundary. |
 | CI evidence file | Existing evidence binds a result to recorded repository/worktree inputs and is checked by the completion validator. | The evidence file is not signed; manual fabrication or an environment override can bypass trust assumptions. Treat it as local process evidence, not a cryptographic attestation. |
@@ -266,9 +266,9 @@ Optional future work may validate PR description sections or reply markers serve
 
 ## Compatibility, migration, and implementation order
 
-- Add `orchestune workflow` as an additive CLI command. Existing claim, review, complete, and CI commands retain their current behavior.
+- Add `orchestune agent workflow` as an additive CLI command. Existing claim, review, complete, and CI commands retain their current behavior.
 - Ship `orchestune/workflow/stages.toml` in wheels using the project's package-resource mechanism. Validate the installed-wheel path, not only source-tree execution.
-- Newer workflow guidance may use `orchestune workflow next/check` when available. Skills first probe with `orchestune workflow --help`; if the probe exits nonzero or reports an unrecognized workflow command, log that the prose fallback was selected and retain the probe's error as diagnostic context. Do not infer that a workflow evidence result is a missing-subcommand signal. Absence of the new subcommand must not block established work.
+- Newer workflow guidance may use `orchestune agent workflow next/check` when available. Skills first probe with `orchestune agent workflow --help`; if the probe exits nonzero or reports an unrecognized workflow command, log that the prose fallback was selected and retain the probe's error as diagnostic context. Do not infer that a workflow evidence result is a missing-subcommand signal. Absence of the new subcommand must not block established work.
 - Treat unsupported state or TOML schema versions as a clear unmet/tool-version result. Do not silently reinterpret or rewrite user state.
 - Preserve unknown JSON fields when a supported forward-compatible reader can do so safely; reject conflicting identity and ownership fields.
 - Keep the initial-scope snapshot immutable. Schema evolution may add separate reconciliation metadata but must not alter the digest's source content.

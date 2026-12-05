@@ -329,7 +329,7 @@ def test_conflicting_terminals_are_unmet_and_handoff_has_no_actions(tmp_path):
     result = check_gate(c, "pre-claim")
     assert result.status == "ready" and result.stage_id == "handed-off"
     assert not result.actions
-    assert result.references == ("docs/operator-completion-lifecycle.md",)
+    assert result.references == ("docs/en/operator-completion-lifecycle.md",)
     blocked = terminal_record(c)
     c.ledger.completion_journal[terminal_key(blocked)] = blocked
     result = check_gate(c, "pre-claim")

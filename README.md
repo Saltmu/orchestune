@@ -69,6 +69,7 @@ For an existing project, check the GitHub onboarding prerequisites in the [Setup
 
 👉 For more details about the design, see [Architecture & Design](docs/en/architecture.md).
 👉 For the meaning and lifecycle of each `status:*` GitHub label, see [status:* Label Lifecycle](docs/en/status-labels.md).
+👉 For worktree completion, GC handoff, recovery, and footprint amendment procedures, see [Operator Completion & GC Lifecycle](docs/en/operator-completion-lifecycle.md).
 
 ---
 
@@ -145,7 +146,7 @@ Orchestune uses Rich formatting for human-facing output in an interactive termin
 
 Set `NO_COLOR` to any non-empty value to disable color. On a TTY, tables and live progress can still be used without color.
 
-Existing machine-readable output stays suitable for scripts: JSON responses and the path printed by `orchestune scratch create` are not decorated or mixed with progress text. `orchestune status --watch` updates in place on a TTY; in plain or non-TTY mode it appends a static snapshot at each watch interval without clearing the screen.
+Existing machine-readable output stays suitable for scripts: JSON responses and the path printed by `orchestune agent scratch create` are not decorated or mixed with progress text. `orchestune status --watch` updates in place on a TTY; in plain or non-TTY mode it appends a static snapshot at each watch interval without clearing the screen.
 
 ## Contributing
 

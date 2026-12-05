@@ -112,12 +112,12 @@ primary checkoutから診断してください。既定は変更を行わないp
 
 ```bash
 orchestune recover --issue <N>
-orchestune recover --issue <N> --claim-id <ID> --reason "worker停止を確認" --apply
+orchestune recover --issue <N> --reason "worker停止を確認" --apply
 # marker欠損時は修復し、未完了のcompleteを再開する:
-orchestune recover --issue <N> --claim-id <ID> --reason "marker消失" --restore-marker --apply
+orchestune recover --issue <N> --to restore-marker --apply
 ```
 
-診断で確認したclaim IDを指定します。適用時も共有state lockとworktree lock内で再検証します。
+診断で対象の claim と世代が自動的に特定されます。適用時も共有state lockとworktree lock内で再検証します。
 稼働中worker、不確かな起動・外部起動、世代変更、別repository、未完了のcompletion公開は保留します。
 起動状況が不確かな場合はDispatcherで照合してください。公開途中ならmarkerを修復し、
 元のcompletion IDでcompleteを再開します。停止確認後のinteractive / dispatch双方を扱えます。
@@ -153,7 +153,7 @@ Orchestuneの実行台帳（`ledger`）は、各タスクの作業ディレク�
 
 メモリ上の構造はサブレコードへ分割されましたが、ディスク上の永続化表現は厳格な互換性を維持しています。
 
-- **フラットJSONの不変性**: `run_state.json` に保存されるJSON形式は、`tests/fixtures/active_worktree_compat` が固定した #1122 merge後の main baseline と同一のフラットJSON構造（`_ACTIVE_FIELD_NAMES` の全36フィールドの固定順序、`completion_policy_config` がnullのときのキー省略により通常35キー）を維持します。T01の初期インベントリと後続のbaseline・cutover訂正は[移行契約](../../active-worktree-migration-contract.md)に保存されています。
+- **フラットJSONの不変性**: `run_state.json` に保存されるJSON形式は、`tests/fixtures/active_worktree_compat` が固定した #1122 merge後の main baseline と同一のフラットJSON構造（`_ACTIVE_FIELD_NAMES` の全36フィールドの固定順序、`completion_policy_config` がnullのときのキー省略により通常35キー）を維持します。T01の初期インベントリと後続のbaseline・cutover訂正は[移行契約](../../plans/active-worktree-migration-contract.md)に保存されています。
 - **schema_version 不導入**: 新たな `schema_version` や入れ子JSON構造は導入しないため、旧バージョンの Orchestune との間でファイル破損や相互運用性の問題が発生せず、ロールバック時も安全です。
 - **新規構築と互換読込の区別**: 新規の `LaunchInfo` / `ClaimInfo` / `ActiveCompletionJournal` は型・enum値・有限時刻・completion進行時のIDを検証し、`ActiveWorktree.from_records` でも全サブレコードを再検証します。codecだけが私有の `_legacy` 構築モードを有効にし、永続化境界で従来の検証を通った状態を互換読込します。このモードは読込レコードの置換で引き継ぎ、dataclass fieldやJSONには現れず、新規canonical構築で解除します。dispatchとclaim、live PIDとcompletionの有効な併存を禁止しません。
 - **明示的コーデック**: `ledger.active_codec`（`decode_active_worktree` / `encode_active_worktree`）が、メモリ上の入れ子表現とディスク上のフラットJSONとの間の双方向変換を単一所有します。
@@ -216,4 +216,4 @@ Orchestuneの実行台帳（`ledger`）は、各タスクの作業ディレク�
 | ロック未保持での保存拒否と、既存の排他条件が維持されている。 | T01 (#1123), T03 (#1125), T12 (#1134) | `tests/test_ledger_run_state.py`, `tests/test_active_worktree_codec.py` |
 | 日英の state-recovery 文書が更新されている。 | T14 (#1136, 本タスク) | `docs/ja/architecture/state-recovery.md`, `docs/en/architecture/state-recovery.md`, `tests/test_dependency_architecture_docs.py` |
 | 実行 OS に対応するローカル CI（Linux/macOS：`./scripts/local-ci.sh`、Windows：`.\scripts\local-ci.ps1`）がグリーンである。 | T01〜T14 各 PR | 全PRで `./scripts/local-ci.sh` 合格 |
-| 全35フィールド（任意設定を含む全36フィールド）の参照を列挙し、根拠付きで分類した。後続cutoverで判明した列挙漏れも記録している。 | T01 (#1123) および各タスク | [T01インベントリと追記されたT12訂正](../../active-worktree-migration-contract.md)、各 PR の Walkthrough / Impact Scope テーブル |
+| 全35フィールド（任意設定を含む全36フィールド）の参照を列挙し、根拠付きで分類した。後続cutoverで判明した列挙漏れも記録している。 | T01 (#1123) および各タスク | [T01インベントリと追記されたT12訂正](../../plans/active-worktree-migration-contract.md)、各 PR の Walkthrough / Impact Scope テーブル |

@@ -1,6 +1,6 @@
 ---
 name: "orchestune-worker"
-description: "Pull-side worker skill for participating machines/clones to claim eligible tasks via `orchestune claim --next`, delegate implementation to repo skills, and report completion."
+description: "Pull-side worker skill for participating machines/clones to claim eligible tasks via `orchestune agent claim --next`, delegate implementation to repo skills, and report completion."
 version: "1.0.0"
 category: "Development"
 input_schema:

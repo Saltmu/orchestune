@@ -47,6 +47,9 @@ class FakeForge(EventCommentForgeMixin):
     def check_auth(self) -> None:
         pass
 
+    def list_existing_label_names(self) -> set[str]:
+        return set()
+
     def ensure_labels(self, labels: tuple[LabelSpec, ...]) -> BootstrapResult:
         return BootstrapResult((), ())
 

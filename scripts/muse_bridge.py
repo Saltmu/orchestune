@@ -14,7 +14,7 @@ configured as a custom ``local-cmd`` for the ``local`` dispatch target, it
 
 Task completion itself is NOT signalled by this process exiting. The
 external agent does the work in the given worktree, opens the pull request
-and runs ``orchestune complete``; only after that does it write the done
+and runs ``orchestune agent complete``; only after that does it write the done
 marker that lets this supervisor exit 0. A ``blocked`` marker exits 1 and a
 timeout (disabled by default) exits 2.
 

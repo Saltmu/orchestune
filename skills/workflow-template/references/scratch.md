@@ -4,7 +4,7 @@ Create one repository-local, Git-ignored session directory before writing any
 plan or CLI body file:
 
 ```bash
-orchestune scratch create <artifact> <issue-or-task>
+orchestune agent scratch create <artifact> <issue-or-task>
 ```
 
 This generates `.orchestune/tmp/<artifact>-<issue-or-task>-<UTC timestamp>-<random>/`

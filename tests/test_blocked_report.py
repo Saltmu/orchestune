@@ -160,3 +160,34 @@ def test_build_triage_entry_keeps_inputs_and_resolved_command():
     assert "orchestune review status --pr" in entry.recommended_note
     counts["semantic-review"] = 0
     assert entry.counts["semantic-review"] == 1
+
+
+def test_external_execution_held_marker_and_recover_recommendation():
+    body = "<!-- orchestune:notice:external-execution-held -->\nheld notice"
+    assert classify_comment(body) == frozenset({"external-execution-held"})
+    command, note = recommended_action(21, _counts(**{"external-execution-held": 1}))
+    assert command == ("orchestune", "recover", "--issue", "21")
+    assert "--apply" not in command
+    assert "外部実行" in note
+    assert command_is_resolved(command)
+
+
+def test_done_label_coexistence_recommends_removing_blocked_label():
+    entry = build_triage_entry(
+        42,
+        "already done",
+        _counts(**{"external-execution-held": 1}),
+        has_comments=True,
+        status_labels=("status:done", "status:blocked-human-review"),
+    )
+    assert entry.has_done_label is True
+    assert entry.recommended_command == (
+        "gh",
+        "issue",
+        "edit",
+        "42",
+        "--remove-label",
+        "status:blocked-human-review",
+    )
+    assert "status:done" in entry.recommended_note
+    assert command_is_resolved(entry.recommended_command)

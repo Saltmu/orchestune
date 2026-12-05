@@ -62,11 +62,10 @@ def _status_inspection_command(parent_issue_number: int | None) -> str:
     return "orchestune status"
 
 
-def _release_to_review_command(issue_number: int, claim_id: str) -> str:
+def _release_to_review_command(issue_number: int, _claim_id: str) -> str:
     return (
         f"orchestune recover --issue {issue_number} "
-        f"--claim-id {claim_id} --release-to-review "
-        f'--reason "worker stopped" --apply'
+        f"--to blocked-human-review --apply"
     )
 
 

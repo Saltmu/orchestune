@@ -25,17 +25,19 @@ from orchestune.dispatch.doctor.models import (
     CODE_READINESS_DISCIPLINE,
     CODE_READINESS_EXECUTOR,
     CODE_READINESS_IGNORE,
+    CODE_READINESS_LABELS,
     CODE_READINESS_REVIEWER,
     CODE_STATE_CONTINUITY,
     OWNERSHIP_CODES,
 )
 from orchestune.dispatch.doctor.readiness import run_readiness_checks
+from orchestune.forge import ForgeError
 from orchestune.infra.process_utils import platform_ci_script_relative
 from orchestune.session_dirs import ORCHESTUNE_GITIGNORE_LINES
 
 
 def test_all_codes_ordering_and_length() -> None:
-    assert len(ALL_CODES) == 20
+    assert len(ALL_CODES) == 21
     assert ALL_CODES[0] == CODE_CONFIG_READABLE
     assert ALL_CODES[2] == CODE_ACTIONS_GROUP
     assert ALL_CODES[3] == CODE_ACTIONS_CANCEL
@@ -43,7 +45,7 @@ def test_all_codes_ordering_and_length() -> None:
 
     idx_cred = ALL_CODES.index(CODE_ACTIONS_CREDENTIALS)
     idx_serial = ALL_CODES.index(CODE_LOCAL_SERIALIZATION)
-    assert idx_serial - idx_cred == 8
+    assert idx_serial - idx_cred == 9
 
     readiness_slice = ALL_CODES[idx_cred + 1 : idx_serial]
     assert readiness_slice == (
@@ -54,6 +56,7 @@ def test_all_codes_ordering_and_length() -> None:
         CODE_READINESS_REVIEWER,
         CODE_READINESS_IGNORE,
         CODE_READINESS_AUTH,
+        CODE_READINESS_LABELS,
     )
     # Ensure ownership codes unchanged
     assert CODE_READINESS_DISCIPLINE not in OWNERSHIP_CODES
@@ -93,7 +96,7 @@ class TestDisciplineCheck:
         self, tmp_path: Path
     ) -> None:
         (tmp_path / "AGENTS.md").write_text(
-            "rules\norchestune complete --apply\n", encoding="utf-8"
+            "rules\norchestune agent complete --apply\n", encoding="utf-8"
         )
         diags = run_readiness_checks(tmp_path, {}, True, which_fn=lambda _: None)
         diag = next(d for d in diags if d.code == CODE_READINESS_DISCIPLINE)
@@ -104,7 +107,7 @@ class TestDisciplineCheck:
         self, tmp_path: Path
     ) -> None:
         (tmp_path / "CLAUDE.md").write_text(
-            "rules\norchestune complete --apply\n", encoding="utf-8"
+            "rules\norchestune agent complete --apply\n", encoding="utf-8"
         )
         diags = run_readiness_checks(tmp_path, {}, True, which_fn=lambda _: None)
         diag = next(d for d in diags if d.code == CODE_READINESS_DISCIPLINE)
@@ -117,7 +120,7 @@ class TestDisciplineCheck:
         agents_dir = tmp_path / ".agents"
         agents_dir.mkdir()
         (agents_dir / "AGENTS.md").write_text(
-            "rules\norchestune complete --apply\n", encoding="utf-8"
+            "rules\norchestune agent complete --apply\n", encoding="utf-8"
         )
         diags = run_readiness_checks(tmp_path, {}, True, which_fn=lambda _: None)
         diag = next(d for d in diags if d.code == CODE_READINESS_DISCIPLINE)
@@ -130,7 +133,7 @@ class TestDisciplineCheck:
         wf_dir = tmp_path / ".agents" / "skills" / "workflow-template"
         wf_dir.mkdir(parents=True)
         (wf_dir / "SKILL.md").write_text(
-            "Run `orchestune complete --apply`.\n", encoding="utf-8"
+            "Run `orchestune agent complete --apply`.\n", encoding="utf-8"
         )
         diags = run_readiness_checks(tmp_path, {}, True, which_fn=lambda _: None)
         diag = next(d for d in diags if d.code == CODE_READINESS_DISCIPLINE)
@@ -146,7 +149,7 @@ class TestDisciplineCheck:
         diags = run_readiness_checks(tmp_path, {}, True, which_fn=lambda _: None)
         diag = next(d for d in diags if d.code == CODE_READINESS_DISCIPLINE)
         assert diag.status == "warning"
-        assert "orchestune complete" in diag.message
+        assert "orchestune agent complete" in diag.message
         assert "AGENTS.md" in diag.evidence
         assert "orchestune-readiness" in diag.remediation
 
@@ -558,6 +561,9 @@ class TestAuthCheck:
             def get_authenticated_user(self) -> str:
                 return "octocat"
 
+            def list_existing_label_names(self) -> set[str]:
+                return set()
+
         diags = run_readiness_checks(
             tmp_path,
             {},
@@ -602,3 +608,111 @@ def test_run_doctor_integration_and_clean_exit(
     assert len(readiness_diags) >= 6
     assert all(d.status in ("ok", "warning") for d in readiness_diags)
     assert not report.has_error
+
+
+class TestLabelsCheck:
+    def test_labels_omitted_when_offline(self, tmp_path: Path) -> None:
+        diags = run_readiness_checks(tmp_path, {}, True, online=False)
+        assert not any(d.code == CODE_READINESS_LABELS for d in diags)
+
+    def test_labels_warning_when_auth_failed(self, tmp_path: Path) -> None:
+        class FailingForge:
+            def check_auth(self) -> None:
+                raise ForgeError("not authenticated")
+
+            def get_authenticated_user(self) -> str:
+                return ""
+
+            def list_existing_label_names(self) -> set[str]:
+                raise AssertionError("should not list labels when auth fails")
+
+        diags = run_readiness_checks(
+            tmp_path,
+            {},
+            True,
+            online=True,
+            which_fn=lambda cmd: "/bin/gh" if cmd == "gh" else None,
+            forge_factory=FailingForge,
+        )
+        diag = next(d for d in diags if d.code == CODE_READINESS_LABELS)
+        assert diag.status == "warning"
+        assert "doctor --fix" in (diag.remediation or "")
+
+    def test_labels_ok_when_all_required_present(self, tmp_path: Path) -> None:
+        from orchestune.forge import REQUIRED_LABELS
+
+        class CompleteForge:
+            def check_auth(self) -> None:
+                pass
+
+            def get_authenticated_user(self) -> str:
+                return "octocat"
+
+            def list_existing_label_names(self) -> set[str]:
+                return {spec.name for spec in REQUIRED_LABELS}
+
+        diags = run_readiness_checks(
+            tmp_path,
+            {},
+            True,
+            online=True,
+            which_fn=lambda cmd: "/bin/gh" if cmd == "gh" else None,
+            forge_factory=CompleteForge,
+        )
+        diag = next(d for d in diags if d.code == CODE_READINESS_LABELS)
+        assert diag.status == "ok"
+        assert diag.evidence == (
+            f"present: {len(REQUIRED_LABELS)}/{len(REQUIRED_LABELS)}",
+        )
+
+    def test_labels_warning_lists_missing_labels(self, tmp_path: Path) -> None:
+        from orchestune.forge import REQUIRED_LABELS
+
+        present = {spec.name for spec in REQUIRED_LABELS[:-2]}
+        expected_missing = tuple(spec.name for spec in REQUIRED_LABELS[-2:])
+
+        class PartialForge:
+            def check_auth(self) -> None:
+                pass
+
+            def get_authenticated_user(self) -> str:
+                return "octocat"
+
+            def list_existing_label_names(self) -> set[str]:
+                return present
+
+        diags = run_readiness_checks(
+            tmp_path,
+            {},
+            True,
+            online=True,
+            which_fn=lambda cmd: "/bin/gh" if cmd == "gh" else None,
+            forge_factory=PartialForge,
+        )
+        diag = next(d for d in diags if d.code == CODE_READINESS_LABELS)
+        assert diag.status == "warning"
+        assert diag.evidence == expected_missing
+        assert "doctor --fix" in (diag.remediation or "")
+
+    def test_labels_warning_on_forge_error(self, tmp_path: Path) -> None:
+        class BrokenLabelsForge:
+            def check_auth(self) -> None:
+                pass
+
+            def get_authenticated_user(self) -> str:
+                return "octocat"
+
+            def list_existing_label_names(self) -> set[str]:
+                raise ForgeError("api unavailable")
+
+        diags = run_readiness_checks(
+            tmp_path,
+            {},
+            True,
+            online=True,
+            which_fn=lambda cmd: "/bin/gh" if cmd == "gh" else None,
+            forge_factory=BrokenLabelsForge,
+        )
+        diag = next(d for d in diags if d.code == CODE_READINESS_LABELS)
+        assert diag.status == "warning"
+        assert "api unavailable" in diag.message

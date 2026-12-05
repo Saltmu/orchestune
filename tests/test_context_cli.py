@@ -1,4 +1,4 @@
-"""`orchestune context` rebuilds and exports without a preview/apply switch."""
+"""`orchestune agent context` rebuilds and exports without a preview/apply switch."""
 
 from __future__ import annotations
 
@@ -32,9 +32,9 @@ def _forge() -> FakeForge:
 
 
 def test_command_is_registered_for_lazy_import() -> None:
-    from orchestune.cli import _COMMAND_SPECS
+    from orchestune.cli import _AGENT_COMMAND_SPECS
 
-    spec = next(item for item in _COMMAND_SPECS if item.name == "context")
+    spec = next(item for item in _AGENT_COMMAND_SPECS if item.name == "context")
     assert spec.module == "orchestune.context.cli"
     assert spec.function == "main"
     assert spec.exit_with_return is True

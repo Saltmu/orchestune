@@ -27,7 +27,7 @@ Step 11 のレビューループにおける低頻度・例外プロトコルで
    `repository`、`reviewer`、`round`、`trigger_id`、`triggered_at`、`requested_head_sha`、`current_head_sha`、`reviewed_head_sha`、`review_target_sha` は投稿済みトリガーと MCP 証跡からオンライン時と同じ意味で算出されます（`review_commit`、トリガーの head が取得した current head と一致する場合のみ `trigger_head_verified`、それ以外は `unknown`）。
    過去ラウンド、後の編集、過去レビューのインラインコメント、トリガーコメント、テレメトリは当該ラウンドの結果には含まれません。ラウンド `n >= 2` では投稿済みトリガー本文内の判断表も検証します（`reply_validation`。任意の `--body-file` を渡す場合は一致が必須です）。
    Exit 0 は取得完了のみを意味します。Exit 11/30 の場合は新規トリガーを打たずに再取得・再評価してください。過去ラウンドは参考情報であり、完了証跡には使えません。
-   Step 5/6 の条件を満たさない場合やスナップショット後に PR HEAD が進んだ場合は `done` に進めないでください。`orchestune complete` 自身が最新証跡を再検証するため、この JSON 単体でゲートは通過しません。
+   Step 5/6 の条件を満たさない場合やスナップショット後に PR HEAD が進んだ場合は `done` に進めないでください。`orchestune agent complete` 自身が最新証跡を再検証するため、この JSON 単体でゲートは通過しません。
 
 ## 最終ラウンドの判断投稿（ラウンド上限）
 
@@ -57,6 +57,6 @@ parent_issue_number: null
    未投稿の場合は、`review-reply.md` の最初の非空行を `<!-- orchestune:review-reply -->` とし、続けて `Round X/5` とラウンド `r` の `orchestune-review-judgments` ブロックを記述します。再レビューを誘発しないよう、`@<bot> review` や trigger・round・head・selection マーカーは絶対に含めないでください。
    1 回だけ投稿します：CLI/gh では `gh pr comment <PR_NUMBER> --body-file <session-dir>/review-reply.md`、GitHub MCP バックエンドでは同ファイル本文を `issue_comments` へ投稿します。
 4. 検証と完了: 返却されたコメント ID と URL を保存します。投稿レスポンスが不明な場合は次の操作の前に再取得して確認し、未確認のまま再送しないでください。
-   投稿確認後、`orchestune complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> --review-reply <session-dir>/review-reply.md` を実行します。ゲートが各フォローアップ Issue を再検証し（参照失敗時は `evidence_missing`）、`required_deferred` を記録します。`complete` が失敗してもコメントを再投稿しないでください。
-5. フォールバック（blocked）: 最終ラウンド後にすでに HEAD がレビュー済み HEAD と異なっている場合（手順スキップ・Exit 12 で検知・上限超過トリガー等）、完了ゲートは HEAD 不一致として拒否します。上記と同様に最終判断表を投稿したうえで、`orchestune complete --apply --issue <N> --result blocked --reason review-round-limit` を実行してください。
+   投稿確認後、`orchestune agent complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> --review-reply <session-dir>/review-reply.md` を実行します。ゲートが各フォローアップ Issue を再検証し（参照失敗時は `evidence_missing`）、`required_deferred` を記録します。`complete` が失敗してもコメントを再投稿しないでください。
+5. フォールバック（blocked）: 最終ラウンド後にすでに HEAD がレビュー済み HEAD と異なっている場合（手順スキップ・Exit 12 で検知・上限超過トリガー等）、完了ゲートは HEAD 不一致として拒否します。上記と同様に最終判断表を投稿したうえで、`orchestune agent complete --apply --issue <N> --result blocked --reason review-round-limit` を実行してください。
    `--max-rounds` で引き下げた上限は最終ラウンドではないため、上限到達時は `deferred` ではなくこの `blocked` エスカレーションで終了します。

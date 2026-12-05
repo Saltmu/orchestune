@@ -145,7 +145,7 @@ def format_integrator_warning_guidance(
     commands: list[str] = []
     if parent is not None and parent > 0:
         commands.append(f"orchestune status -p {parent}")
-        commands.append(f"orchestune blocked -p {parent} --detail")
+        commands.append(f"orchestune status -p {parent} --detail")
     if isinstance(pr, int) and not isinstance(pr, bool) and pr > 0:
         commands.append(f"orchestune review status --pr {pr}")
     if not commands:

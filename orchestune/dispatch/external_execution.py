@@ -174,6 +174,7 @@ def hold_if_not_stopped(
 
 def _hold_notice(hold: ExternalExecutionHold) -> str:
     return (
+        f"<!-- orchestune:notice:{HELD_NOTICE_KIND} -->\n"
         f"外部実行の停止を確認できないため、自動回収（{hold.reason}）を見送り、"
         "status:blocked-human-reviewへ送りました。\n"
         f"実行状態: `{hold.runtime_state}`（external_id: `{hold.external_id}`）\n"
@@ -191,11 +192,16 @@ def send_hold_to_human_review(
     """保持時に`status:blocked-human-review`へ送る。台帳は一切変更しない。
 
     すでに人間確認ラベルが付いている場合は通知を重複させない。
+    すでに`status:done`が付いている場合は完了結果を優先し、
+    `status:blocked-human-review`を追加せず完了保持通知のみ行う。
     API失敗でも台帳は保持される（呼び出し側は解放しない）。
     """
     if StatusLabel.BLOCKED_HUMAN_REVIEW in status_labels:
         return False
     try:
+        if StatusLabel.DONE in status_labels:
+            notify_completed_hold(hold, config)
+            return False
         apply_human_review_escalation(
             hold.issue_number,
             status_labels,

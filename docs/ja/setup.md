@@ -13,11 +13,11 @@ Orchestuneのインストール方法、各種AIアシスタント（Claude Code
 Orchestuneは「エージェントが標準開発ワークフローに従って実装し、CIと子レビュー証跡ゲート（既定）を通過した子タスクが自動で統合される」ことを前提に設計されています。導入先のリポジトリが以下を満たしていない場合、期待通りのトレーサビリティ・品質は得られません。導入前に必ず確認してください。
 
 1. **(a) エージェント規律を定義したファイルまたは開発ワークフロースキルが存在すること**
-   `AGENTS.md` / `CLAUDE.md` やカスタム開発スキルなど、対象リポジトリでエージェントに遵守させたい開発ワークフロー（TDD、Issue起票、`orchestune claim`、`orchestune complete`、PR作成規約等）を明文化したファイルを用意してください。Orchestuneディスパッチャーが送るエージェントへの指示は「標準開発ワークフローに従って実装してください」という一文のみで、その実体の定義は導入先リポジトリ側の責務です。未導入の場合は、`orchestune skills install --target all --scope project` 実行時に汎用テンプレート `workflow-template` が自動で同時導入されます。既存の規律ファイル・開発スキルがある場合は上書きせず、不足している `orchestune complete` 等の手順マージが提案されます。
+   `AGENTS.md` / `CLAUDE.md` やカスタム開発スキルなど、対象リポジトリでエージェントに遵守させたい開発ワークフロー（TDD、Issue起票、`orchestune agent claim`、`orchestune agent complete`、PR作成規約等）を明文化したファイルを用意してください。Orchestuneディスパッチャーが送るエージェントへの指示は「標準開発ワークフローに従って実装してください」という一文のみで、その実体の定義は導入先リポジトリ側の責務です。未導入の場合は、`orchestune skills install --target all --scope project` 実行時に汎用テンプレート `workflow-template` が自動で同時導入されます。既存の規律ファイル・開発スキルがある場合は上書きせず、不足している `orchestune agent complete` 等の手順マージが提案されます。
 2. **(b) 自動マージを任せられる厚さの品質ゲート（CI）が存在すること**
    Orchestuneの子タスクレベルには人間によるレビューゲートが存在しません。CIに加え、子レビュー証跡ゲートが既定の `required` モードで自動ゲートとして働き、親ブランチ更新前に各子のレビュー合格証跡（`verdict=pass`、マージ対象SHAとの一致）を検証します（詳細は[ディスパッチ・統合・監視 §2.5](usage/dispatch-and-integration.md#25-子レビュー証跡ゲートと第2層セマンティックレビューゲート)および[Architecture & Design](architecture.md)を参照）。ただし、`child-review-gate = "off"` を明示すると証跡検証は省略され、ゲートが有効でもレビュー判断はLLMによるものです。機械的な正しさの担保はCIに依存するため、スモークテスト程度のCIだけでは、自動で統合されるコードの品質を十分に担保できません。
 3. **(c) `ci_command` を自リポジトリのCIエントリーポイントに設定すること**
-   `orchestune.toml` のトップレベル、または `pyproject.toml` の `[tool.orchestune]` に、例えば `ci-command = "make ci"` や `"npm run ci"` を設定してください。CLI の `--ci-command` はありません。未設定の場合、POSIX は `scripts/local-ci.sh`、Windows は `scripts/local-ci.ps1` があるときだけ既定値を使います。無い場合、apply の dispatch はレポート予約やタスク状態変更より前に終了コード 2 で停止します。プレビューは利用できます。`orchestune complete` は primary checkout の設定を読み、タスク worktree で実行し、成功して HEAD・tree が変わらず worktree が clean な場合に証跡を記録します。`config init` はローカルスクリプト、Makefile、package.json、pytest 設定から候補を提示し、候補コマンドは実行しません。Windows 環境のパスを指定する場合は、スラッシュ区切り（例: `"./scripts/local-ci.ps1"`）または配列形式（例: `["powershell", "-File", ".\\scripts\\local-ci.ps1"]`）を使用してください。文字列指定でのバックスラッシュ記法は POSIX エスケープによるパス破損を防ぐため早期検知・拒否されます。
+   `orchestune.toml` のトップレベル、または `pyproject.toml` の `[tool.orchestune]` に、例えば `ci-command = "make ci"` や `"npm run ci"` を設定してください。CLI の `--ci-command` はありません。未設定の場合、POSIX は `scripts/local-ci.sh`、Windows は `scripts/local-ci.ps1` があるときだけ既定値を使います。無い場合、apply の dispatch はレポート予約やタスク状態変更より前に終了コード 2 で停止します。プレビューは利用できます。`orchestune agent complete` は primary checkout の設定を読み、タスク worktree で実行し、成功して HEAD・tree が変わらず worktree が clean な場合に証跡を記録します。`config init` はローカルスクリプト、Makefile、package.json、pytest 設定から候補を提示し、候補コマンドは実行しません。Windows 環境のパスを指定する場合は、スラッシュ区切り（例: `"./scripts/local-ci.ps1"`）または配列形式（例: `["powershell", "-File", ".\\scripts\\local-ci.ps1"]`）を使用してください。文字列指定でのバックスラッシュ記法は POSIX エスケープによるパス破損を防ぐため早期検知・拒否されます。
 
 導入前の準備状況（(a)〜(c)、実行先、レビュー担当、gitignore、認証）は、`orchestune doctor --execution-mode local`（認証確認を含む場合は `--online`）で一括診断できます。不足項目がある場合は warning として直すコマンドや設定例が提示されます。
 
@@ -142,7 +142,7 @@ AIエージェントに `orchestune` / `orchestune-provision` / `orchestune-disp
 > [!NOTE]
 > Codex、Antigravity IDE、Antigravity CLI はプロジェクトスコープにおいて `.agents/skills/` ディレクトリを共有します。Orchestune は同一物理ディレクトリへの重複配置を自動で集約します。
 >
-> Grok CLI は `~/.agents/skills/`（Codex のユーザー配置先）や Claude Code のスキルも読み込むため、Codex／Claude 向けに入れたスキルが Grok からも見えることがあります。同名スキルがある場合にどちらが優先されるかは公式ドキュメントに記載がなく、Orchestune は配置を自動的に省略しません。Grok だけに入れたい場合は `--target grok` を指定してください。`--target all` には Grok も含まれます。非推奨の `orchestune setup` は Grok へ配置しないため、`orchestune skills install --target grok` を使ってください。
+> Grok CLI は `~/.agents/skills/`（Codex のユーザー配置先）や Claude Code のスキルも読み込むため、Codex／Claude 向けに入れたスキルが Grok からも見えることがあります。同名スキルがある場合にどちらが優先されるかは公式ドキュメントに記載がなく、Orchestune は配置を自動的に省略しません。Grok だけに入れたい場合は `--target grok` を指定してください。`--target all` には Grok も含まれます。Grok 向けのスキル配置には `orchestune skills install --target grok` を使ってください。
 
 ### スキルのインストール (`orchestune skills install`)
 
@@ -167,7 +167,7 @@ orchestune skills install --target codex --scope project
 `orchestune skills install --target all --scope project` は、対象プロジェクトの規律ドキュメント（`AGENTS.md` / `CLAUDE.md` / `.agents/AGENTS.md`）および既存カスタムスキル（`.agents/skills/*` / `.claude/skills/*` / `.grok/skills/*`）を検査し、状況に応じて次の通り動作します：
 
 - **開発スキル・規律ドキュメントが未存在の場合**: 標準スキルに加えて `workflow-template` を自動で同時導入します（プレースホルダー `<CI_ENTRYPOINT>` 等はプロジェクト固有コマンドへ置換してください）。
-- **既存の開発スキル・規律ドキュメントが存在し `orchestune complete` が未記載の場合**: 既存ファイルを上書きせず、不足している `orchestune claim` / `orchestune complete` 手順のマージ提案（および `orchestune-readiness` スキルでの差分作成案内）を表示します。
+- **既存の開発スキル・規律ドキュメントが存在し `orchestune agent complete` が未記載の場合**: 既存ファイルを上書きせず、不足している `orchestune agent claim` / `orchestune agent complete` 手順のマージ提案（および `orchestune-readiness` スキルでの差分作成案内）を表示します。
 - **明示的なフラグ制御**:
   ```bash
   # 既存スキルがある場合でも標準スキルと workflow-template を両方配置する
@@ -196,15 +196,15 @@ orchestune skills doctor --target all --scope project --offline
 ```
 
 > [!TIP]
-> **旧セットアップからの移行**: 以前の `orchestune setup` コマンドや手動シンボリックリンクで配置していた場合は、`orchestune skills install --target all --scope user --migrate-legacy` を実行することで、管理された新形式へ安全に移行できます。旧 `orchestune setup` コマンドは非推奨です。`orchestune skills install` は経由せず、Claude Code、Codex CLI、Antigravity のユーザー用スキルディレクトリへ直接リンクを作ります（シンボリックリンクの権限がない Windows ではコピー）。manifest では管理されないため、`orchestune skills install` を使ってください。
+> **旧セットアップからの移行**: 以前のバージョンや手動シンボリックリンクで配置していた場合は、`orchestune skills install --target all --scope user --migrate-legacy` を実行することで、manifest 管理された新形式へ安全に移行できます。
 
-### 作業用セッションディレクトリの作成 (`orchestune scratch create`)
+### 作業用セッションディレクトリの作成 (`orchestune agent scratch create`)
 
-サブエージェントやスキルが一時的な計画・分解・レビュー成果物を作成する際は、`orchestune scratch` コマンドを使用します:
+サブエージェントやスキルが一時的な計画・分解・レビュー成果物を作成する際は、`orchestune agent scratch` コマンドを使用します:
 
 ```bash
 # .orchestune/tmp/<artifact>-<issue-or-task>-<timestamp>-<uuid>/ を作成してパスを出力
-orchestune scratch create plan 1191
+orchestune agent scratch create plan 1191
 ```
 
 このコマンドは対象プロジェクトの `.gitignore` に `.orchestune/tmp/` が指定されていることを確認し、一時ファイルの誤コミットを未然に防ぎます。
@@ -321,7 +321,7 @@ PATH 上の `claude` と `codex` が片方だけの場合、上書きのない `
 - **ログと usage**: 出力はNDJSON（`--output-format streaming-json`）として `logs/<branch-slug>.log` に追記されます。JSONスキーマが公開されていないため、汎用の usage パーサだけが適用されます。`usage.input_tokens` / `output_tokens` が見つからなければ usage は取得できず、`max_tokens_per_task` を設定していても判定は `unknown`（`allowed` ではない）になります。モデル名や料金を推測で埋めることはありません。
 - **対象外**: セッション上限検知（#1270）は `claude-cli` 専用のため、Grokの上限到達は通常の early-death / reclaim として扱われます。
 
-別途、許可設定ファイルを準備するステップは不要です。`orchestune bootstrap`は必須のGitHubラベルの起票のみを行います。
+別途、許可設定ファイルを準備するステップは不要です。`orchestune doctor --fix`は必要に応じた空リポジトリ初期化と必須のGitHubラベルの起票を行います。
 
 ### CLIを持たないエージェントへの橋渡し（Muse bridge、実験的）
 
@@ -338,10 +338,10 @@ task-timeout-seconds = 0
 
 1. ディスパッチャがタスクをclaimしてworktreeを作成し、ローカルCLIとまったく同じようにスーパーバイザをデタッチドプロセスとして起動します。
 2. スーパーバイザは `request-<issue>.json`（Issue、ブランチ、worktree、コンテキストのパス、自PID）をinboxディレクトリ（既定は `~/.orchestune-muse/inbox`、`--inbox-dir` または環境変数 `ORCHESTUNE_MUSE_INBOX_DIR` で変更可）へ原子的に書き、待機中は `heartbeat-<issue>.txt` を更新し続けます。
-3. 外部エージェントがinboxを監視し、指定されたworktreeで作業して、プルリクエストを作成し、そのworktreeから `orchestune complete` を実行します。その後に初めて、マーカー `done-<issue>.json` に `{"status": "done"}`（続けられない場合は `{"status": "blocked", "reason": "..."}`）を書きます。
+3. 外部エージェントがinboxを監視し、指定されたworktreeで作業して、プルリクエストを作成し、そのworktreeから `orchestune agent complete` を実行します。その後に初めて、マーカー `done-<issue>.json` に `{"status": "done"}`（続けられない場合は `{"status": "blocked", "reason": "..."}`）を書きます。
 4. スーパーバイザは `done` で終了コード0、`blocked` で1、タイムアウト（`--timeout-seconds`、既定 `0` = 無期限に待つ）で2を返します。
 
-成立の鍵は2つの契約です。第一に、タスク完了はスーパーバイザの終了ではなく `orchestune complete`（Outcome Recordと `status:done` ラベル）で捕捉されます。マーカーはスーパーバイザへの終了合図にすぎません。第二に、エージェントの作業中、スーパーバイザは生き続けます。`early-death-window-seconds` 以内にコミットなしで終了したローカルプロセスは起動失敗として再キューされるため、「ファイルを書いて即終了する」橋渡しは成立しません。同じ理由で `task-timeout-seconds = 0`（またはエージェントの想定作業時間より長い値）を設定してください。ディスパッチャとエージェントはinboxディレクトリを共有する必要があるため、実運用では両方を同じホストで動かします。ローカルCLIディスパッチと同じ構図で、自分のVMがワーカーになる形です。
+成立の鍵は2つの契約です。第一に、タスク完了はスーパーバイザの終了ではなく `orchestune agent complete`（Outcome Recordと `status:done` ラベル）で捕捉されます。マーカーはスーパーバイザへの終了合図にすぎません。第二に、エージェントの作業中、スーパーバイザは生き続けます。`early-death-window-seconds` 以内にコミットなしで終了したローカルプロセスは起動失敗として再キューされるため、「ファイルを書いて即終了する」橋渡しは成立しません。同じ理由で `task-timeout-seconds = 0`（またはエージェントの想定作業時間より長い値）を設定してください。ディスパッチャとエージェントはinboxディレクトリを共有する必要があるため、実運用では両方を同じホストで動かします。ローカルCLIディスパッチと同じ構図で、自分のVMがワーカーになる形です。
 
 ---
 
@@ -359,12 +359,12 @@ task-timeout-seconds = 0
 | not-needed review、Integrator、Semantic Reviewの起動／復旧、親ブランチ更新、子／親Issue完了 | dispatch開始から後処理終了まで直列化を維持 | 各ローカルロック／ref競合検出は局所的な防御 |
 | run-state、intent journal、review状態、worktree、実行中PID | 1つの運用所有者が継続して管理し、移管時に状態を引き継ぐ | 同時実行を止めるだけではローカル状態の消失・他マシンのPIDを復元できない |
 
-- 「単一実行者」は**制御・統合プレーン（`dispatch` / `gc` / Integrator）**の契約です。複数マシンからの同時 `dispatch` は引き続き非サポートです。一方、**実行ワーカー**は複数マシン・別 clone からの **Pull 参加（`orchestune claim --next`）** を公式サポートしており、Git ref の CAS リース（`refs/orchestune/leases/issue-<N>`）と 3 層分散 Footprint 照合（ローカル `active_worktrees`・リモートリース・オープン PR / `status:in-progress` フォールバック）で保護されます。通常の `claim`／`complete` も各所有権・状態ロック契約に従って併用できます。
+- 「単一実行者」は**制御・統合プレーン（`dispatch` / `gc` / Integrator）**の契約です。複数マシンからの同時 `dispatch` は引き続き非サポートです。一方、**実行ワーカー**は複数マシン・別 clone からの **Pull 参加（`orchestune agent claim --next`）** を公式サポートしており、Git ref の CAS リース（`refs/orchestune/leases/issue-<N>`）と 3 層分散 Footprint 照合（ローカル `active_worktrees`・リモートリース・オープン PR / `status:in-progress` フォールバック）で保護されます。通常の `claim`／`complete` も各所有権・状態ロック契約に従って併用できます。
 - 定期実行する `orchestune gc --apply`は、dispatchと同じ直列化スコープ（Actionsでは同じgroup）へ入れます。`orchestune recover --apply` などの一回限りの操作は、制御実行者の停止を確認してから行います。
 - 契約外の構成（独立した状態からの同時実行）では、起動予約の上書きや同一タスクの重複選出が起こり得ます。
 - run-stateロックは `execute_cycle` のサイクル部分だけを覆い、その後のnot-needed reviewのポーリング・Integrator（Semantic Reviewを含む）・親Issue完了・報告は覆いません。CLI全体の直列化は、単一所有者またはActionsのgroupという運用で担保します。ローカルロックがCLI全体を保護しているわけではありません。
 - ローカル継続運転（`orchestune dispatch --apply --loop`）時は、既存のサイクル内ロック `run_state.lock` に加えて、ループ全期間を保持する排他ロック `.dispatch-loop.lock`（`run_state_path` から導出され、linked worktree からも primary checkout の同一ファイルへ解決）が取得されます。
-  - **保護範囲**: 同一ローカル clone（linked worktree を含む）内での二重 `orchestune dispatch --apply --loop` 起動を終了コード `2` で即座に拒否します。サイクル間の待機中は `run_state.lock` を保持しないため、`orchestune claim` / `orchestune complete` / `orchestune status` を阻害しません。
+  - **保護範囲**: 同一ローカル clone（linked worktree を含む）内での二重 `orchestune dispatch --apply --loop` 起動を終了コード `2` で即座に拒否します。サイクル間の待機中は `run_state.lock` を保持しないため、`orchestune agent claim` / `orchestune agent complete` / `orchestune status` を阻害しません。
   - **非保護範囲**: GitHub Actions ランナー、別 clone、別マシン、外部 cron との同時実行は `.dispatch-loop.lock` では防げません。**ローカル `--loop` 運用時は GitHub Actions の定期 dispatch workflow を無効化してください**（同時併用禁止）。
 
 ### 6.2 所有者の単位と移管
@@ -520,7 +520,7 @@ orchestune.toml
 .orchestune/
 ```
 
-- **全コマンド共通のパス解決と Split-Brain 防止**: `orchestune dispatch`・`maintenance` に加え、`resolve_claim_workspace()` を使用する `orchestune claim`・`complete`・`gc`・`recover` も、`明示 CLI 引数（--state 等）` → `orchestune.toml` / `pyproject.toml`（`[tool.orchestune]`） → `従来既定値（run_state.json / worktrees）` の優先順位で実効パスを解決します。これにより、`.orchestune/runtime/` を設定したリポジトリでも `dispatch` と単独コマンド間の Split-Brain が発生しません（なお、`orchestune status` は既定で `run_state.json` を参照するため、`.orchestune/runtime/` 配置時は `--run-state-path .orchestune/runtime/run_state.json` を指定してください）。
+- **全コマンド共通のパス解決と Split-Brain 防止**: `orchestune dispatch`・`maintenance` に加え、`resolve_claim_workspace()` を使用する `orchestune agent claim`・`complete`・`gc`・`recover` も、`明示 CLI 引数（--state 等）` → `orchestune.toml` / `pyproject.toml`（`[tool.orchestune]`） → `従来既定値（run_state.json / worktrees）` の優先順位で実効パスを解決します。これにより、`.orchestune/runtime/` を設定したリポジトリでも `dispatch` と単独コマンド間の Split-Brain が発生しません（なお、`orchestune status` は既定で `run_state.json` を参照するため、`.orchestune/runtime/` 配置時は `--run-state-path .orchestune/runtime/run_state.json` を指定してください）。
 - **`orchestune doctor` による `.gitignore` 検査**: `dispatch.readiness.ignore`（`_check_ignore()`）は、設定が有効な場合に `orchestune.toml` と `.orchestune/` に加えて解決済みの実効ランタイムパス 6 件（`run-state-path`・`events-log-path`・`not-needed-review-state-path`・`log-dir`・`worktree-root`・`report-dir`）の `.gitignore` 除外を検査します。`.orchestune/` 配下以外に配置されたパスに除外漏れがある場合は `warning` となり、不足パターンまたは `.orchestune/runtime/` 配下への移行案内が `remediation` に表示されます。
 
 #### 既存ルート直下配置からの手動移行手順

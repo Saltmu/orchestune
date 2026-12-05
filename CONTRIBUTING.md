@@ -46,7 +46,7 @@ Running `./scripts/local-ci.sh` (`--mode full`) with cold caches takes ~10 minut
 
 | Environment | Recommended `ci-evidence-source` | Local CI command | Notes |
 | :--- | :--- | :--- | :--- |
-| **Remote VM (GitHub Actions enabled, recommended)** | `"local-fast-and-remote"` | `./scripts/local-ci.sh --mode fast` | Set `ci-evidence-source = "local-fast-and-remote"` and `required-ci-checks = ["ci (ubuntu-latest)", "ci (windows-latest)"]` in your local `orchestune.toml` (git-ignored). Keeps local verification under 2 minutes while `orchestune complete` still fail-closed verifies remote `full` Required Checks. |
+| **Remote VM (GitHub Actions enabled, recommended)** | `"local-fast-and-remote"` | `./scripts/local-ci.sh --mode fast` | Set `ci-evidence-source = "local-fast-and-remote"` and `required-ci-checks = ["ci (ubuntu-latest)", "ci (windows-latest)"]` in your local `orchestune.toml` (git-ignored). Keeps local verification under 2 minutes while `orchestune agent complete` still fail-closed verifies remote `full` Required Checks. |
 | **Offline / Actions-disabled VM (default)** | `"local"` (default) | `./scripts/local-ci.sh --mode full` | Warm up `uv sync` and `quint-check.sh` via `./scripts/setup-vm-env.sh` beforehand, and run with `ORCHESTUNE_TEST_WORKERS=2` and shared `MYPY_CACHE_DIR` (enabled by default). Allow >600s command timeout on the initial cold run. |
 
 For details on the 2-CPU VM environment variable profile, see [`docs/en/usage/claim-and-complete.md` (Local CI Modes and 2-CPU VM Profile)](docs/en/usage/claim-and-complete.md#local-ci-modes-fast--full-and-2-cpu-vm-profile).

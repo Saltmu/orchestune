@@ -193,7 +193,7 @@ def _check_project_workflow(
     if detection.status == "custom_complete":
         status, msg = (
             "ok",
-            "Project workflow discipline/skills cover orchestune complete",
+            "Project workflow discipline/skills cover orchestune agent complete",
         )
     elif detection.status == "workflow_template":
         status = "ok"
@@ -203,7 +203,7 @@ def _check_project_workflow(
     elif detection.status == "merge_recommended":
         status = "warning"
         msg = (
-            "Existing discipline/skill files found without 'orchestune complete'; "
+            "Existing discipline/skill files found without 'orchestune agent complete'; "
             "merge Orchestune completion procedures to avoid claim-only workflows"
         )
         details["merge_guidance"] = list(format_merge_guidance_lines(detection))

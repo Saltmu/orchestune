@@ -8,20 +8,27 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
 
+from orchestune.blocked_report import (
+    CATEGORIES,
+    BlockedIssueTriage,
+    build_triage_entry,
+    classify_comments,
+)
 from orchestune.claim.workspace import resolve_relative_to
 from orchestune.config_contracts import ConfigError
 from orchestune.forge import Forge
-from orchestune.infra.cli_guidance import render_guidance
+from orchestune.infra.cli_guidance import quote_command, render_guidance
 from orchestune.infra.repository_config import find_and_load_config_file
 from orchestune.integrator.attempt import OpenAttempt, find_open_attempts
 from orchestune.issue_parsing import ChildDiscoveryResult, find_children_by_parent
 from orchestune.labels import StatusLabel
 from orchestune.ledger.run_state import load_run_state_readonly
+from orchestune.models import IssueRecord
 from orchestune.operator_guidance import (
     EvidenceState,
     GuidanceAction,
@@ -150,6 +157,8 @@ class ParentStatusSnapshot:
     next_actions: OperatorGuidance
     report_dir: Path
     report_dir_note: str | None
+    blocked_triage: tuple[BlockedIssueTriage, ...] | None = None
+    blocked_triage_note: str | None = None
 
 
 def _require_parent(number: object) -> int:
@@ -289,6 +298,7 @@ def build_parent_status_snapshot(
     *,
     cache: ParentObservationCache | None = None,
     label_cache: dict[int, tuple[float, tuple[str, ...]]] | None = None,
+    detail: bool = False,
 ) -> ParentStatusSnapshot:
     """親ダッシュボード 1 画面分の観測を組み立てる。読み取りに失敗しても例外にしない。"""
     observation_cache = cache if cache is not None else ParentObservationCache()
@@ -315,6 +325,9 @@ def build_parent_status_snapshot(
         attempt_rollup,
         integration,
     )
+    triage_entries, triage_note = _parent_blocked_triage(
+        forge, request.parent_issue, children, detail=detail
+    )
     return _snapshot(
         request,
         report_dir,
@@ -323,6 +336,8 @@ def build_parent_status_snapshot(
         integration,
         attempt_rollup,
         guidance,
+        triage_entries,
+        triage_note,
     )
 
 
@@ -334,6 +349,8 @@ def _snapshot(
     integration: IntegrationRollup,
     attempts: AttemptRollup,
     guidance: OperatorGuidance,
+    blocked_triage: tuple[BlockedIssueTriage, ...] | None = None,
+    blocked_triage_note: str | None = None,
 ) -> ParentStatusSnapshot:
     return ParentStatusSnapshot(
         parent_issue=request.parent_issue,
@@ -345,6 +362,8 @@ def _snapshot(
         next_actions=guidance,
         report_dir=report_dir.path,
         report_dir_note=report_dir.note,
+        blocked_triage=blocked_triage,
+        blocked_triage_note=blocked_triage_note,
     )
 
 
@@ -573,11 +592,27 @@ def _blocked_action(
     parent: int, children: ChildDiscoveryResult | None
 ) -> GuidanceAction | None:
     label = StatusLabel.BLOCKED_HUMAN_REVIEW.value
-    if children is None or not any(label in issue.labels for issue in children.issues):
+    if children is None:
         return None
+    blocked = sorted(
+        (issue for issue in children.issues if label in issue.labels),
+        key=lambda issue: issue.number,
+    )
+    if not blocked:
+        return None
+    nums = ", ".join(f"#{issue.number}" for issue in blocked[:5])
+    if len(blocked) > 5:
+        nums += " 他"
+    done_label = StatusLabel.DONE.value
+    done_blocked = [issue for issue in blocked if done_label in issue.labels]
+    suffix = (
+        f"（status:done 併存あり: `orchestune recover --issue {done_blocked[0].number}` で解消可）"
+        if done_blocked
+        else ""
+    )
     return GuidanceAction(
-        description=f"親 #{parent} の blocked-human-review を確認してください。",
-        argv=("orchestune", "blocked", "-p", str(parent), "--detail"),
+        description=f"親 #{parent} の blocked-human-review（{nums}）{suffix}を確認してください。",
+        argv=("orchestune", "status", "-p", str(parent), "--detail"),
     )
 
 
@@ -712,7 +747,7 @@ def _reason_for(action: GuidanceAction) -> str:
     argv = action.argv
     if argv is None:
         return "review-gate-blocked"
-    if argv[1] == "blocked":
+    if argv[1] == "status":
         return "blocked-human-review"
     if argv[1] == "review":
         return f"review-status:{argv[-1]}"
@@ -739,6 +774,16 @@ def format_parent_status_report(snapshot: ParentStatusSnapshot, now: float) -> s
         "次の操作案内",
         render_guidance(snapshot.next_actions),
     ]
+    if snapshot.blocked_triage is not None or snapshot.blocked_triage_note is not None:
+        lines.extend(
+            [
+                "",
+                "blocked-human-review 詳細トリアージ",
+                *format_blocked_triage_lines(
+                    snapshot.blocked_triage, snapshot.blocked_triage_note
+                ),
+            ]
+        )
     return "\n".join(lines)
 
 
@@ -853,3 +898,195 @@ def _compact_piece(code: str) -> str:
     if code.startswith("process-exited:"):
         return f"停止 #{code.split(':', 1)[1]}"
     return ""
+
+
+_BLOCKED_LIST_LIMIT = 1000
+_NO_BLOCKED_ISSUES = "対象の Issue はありません"
+
+
+class BlockedTriageError(Exception):
+    """blocked-human-review の詳細トリアージ取得に失敗した。"""
+
+
+@dataclass(frozen=True)
+class BlockedTriageReport:
+    """blocked-human-review のトリアージ結果とカテゴリ別合計。"""
+
+    entries: tuple[BlockedIssueTriage, ...]
+    totals: Mapping[str, int]
+
+
+def _parent_blocked_triage(
+    forge: Forge,
+    parent_issue: int,
+    children: ChildDiscoveryResult | None,
+    *,
+    detail: bool,
+) -> tuple[tuple[BlockedIssueTriage, ...] | None, str | None]:
+    if not detail:
+        return None, None
+    if children is None:
+        return None, _CHILD_UNKNOWN
+    try:
+        report = collect_blocked_triage(
+            forge, parent_issue=parent_issue, children=children
+        )
+    except BlockedTriageError as error:
+        return None, str(error)
+    return report.entries, None
+
+
+def collect_blocked_triage(
+    forge: Forge,
+    *,
+    parent_issue: int | None = None,
+    children: ChildDiscoveryResult | None = None,
+) -> BlockedTriageReport:
+    """OPEN な status:blocked-human-review Issue のコメントを分類しトリアージを返す。"""
+    issues = _blocked_issues(forge, parent_issue=parent_issue, children=children)
+    totals = {name: 0 for name in CATEGORIES}
+    entries: list[BlockedIssueTriage] = []
+    for issue in issues:
+        bodies = _issue_comment_bodies(forge, issue.number)
+        counts = (
+            classify_comments(bodies) if bodies else {name: 0 for name in CATEGORIES}
+        )
+        for name in CATEGORIES:
+            totals[name] += counts[name]
+        entries.append(
+            build_triage_entry(
+                issue.number,
+                issue.title,
+                counts,
+                has_comments=bool(bodies),
+                status_labels=issue.labels,
+            )
+        )
+    return BlockedTriageReport(entries=tuple(entries), totals=totals)
+
+
+def _blocked_issues(
+    forge: Forge,
+    *,
+    parent_issue: int | None,
+    children: ChildDiscoveryResult | None,
+) -> list[IssueRecord]:
+    label = StatusLabel.BLOCKED_HUMAN_REVIEW.value
+    if children is not None:
+        return sorted(
+            (
+                issue
+                for issue in children.issues
+                if issue.state.upper() == "OPEN" and label in issue.labels
+            ),
+            key=lambda issue: issue.number,
+        )
+    records = _list_open_blocked_issues(forge, label)
+    if parent_issue is None:
+        return records
+    try:
+        found = find_children_by_parent(forge, parent_issue)
+    except Exception as error:  # noqa: BLE001 - boundary: report parent lookup failure
+        raise BlockedTriageError(
+            f"status: failed to list child issues for parent {parent_issue}: {error}"
+        ) from error
+    child_numbers = {issue.number for issue in found.issues}
+    return [record for record in records if record.number in child_numbers]
+
+
+def _list_open_blocked_issues(forge: Forge, label: str) -> list[IssueRecord]:
+    try:
+        records = forge.list_issues_by_label(
+            label, state="open", limit=_BLOCKED_LIST_LIMIT
+        )
+    except Exception as error:  # noqa: BLE001 - boundary: report list failure
+        raise BlockedTriageError(
+            f"status: failed to list blocked issues: {error}"
+        ) from error
+    if not isinstance(records, list):
+        raise BlockedTriageError(
+            "status: failed to list blocked issues: invalid issue list"
+        )
+    if len(records) >= _BLOCKED_LIST_LIMIT:
+        raise BlockedTriageError("status: blocked issue list reached the limit of 1000")
+    chosen: dict[int, IssueRecord] = {}
+    for record in records:
+        if not isinstance(record, IssueRecord):
+            raise BlockedTriageError(
+                "status: failed to list blocked issues: invalid issue list"
+            )
+        if record.state.upper() == "OPEN" and label in record.labels:
+            chosen.setdefault(record.number, record)
+    return [chosen[number] for number in sorted(chosen)]
+
+
+def _issue_comment_bodies(forge: Forge, number: int) -> list[str]:
+    try:
+        comments = forge.list_all_issue_comments(number)
+    except Exception as error:  # noqa: BLE001 - boundary: report comment read failure
+        raise BlockedTriageError(
+            f"status: failed to read comments for issue {number}: {error}"
+        ) from error
+    if not isinstance(comments, list):
+        raise BlockedTriageError(
+            f"status: issue {number} comment body is missing or not a string"
+        )
+    bodies: list[str] = []
+    for comment in comments:
+        body = comment.get("body") if isinstance(comment, dict) else None
+        if not isinstance(body, str):
+            raise BlockedTriageError(
+                f"status: issue {number} comment body is missing or not a string"
+            )
+        bodies.append(body)
+    return bodies
+
+
+def blocked_category_text(entry: BlockedIssueTriage) -> str:
+    parts: list[str] = []
+    if entry.has_done_label:
+        parts.append("status:done 併存")
+    if not entry.has_comments:
+        parts.append("コメントなし")
+    else:
+        parts.extend(
+            f"{name} {entry.counts[name]}"
+            for name in CATEGORIES
+            if entry.counts.get(name, 0)
+        )
+    return ", ".join(parts) if parts else "既知マーカーなし"
+
+
+def blocked_triage_rows(
+    entries: Sequence[BlockedIssueTriage],
+) -> tuple[tuple[str, str, str, str, str], ...]:
+    return tuple(
+        (
+            f"#{entry.issue_number}",
+            entry.title,
+            blocked_category_text(entry),
+            quote_command(entry.recommended_command),
+            entry.recommended_note,
+        )
+        for entry in entries
+    )
+
+
+def format_blocked_triage_lines(
+    entries: Sequence[BlockedIssueTriage] | None,
+    note: str | None = None,
+) -> list[str]:
+    if note:
+        return [f"  {note}"]
+    if not entries:
+        return [f"  {_NO_BLOCKED_ISSUES}"]
+    lines: list[str] = []
+    for entry in entries:
+        cmd = quote_command(entry.recommended_command)
+        lines.append(
+            f"  #{entry.issue_number} {entry.title} "
+            f"[{blocked_category_text(entry)}]"
+        )
+        lines.append(f"    推奨コマンド: {cmd}")
+        lines.append(f"    補足: {entry.recommended_note}")
+    return lines

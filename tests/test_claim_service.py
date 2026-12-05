@@ -276,7 +276,7 @@ class TestClaimPreflightAndConflictRejections:
         assert outcome.failure is not None
         assert outcome.failure.reason == ClaimFailureReason.ALREADY_IN_PROGRESS
         assert outcome.failure.next_actions == (
-            'orchestune recover --issue 103 --release-abandoned-in-progress --reason "<reason>"',
+            "orchestune recover --issue 103 --apply",
         )
 
     def test_issue_already_in_progress_pr_lookup_failure_keeps_guidance(
@@ -303,7 +303,7 @@ class TestClaimPreflightAndConflictRejections:
         assert outcome.failure is not None
         assert outcome.failure.reason == ClaimFailureReason.ALREADY_IN_PROGRESS
         assert outcome.failure.next_actions == (
-            'orchestune recover --issue 103 --release-abandoned-in-progress --reason "<reason>"',
+            "orchestune recover --issue 103 --apply",
         )
 
     def test_issue_already_in_progress_with_open_pr_suggests_adopt(
@@ -334,7 +334,7 @@ class TestClaimPreflightAndConflictRejections:
         assert outcome.failure is not None
         assert outcome.failure.reason == ClaimFailureReason.ALREADY_IN_PROGRESS
         assert outcome.failure.next_actions == (
-            "orchestune claim 103 --adopt-pr 55 --apply",
+            "orchestune agent claim 103 --adopt-pr 55 --apply",
         )
 
     def test_issue_already_in_progress_with_local_claim_suggests_resume_and_release(
@@ -361,8 +361,8 @@ class TestClaimPreflightAndConflictRejections:
         assert outcome.failure is not None
         assert outcome.failure.reason == ClaimFailureReason.ALREADY_IN_PROGRESS
         assert outcome.failure.next_actions == (
-            "orchestune claim 103 --apply --resume claim-103",
-            'orchestune recover --issue 103 --claim-id claim-103 --release-to-review --reason "<reason>"',
+            "orchestune agent claim 103 --apply --resume claim-103",
+            "orchestune recover --issue 103 --to blocked-human-review --apply",
         )
 
     def test_conflict_with_existing_active_reservation(

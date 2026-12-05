@@ -77,7 +77,8 @@ def test_epic_issue_rejected_without_side_effects(
     assert outcome.failure.reason == ClaimFailureReason.PARENT_ISSUE_NOT_CLAIMABLE
     assert outcome.failure.exit_code == TaskExitCode.PARENT_ISSUE_NOT_CLAIMABLE
     assert (
-        "orchestune claim --next -p 500 --apply --json" in outcome.failure.next_actions
+        "orchestune agent claim --next -p 500 --apply --json"
+        in outcome.failure.next_actions
     )
     assert forge.labels_added == []
     assert forge.labels_removed == []
@@ -104,7 +105,7 @@ def test_non_epic_issue_with_sub_issues_rejected(
     assert outcome.success is False
     assert outcome.failure is not None
     assert outcome.failure.reason == ClaimFailureReason.PARENT_ISSUE_NOT_CLAIMABLE
-    assert "orchestune claim --next -p 600 --json" in outcome.failure.next_actions
+    assert "orchestune agent claim --next -p 600 --json" in outcome.failure.next_actions
     assert forge.labels_added == []
     assert load_run_state(state_path).active_worktrees == {}
 

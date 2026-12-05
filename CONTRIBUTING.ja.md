@@ -46,7 +46,7 @@ Ubuntu 24.04 等のリモート Linux VM（Antigravity VM 等）では初期状�
 
 | 実行環境 | 推奨 `ci-evidence-source` | ローカル CI 実行コマンド | 備考 |
 | :--- | :--- | :--- | :--- |
-| **リモート VM（GitHub Actions 有効・推奨）** | `"local-fast-and-remote"` | `./scripts/local-ci.sh --mode fast` | ローカル `orchestune.toml`（git-ignored）に `ci-evidence-source = "local-fast-and-remote"` と `required-ci-checks = ["ci (ubuntu-latest)", "ci (windows-latest)"]` を設定。ローカル検証を 2 分以内に抑えつつ、GitHub Actions `full` 通過を `orchestune complete` で Fail-Closed 検証。 |
+| **リモート VM（GitHub Actions 有効・推奨）** | `"local-fast-and-remote"` | `./scripts/local-ci.sh --mode fast` | ローカル `orchestune.toml`（git-ignored）に `ci-evidence-source = "local-fast-and-remote"` と `required-ci-checks = ["ci (ubuntu-latest)", "ci (windows-latest)"]` を設定。ローカル検証を 2 分以内に抑えつつ、GitHub Actions `full` 通過を `orchestune agent complete` で Fail-Closed 検証。 |
 | **オフライン / Actions 無効 VM（既定）** | `"local"`（既定） | `./scripts/local-ci.sh --mode full` | 事前に `./scripts/setup-vm-env.sh` で `uv sync`・`quint-check.sh` をウォームアップし、`ORCHESTUNE_TEST_WORKERS=2`・共有 `MYPY_CACHE_DIR`（既定有効）で実行。初回は 600s を超えうるためコマンドタイムアウトに余裕を持たせる。 |
 
 2 CPU VM 向け環境変数プロファイルの詳細は [`docs/ja/usage/claim-and-complete.md`（ローカル CI モードと 2 CPU VM 推奨プロファイル）](docs/ja/usage/claim-and-complete.md#ローカル-ci-モードfast--fullと-2-cpu-vm-推奨プロファイル) を参照してください。

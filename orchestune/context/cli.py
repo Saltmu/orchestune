@@ -50,7 +50,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="orchestune context", description=_DESCRIPTION
+        prog="orchestune agent context", description=_DESCRIPTION
     )
     commands = parser.add_subparsers(dest="command", required=True)
     rebuild = commands.add_parser("rebuild", help="rebuild", description=_DESCRIPTION)

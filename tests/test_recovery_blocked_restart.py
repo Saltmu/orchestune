@@ -53,9 +53,8 @@ def blocked_claim(local_claim):
 def restart_request(active, **kwargs):
     return RecoveryRequest(
         7,
-        claim_id=active.claim.claim_id,
+        to="restart",
         reason="operator resolved blocker",
-        restart_blocked=True,
         **kwargs,
     )
 
@@ -121,6 +120,8 @@ def test_invalid_restart_receipt_fails_closed_on_replay(blocked_claim):
     with pytest.raises(ValueError, match="Invalid restart receipt phase"):
         _replayed(
             restart_request(active),
+            active.claim.claim_id,
+            "operator resolved blocker",
             state,
             workspace,
             workspace.repository_root,
@@ -131,16 +132,9 @@ def test_invalid_restart_receipt_fails_closed_on_replay(blocked_claim):
 def test_restart_writer_rejects_missing_claim_identity(blocked_claim):
     workspace, active, _, _, _ = blocked_claim
     malformed = replace(active, claim=replace(active.claim, claim_id=None))
-    request = RecoveryRequest(
-        7,
-        claim_id=None,
-        reason="operator resolved blocker",
-        restart_blocked=True,
-        apply=True,
-    )
 
     with pytest.raises(ValueError, match="claim_id"):
-        _save_restart(request, workspace, malformed)
+        _save_restart(7, "", "operator resolved blocker", workspace, malformed)
 
 
 def test_restart_marker_rejects_missing_claim_identity(local_claim, tmp_path):
@@ -156,7 +150,6 @@ def test_restart_marker_rejects_missing_claim_identity(local_claim, tmp_path):
     [
         "blocked-label",
         "closed",
-        "dispatch",
         "running",
         "missing-marker",
         "missing-receipt",
@@ -170,8 +163,6 @@ def test_restart_rejects_unsafe_or_unapproved_state(blocked_claim, problem):
         forge.labels = {"status:blocked"}
     elif problem == "closed":
         forge.state = "CLOSED"
-    elif problem == "dispatch":
-        current.claim = replace(current.claim, owner_kind="dispatch")
     elif problem == "running":
         current.launch = replace(current.launch, pid=os.getpid())
     elif problem == "missing-marker":
@@ -225,15 +216,13 @@ def test_restart_preserves_unknown_extensions(blocked_claim):
 @pytest.mark.parametrize(
     "changes",
     [
-        {"restore_marker": True},
-        {"confirm_external_stopped": True},
-        {"claim_id": None},
+        {"to": "invalid"},
         {"reason": " "},
     ],
 )
-def test_restart_requires_explicit_and_exclusive_request(changes):
+def test_restart_requires_valid_request(changes):
     request = replace(
-        RecoveryRequest(7, claim_id="claim", reason="resolved", restart_blocked=True),
+        RecoveryRequest(7, to="restart", reason="resolved"),
         **changes,
     )
     with pytest.raises(ValueError):

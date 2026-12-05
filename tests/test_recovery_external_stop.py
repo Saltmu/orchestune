@@ -38,9 +38,6 @@ def external_claim(local_claim, monkeypatch):
     )
     request = RecoveryRequest(
         7,
-        claim_id=active.claim.claim_id,
-        external_id="run",
-        launch_attempt_id="attempt",
         confirm_external_stopped=True,
         reason="URL: operator verified terminal state",
     )
@@ -94,13 +91,10 @@ def test_invalid_typed_confirmation_active_identity_fails_closed(external_claim)
 @pytest.mark.parametrize(
     "changes",
     [
-        {"claim_id": None},
-        {"external_id": None},
         {"reason": "  "},
-        {"restore_marker": True},
-        {"launch_attempt_id": None},
-        {"external_id": "wrong"},
-        {"claim_id": "wrong"},
+        {"to": "invalid"},
+        {"timeout_seconds": -1.0},
+        {"confirm_external_stopped": False, "apply": True},
     ],
 )
 def test_preview_rejects_invalid_arguments_or_generation(external_claim, changes):
@@ -271,12 +265,11 @@ def test_apply_does_not_trust_preview(external_claim, monkeypatch):
     assert workspace.run_state_path.read_bytes() == before
 
 
-def test_legacy_execution_requires_attempt_omission(external_claim):
+def test_legacy_execution_without_attempt_recovers_cleanly(external_claim):
     workspace, active, _, request = external_claim
     _persist(workspace, replace_flat(active, launch_attempt_id=None))
-    assert not recover_claim(request, cwd=workspace.repository_root).success
     result = recover_claim(
-        replace(request, launch_attempt_id=None, apply=True),
+        replace(request, apply=True),
         cwd=workspace.repository_root,
     )
     assert result.success

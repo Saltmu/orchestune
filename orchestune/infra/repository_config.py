@@ -325,7 +325,7 @@ def find_and_load_config_file(
     precedence. Missing files return an empty dict.
 
     Shared by orchestune-dag, orchestune-dispatch, orchestune-provision, and
-    orchestune complete so all agree on the same discovery order and error
+    orchestune agent complete so all agree on the same discovery order and error
     semantics (#404 review, #2127, #2130).
     """
     return find_and_load_config_with_sources(

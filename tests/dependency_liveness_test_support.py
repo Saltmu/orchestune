@@ -474,7 +474,7 @@ class LivenessWorld:
         self.relabel(DEPENDENT, tuple(sorted(labels)))
 
     def set_reservation(self, number: int, present: bool) -> None:
-        """An unreleased completion reservation (``orchestune complete`` in flight)."""
+        """An unreleased completion reservation (``orchestune agent complete`` in flight)."""
         from orchestune.ledger.completion_records import decode_completion_reservation
 
         state = self._ledger()

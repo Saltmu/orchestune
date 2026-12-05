@@ -201,18 +201,18 @@ def _instruction_for_reason(reason: str) -> str:
         REASON_SHA_MISMATCH,
     ):
         return (
-            "完了がhandoff済みの場合、`orchestune complete` の再実行では証跡の追加・差し替えはできません。"
+            "完了がhandoff済みの場合、`orchestune agent complete` の再実行では証跡の追加・差し替えはできません。"
             "証跡なしで受け入れて進める実行に限り、明示的に `--child-review-gate off` を指定して再開してください"
             "（その実行のすべての子のレビュー検証が無効になります）。"
             "handoff前で `complete` が拒否され、何も投稿されていない場合は、"
-            "現在のheadの再レビュー・判断表の補完などで原因を解消して `orchestune complete --apply` を再実行してください。"
+            "現在のheadの再レビュー・判断表の補完などで原因を解消して `orchestune agent complete --apply` を再実行してください。"
             "詳しい再開手順は usage/dispatch-and-integration.md §2.5（"
             "[日本語](https://github.com/Saltmu/orchestune/blob/main/docs/ja/usage/dispatch-and-integration.md#25-子レビュー証跡ゲートと第2層セマンティックレビューゲート) / "
             "[English](https://github.com/Saltmu/orchestune/blob/main/docs/en/usage/dispatch-and-integration.md#25-child-review-evidence-gate-and-layer-2-semantic-review-gate)"
             "）を参照してください。"
         )
     if reason == REASON_ABSENT:
-        return "子タスク完了時に `orchestune complete --apply` を実行してOutcome Recordを投稿してください。"
+        return "子タスク完了時に `orchestune agent complete --apply` を実行してOutcome Recordを投稿してください。"
     if reason == REASON_LOOKUP_UNKNOWN:
         return "API障害等の一時的な問題の可能性があるため、ディスパッチまたは統合を再実行してください。"
     if reason == REASON_INTEGRATION_EVIDENCE_MISSING:

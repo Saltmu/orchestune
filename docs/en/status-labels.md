@@ -14,7 +14,7 @@ document lists, for each of the ten `status:*` labels, when it is applied,
 removed, or transitioned, by which code, and under what condition.
 
 The canonical list of labels is `StatusLabel` in `orchestune/labels.py`
-(and `REQUIRED_LABELS` in `orchestune/forge/admin.py`, automatically created on GitHub when `orchestune bootstrap` runs).
+(and `REQUIRED_LABELS` in `orchestune/forge/admin.py`, automatically created on GitHub when `orchestune doctor --fix` runs).
 
 ## Label overview
 
@@ -402,7 +402,7 @@ conflicts require manual resolution.
   `status:manual-merge-required`), the lock and release notices say it does not
   start automatically ([#1654](https://github.com/Saltmu/orchestune/issues/1654)).
   After the lock is released the label stays `status:blocked-human-review`; a person
-  adopts an orphaned PR with `orchestune claim --apply --adopt-pr`.
+  adopts an orphaned PR with `orchestune agent claim --apply --adopt-pr`.
 
 ### 14. Parent Issue → `status:blocked-human-review` (child review gate stop)
 - Source: `AutoMergeChildIntegrationStep._handle_review_gate_block` in `orchestune/integrator/steps.py`
@@ -412,12 +412,12 @@ conflicts require manual resolution.
 - Not cleared by the gate: this step never removes the label itself, even after the evidence is fixed and a later cycle integrates the child. Resume and migration steps: [Dispatch & Integration §2.5](./usage/dispatch-and-integration.md#25-child-review-evidence-gate-and-layer-2-semantic-review-gate).
 
 ### 15. `status:in-progress` → `status:blocked-human-review` (operator recovery of abandoned interactive claim) (#1643)
-- Source: `apply_release_review_label` in `orchestune/recovery/release_review.py` via `orchestune recover --release-to-review`
+- Source: `apply_release_review_label` in `orchestune/recovery/release_review.py` via `orchestune recover --to blocked-human-review`
 - Condition: an operator explicitly inspects and releases an abandoned interactive claim that was causing footprint overlap conflicts.
 - Validation: verifies the Issue is OPEN, matches `claim_id` with footprint if present, refuses completed/cancelled or already escalated issues, and transitions the label to `status:blocked-human-review`.
 
 ### 16. `status:in-progress` → `status:queued` / `status:blocked-human-review` (fail-closed recovery of orphaned `in-progress` issue) (#2025)
-- Source: `apply_abandoned_in_progress_label` in `orchestune/recovery/release_review.py` via `orchestune recover --release-abandoned-in-progress`
+- Source: `apply_abandoned_in_progress_label` in `orchestune/recovery/release_review.py` via `orchestune recover`
 - Condition: an Issue left in `status:in-progress` after another session or environment vanished is released back to `status:queued` (or `status:blocked-human-review`) after confirming no local claim, local worktree, open PR, or remote task branch exists.
 - Validation: fail-closed checks confirm zero local active claims or pending completion reservations in `run_state.json`, zero matching local Git worktrees, zero matching open PRs, zero matching remote `origin` task branches, and an `OPEN` Issue with `status:in-progress` (and no done/not-needed/terminal-escalation labels), then post an audit comment (`<!-- orchestune:abandoned-in-progress-recovery -->`).
 
@@ -529,7 +529,7 @@ Recommended operations:
   cloud side and confirm; removing the label does not stop an external execution, and a slot
   whose stop is unconfirmed is kept.
 - Abandon an interactive claim: leave the label alone and use `orchestune recover` (preview by
-  default). Finish completed work with `orchestune complete`.
+  default). Finish completed work with `orchestune agent complete`.
 - Update labels without launching: set `max-launches-per-window = 0`.
 - Timeout and external executions: with `task-timeout-seconds` (default 7200) enabled, a
   dispatch-launched external execution that cannot be confirmed stopped is sent to

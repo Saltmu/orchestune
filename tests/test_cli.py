@@ -14,9 +14,9 @@ class _TTYStringIO(io.StringIO):
 
 
 def test_cli_command_specs_resolve_to_callable_entrypoints():
-    from orchestune.cli import _COMMAND_SPECS
+    from orchestune.cli import _AGENT_COMMAND_SPECS, _COMMAND_SPECS
 
-    for spec in _COMMAND_SPECS:
+    for spec in (*_COMMAND_SPECS, *_AGENT_COMMAND_SPECS):
         if spec.module is not None:
             assert callable(
                 getattr(importlib.import_module(spec.module), spec.function)
@@ -25,7 +25,6 @@ def test_cli_command_specs_resolve_to_callable_entrypoints():
     assert callable(
         importlib.import_module("orchestune.dispatch.runtime_reader").read_runtime
     )
-    assert callable(importlib.import_module("orchestune.setup_skills").setup_skills)
 
 
 def test_cli_help_does_not_import_command_modules():
@@ -78,7 +77,7 @@ def test_claim_runtime_reader_is_loaded_only_for_adoption_or_resume(
         patch.object(cli.sys, "exit", side_effect=SystemExit) as exit_call,
         pytest.raises(SystemExit),
     ):
-        cli._dispatch_command("claim")
+        cli._run_agent(["claim", *argv[2:]])
 
     expected_runtime = bool(expected_kwargs)
     assert (
@@ -122,19 +121,6 @@ def test_cli_delegates_to_dispatch(code):
         assert sys.argv == ["orchestune", "--apply"]
 
 
-def test_cli_delegates_to_bootstrap():
-    from orchestune.cli import main
-
-    test_args = ["orchestune", "bootstrap"]
-    with (
-        patch("sys.argv", test_args),
-        patch("orchestune.bootstrap.main", autospec=True) as mock_bootstrap_main,
-    ):
-        main()
-        mock_bootstrap_main.assert_called_once()
-        assert sys.argv == ["orchestune"]
-
-
 def test_cli_delegates_to_remediate():
     from orchestune.cli import main
 
@@ -169,7 +155,7 @@ def test_cli_delegates_to_claim():
 
     captured_argv: list[list[str]] = []
     with (
-        patch("sys.argv", ["orchestune", "claim", "123", "--apply"]),
+        patch("sys.argv", ["orchestune", "agent", "claim", "123", "--apply"]),
         patch(
             "orchestune.claim.cli.main",
             autospec=True,
@@ -188,7 +174,7 @@ def test_cli_delegates_to_complete_with_its_exit_code():
     from orchestune.cli import main
 
     with (
-        patch("sys.argv", ["orchestune", "complete", "123"]),
+        patch("sys.argv", ["orchestune", "agent", "complete", "123"]),
         patch(
             "orchestune.complete.cli.main", autospec=True, return_value=32
         ) as mock_complete_main,
@@ -246,169 +232,6 @@ def test_cli_delegates_to_status():
         assert sys.argv == ["orchestune", "--watch"]
 
 
-def test_cli_setup_exits_0_on_success():
-    from orchestune.cli import main
-
-    test_args = ["orchestune", "setup"]
-    with (
-        patch("sys.argv", test_args),
-        patch("orchestune.setup_skills.setup_skills", autospec=True, return_value=0),
-        pytest.raises(SystemExit) as exc_info,
-    ):
-        main()
-
-    assert exc_info.value.code == 0
-
-
-def test_cli_setup_exits_1_when_setup_skills_fails():
-    from orchestune.cli import main
-
-    test_args = ["orchestune", "setup"]
-    with (
-        patch("sys.argv", test_args),
-        patch("orchestune.setup_skills.setup_skills", autospec=True, return_value=1),
-        pytest.raises(SystemExit) as exc_info,
-    ):
-        main()
-
-    assert exc_info.value.code == 1
-
-
-def test_cli_setup_with_workflow_skill_flag_passed_through():
-    """#394: `--with-workflow-skill`フラグがsetup_skills()へ伝播すること。"""
-    from orchestune.cli import main
-
-    test_args = ["orchestune", "setup", "--with-workflow-skill"]
-    with (
-        patch("sys.argv", test_args),
-        patch(
-            "orchestune.setup_skills.setup_skills", autospec=True, return_value=0
-        ) as mock_setup_skills,
-        pytest.raises(SystemExit) as exc_info,
-    ):
-        main()
-
-    assert exc_info.value.code == 0
-    mock_setup_skills.assert_called_once_with(with_workflow_skill=True)
-
-
-def test_cli_setup_without_flag_defaults_to_false():
-    """#394: フラグ未指定時は`with_workflow_skill=False`で呼ばれる（後方互換）。"""
-    from orchestune.cli import main
-
-    test_args = ["orchestune", "setup"]
-    with (
-        patch("sys.argv", test_args),
-        patch(
-            "orchestune.setup_skills.setup_skills", autospec=True, return_value=0
-        ) as mock_setup_skills,
-        pytest.raises(SystemExit),
-    ):
-        main()
-
-    mock_setup_skills.assert_called_once_with(with_workflow_skill=False)
-
-
-def _isolate_setup_home(monkeypatch: pytest.MonkeyPatch, home: object) -> None:
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
-
-
-@pytest.mark.parametrize("flag", ["--help", "-h"])
-def test_cli_setup_help_exits_0_without_calling_setup_skills(
-    tmp_path, monkeypatch, capsys, flag
-):
-    from orchestune.cli import main
-
-    _isolate_setup_home(monkeypatch, tmp_path)
-    monkeypatch.setattr("sys.argv", ["orchestune", "setup", flag])
-    with (
-        patch("orchestune.setup_skills.setup_skills", autospec=True) as mock_setup,
-        pytest.raises(SystemExit) as exc_info,
-    ):
-        main()
-
-    assert exc_info.value.code == 0
-    mock_setup.assert_not_called()
-    output = " ".join(capsys.readouterr().out.split())
-    assert "orchestune setup" in output
-    assert "--with-workflow-skill" in output
-    assert "orchestune skills install" in output
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_cli_setup_help_with_workflow_flag_still_skips_setup_skills(
-    tmp_path, monkeypatch, capsys
-):
-    from orchestune.cli import main
-
-    _isolate_setup_home(monkeypatch, tmp_path)
-    monkeypatch.setattr(
-        "sys.argv", ["orchestune", "setup", "--help", "--with-workflow-skill"]
-    )
-    with (
-        patch("orchestune.setup_skills.setup_skills", autospec=True) as mock_setup,
-        pytest.raises(SystemExit) as exc_info,
-    ):
-        main()
-
-    assert exc_info.value.code == 0
-    mock_setup.assert_not_called()
-    assert list(tmp_path.iterdir()) == []
-    output = " ".join(capsys.readouterr().out.split())
-    assert "orchestune skills install" in output
-
-
-@pytest.mark.parametrize(
-    "extra",
-    [["--unknown"], ["extra"], ["--with-workflow-skill=true"]],
-)
-def test_cli_setup_rejects_unparsed_arguments(tmp_path, monkeypatch, extra):
-    from orchestune.cli import main
-
-    _isolate_setup_home(monkeypatch, tmp_path)
-    monkeypatch.setattr("sys.argv", ["orchestune", "setup", *extra])
-    with (
-        patch("orchestune.setup_skills.setup_skills", autospec=True) as mock_setup,
-        pytest.raises(SystemExit) as exc_info,
-    ):
-        main()
-
-    assert exc_info.value.code == 2
-    mock_setup.assert_not_called()
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_cli_setup_help_creates_nothing_without_mocking_setup_skills(
-    tmp_path, monkeypatch, capsys
-):
-    from orchestune.cli import main
-
-    _isolate_setup_home(monkeypatch, tmp_path)
-    monkeypatch.setattr("sys.argv", ["orchestune", "setup", "--help"])
-    with pytest.raises(SystemExit) as exc_info:
-        main()
-
-    assert exc_info.value.code == 0
-    output = " ".join(capsys.readouterr().out.split())
-    assert "orchestune skills install" in output
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_cli_setup_unknown_option_creates_nothing_without_mocking_setup_skills(
-    tmp_path, monkeypatch
-):
-    from orchestune.cli import main
-
-    _isolate_setup_home(monkeypatch, tmp_path)
-    monkeypatch.setattr("sys.argv", ["orchestune", "setup", "--unknown"])
-    with pytest.raises(SystemExit) as exc_info:
-        main()
-
-    assert exc_info.value.code == 2
-    assert list(tmp_path.iterdir()) == []
-
-
 def test_cli_delegates_to_skills_with_its_exit_code():
     from orchestune.cli import main
 
@@ -432,7 +255,7 @@ def test_cli_delegates_to_scratch_with_its_exit_code():
     from orchestune.cli import main
 
     with (
-        patch("sys.argv", ["orchestune", "scratch", "create", "plan", "123"]),
+        patch("sys.argv", ["orchestune", "agent", "scratch", "create", "plan", "123"]),
         patch(
             "orchestune.scratch.cli.main", autospec=True, return_value=0
         ) as mock_scratch_main,
@@ -487,13 +310,11 @@ def test_cli_no_args_renders_command_table_on_tty():
         "Getting started",
         "Run and monitor",
         "Recovery and maintenance",
-        "Agent and advanced commands",
-        "Deprecated",
     )
     positions = [rendered.index(heading) for heading in headings]
     assert positions == sorted(positions)
     assert rendered.index("trial") < rendered.index("dag")
-    assert "Deprecated: use 'orchestune skills install' instead." in rendered
+    assert "Deprecated" not in rendered
 
 
 def test_cli_invalid_command_exits(capsys):
@@ -510,25 +331,11 @@ def test_cli_invalid_command_exits(capsys):
     assert "Unknown command: invalid_cmd" in captured.out
 
 
-def test_cli_delegates_to_blocked_with_its_exit_code():
-    import orchestune.blocked_cli as blocked_cli
-    from orchestune.cli import main
-
-    with (
-        patch("sys.argv", ["orchestune", "blocked", "--json"]),
-        patch.object(blocked_cli, "main", return_value=0) as run,
-        pytest.raises(SystemExit) as error,
-    ):
-        main()
-    assert error.value.code == 0
-    run.assert_called_once_with()
-
-
 def test_cli_delegates_to_workflow():
     from orchestune.cli import main
 
     with (
-        patch("sys.argv", ["orchestune", "workflow", "check", "pre-pr"]),
+        patch("sys.argv", ["orchestune", "agent", "workflow", "check", "pre-pr"]),
         patch("orchestune.workflow.cli.main", return_value=2) as run,
         pytest.raises(SystemExit) as error,
     ):
@@ -597,7 +404,7 @@ def test_cli_help_flag_after_a_command_still_reaches_that_command():
     from orchestune.cli import main
 
     with (
-        patch("sys.argv", ["orchestune", "claim", "--help"]),
+        patch("sys.argv", ["orchestune", "agent", "claim", "--help"]),
         patch("orchestune.claim.cli.main", return_value=0) as run,
         pytest.raises(SystemExit),
     ):
@@ -627,30 +434,20 @@ Getting started
   trial        Local autonomous trial without GitHub setup
   config       Create or edit orchestune.toml interactively
   skills       Install and manage Orchestune skills for AI assistants
-  bootstrap    Verify gh auth and ensure required GitHub labels exist
   doctor       Diagnose dispatch single-executor setup (offline, read-only)
 Run and monitor
   dag          DAG validation tool
   provision    Provision GitHub Issues from decomposition_plan.md
   dispatch     Dispatcher/scheduler tool
   status       Monitor dispatched agent sessions (--watch for live view)
-  blocked      Count blocked-human-review markers (read-only)
   review       Inspect, retry or override a Layer-2 semantic review
+  agent        Agent and skill internal commands (claim, complete, scratch, workflow, context)
 Recovery and maintenance
   replan       Preview or replace an unstarted decomposition generation
   remediate    Preview parent-scope remediation tasks
   recover      Inspect or recover one stopped claim (preview by default)
   gc           Release handoff-ready task reservations (--apply to release)
   maintenance  Compact runtime ledgers and prune old dispatch artifacts
-Agent and advanced commands
-  claim        Claim a task issue (--apply to claim)
-  complete     Complete a claimed task issue
-  scratch      Create scratch session directories for task artifacts
-  workflow     Check read-only advisory workflow gates
-  context      Rebuild and export the local context index
-  reviewer     Resolve the interactive review bot (read-only)
-Deprecated
-  setup        Deprecated: use 'orchestune skills install' instead.
 """
 
 
@@ -659,10 +456,12 @@ def test_commands_list_each_registered_name_once_in_group_order():
 
     names = [name for name, _description in COMMANDS]
     assert names[0] == "trial"
-    assert names[-1] == "setup"
+    assert names[-1] == "maintenance"
+    assert "agent" in names
+    assert not {"claim", "complete", "scratch", "workflow", "context"} & set(names)
+    assert "setup" not in names
+    assert "bootstrap" not in names
     assert len(names) == len(set(names)) == len(_COMMAND_SPECS)
-    setup = dict(COMMANDS)["setup"]
-    assert setup == "Deprecated: use 'orchestune skills install' instead."
 
 
 def _help_output(argv: list[str], capsys: pytest.CaptureFixture[str]) -> str:
@@ -684,6 +483,9 @@ def test_registered_command_help_names_the_command(capsys: pytest.CaptureFixture
 
     for spec in _COMMAND_SPECS:
         output = _help_output([spec.name, "--help"], capsys)
+        if spec.name == "agent":
+            assert "orchestune agent <command>" in output
+            continue
         assert f"usage: orchestune {spec.name}" in output
         assert "#215" not in output
         assert "#163" not in output
@@ -706,11 +508,54 @@ def test_dispatch_help_states_target_resolution_in_english(
 
 
 def test_translated_help_uses_english_phrases(capsys: pytest.CaptureFixture[str]):
-    bootstrap = _help_output(["bootstrap", "--help"], capsys)
-    assert "Check gh authentication" in bootstrap
     status = _help_output(["status", "--help"], capsys)
     assert "active_worktrees" in status
     provision = _help_output(["provision", "--help"], capsys)
     assert "decomposition_plan.md" in provision
     config = _help_output(["config", "--help"], capsys)
     assert "Create or edit orchestune.toml interactively." in config
+
+
+@pytest.mark.parametrize("removed", ["setup", "bootstrap"])
+def test_removed_onboarding_commands_are_unknown(
+    removed: str, capsys: pytest.CaptureFixture[str]
+):
+    from orchestune.cli import main
+
+    with (
+        patch("sys.argv", ["orchestune", removed]),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        main()
+
+    assert exc_info.value.code == 1
+    assert f"Unknown command: {removed}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "command", ["claim", "complete", "scratch", "workflow", "context"]
+)
+def test_agent_commands_are_not_top_level(command: str, capsys) -> None:
+    from orchestune.cli import main
+
+    with (
+        patch("sys.argv", ["orchestune", command]),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        main()
+
+    assert exc_info.value.code == 1
+    assert f"Unknown command: {command}" in capsys.readouterr().out
+
+
+def test_unknown_agent_command_exits(capsys) -> None:
+    from orchestune.cli import main
+
+    with (
+        patch("sys.argv", ["orchestune", "agent", "unknown"]),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        main()
+
+    assert exc_info.value.code == 1
+    assert "Unknown agent command: unknown" in capsys.readouterr().out

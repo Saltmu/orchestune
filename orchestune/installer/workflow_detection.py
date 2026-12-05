@@ -35,17 +35,17 @@ TEMPLATE_PLACEHOLDERS: tuple[str, ...] = (
     "<INSTALL_COMMAND>",
 )
 
-_CLAIM_RE = re.compile(r"\borchestune\s+claim\b")
-_COMPLETE_RE = re.compile(r"\borchestune\s+complete\b")
+_CLAIM_RE = re.compile(r"\borchestune\s+agent\s+claim\b")
+_COMPLETE_RE = re.compile(r"\borchestune\s+agent\s+complete\b")
 _MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 _MAX_LINK_DEPTH = 3
 _MAX_DISCIPLINE_FILES = 64
 
 MERGE_CHECKLIST: tuple[str, ...] = (
-    "タスク開始前に `orchestune claim <issue_number> --apply` で隔離 worktree を準備し、完了時も worktree を削除しない",
+    "タスク開始前に `orchestune agent claim <issue_number> --apply` で隔離 worktree を準備し、完了時も worktree を削除しない",
     "GitHub Issue / PR ラベルを `gh issue edit --add-label` 等で直接変更しない（Orchestune 本体に委譲）",
     "PR 作成時は指定ベースブランチを使用し、レビュー結果を `<session-dir>/review-reply.md` に記録する",
-    "完了時に必ず `orchestune complete --apply --issue <N> --pr <PR> --result done --reviewer <claude|codex|skip> --review-reply <session-dir>/review-reply.md`（または `blocked` / `not-needed`）を実行する",
+    "完了時に必ず `orchestune agent complete --apply --issue <N> --pr <PR> --result done --reviewer <claude|codex|skip> --review-reply <session-dir>/review-reply.md`（または `blocked` / `not-needed`）を実行する",
 )
 
 
@@ -246,9 +246,9 @@ def detect_project_workflow(
     has_complete = bool(_COMPLETE_RE.search(combined))
     missing: list[str] = []
     if not has_claim:
-        missing.append("orchestune claim")
+        missing.append("orchestune agent claim")
     if not has_complete:
-        missing.append("orchestune complete")
+        missing.append("orchestune agent complete")
 
     if discipline_files or custom_skills:
         status: WorkflowStatus = (

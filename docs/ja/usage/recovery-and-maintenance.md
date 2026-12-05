@@ -21,12 +21,12 @@ primary checkoutから診断してください。既定は変更を行わないp
 
 ```bash
 orchestune recover --issue <N>
-orchestune recover --issue <N> --claim-id <ID> --reason "worker停止を確認" --apply
+orchestune recover --issue <N> --reason "worker停止を確認" --apply
 # marker欠損時は修復し、未完了のcompleteを再開する:
-orchestune recover --issue <N> --claim-id <ID> --reason "marker消失" --restore-marker --apply
+orchestune recover --issue <N> --to restore-marker --apply
 ```
 
-診断で確認したclaim IDを指定します。適用時も共有state lockとworktree lock内で再検証します。
+診断で対象の claim と世代が自動的に特定されます。適用時も共有state lockとworktree lock内で再検証します。
 稼働中worker、不確かな起動・外部起動、世代変更、別repository、未完了のcompletion公開は保留します。
 起動状況が不確かな場合はDispatcherで照合してください。公開途中ならmarkerを修復し、
 元のcompletion IDでcompleteを再開します。停止確認後のinteractive / dispatch双方を扱えます。
@@ -50,16 +50,16 @@ provider 側で当該実行を停止し、実行 ID・終端状態・成果物�
 primary checkout から台帳に記録された ID でプレビューしてください。
 
 ```bash
-orchestune recover --issue <N> --claim-id <CLAIM> --external-id <EXECUTION> \
-  --launch-attempt-id <ATTEMPT> --confirm-external-stopped \
+orchestune recover --issue <N> --confirm-external-stopped \
   --reason "確認した実行URLと停止結果"
 # 表示を確認後、同じ引数に --apply を追加して適用します。
 ```
 
-claim/external ID と空白だけでない理由はプレビューでも必須です。active に attempt ID があれば
-完全一致する値を指定し、なければオプション自体を省略します。このコマンドは停止・取消要求や PID kill を
-行いません。`--restore-marker` と併用できず、worktree・branch・marker・GitHub は保持します。
-`--state` は既存の共有ワークスペースのパス解決に従います。
+外部実行の停止確認には空白だけでない `--reason` が必須です。active に記録された
+claim ID・external ID・attempt ID は台帳から自動的に解決されます。このコマンドは
+停止・取消要求や PID kill を行いません。`--to restore-marker` と併用できず、
+worktree・branch・marker・GitHub は保持します。`--state` は既存の共有ワークスペースの
+パス解決に従います。
 
 `runtime_state`、`stop_evidence_source`、`provider_observation_reason` で根拠を確認してください。
 fresh な `running` は必ず拒否し、`stopped` は provider、`unknown` は操作者の申告を根拠にします。
@@ -84,39 +84,39 @@ GC は unknown の場合だけ、同じ repository と固定実行 identity に�
 completion の進行では失効せず、所有権・claim 時刻・branch・attempt・起動時刻が変われば使用できません。
 TTL は設けず、fresh な running を覆しません。Outcome・マージ・所有権・completion・WIP 保全の条件も維持します。
 
-### 人手レビューへの明示的解放（`--release-to-review`）（#1643）
+### 人手レビューへの明示的解放（`--to blocked-human-review`）（#1643）
 
 残存 interactive claim による footprint 重複（`ClaimConflictReason.FOOTPRINT_OVERLAP`）でディスパッチがブロックされている場合、Dispatcher の GC フェーズは未監視の interactive claim を診断（`InteractiveClaimInspectionRequired`）しますが、自動解放や状態変更は行いません。操作者は明示的に対象を確認し、人手レビューへ解放できます:
 
 ```bash
 # プレビュー
-orchestune recover --issue <N> --claim-id <ID> --release-to-review --reason "残存interactive claimを確認・人手レビューへ移行"
+orchestune recover --issue <N> --to blocked-human-review
 # 適用
-orchestune recover --issue <N> --claim-id <ID> --release-to-review --reason "残存interactive claimを確認・人手レビューへ移行" --apply
+orchestune recover --issue <N> --to blocked-human-review --apply
 ```
 
-これは対象の Issue が `OPEN` であることを確認し、Issue 本文に `claim_id` がある場合は一致を検証し、完了済み（`status:done`）、不要（`status:not-needed`）、他の終端エスカレーション状態の Issue は拒絶します。検証通過後、ラベルを `status:blocked-human-review` へ遷移させ、active worktree エントリを削除して理由 `operator:release-to-review` の recovery receipt を記録します。すでに claim が解放済みの場合でも、`--release-to-review --apply` は GitHub のラベル更新と receipt の突合をエラーなく完了します。
+これは対象の Issue が `OPEN` であることを確認し、Issue 本文に `claim_id` がある場合は一致を検証し、完了済み（`status:done`）、不要（`status:not-needed`）、他の終端エスカレーション状態の Issue は拒絶します。検証通過後、ラベルを `status:blocked-human-review` へ遷移させ、active worktree エントリを削除して理由 `operator:release-to-review` の recovery receipt を記録します。すでに claim が解放済みの場合でも、`--to blocked-human-review --apply` は GitHub のラベル更新と receipt の突合をエラーなく完了します。
 
-### 放置された `status:in-progress` Issue の安全な解放（`--release-abandoned-in-progress`）（#2025）
+### 放置された `status:in-progress` Issue の安全な解放（`orchestune recover`）（#2025）
 
 ローカルの `run_state.json`・worktree・リモートブランチ・オープン PR のいずれも存在しないにもかかわらず、GitHub 側に `status:in-progress` ラベルだけが孤立して残った Issue を、Fail-Closed 検証つきで安全に解放できます:
 
 ```bash
 # プレビュー（デフォルトの遷移先は status:queued）
-orchestune recover --issue <N> --release-abandoned-in-progress --reason "orphaned in-progress issue after crashed worker"
+orchestune recover --issue <N> --reason "orphaned in-progress issue after crashed worker"
 
 # 適用（status:queued へ戻す）
-orchestune recover --issue <N> --release-abandoned-in-progress --reason "orphaned in-progress issue after crashed worker" --apply
+orchestune recover --issue <N> --reason "orphaned in-progress issue after crashed worker" --apply
 
 # 人手レビューへ遷移させたい場合（JSON 出力にも対応）
-orchestune recover --issue <N> --release-abandoned-in-progress --target-status blocked-human-review --reason "requires manual check" --json --apply
+orchestune recover --issue <N> --to blocked-human-review --reason "requires manual check" --json --apply
 ```
 
 このコマンドは適用前に以下をすべて検証し、1 つでも該当すれば状態を変更せず `held` で停止します:
 - 対象 Issue が `OPEN` であり、`status:in-progress` ラベルが付与されていること。
-- ローカル `run_state.json` に当該 Issue のアクティブな claim、未完了の completion reservation、または未 handoff の completion journal エントリが存在しないこと（存在する場合は `--release-to-review` を案内）。
+- ローカル `run_state.json` に当該 Issue のアクティブな claim、未完了の completion reservation、または未 handoff の completion journal エントリが存在しないこと（存在する場合は `--to blocked-human-review` を案内）。
 - ローカルに当該 Issue のタスクブランチ用 Git worktree が存在しないこと。
-- 当該 Issue またはタスクブランチに紐づくオープン PR が存在しないこと（存在する場合は `orchestune claim <N> --adopt-pr <PR> --apply` を案内）。
+- 当該 Issue またはタスクブランチに紐づくオープン PR が存在しないこと（存在する場合は `orchestune agent claim <N> --adopt-pr <PR> --apply` を案内）。
 - `origin` に当該 Issue のリモートタスクブランチが存在しないこと。
 
 すべての前提条件を満たした状態で `--apply` を実行すると、`status:in-progress` を `--target-status`（既定 `queued`、または `blocked-human-review`）へ遷移させ、確認済み前提条件を記録した監査コメント（`<!-- orchestune:abandoned-in-progress-recovery -->`）を Issue に投稿します。

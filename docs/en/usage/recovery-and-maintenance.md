@@ -23,12 +23,12 @@ Run diagnosis from the primary checkout. Preview is read-only:
 
 ```bash
 orchestune recover --issue <N>
-orchestune recover --issue <N> --claim-id <ID> --reason "worker stopped" --apply
+orchestune recover --issue <N> --reason "worker stopped" --apply
 # Repair a missing marker before resuming a pending completion:
-orchestune recover --issue <N> --claim-id <ID> --reason "marker lost" --restore-marker --apply
+orchestune recover --issue <N> --to restore-marker --apply
 ```
 
-Use the claim ID from diagnosis. Apply repeats checks under the shared state lock
+Diagnosis automatically identifies the active claim and generation. Apply repeats checks under the shared state lock
 and worktree lock. Live workers, uncertain/external launches, changed generations,
 foreign repositories and unfinished completion publication are held. Reconcile
 uncertain launches with Dispatcher; restore the marker and resume publication with
@@ -59,17 +59,17 @@ First stop the execution on the provider side, verify its execution ID, terminal
 state and artifacts, and keep it stopped. From the primary checkout, preview:
 
 ```bash
-orchestune recover --issue <N> --claim-id <CLAIM> --external-id <EXECUTION> \
-  --launch-attempt-id <ATTEMPT> --confirm-external-stopped \
+orchestune recover --issue <N> --confirm-external-stopped \
   --reason "execution URL and verified stop result"
 # Add --apply to the same arguments after inspecting the preview.
 ```
 
-Claim/external IDs and a nonblank reason are required even for preview. Supply
-the exact attempt ID when the active ledger has one; omit the option when it
-does not. This command sends no stop/cancel request, kills no PID, and cannot be
-combined with `--restore-marker`. It retains worktree, branch, marker and GitHub
-state. `--state` follows the usual shared-workspace path rules.
+A nonblank reason is required when confirming an external stop (with or without
+`--apply`). The active claim's recorded claim, external, and attempt IDs are
+resolved automatically from the ledger. This command sends no stop/cancel request,
+kills no PID, and cannot be combined with `--to restore-marker`. It retains
+worktree, branch, marker and GitHub state. `--state` follows the usual
+shared-workspace path rules.
 
 Inspect `runtime_state`, `stop_evidence_source` and
 `provider_observation_reason`: fresh `running` always refuses recovery, `stopped`
@@ -107,39 +107,39 @@ command when Issue, claim creation time, head, expected base, repository, merge
 reachability and reopening history match. CI and publication requirements still
 apply, including merges into a parent branch. Missing proof holds completion.
 
-### Operator recovery to human review (`--release-to-review`) (#1643)
+### Operator recovery to human review (`--to blocked-human-review`) (#1643)
 
 When an abandoned interactive claim blocks dispatch due to footprint overlap (`ClaimConflictReason.FOOTPRINT_OVERLAP`), the Dispatcher GC phase diagnoses unattended interactive claims (`InteractiveClaimInspectionRequired`) without mutating state. An operator can explicitly inspect and release the claim to human review:
 
 ```bash
 # Preview
-orchestune recover --issue <N> --claim-id <ID> --release-to-review --reason "abandoned interactive claim inspection"
+orchestune recover --issue <N> --to blocked-human-review
 # Apply
-orchestune recover --issue <N> --claim-id <ID> --release-to-review --reason "abandoned interactive claim inspection" --apply
+orchestune recover --issue <N> --to blocked-human-review --apply
 ```
 
-This verifies that the target Issue is `OPEN`, checks that `claim_id` matches the Issue footprint if present, refuses completed (`status:done`), cancelled (`status:not-needed`), or already-escalated issues, transitions the status label to `status:blocked-human-review`, cleans up the active worktree entry, and records a durable recovery receipt with reason `operator:release-to-review`. If the claim was already released previously, `--release-to-review --apply` updates the status label on GitHub and reconciles the receipt without error.
+This verifies that the target Issue is `OPEN`, checks that `claim_id` matches the Issue footprint if present, refuses completed (`status:done`), cancelled (`status:not-needed`), or already-escalated issues, transitions the status label to `status:blocked-human-review`, cleans up the active worktree entry, and records a durable recovery receipt with reason `operator:release-to-review`. If the claim was already released previously, `--to blocked-human-review --apply` updates the status label on GitHub and reconciles the receipt without error.
 
-### Releasing an orphaned `status:in-progress` issue (`--release-abandoned-in-progress`) (#2025)
+### Releasing an orphaned `status:in-progress` issue (`orchestune recover`) (#2025)
 
 When an issue is left with `status:in-progress` on GitHub even though no local claim, local worktree, remote task branch, or open PR exists, an operator can release it safely with fail-closed verification:
 
 ```bash
 # Preview (default target status: queued)
-orchestune recover --issue <N> --release-abandoned-in-progress --reason "orphaned in-progress issue after crashed worker"
+orchestune recover --issue <N> --reason "orphaned in-progress issue after crashed worker"
 
 # Apply (transition back to status:queued)
-orchestune recover --issue <N> --release-abandoned-in-progress --reason "orphaned in-progress issue after crashed worker" --apply
+orchestune recover --issue <N> --reason "orphaned in-progress issue after crashed worker" --apply
 
 # Transition to human review instead (supports --json)
-orchestune recover --issue <N> --release-abandoned-in-progress --target-status blocked-human-review --reason "requires manual check" --json --apply
+orchestune recover --issue <N> --to blocked-human-review --reason "requires manual check" --json --apply
 ```
 
 Before mutating anything, this command verifies all preconditions and stops with `held` if any check fails:
 - The target issue is `OPEN` and currently holds `status:in-progress`.
-- Local `run_state.json` has no active claim, pending completion reservation, or unhanded-off completion journal entry for the issue (if an active claim exists, it directs you to `--release-to-review`).
+- Local `run_state.json` has no active claim, pending completion reservation, or unhanded-off completion journal entry for the issue (if an active claim exists, it directs you to `--to blocked-human-review`).
 - No local Git worktree exists for a task branch matching the issue.
-- No open PR matches the issue or its task branch (if an open PR exists, it directs you to `orchestune claim <N> --adopt-pr <PR> --apply`).
+- No open PR matches the issue or its task branch (if an open PR exists, it directs you to `orchestune agent claim <N> --adopt-pr <PR> --apply`).
 - No remote task branch for the issue exists on `origin`.
 
 When all preconditions pass with `--apply`, it transitions `status:in-progress` to `--target-status` (`queued` by default, or `blocked-human-review`) and posts an audit comment (`<!-- orchestune:abandoned-in-progress-recovery -->`) recording the verified preconditions.

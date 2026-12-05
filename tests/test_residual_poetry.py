@@ -43,7 +43,7 @@ def check_text_for_unexpected_poetry(text: str, rel_path: str) -> list[tuple[int
     行全体を免除するのではなく、許可されたトークン（例: `poetry.lock`）のみを除去した
     残りの文字列に `poetry` が含まれていないかを判定する。
     """
-    exempt_files = {"docs/refactoring-plan.md"}
+    exempt_files = {"docs/plans/refactoring-plan.md"}
     if rel_path in exempt_files:
         return []
 
@@ -82,7 +82,7 @@ def test_no_unexpected_poetry_references_in_docs_and_templates() -> None:
 
     意図的に残す互換性参照:
     - docs/en/usage/planning-and-provision.md, docs/ja/usage/planning-and-provision.md: ターゲットリポジトリの `poetry.lock` サポート
-    - docs/refactoring-plan.md: 過去のリファクタリング計画・履歴記録
+    - docs/plans/refactoring-plan.md: 過去のリファクタリング計画・履歴記録
     """
     scan_targets: list[Path] = []
     if ISSUE_TEMPLATES_ROOT.is_dir():

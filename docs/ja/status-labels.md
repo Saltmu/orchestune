@@ -12,7 +12,7 @@ Source of Truthに保持します（[アーキテクチャ](./architecture.md)�
 再構築できます）。本ドキュメントでは、10種類の`status:*`ラベルそれぞれが
 「いつ・どのコードによって・どんな条件で」付与・解除・遷移されるかを一覧します。
 
-対象ラベルとその定義は`orchestune/labels.py`の`StatusLabel`および`orchestune/forge/admin.py`の`REQUIRED_LABELS`（`orchestune bootstrap`実行時にGitHub上へ自動作成）を正としています。
+対象ラベルとその定義は`orchestune/labels.py`の`StatusLabel`および`orchestune/forge/admin.py`の`REQUIRED_LABELS`（`orchestune doctor --fix`実行時にGitHub上へ自動作成）を正としています。
 
 ## ラベル一覧
 
@@ -379,7 +379,7 @@ queued保持とpromotion hold不在を確認してdoneだけを除去します�
 - 人の確認待ち（`status:blocked-human-review` / `status:manual-merge-required`）の
   タスクでは、解除時の通知は「自動では起動しません」と書きます（[#1654](https://github.com/Saltmu/orchestune/issues/1654)）。
   ロックが解除されてもラベルは `status:blocked-human-review` のまま残り、
-  孤立PRの採用は人が `orchestune claim --apply --adopt-pr` で行います。
+  孤立PRの採用は人が `orchestune agent claim --apply --adopt-pr` で行います。
 
 ### 14. 親Issue → `status:blocked-human-review`（子レビューゲートによる停止）
 - 発生元: `orchestune/integrator/steps.py`の`AutoMergeChildIntegrationStep._handle_review_gate_block`
@@ -389,12 +389,12 @@ queued保持とpromotion hold不在を確認してdoneだけを除去します�
 - ゲートは解除しない: 証跡が整い、後続のサイクルで子が統合された後も、この処理自身がラベルを外すことはない。再開・移行の手順は[ディスパッチ・統合・監視 §2.5](./usage/dispatch-and-integration.md#25-子レビュー証跡ゲートと第2層セマンティックレビューゲート)を参照。
 
 ### 15. `status:in-progress` → `status:blocked-human-review`（残存interactive claimの操作者復旧）（#1643）
-- 発生元: `orchestune/recovery/release_review.py` の `apply_release_review_label`（`orchestune recover --release-to-review` 経由）
+- 発生元: `orchestune/recovery/release_review.py` の `apply_release_review_label`（`orchestune recover --to blocked-human-review` 経由）
 - 条件: footprint重複を引き起こしていた残存interactive claimを操作者が明示的に確認し、人手レビューへ解放したとき。
 - 検証: IssueがOPENであることを確認し、footprintが存在する場合は `claim_id` の一致を検証し、完了・不要・他の終端エスカレーション状態のIssueを拒絶したうえで、`status:blocked-human-review` へ安全に遷移させる。
 
 ### 16. `status:in-progress` → `status:queued` / `status:blocked-human-review`（孤立 `in-progress` IssueのFail-Closed復旧）（#2025）
-- 発生元: `orchestune/recovery/release_review.py` の `apply_abandoned_in_progress_label`（`orchestune recover --release-abandoned-in-progress` 経由）
+- 発生元: `orchestune/recovery/release_review.py` の `apply_abandoned_in_progress_label`（`orchestune recover` 経由）
 - 条件: 別環境・別セッションの中断により `status:in-progress` のまま孤立したIssueを、ローカル状態・Open PR・リモートタスクブランチがいずれも不在であることを確認したうえで再投入（`status:queued`）または人手レビュー（`status:blocked-human-review`）へ解放するとき。
 - 検証: ローカル `run_state.json` のアクティブclaim/未完了completion予約、ローカルGit worktree、Open PR、リモート `origin` タスクブランチがすべて0件であること、およびIssueが `OPEN` かつ `status:in-progress`（完了/不要/終端エスカレーションなし）であることをFail-Closedで検証し、監査コメント（`<!-- orchestune:abandoned-in-progress-recovery -->`）を投稿する。
 
@@ -506,7 +506,7 @@ merged成果物ありのIssueは置換せず、manual reviewとしてpreviewに�
   クラウド実行はクラウド側で停止し、停止を確認してください。ラベル除去だけでは外部実行は止まらず、
   停止未確認の枠は保持されます。
 - 対話型claimをやめたいとき: ラベルは触らず`orchestune recover`（既定はプレビュー）を使います。
-  終わった作業は`orchestune complete`で完了させます。
+  終わった作業は`orchestune agent complete`で完了させます。
 - ラベル更新だけを行いたいとき: `max-launches-per-window = 0`を使います。
 - タイムアウトと外部実行: `task-timeout-seconds`（既定7200）が有効なため、停止を確認できない
   dispatch起動の外部実行は枠を保持したまま`status:blocked-human-review`へ送られます。クラウド側の実行状態と

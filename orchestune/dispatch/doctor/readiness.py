@@ -21,6 +21,7 @@ from orchestune.dispatch.doctor.models import (
     CODE_READINESS_DISCIPLINE,
     CODE_READINESS_EXECUTOR,
     CODE_READINESS_IGNORE,
+    CODE_READINESS_LABELS,
     CODE_READINESS_REVIEWER,
     Diagnostic,
 )
@@ -32,7 +33,7 @@ from orchestune.dispatch.targets import (
     detect_installed_local_cli,
     resolve_default_dispatch_target_name,
 )
-from orchestune.forge import ForgeError, GitHubForge
+from orchestune.forge import REQUIRED_LABELS, ForgeError, GitHubForge
 from orchestune.infra.process_utils import platform_ci_script_relative
 from orchestune.installer.workflow_detection import detect_project_workflow
 from orchestune.session_dirs import ORCHESTUNE_GITIGNORE_LINES
@@ -60,8 +61,8 @@ def _check_discipline(repo_root: Path) -> Diagnostic:
     )
     if detection.status == "custom_complete":
         msg = (
-            f"エージェント規律ファイル／開発スキルと orchestune complete 手順が確認されました ({', '.join(evidence)})。"
-            " / Agent discipline/workflow skill with orchestune complete found."
+            f"エージェント規律ファイル／開発スキルと orchestune agent complete 手順が確認されました ({', '.join(evidence)})。"
+            " / Agent discipline/workflow skill with orchestune agent complete found."
         )
         return Diagnostic(CODE_READINESS_DISCIPLINE, "ok", msg, evidence=evidence)
     if detection.status == "workflow_template":
@@ -76,10 +77,10 @@ def _check_discipline(repo_root: Path) -> Diagnostic:
         missing = ", ".join(detection.missing_procedures)
         msg = (
             f"既存の規律文書／開発スキル ({', '.join(evidence)}) に {missing} の手順が見つかりません。"
-            f"claim のみ実行され orchestune complete が呼ばれない恐れがあります。 / Existing discipline/skill lacks {missing}."
+            f"claim のみ実行され orchestune agent complete が呼ばれない恐れがあります。 / Existing discipline/skill lacks {missing}."
         )
         remed = (
-            "既存の開発スキル／規律文書へ `orchestune claim` および `orchestune complete` 手順をマージするか、"
+            "既存の開発スキル／規律文書へ `orchestune agent claim` および `orchestune agent complete` 手順をマージするか、"
             "`orchestune-readiness` スキルでマージ案を作成してください。"
             "テンプレート参照には `orchestune skills install --target all --scope project --with-workflow-skill` を使用できます。"
         )
@@ -713,6 +714,56 @@ def _check_auth(
         )
 
 
+def _check_labels(
+    which_fn: Callable[[str], str | None],
+    forge_factory: Callable[[], Any] | None,
+    auth_diag: Diagnostic,
+) -> Diagnostic:
+    if which_fn("gh") is None or auth_diag.status != "ok":
+        return Diagnostic(
+            CODE_READINESS_LABELS,
+            "warning",
+            "GitHub 認証が未確認のため必須ラベルを確認できませんでした。 / Cannot check required GitHub labels without GitHub authentication.",
+            remediation="gh auth login を実行後、orchestune doctor --fix で必須ラベルを作成してください。",
+        )
+    factory = forge_factory if forge_factory is not None else GitHubForge
+    try:
+        existing_names = factory().list_existing_label_names()
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except (
+        ForgeError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        subprocess.SubprocessError,
+    ) as exc:
+        return Diagnostic(
+            CODE_READINESS_LABELS,
+            "warning",
+            f"必須 GitHub ラベルの確認に失敗しました: {exc} / Required GitHub labels check failed.",
+            remediation="リポジトリ設定や gh 認証を確認し、orchestune doctor --fix を実行してください。",
+        )
+    missing = tuple(
+        spec.name for spec in REQUIRED_LABELS if spec.name not in existing_names
+    )
+    total = len(REQUIRED_LABELS)
+    if not missing:
+        return Diagnostic(
+            CODE_READINESS_LABELS,
+            "ok",
+            f"必須 GitHub ラベルがすべて揃っています ({total} 件)。 / All required GitHub labels exist.",
+            evidence=(f"present: {total}/{total}",),
+        )
+    return Diagnostic(
+        CODE_READINESS_LABELS,
+        "warning",
+        f"必須 GitHub ラベルが {len(missing)} 件不足しています。 / Missing {len(missing)} required GitHub labels.",
+        evidence=missing,
+        remediation="orchestune doctor --fix を実行して不足している必須ラベルを作成してください。",
+    )
+
+
 def run_readiness_checks(
     repo_root: Path,
     config: Mapping[str, Any],
@@ -756,6 +807,8 @@ def run_readiness_checks(
     diagnostics.append(_check_ignore(repo_root, config if config_valid else None))
 
     if online:
-        diagnostics.append(_check_auth(active_which, forge_factory))
+        auth_diag = _check_auth(active_which, forge_factory)
+        diagnostics.append(auth_diag)
+        diagnostics.append(_check_labels(active_which, forge_factory, auth_diag))
 
     return tuple(diagnostics)

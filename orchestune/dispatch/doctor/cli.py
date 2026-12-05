@@ -16,6 +16,7 @@ from orchestune.dispatch.doctor.check import (
     resolve_repository_root,
     run_doctor,
 )
+from orchestune.dispatch.doctor.fix import run_bootstrap
 from orchestune.dispatch.doctor.models import (
     OWNERSHIP_NOTICE,
     Diagnostic,
@@ -61,7 +62,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Workflow file to diagnose (actions mode; repeatable).",
     )
     parser.add_argument(
-        "--online", action="store_true", help="Include online authentication checks."
+        "--online",
+        action="store_true",
+        help="Include online authentication and required GitHub label checks.",
+    )
+    parser.add_argument(
+        "--fix",
+        action="store_true",
+        help=(
+            "Initialize an empty Git repository, verify gh auth, and create "
+            "missing required GitHub labels (implies --online)."
+        ),
     )
     parser.add_argument("--json", action="store_true", help="Emit JSON.")
     return parser
@@ -154,12 +165,16 @@ def main(argv: list[str] | None = None, *, output: CliOutput | None = None) -> i
     except DoctorInputError as exc:
         print(f"orchestune doctor: {exc}", file=sys.stderr)
         return 2
+    if args.fix:
+        fix_exit = run_bootstrap(cwd=repo_root, summary_to_stderr=args.json)
+        if fix_exit != 0:
+            return fix_exit
     report = run_doctor(
         DoctorRequest(
             mode,
             repo_root,
             workflows,
-            online=args.online,
+            online=args.online or args.fix,
         )
     )
     out = output if output is not None else make_output(machine=args.json)

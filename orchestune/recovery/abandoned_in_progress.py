@@ -10,15 +10,11 @@ from orchestune.claim.workspace import ClaimWorkspace
 from orchestune.forge import Forge, ForgeError
 from orchestune.infra.git_cli import run_git
 from orchestune.labels import StatusLabel
-from orchestune.ledger.completion_records import (
-    CompletionJournalRecord,
-    InvalidLedgerRecord,
-)
 from orchestune.ledger.completion_reservations import completion_mutation_blocked
-from orchestune.ledger.run_state import RunState, load_run_state_readonly
-from orchestune.ownership_contracts import CompleteStage
+from orchestune.ledger.run_state import load_run_state_readonly
 from orchestune.pr_link_notice import pr_matches_issue
 from orchestune.recovery.contracts import RecoveryRequest, RecoveryResult
+from orchestune.recovery.diagnose import has_pending_journal_entry
 from orchestune.recovery.release_review import (
     apply_abandoned_in_progress_label,
     verify_abandoned_in_progress_target,
@@ -54,21 +50,6 @@ def _held(
     )
 
 
-def _has_pending_journal_entry(state: RunState, issue_number: int) -> bool:
-    for value in state.completion_journal.values():
-        if isinstance(value, InvalidLedgerRecord):
-            raw_issue = value.raw_json.get("issue_number")
-            if raw_issue is None or raw_issue == issue_number:
-                return True
-        elif (
-            isinstance(value, CompletionJournalRecord)
-            and value.issue_number == issue_number
-            and value.stage is not CompleteStage.HANDED_OFF
-        ):
-            return True
-    return False
-
-
 def _check_local_run_state(
     workspace: ClaimWorkspace, issue_number: int
 ) -> RecoveryResult | None:
@@ -89,15 +70,15 @@ def _check_local_run_state(
         claim_id = active.claim.claim_id or "<claim_id>"
         next_action = (
             f"orchestune recover --issue {issue_number} "
-            f'--claim-id {claim_id} --release-to-review --reason "<reason>"'
+            f"--to blocked-human-review --apply"
         )
         return _held(
             issue_number,
-            f"local active claim exists ({claim_id}); use --release-to-review",
+            f"local active claim exists ({claim_id})",
             {"local_active_claim": claim_id, "next_action": next_action},
         )
 
-    if completion_mutation_blocked(state, issue_number) or _has_pending_journal_entry(
+    if completion_mutation_blocked(state, issue_number) or has_pending_journal_entry(
         state, issue_number
     ):
         return _held(
@@ -155,7 +136,7 @@ def _check_open_prs(forge: Forge, issue_number: int) -> RecoveryResult | None:
             {
                 "open_prs": matching_numbers,
                 "next_action": (
-                    f"orchestune claim {issue_number} "
+                    f"orchestune agent claim {issue_number} "
                     f"--adopt-pr {matching_numbers[0]} --apply"
                 ),
             },
@@ -251,7 +232,10 @@ def release_abandoned_in_progress(
 ) -> RecoveryResult:
     """Safely release an orphaned status:in-progress issue after fail-closed checks."""
     issue_number = request.issue_number
-    target_label = _TARGET_LABELS[request.target_status]
+    target_key = (
+        "blocked-human-review" if request.to == "blocked-human-review" else "queued"
+    )
+    target_label = _TARGET_LABELS[target_key]
 
     held = _check_local_run_state(workspace, issue_number) or _check_local_worktrees(
         workspace, issue_number

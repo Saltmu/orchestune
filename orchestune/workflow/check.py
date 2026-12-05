@@ -229,7 +229,9 @@ def _claim(c: WorkflowContext) -> _Observation:
         return _unknown(c.errors["local"], "claim ledger/Git")
     active = c.active
     if active is None:
-        return _unmet("claim_missing", "Run orchestune claim --apply for this Issue")
+        return _unmet(
+            "claim_missing", "Run orchestune agent claim --apply for this Issue"
+        )
     if c.issue is None:
         return _unknown("Issue claim identity unavailable", "Issue")
     block = FOOTPRINT_BLOCK_PATTERN.search(c.issue.body)
@@ -727,7 +729,7 @@ def _terminal_result(
             "skills/local-ci-developer/references/worktree.md#restart-a-completed-blocked-local-task",
         )
         if blocked
-        else ("docs/operator-completion-lifecycle.md",)
+        else ("docs/en/operator-completion-lifecycle.md",)
     )
     references = stage.references if stage is not None else default_ref
     observation = _Observation(

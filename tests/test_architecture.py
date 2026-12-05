@@ -72,7 +72,6 @@ def test_active_worktree_ownership_boundary() -> None:
 # mapping by `test_documented_layers_match_the_expected_layers`.
 L4_MODULES = EXPECTED_LAYERS[4]
 ALLOWED_L4_DEPENDENTS = {
-    "bootstrap": frozenset({"cli"}),
     "claim.cli": frozenset({"cli"}),
     "complete.cli": frozenset({"cli"}),
     "recovery.cli": frozenset({"cli"}),

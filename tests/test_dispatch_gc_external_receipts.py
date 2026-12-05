@@ -137,11 +137,8 @@ def test_confirmation_enables_gc_without_bypassing_handoff_evidence(completed_ex
     workspace, active, worktree, forge = completed_external
     request = RecoveryRequest(
         250,
-        active.claim.claim_id,
-        "verified stop",
+        reason="verified stop",
         apply=True,
-        external_id="run",
-        launch_attempt_id="attempt",
         confirm_external_stopped=True,
     )
     assert (
@@ -203,11 +200,8 @@ def test_provider_running_at_physical_boundary_wins_over_receipt(
     workspace, active, worktree, forge = completed_external
     request = RecoveryRequest(
         250,
-        active.claim.claim_id,
-        "stopped",
+        reason="stopped",
         apply=True,
-        external_id="run",
-        launch_attempt_id="attempt",
         confirm_external_stopped=True,
     )
     assert recover_claim(request, cwd=workspace.repository_root).success

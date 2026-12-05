@@ -11,10 +11,10 @@
 | ガイド | 対象コマンド・トピック |
 | :--- | :--- |
 | [計画・起票・DAG検証](usage/planning-and-provision.md) | タスク分解計画スキーマ、`orchestune provision`、`orchestune-dag`、`orchestune replan`、`orchestune remediate` |
-| [ディスパッチ・統合・監視](usage/dispatch-and-integration.md) | `orchestune-dispatch`、統合とレビューゲート、起動制御の既定値、`orchestune status`、`orchestune blocked` |
-| [タスク着手・ワークフローチェック・完了・GC](usage/claim-and-complete.md) | `orchestune claim`、`orchestune complete`、`orchestune workflow next`、`orchestune workflow check`、`orchestune gc` |
+| [ディスパッチ・統合・監視](usage/dispatch-and-integration.md) | `orchestune-dispatch`、統合とレビューゲート、起動制御の既定値、`orchestune status` |
+| [タスク着手・ワークフローチェック・完了・GC](usage/claim-and-complete.md) | `orchestune agent claim`、`orchestune agent complete`、`orchestune agent workflow next`、`orchestune agent workflow check`、`orchestune gc` |
 | [復旧とランタイムメンテナンス](usage/recovery-and-maintenance.md) | `orchestune recover`、`orchestune maintenance`（`compact` / `prune`） |
-| [ローカル自律試行と起動コンテキスト](usage/trial-and-context.md) | `orchestune trial`、`orchestune context`、`orchestune config`、`orchestune scratch` |
+| [ローカル自律試行と起動コンテキスト](usage/trial-and-context.md) | `orchestune trial`、`orchestune agent context`、`orchestune config`、`orchestune agent scratch` |
 
 ## コマンドの早見表（プレビューと適用）
 
@@ -22,8 +22,8 @@
 
 | コマンド | 何もつけない場合 | 切り替えるオプション |
 | :--- | :--- | :--- |
-| `orchestune claim` | プレビュー | `--apply` で適用 |
-| `orchestune complete` | プレビュー | `--apply` で適用 |
+| `orchestune agent claim` | プレビュー | `--apply` で適用 |
+| `orchestune agent complete` | プレビュー | `--apply` で適用 |
 | `orchestune gc` | プレビュー | `--apply` で適用 |
 | `orchestune provision` | プレビュー | `--apply` で適用 |
 | `orchestune dispatch` | プレビュー | `--apply` で適用 |
@@ -50,10 +50,10 @@
 1つのIssueを進める流れです。各コマンドの詳細は [タスク着手・ワークフローチェック・完了・GC](usage/claim-and-complete.md)（`claim`、`complete`、`gc`）を参照してください。
 
 ```bash
-orchestune claim <N>   # 着手前の検証だけ行う（省略可）
-orchestune claim --apply <N>              # 着手して worktree を作る
+orchestune agent claim <N>   # 着手前の検証だけ行う（省略可）
+orchestune agent claim --apply <N>              # 着手して worktree を作る
 # worktree で実装、ローカルCI、PR作成、レビュー対応を行う
-orchestune complete --apply --issue <N> --pr <PR> --result done --reviewer <claude|codex|skip> --review-reply <session-dir>/review-reply.md
+orchestune agent complete --apply --issue <N> --pr <PR> --result done --reviewer <claude|codex|skip> --review-reply <session-dir>/review-reply.md
 gh pr merge <PR> --merge --delete-branch   # primary checkout からマージする
 orchestune gc          # 解放される予約を確認する
 orchestune gc --apply                     # 予約を解放する
