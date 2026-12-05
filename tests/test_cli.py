@@ -510,20 +510,6 @@ def test_cli_invalid_command_exits(capsys):
     assert "Unknown command: invalid_cmd" in captured.out
 
 
-def test_cli_delegates_to_blocked_with_its_exit_code():
-    import orchestune.blocked_cli as blocked_cli
-    from orchestune.cli import main
-
-    with (
-        patch("sys.argv", ["orchestune", "blocked", "--json"]),
-        patch.object(blocked_cli, "main", return_value=0) as run,
-        pytest.raises(SystemExit) as error,
-    ):
-        main()
-    assert error.value.code == 0
-    run.assert_called_once_with()
-
-
 def test_cli_delegates_to_workflow():
     from orchestune.cli import main
 
@@ -634,7 +620,6 @@ Run and monitor
   provision    Provision GitHub Issues from decomposition_plan.md
   dispatch     Dispatcher/scheduler tool
   status       Monitor dispatched agent sessions (--watch for live view)
-  blocked      Count blocked-human-review markers (read-only)
   review       Inspect, retry or override a Layer-2 semantic review
 Recovery and maintenance
   replan       Preview or replace an unstarted decomposition generation

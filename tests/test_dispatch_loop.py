@@ -327,7 +327,7 @@ def test_idle_children(config, runtime, labels, code):
         == code
     )
     if code == 3:
-        assert "orchestune blocked -p 42 --detail" in runtime.stderr.getvalue()
+        assert "orchestune status -p 42 --detail" in runtime.stderr.getvalue()
         assert (
             "orchestune status -p 42 --dispatch-report latest.json"
             in runtime.stderr.getvalue()

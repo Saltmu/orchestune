@@ -323,7 +323,7 @@ def _cycle_status_lines(outcome: CycleExecutionOutcome, parent: int) -> list[str
         first_issue = held[0][0]
         lines.append(
             f"[orchestune:loop] handoff_held={_format_limited(held_items)}; "
-            f"run: orchestune blocked -p {parent} --detail "
+            f"run: orchestune status -p {parent} --detail "
             f"(or orchestune recover --issue {first_issue})"
         )
     skips = getattr(result.report, "skips", ()) or ()
@@ -338,7 +338,7 @@ def _cycle_status_lines(outcome: CycleExecutionOutcome, parent: int) -> list[str
     if skip_items:
         lines.append(
             f"[orchestune:loop] skipped={_format_limited(skip_items)}; "
-            f"run: orchestune blocked -p {parent} --detail"
+            f"run: orchestune status -p {parent} --detail"
         )
     return lines
 
@@ -646,7 +646,7 @@ def _summary(
     if reason == LoopStopReason.HUMAN_INTERVENTION_REQUIRED:
         if session.latest_report:
             action += f" --dispatch-report {shlex.quote(str(session.latest_report))}"
-        action += f"; orchestune blocked -p {parent} --detail"
+        action += f"; orchestune status -p {parent} --detail"
     elif reason == LoopStopReason.INVALID_PARENT:
         action = (
             session.invalid_parent_detail

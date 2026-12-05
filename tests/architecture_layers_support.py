@@ -3,7 +3,6 @@
 EXPECTED_LAYERS: dict[int, frozenset[str]] = {
     4: frozenset(
         {
-            "blocked_cli",
             "bootstrap",
             "claim.cli",
             "recovery.cli",

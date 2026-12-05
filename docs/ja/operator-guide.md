@@ -16,7 +16,7 @@
 | 目的 | コマンド（最小形） | 主な用途・補足 | 詳細リファレンス |
 | :--- | :--- | :--- | :--- |
 | 親・子の全体状況を見る | `orchestune status -p <EPIC>` | 親ダッシュボード・直近の統合観測・滞留確認 | [usage.md — status](usage/dispatch-and-integration.md#4-ディスパッチ状態orchestune-status) |
-| 人手停止の原因を集計する | `orchestune blocked` | `status:blocked-human-review` の原因マーカー一覧 | [usage.md — blocked](usage/dispatch-and-integration.md#5-人手レビュー停止のマーカー集計orchestune-blocked) |
+| 人手停止の原因をトリアージする | `orchestune status --detail` | `status:blocked-human-review` の原因・推奨コマンド一覧 | [usage.md — status --detail](usage/dispatch-and-integration.md#5-人手レビュー停止のトリアージorchestune-status---detail) |
 | 次のワークフロー手順を確認 | `orchestune workflow next --issue <N> --session-dir <dir> --json` | 現在のステージと推奨次アクション（読み取り専用） | [usage.md — workflow next](usage/claim-and-complete.md#3-次のワークフロー操作orchestune-workflow-next) |
 | 完了前の前提ゲートを点検 | `orchestune workflow check pre-complete --issue <N> --session-dir <dir>` | PR・CI・レビュー・read 証跡の充足を事前確認 | [usage.md — workflow check](usage/claim-and-complete.md#4-ワークフローの読み取り専用チェックorchestune-workflow-check) |
 | 空き子タスクを Pull 取得 | `orchestune claim --next -p <EPIC> --apply --json` | 依存関係・分散 Footprint・リースを検証して 1 件確保（`orchestune-worker` 併用可） | [usage.md — Pull 型ワーカー](usage/claim-and-complete.md#pull-型参加ワーカーorchestune-claim---next-と-orchestune-worker) |
@@ -33,10 +33,10 @@
 
 ### 2.1 `status:blocked-human-review` が出た
 
-まず原因マーカーを集計して、どのゲートで停止したかを特定します。
+まず原因マーカーと推奨復旧コマンドを確認して、どのゲートで停止したかを特定します。
 
 ```bash
-orchestune blocked
+orchestune status --detail
 ```
 
 代表的な原因と初動対処は以下のとおりです（ラベル遷移規則の正本は [status-labels.md](status-labels.md) を参照）。
