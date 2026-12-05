@@ -454,7 +454,6 @@ Agent and advanced commands
   scratch      Create scratch session directories for task artifacts
   workflow     Check read-only advisory workflow gates
   context      Rebuild and export the local context index
-  reviewer     Resolve the interactive review bot (read-only)
 """
 
 
@@ -463,7 +462,7 @@ def test_commands_list_each_registered_name_once_in_group_order():
 
     names = [name for name, _description in COMMANDS]
     assert names[0] == "trial"
-    assert names[-1] == "reviewer"
+    assert names[-1] == "context"
     assert "setup" not in names
     assert "bootstrap" not in names
     assert len(names) == len(set(names)) == len(_COMMAND_SPECS)

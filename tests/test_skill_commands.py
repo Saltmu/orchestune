@@ -640,7 +640,7 @@ def test_worker_skills_plan_approval_and_reviewer_selection(skill_name: str):
             if "**Review Execution (Step 11)**" in line
         )
     )
-    assert "orchestune reviewer resolve --target" in reviewer_target
+    assert "orchestune review resolve-bot --target" in reviewer_target
     assert "reviewer-bot" in reviewer_target and "reviewer_by_target" in reviewer_target
     assert "orchestune.toml" in reviewer_target and "pyproject.toml" in reviewer_target
     assert (

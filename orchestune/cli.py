@@ -190,13 +190,6 @@ _COMMAND_SPECS: tuple[_Command, ...] = (
         "orchestune.context.cli",
         exit_with_return=True,
     ),
-    _Command(
-        "reviewer",
-        "Resolve the interactive review bot (read-only)",
-        "Agent and advanced commands",
-        "orchestune.dispatch.reviewer_cli",
-        exit_with_return=True,
-    ),
 )
 
 _COMMAND_SPEC_BY_NAME = {spec.name: spec for spec in _COMMAND_SPECS}

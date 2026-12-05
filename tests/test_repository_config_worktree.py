@@ -11,7 +11,7 @@ import pytest
 from orchestune.config_contracts import ConfigError
 from orchestune.config_schema import validate_toml_config
 from orchestune.dispatch.config.loader import load_and_resolve_config
-from orchestune.dispatch.reviewer_cli import main as reviewer_main
+from orchestune.dispatch.review_cli import main as review_main
 from orchestune.forge import Forge
 from orchestune.infra.repository_config import (
     find_and_load_config_file,
@@ -196,9 +196,9 @@ def test_completion_policy_dispatch_reviewer_and_maintenance_agree_in_linked_wor
     )
     assert dispatch_cfg.max_tokens_per_task == 77777
 
-    # 3. dispatch/reviewer_cli (via cwd and via explicit checkout_root)
+    # 3. dispatch/review_cli resolve-bot (via cwd)
     monkeypatch.chdir(worktree)
-    assert reviewer_main(["resolve", "--target", "codex-cli", "--json"]) == 0
+    assert review_main(["resolve-bot", "--target", "codex-cli", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["reviewer"] == "claude"
     assert payload["config_source"] == "orchestune.toml"
@@ -225,7 +225,7 @@ def test_completion_policy_dispatch_reviewer_and_maintenance_agree_in_linked_wor
     )
     assert dispatch_cfg_wt.max_tokens_per_task == 99999
 
-    assert reviewer_main(["resolve", "--target", "codex-cli", "--json"]) == 0
+    assert review_main(["resolve-bot", "--target", "codex-cli", "--json"]) == 0
     payload_wt = json.loads(capsys.readouterr().out)
     assert payload_wt["reviewer"] == "codex"
     assert payload_wt["config_source"] == "orchestune.toml"
