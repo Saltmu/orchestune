@@ -86,7 +86,10 @@ def collected(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, b
             *files,
         ],
         cwd=ROOT,
-        env={**os.environ, COLLECT_OUT_ENV: str(out)},
+        env={
+            **{k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"},
+            COLLECT_OUT_ENV: str(out),
+        },
         capture_output=True,
         text=True,
         timeout=300,
