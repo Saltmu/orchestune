@@ -237,11 +237,12 @@ def _is_local_git_remote_target(target: str) -> bool:
     return True
 
 
-def _extract_git_push_target(
+def _parse_git_global_options(
     tokens: Sequence[str], initial_cwd: Any
-) -> tuple[str | None, Path | None]:
+) -> tuple[int, Path | None, list[str]]:
     cwd_path = Path(_as_text(initial_cwd)) if initial_cwd is not None else None
     git_dir_override: Path | None = None
+    config_args: list[str] = []
     global_value_flags = {
         "-C",
         "-c",
@@ -262,33 +263,35 @@ def _extract_git_push_target(
                 else cwd_path / next_dir
             )
             index += 2
-            continue
-        if tok.startswith("--git-dir="):
+        elif tok in {"-c", "--config-env"} and index + 1 < len(tokens):
+            config_args.extend([tok, tokens[index + 1]])
+            index += 2
+        elif tok.startswith("--config-env="):
+            config_args.append(tok)
+            index += 1
+        elif tok.startswith("--git-dir="):
             git_dir_override = Path(tok.split("=", 1)[1])
             index += 1
-            continue
-        if tok == "--git-dir" and index + 1 < len(tokens):
+        elif tok == "--git-dir" and index + 1 < len(tokens):
             git_dir_override = Path(tokens[index + 1])
             index += 2
-            continue
-        if tok in global_value_flags:
+        elif tok in global_value_flags:
             index += 2
-            continue
-        if tok.startswith("-"):
+        elif tok.startswith("-"):
             index += 1
-            continue
-        break
+        else:
+            break
+    return index, git_dir_override or cwd_path, config_args
 
+
+def _extract_git_push_target(
+    tokens: Sequence[str], initial_cwd: Any
+) -> tuple[str | None, Path | None, list[str]]:
+    index, effective_dir, config_args = _parse_git_global_options(tokens, initial_cwd)
     if index >= len(tokens) or tokens[index] != "push":
-        return None, None
+        return None, None, []
 
-    push_value_flags = {
-        "-o",
-        "--push-option",
-        "--receive-pack",
-        "--exec",
-        "--repo",
-    }
+    push_value_flags = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
     repo_override: str | None = None
     positional: list[str] = []
     pos = index + 1
@@ -300,47 +303,51 @@ def _extract_git_push_target(
         if tok.startswith("--repo="):
             repo_override = tok.split("=", 1)[1]
             pos += 1
-            continue
-        if tok == "--repo" and pos + 1 < len(tokens):
+        elif tok == "--repo" and pos + 1 < len(tokens):
             repo_override = tokens[pos + 1]
             pos += 2
-            continue
-        if tok in push_value_flags:
+        elif tok in push_value_flags:
             pos += 2
-            continue
-        if tok.startswith("-"):
+        elif tok.startswith("-"):
             pos += 1
-            continue
-        positional.append(tok)
-        pos += 1
+        else:
+            positional.append(tok)
+            pos += 1
 
     target = repo_override or (positional[0] if positional else "origin")
-    effective_dir = git_dir_override or cwd_path
-    return target, effective_dir
+    return target, effective_dir, config_args
 
 
 def _resolve_git_remote_urls(
     popen_cls: type[subprocess.Popen[Any]],
     remote_name: str,
     cwd: Path | None,
+    config_args: Sequence[str] = (),
 ) -> list[str]:
-    cmd = ["git"]
+    base = ["git"]
     if cwd is not None:
-        cmd.extend(["-C", str(cwd)])
-    cmd.extend(["remote", "get-url", "--push", "--all", remote_name])
-    try:
-        proc = popen_cls(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        stdout, _ = proc.communicate(timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    if proc.returncode != 0:
-        return []
-    return [line.strip() for line in stdout.splitlines() if line.strip()]
+        base.extend(["-C", str(cwd)])
+    base.extend(config_args)
+    queries = (
+        [*base, "remote", "get-url", "--push", "--all", remote_name],
+        [*base, "config", "--get-all", f"remote.{remote_name}.pushurl"],
+        [*base, "config", "--get-all", f"remote.{remote_name}.url"],
+    )
+    urls: list[str] = []
+    for cmd in queries:
+        try:
+            proc = popen_cls(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            stdout, _ = proc.communicate(timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode == 0:
+            urls.extend(line.strip() for line in stdout.splitlines() if line.strip())
+    return urls
 
 
 def _would_push_non_local_git_remote(
@@ -359,7 +366,7 @@ def _would_push_non_local_git_remote(
     exe = executable if executable is not None else parts[0]
     if not _is_git_executable(exe):
         return False
-    target, effective_cwd = _extract_git_push_target(parts, cwd)
+    target, effective_cwd, config_args = _extract_git_push_target(parts, cwd)
     if target is None:
         return False
     if not _is_local_git_remote_target(target):
@@ -369,7 +376,9 @@ def _would_push_non_local_git_remote(
         return False
     if popen_cls is None:
         return False
-    resolved_urls = _resolve_git_remote_urls(popen_cls, target, effective_cwd)
+    resolved_urls = _resolve_git_remote_urls(
+        popen_cls, target, effective_cwd, config_args
+    )
     return any(not _is_local_git_remote_target(url) for url in resolved_urls)
 
 

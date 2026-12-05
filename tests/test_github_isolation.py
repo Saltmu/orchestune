@@ -634,3 +634,24 @@ def test_blocks_git_push_after_force_with_lease_and_pushurl(
         )
     with pytest.raises(GitHubAccessBlocked):
         subprocess.run(["git", "push", "origin", "main"], cwd=repo, check=False)
+
+
+def test_blocks_git_push_with_dash_c_remote_config_override(
+    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+) -> None:
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    github_access_isolation.expect("git_push")
+    with pytest.raises(GitHubAccessBlocked):
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "remote.guardprobe.url=https://github.com/Saltmu/orchestune.git",
+                "push",
+                "guardprobe",
+                "HEAD",
+            ],
+            cwd=repo,
+            check=False,
+        )
