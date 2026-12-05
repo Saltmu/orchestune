@@ -601,10 +601,8 @@ class TestCheckFootprintDeviation:
 
 class TestSyncExternalLocks:
     @patch("orchestune.dispatch.phase.rebase.list_remote_branches", autospec=True)
-    @patch("fake_forge_proxy.active_fake_forge.remove_label")
-    @patch("fake_forge_proxy.active_fake_forge.add_label")
     def test_sync_external_locks_unlocks_without_requeue_for_done_tasks(
-        self, mock_add_label, mock_remove_label, mock_list_branches, tmp_path
+        self, mock_list_branches, tmp_path, fake_forge
     ):
         mock_list_branches.return_value = []
 
@@ -625,6 +623,7 @@ class TestSyncExternalLocks:
             parent_issue_number=100,
             events_log_path=tmp_path / "events.jsonl",
             apply=True,
+            forge=fake_forge,
         )
 
         res = _sync_external_locks(
@@ -638,8 +637,8 @@ class TestSyncExternalLocks:
         assert res.to_lock == []
         assert [t.issue_number for t in res.to_unlock] == [1]
 
-        mock_remove_label.assert_called_once_with(1, "status:external-lock")
-        assert mock_add_label.call_count == 0
+        fake_forge.remove_label.assert_called_once_with(1, "status:external-lock")
+        assert fake_forge.add_label.call_count == 0
 
     def test_write_github_step_summary(self, tmp_path):
         summary_file = tmp_path / "step_summary.md"

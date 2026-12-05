@@ -42,7 +42,7 @@ def test_progress_never_claims_success_when_launch_persistence_fails(
         _apply_single_task_launch,
     )
 
-    task = _task(42)
+    task = _task(42, forge=fake_forge)
     target, sink = Mock(target_name="local"), Mock()
     config = DispatcherConfig(
         parent_issue_number=100,
@@ -102,9 +102,9 @@ def _ctx(**overrides):
     return ctx
 
 
-def _task(issue_number, subtask_id=None, yaml_error=False):
+def _task(issue_number, subtask_id=None, yaml_error=False, forge=None):
     resolved_subtask_id = subtask_id or f"task-{issue_number}"
-    register_task_issue(issue_number, resolved_subtask_id)
+    register_task_issue(issue_number, resolved_subtask_id, forge=forge)
     return Task(
         issue_number=issue_number,
         subtask_id=resolved_subtask_id,
@@ -121,16 +121,19 @@ def _task(issue_number, subtask_id=None, yaml_error=False):
 
 
 class TestFinalizeLaunchContextRecording:
-    def test_records_each_committed_launch_through_cycle_context(self, tmp_path):
+    def test_records_each_committed_launch_through_cycle_context(
+        self, tmp_path, fake_forge
+    ):
         from unittest.mock import patch
 
-        task = _task(1, subtask_id="task-a")
+        task = _task(1, subtask_id="task-a", forge=fake_forge)
         config = DispatcherConfig(
             parent_issue_number=100,
             events_log_path=tmp_path / "events.jsonl",
             run_state_path=tmp_path / "run_state.json",
             worktree_root=tmp_path / "worktrees",
             apply=True,
+            forge=fake_forge,
         )
         ctx = _ctx(
             tasks_by_issue={1: task},
@@ -166,7 +169,9 @@ class TestFinalizeLaunchContextRecording:
         assert ctx.launch_fact(1) is not None
         assert ctx.queued_tasks() == ()
 
-    def test_propagates_record_launch_conflict_without_continuing(self, tmp_path):
+    def test_propagates_record_launch_conflict_without_continuing(
+        self, tmp_path, fake_forge
+    ):
         from unittest.mock import patch
 
         config = DispatcherConfig(
@@ -175,6 +180,7 @@ class TestFinalizeLaunchContextRecording:
             run_state_path=tmp_path / "run_state.json",
             worktree_root=tmp_path / "worktrees",
             apply=True,
+            forge=fake_forge,
         )
         ctx = _ctx(config=config)
         active = make_test_active_worktree(
@@ -211,27 +217,29 @@ class TestApplyTaskLaunchesRunStatePersistence:
     open_prsを反映していないと、launch_historyの誤刈り込みやcompleted_worktreesの
     保護漏れ（重複起動誤判定）がクラッシュ時に再現してしまう。"""
 
-    def _launch_plan(self, tmp_path):
+    def _launch_plan(self, tmp_path, forge=None):
         from orchestune.dispatch.launch.service import TaskLaunchPlan
         from orchestune.dispatch.targets import (
             LocalProcessDispatchTarget,
             default_dry_run_command_builder,
         )
 
-        task = _task(1, subtask_id="task-1")
+        task = _task(1, subtask_id="task-1", forge=forge)
         plans = [TaskLaunchPlan(task, "claude/issue-1-task-1", None, "origin/main")]
         dispatch_target = LocalProcessDispatchTarget(
             default_dry_run_command_builder, log_dir=tmp_path / "logs"
         )
         return plans, dispatch_target
 
-    def test_preserves_launch_history_within_configured_window(self, tmp_path):
+    def test_preserves_launch_history_within_configured_window(
+        self, tmp_path, fake_forge
+    ):
         from unittest.mock import MagicMock, patch
 
         from orchestune.dispatch.launch.service import _apply_task_launches
         from orchestune.ledger.run_state import load_run_state
 
-        plans, dispatch_target = self._launch_plan(tmp_path)
+        plans, dispatch_target = self._launch_plan(tmp_path, forge=fake_forge)
         run_state_path = tmp_path / "run_state.json"
         config = DispatcherConfig(
             parent_issue_number=100,
@@ -240,6 +248,7 @@ class TestApplyTaskLaunchesRunStatePersistence:
             worktree_root=tmp_path / "worktrees",
             dispatch_target=dispatch_target,
             window_seconds=172800,  # 48時間
+            forge=fake_forge,
         )
 
         now = 5_000_000.0
@@ -260,8 +269,8 @@ class TestApplyTaskLaunchesRunStatePersistence:
             ),
             patch("orchestune.infra.git_cli.subprocess.run") as mock_run,
             patch("orchestune.dispatch.targets.subprocess.Popen") as mock_popen,
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "remove_label"),
         ):
             mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
             mock_popen.return_value.pid = 4_201_234
@@ -274,7 +283,9 @@ class TestApplyTaskLaunchesRunStatePersistence:
         persisted = load_run_state(run_state_path)
         assert launch_36h_ago in persisted.launch_history
 
-    def test_records_history_without_launch_limit_and_applies_it_later(self, tmp_path):
+    def test_records_history_without_launch_limit_and_applies_it_later(
+        self, tmp_path, fake_forge
+    ):
         """#1154: 上限未設定でも起動履歴を残し、後から上限を設定すると即座に効く。"""
         from unittest.mock import MagicMock, patch
 
@@ -282,7 +293,7 @@ class TestApplyTaskLaunchesRunStatePersistence:
         from orchestune.dispatch.scoring import quota_available
         from orchestune.ledger.run_state import load_run_state
 
-        plans, dispatch_target = self._launch_plan(tmp_path)
+        plans, dispatch_target = self._launch_plan(tmp_path, forge=fake_forge)
         run_state_path = tmp_path / "run_state.json"
         config = DispatcherConfig(
             parent_issue_number=100,
@@ -290,6 +301,7 @@ class TestApplyTaskLaunchesRunStatePersistence:
             run_state_path=run_state_path,
             worktree_root=tmp_path / "worktrees",
             dispatch_target=dispatch_target,
+            forge=fake_forge,
         )
         assert config.max_launches_per_window is None
         now = 5_000_000.0
@@ -302,8 +314,8 @@ class TestApplyTaskLaunchesRunStatePersistence:
             ),
             patch("orchestune.infra.git_cli.subprocess.run") as mock_run,
             patch("orchestune.dispatch.targets.subprocess.Popen") as mock_popen,
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "remove_label"),
         ):
             mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
             mock_popen.return_value.pid = 4_201_234
@@ -322,13 +334,13 @@ class TestApplyTaskLaunchesRunStatePersistence:
         assert quota_available(persisted, now + 1, 2, None, window) == 2
         assert quota_available(persisted, now + 1, 2, 1, window) == 0
 
-    def test_persists_the_launch_time_token_estimate(self, tmp_path):
+    def test_persists_the_launch_time_token_estimate(self, tmp_path, fake_forge):
         from unittest.mock import MagicMock, patch
 
         from orchestune.dispatch.launch.service import _apply_task_launches
         from orchestune.ledger.run_state import load_run_state
 
-        plans, dispatch_target = self._launch_plan(tmp_path)
+        plans, dispatch_target = self._launch_plan(tmp_path, forge=fake_forge)
         run_state_path = tmp_path / "run_state.json"
         config = DispatcherConfig(
             parent_issue_number=100,
@@ -336,6 +348,7 @@ class TestApplyTaskLaunchesRunStatePersistence:
             run_state_path=run_state_path,
             worktree_root=tmp_path / "worktrees",
             dispatch_target=dispatch_target,
+            forge=fake_forge,
         )
         run_state = RunState(
             completed_worktrees=[
@@ -358,8 +371,8 @@ class TestApplyTaskLaunchesRunStatePersistence:
             ),
             patch("orchestune.infra.git_cli.subprocess.run") as mock_run,
             patch("orchestune.dispatch.targets.subprocess.Popen") as mock_popen,
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "remove_label"),
         ):
             mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
             mock_popen.return_value.pid = 4_201_234
@@ -371,13 +384,15 @@ class TestApplyTaskLaunchesRunStatePersistence:
         assert active.launch.estimated_tokens == 400
         assert active.launch.token_estimate_recorded is True
 
-    def test_protects_open_pr_completed_worktree_via_open_prs(self, tmp_path):
+    def test_protects_open_pr_completed_worktree_via_open_prs(
+        self, tmp_path, fake_forge
+    ):
         from unittest.mock import MagicMock, patch
 
         from orchestune.dispatch.launch.service import _apply_task_launches
         from orchestune.ledger.run_state import load_run_state
 
-        plans, dispatch_target = self._launch_plan(tmp_path)
+        plans, dispatch_target = self._launch_plan(tmp_path, forge=fake_forge)
         run_state_path = tmp_path / "run_state.json"
         config = DispatcherConfig(
             parent_issue_number=100,
@@ -385,6 +400,7 @@ class TestApplyTaskLaunchesRunStatePersistence:
             run_state_path=run_state_path,
             worktree_root=tmp_path / "worktrees",
             dispatch_target=dispatch_target,
+            forge=fake_forge,
         )
 
         now = 5_000_000.0  # 30日以上前のcompleted_atは通常なら刈り込まれる
@@ -414,8 +430,8 @@ class TestApplyTaskLaunchesRunStatePersistence:
             ),
             patch("orchestune.infra.git_cli.subprocess.run") as mock_run,
             patch("orchestune.dispatch.targets.subprocess.Popen") as mock_popen,
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "remove_label"),
         ):
             mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
             mock_popen.return_value.pid = 4_201_234
@@ -441,14 +457,14 @@ class TestApplyTaskLaunchesPersistsLaunchHistoryToParentIssue:
     `--parent-issue`未指定（フラットモード）は対象外（Issue #514のスコープ決定）。
     """
 
-    def _launch_plan(self, tmp_path):
+    def _launch_plan(self, tmp_path, forge=None):
         from orchestune.dispatch.launch.service import TaskLaunchPlan
         from orchestune.dispatch.targets import (
             LocalProcessDispatchTarget,
             default_dry_run_command_builder,
         )
 
-        task = _task(1, subtask_id="task-1")
+        task = _task(1, subtask_id="task-1", forge=forge)
         plans = [TaskLaunchPlan(task, "claude/issue-1-task-1", None, "origin/main")]
         dispatch_target = LocalProcessDispatchTarget(
             default_dry_run_command_builder, log_dir=tmp_path / "logs"
@@ -536,14 +552,14 @@ class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
     また親ごとのストアへ、他の親の起動履歴を混ぜてはならない。
     """
 
-    def _launch_plan(self, tmp_path):
+    def _launch_plan(self, tmp_path, forge=None):
         from orchestune.dispatch.launch.service import TaskLaunchPlan
         from orchestune.dispatch.targets import (
             LocalProcessDispatchTarget,
             default_dry_run_command_builder,
         )
 
-        task = _task(1, subtask_id="task-1")
+        task = _task(1, subtask_id="task-1", forge=forge)
         plans = [TaskLaunchPlan(task, "claude/issue-1-task-1", None, "origin/main")]
         dispatch_target = LocalProcessDispatchTarget(
             default_dry_run_command_builder, log_dir=tmp_path / "logs"
@@ -585,7 +601,7 @@ class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
                 plans, run_state, now, config, claim_fn=real_claim_fn(config)
             )
 
-    def test_reserves_the_slot_before_launching(self, tmp_path):
+    def test_reserves_the_slot_before_launching(self, tmp_path, fake_forge):
         """#519レビュー2巡目(P1): レート制限の永続化は「使う前に予約する」
         順序でなければならない。起動後に書いて失敗を握り潰すと、ステートレス
         ランナーでは「エージェントは起動済みだが親Issueにも消えたrun_stateにも
@@ -609,7 +625,7 @@ class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
             "persist" if int(n) == 100 else "claim-metadata"
         )
 
-        plans, dispatch_target = self._launch_plan(tmp_path)
+        plans, dispatch_target = self._launch_plan(tmp_path, forge=fake_forge)
         config = DispatcherConfig(
             events_log_path=tmp_path / "events.jsonl",
             run_state_path=tmp_path / "run_state.json",
@@ -663,7 +679,9 @@ class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
         forge.create_issue_comment.assert_called_once()
 
     def test_fails_closed_and_does_not_launch_when_the_reservation_fails(
-        self, tmp_path
+        self,
+        tmp_path,
+        fake_forge,
     ):
         """予約に失敗したら起動しない（fail-closed）。記録できない起動を
         作らないので、上限が緩む方向へは壊れない。タスクはqueuedのまま
@@ -676,7 +694,7 @@ class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
         forge.get_issue.return_value = MagicMock(body="EPIC body")
         forge.update_issue_body.side_effect = RuntimeError("transient GitHub error")
 
-        plans, dispatch_target = self._launch_plan(tmp_path)
+        plans, dispatch_target = self._launch_plan(tmp_path, forge=fake_forge)
         config = DispatcherConfig(
             events_log_path=tmp_path / "events.jsonl",
             run_state_path=tmp_path / "run_state.json",
@@ -719,7 +737,9 @@ class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
             for call in forge.add_label.call_args_list
         )
 
-    def test_releases_the_reservation_when_launch_fails_preflight(self, tmp_path):
+    def test_releases_the_reservation_when_launch_fails_preflight(
+        self, tmp_path, fake_forge
+    ):
         """#519レビュー4巡目(P2): 予約が守っているのは**エージェントのクオータ**。
         起動前の決定論的な失敗（不正なブランチ名・worktree作成失敗など）は
         クオータを消費していないので、予約を解放しなければならない。
@@ -746,7 +766,7 @@ class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
 
         forge.update_issue_body.side_effect = _capture
 
-        plans, dispatch_target = self._launch_plan(tmp_path)
+        plans, dispatch_target = self._launch_plan(tmp_path, forge=fake_forge)
         config = DispatcherConfig(
             events_log_path=tmp_path / "events.jsonl",
             run_state_path=tmp_path / "run_state.json",
@@ -779,7 +799,9 @@ class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
         assert selected == []
         assert launch_history_from_body(bodies["current"]) == []
 
-    def test_held_claim_does_not_consume_run_state_launch_history_quota(self, tmp_path):
+    def test_held_claim_does_not_consume_run_state_launch_history_quota(
+        self, tmp_path, fake_forge
+    ):
         """#943レビュー対応(Codex P1): claim_task自体がACTIVE_SAVED段階で
         held（providerを一度も呼んでいない）になったケースでは、
         `run_state.launch_history`（`max_launches_per_window`が参照するquota）
@@ -800,7 +822,7 @@ class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
         forge = MagicMock()
         forge.get_issue.return_value = MagicMock(body="EPIC body")
 
-        plans, dispatch_target = self._launch_plan(tmp_path)
+        plans, dispatch_target = self._launch_plan(tmp_path, forge=fake_forge)
         config = DispatcherConfig(
             parent_issue_number=100,
             events_log_path=tmp_path / "events.jsonl",
@@ -831,7 +853,9 @@ class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
         assert not forge.add_label.called
 
     def test_footprint_overlap_conflict_does_not_consume_quota_or_modify_labels(
-        self, tmp_path
+        self,
+        tmp_path,
+        fake_forge,
     ):
         """#1643: footprint overlap during claim launch is held and must not consume quota,
         post failure comments, or modify status labels."""
@@ -849,7 +873,7 @@ class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
         forge = MagicMock()
         forge.get_issue.return_value = MagicMock(body="EPIC body")
 
-        plans, dispatch_target = self._launch_plan(tmp_path)
+        plans, dispatch_target = self._launch_plan(tmp_path, forge=fake_forge)
         config = DispatcherConfig(
             parent_issue_number=100,
             events_log_path=tmp_path / "events.jsonl",
@@ -881,7 +905,9 @@ class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
         assert not forge.add_label.called
         assert not forge.add_comment.called
 
-    def test_releases_the_reservation_before_reporting_to_the_forge(self, tmp_path):
+    def test_releases_the_reservation_before_reporting_to_the_forge(
+        self, tmp_path, fake_forge
+    ):
         """#519レビュー7巡目(P2): 解放をGitHubへの報告より**後**に置くと、
         `transition_status_label`/`add_comment`が一時的なforgeエラーで送出した
         場合に解放へ到達せず、起動していないエージェントの予約が漏れる。
@@ -908,7 +934,7 @@ class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
         # 起動失敗の報告そのものが失敗する（forge側の一時障害）
         forge.add_label.side_effect = RuntimeError("forge is unavailable")
 
-        plans, dispatch_target = self._launch_plan(tmp_path)
+        plans, dispatch_target = self._launch_plan(tmp_path, forge=fake_forge)
         config = DispatcherConfig(
             events_log_path=tmp_path / "events.jsonl",
             run_state_path=tmp_path / "run_state.json",
@@ -941,7 +967,9 @@ class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
         assert launch_history_from_body(bodies["current"]) == []
 
     def test_releases_the_reservation_when_launch_raises_unexpected_exception(
-        self, tmp_path
+        self,
+        tmp_path,
+        fake_forge,
     ):
         """#568: 起動処理自体（#943以降はclaim_task）が予期せぬ例外（OSErrorや
         クラッシュ等）を送出した場合でも、try/finally (コンテキストマネージャ)
@@ -960,7 +988,7 @@ class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
             current=body
         )
 
-        plans, dispatch_target = self._launch_plan(tmp_path)
+        plans, dispatch_target = self._launch_plan(tmp_path, forge=fake_forge)
         config = DispatcherConfig(
             events_log_path=tmp_path / "events.jsonl",
             run_state_path=tmp_path / "run_state.json",
@@ -1082,7 +1110,9 @@ class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
 class TestLaunchReservationContextManager:
     """#568: _launch_reservation コンテキストマネージャ単体の構造的保証を検証する。"""
 
-    def test_launch_reservation_preserves_slot_when_committed(self, tmp_path):
+    def test_launch_reservation_preserves_slot_when_committed(
+        self, tmp_path, fake_forge
+    ):
         from unittest.mock import MagicMock
 
         from orchestune.dispatch.launch.service import _launch_reservation
@@ -1110,7 +1140,9 @@ class TestLaunchReservationContextManager:
 
         assert launch_history_from_body(bodies["current"]) == [now]
 
-    def test_launch_reservation_releases_slot_when_not_committed(self, tmp_path):
+    def test_launch_reservation_releases_slot_when_not_committed(
+        self, tmp_path, fake_forge
+    ):
         from unittest.mock import MagicMock
 
         from orchestune.dispatch.launch.service import _launch_reservation
@@ -1138,7 +1170,7 @@ class TestLaunchReservationContextManager:
 
         assert launch_history_from_body(bodies["current"]) == []
 
-    def test_launch_reservation_releases_slot_on_exception(self, tmp_path):
+    def test_launch_reservation_releases_slot_on_exception(self, tmp_path, fake_forge):
         from unittest.mock import MagicMock
 
         from orchestune.dispatch.launch.service import _launch_reservation
@@ -1167,7 +1199,9 @@ class TestLaunchReservationContextManager:
 
         assert launch_history_from_body(bodies["current"]) == []
 
-    def test_launch_reservation_yields_none_when_persist_fails(self, tmp_path):
+    def test_launch_reservation_yields_none_when_persist_fails(
+        self, tmp_path, fake_forge
+    ):
         from unittest.mock import MagicMock
 
         from orchestune.dispatch.launch.service import _launch_reservation

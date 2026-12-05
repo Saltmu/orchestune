@@ -225,7 +225,7 @@ class TestBaseBranchRedRecovery:
         fake_forge.remove_label.assert_any_call(1, "ci:base-branch-red")
 
     def test_handle_base_branch_red_recovery_empty_when_no_matching_issues(
-        self, tmp_path
+        self, tmp_path, fake_forge
     ):
         issues_mock = MagicMock()
         issues_mock.all.return_value = [_issue(1, labels=("status:blocked",))]
@@ -238,7 +238,9 @@ class TestBaseBranchRedRecovery:
         events = _handle_base_branch_red_recovery(issues_mock, ctx, RunState(), config)
         assert events == []
 
-    def test_handle_base_branch_red_recovery_skips_closed_issues(self, tmp_path):
+    def test_handle_base_branch_red_recovery_skips_closed_issues(
+        self, tmp_path, fake_forge
+    ):
         """#865: クローズ済みIssueがci:base-branch-redを持っていても、
         ベースコミット前進検知および再キュー処理から除外される。"""
         import dataclasses
@@ -411,30 +413,8 @@ class TestLookupIssueOutcome:
 
 
 class TestResolveBaseBranchForTask:
-    def test_when_sole_dependency_is_done_returns_parent_branch(self, tmp_path):
-        task = _task(issue_number=2, subtask_id="task-b", depends_on=("task-a",))
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            parent_issue_number=100,
-        )
-        branch_by_issue_number = {1: "claude/issue-1-task-a"}
-        done_issue_numbers = {1}
-        dependency_resolution = {2: TaskDependencies(resolved=(1,))}
-
-        base_branch = _resolve_base_branch_for_task(
-            task,
-            config,
-            _PolicyView(
-                dependency_resolution,
-                done=done_issue_numbers,
-                branches=branch_by_issue_number,
-            ),
-        )
-        assert base_branch == "parent/issue-100"
-
-    def test_when_sole_dependency_is_done_with_parent_returns_parent_branch(
-        self, tmp_path
+    def test_when_sole_dependency_is_done_returns_parent_branch(
+        self, tmp_path, fake_forge
     ):
         task = _task(issue_number=2, subtask_id="task-b", depends_on=("task-a",))
         config = DispatcherConfig(
@@ -457,7 +437,33 @@ class TestResolveBaseBranchForTask:
         )
         assert base_branch == "parent/issue-100"
 
-    def test_when_single_dependency_ci_passed_returns_dep_branch(self, tmp_path):
+    def test_when_sole_dependency_is_done_with_parent_returns_parent_branch(
+        self, tmp_path, fake_forge
+    ):
+        task = _task(issue_number=2, subtask_id="task-b", depends_on=("task-a",))
+        config = DispatcherConfig(
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=tmp_path / "run_state.json",
+            parent_issue_number=100,
+        )
+        branch_by_issue_number = {1: "claude/issue-1-task-a"}
+        done_issue_numbers = {1}
+        dependency_resolution = {2: TaskDependencies(resolved=(1,))}
+
+        base_branch = _resolve_base_branch_for_task(
+            task,
+            config,
+            _PolicyView(
+                dependency_resolution,
+                done=done_issue_numbers,
+                branches=branch_by_issue_number,
+            ),
+        )
+        assert base_branch == "parent/issue-100"
+
+    def test_when_single_dependency_ci_passed_returns_dep_branch(
+        self, tmp_path, fake_forge
+    ):
         """#860: 未完了依存がちょうど1件でCI通過済みの場合は、その依存先ブランチを返す。"""
         task = _task(issue_number=2, subtask_id="task-b", depends_on=("task-a",))
         config = DispatcherConfig(
@@ -485,7 +491,9 @@ class TestResolveBaseBranchForTask:
         )
         assert base_branch == "claude/issue-1-task-a"
 
-    def test_when_single_dependency_not_ci_passed_falls_back_to_parent(self, tmp_path):
+    def test_when_single_dependency_not_ci_passed_falls_back_to_parent(
+        self, tmp_path, fake_forge
+    ):
         """#860: 未完了依存のPRがCI未通過の場合、ベースブランチが親/mainへフォールバックする。"""
         task = _task(issue_number=2, subtask_id="task-b", depends_on=("task-a",))
         config = DispatcherConfig(
@@ -511,7 +519,7 @@ class TestResolveBaseBranchForTask:
         assert base_branch == "parent/issue-100"
 
     def test_when_single_dependency_changes_requested_falls_back_to_parent(
-        self, tmp_path
+        self, tmp_path, fake_forge
     ):
         """#860: 未完了依存がCHANGES_REQUESTEDでci_passedに含まれない場合もフォールバックする。"""
         task = _task(issue_number=2, subtask_id="task-b", depends_on=("task-a",))
@@ -536,7 +544,9 @@ class TestResolveBaseBranchForTask:
         )
         assert base_branch == "parent/issue-100"
 
-    def test_when_ci_passed_unspecified_falls_back_to_parent(self, tmp_path):
+    def test_when_ci_passed_unspecified_falls_back_to_parent(
+        self, tmp_path, fake_forge
+    ):
         """#860: ci_passed_pr_issue_numbers が None の場合は推測せずフォールバックする。"""
         task = _task(issue_number=2, subtask_id="task-b", depends_on=("task-a",))
         config = DispatcherConfig(
@@ -560,7 +570,7 @@ class TestResolveBaseBranchForTask:
         assert base_branch == "parent/issue-100"
 
     def test_when_multiple_dependencies_unresolved_returns_parent_or_main(
-        self, tmp_path
+        self, tmp_path, fake_forge
     ):
         task = _task(
             issue_number=3,
@@ -590,7 +600,9 @@ class TestResolveBaseBranchForTask:
         )
         assert base_branch == "parent/issue-100"
 
-    def test_when_dependency_is_unresolved_does_not_guess_branch(self, tmp_path):
+    def test_when_dependency_is_unresolved_does_not_guess_branch(
+        self, tmp_path, fake_forge
+    ):
         """#799: 依存が未解決の場合は依存先を推測せず、親/mainへ倒す。"""
         task = _task(issue_number=2, subtask_id="task-b", depends_on=("task-a",))
         config = DispatcherConfig(
@@ -611,7 +623,9 @@ class TestResolveBaseBranchForTask:
         )
         assert base_branch == "parent/issue-100"
 
-    def test_when_grand_dependency_is_incomplete_falls_back_to_parent(self, tmp_path):
+    def test_when_grand_dependency_is_incomplete_falls_back_to_parent(
+        self, tmp_path, fake_forge
+    ):
         task = _task(issue_number=2, subtask_id="task-b", depends_on=("task-a",))
         config = DispatcherConfig(
             events_log_path=tmp_path / "events.jsonl",

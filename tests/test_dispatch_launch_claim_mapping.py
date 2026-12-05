@@ -13,9 +13,11 @@ from orchestune.dispatch.scoring import Task
 from tests.conftest import register_task_issue
 
 
-def _task(issue_number, subtask_id=None, footprint_error=None, yaml_error=False):
+def _task(
+    issue_number, subtask_id=None, footprint_error=None, yaml_error=False, forge=None
+):
     resolved_subtask_id = subtask_id or f"task-{issue_number}"
-    register_task_issue(issue_number, resolved_subtask_id)
+    register_task_issue(issue_number, resolved_subtask_id, forge=forge)
     return Task(
         issue_number=issue_number,
         subtask_id=resolved_subtask_id,
@@ -167,7 +169,7 @@ class TestTryPlannedLaunchPassesWorktreeRoot:
     claimは`<repo>/worktrees`へ固定してしまい、agentの起動先とdispatch自身の
     journal復元・GCが参照するディレクトリが食い違う。"""
 
-    def test_claim_request_carries_configured_worktree_root(self, tmp_path):
+    def test_claim_request_carries_configured_worktree_root(self, tmp_path, fake_forge):
         from orchestune.claim.contracts import (
             ClaimFailure,
             ClaimFailureReason,
@@ -185,8 +187,11 @@ class TestTryPlannedLaunchPassesWorktreeRoot:
             events_log_path=tmp_path / "events.jsonl",
             run_state_path=tmp_path / "run_state.json",
             worktree_root=custom_root,
+            forge=fake_forge,
         )
-        plan = TaskLaunchPlan(_task(1), "claude/issue-1-task-1", None, "origin/main")
+        plan = TaskLaunchPlan(
+            _task(1, forge=fake_forge), "claude/issue-1-task-1", None, "origin/main"
+        )
         captured = {}
 
         def _spy_claim_fn(request, default_base):
@@ -208,14 +213,16 @@ class TestHandleLaunchFailureStripsClaimLabel:
     """#943レビュー対応(Codex P1, r3): claim成功後にagent起動が失敗した場合、
     IN_PROGRESSを剥がさないと`status:blocked`と併存してしまう。"""
 
-    def test_strips_in_progress_when_launch_carries_a_claim_id(self, tmp_path):
+    def test_strips_in_progress_when_launch_carries_a_claim_id(
+        self, tmp_path, fake_forge
+    ):
         from unittest.mock import patch
 
         from orchestune.dispatch.launch.service import _handle_launch_failure
         from orchestune.dispatch.worktree import LaunchResult
         from orchestune.labels import StatusLabel
 
-        task = _task(1)
+        task = _task(1, forge=fake_forge)
         launch = LaunchResult(
             issue_number=1,
             branch="claude/issue-1-task-1",
@@ -230,9 +237,10 @@ class TestHandleLaunchFailureStripsClaimLabel:
             events_log_path=tmp_path / "events.jsonl",
             run_state_path=tmp_path / "run_state.json",
             worktree_root=tmp_path / "worktrees",
+            forge=fake_forge,
         )
 
-        with patch("fake_forge_proxy.active_fake_forge.remove_label") as mock_remove:
+        with patch.object(fake_forge, "remove_label") as mock_remove:
             _handle_launch_failure(task, launch, config)
 
         assert (1, StatusLabel.IN_PROGRESS) in [
@@ -260,7 +268,7 @@ class TestDecideInvalidFootprintTasks:
 
 
 class TestApplyInvalidFootprintBlocking:
-    def test_transitions_to_blocked_and_posts_comment(self, tmp_path):
+    def test_transitions_to_blocked_and_posts_comment(self, tmp_path, fake_forge):
         from unittest.mock import patch
 
         from orchestune.dispatch.launch.service import _apply_invalid_footprint_blocking
@@ -273,19 +281,22 @@ class TestApplyInvalidFootprintBlocking:
             events_log_path=tmp_path / "events.jsonl",
             run_state_path=tmp_path / "run_state.json",
             worktree_root=tmp_path / "worktrees",
+            forge=fake_forge,
         )
         call_order: list[tuple[str, str]] = []
 
         with (
-            patch(
-                "fake_forge_proxy.active_fake_forge.add_label",
+            patch.object(
+                fake_forge,
+                "add_label",
                 side_effect=lambda issue, label: call_order.append(("add", label)),
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.remove_label",
+            patch.object(
+                fake_forge,
+                "remove_label",
                 side_effect=lambda issue, label: call_order.append(("remove", label)),
             ),
-            patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_comment,
+            patch.object(fake_forge, "add_comment") as mock_comment,
         ):
             _apply_invalid_footprint_blocking([task], config)
 
@@ -299,7 +310,7 @@ class TestApplyInvalidFootprintBlocking:
 
 class TestLaunchSelectedTasksInvalidFootprint:
     def test_blocks_invalid_footprint_candidate_not_included_in_selected(
-        self, tmp_path
+        self, tmp_path, fake_forge
     ):
         from unittest.mock import patch
 
@@ -310,12 +321,15 @@ class TestLaunchSelectedTasksInvalidFootprint:
         from orchestune.ledger.run_state import RunState
         from tests.conftest import real_claim_fn
 
-        bad_task = _task(1, subtask_id="bad-task", footprint_error="bad path")
+        bad_task = _task(
+            1, subtask_id="bad-task", footprint_error="bad path", forge=fake_forge
+        )
         config = DispatcherConfig(
             parent_issue_number=100,
             events_log_path=tmp_path / "events.jsonl",
             run_state_path=tmp_path / "run_state.json",
             worktree_root=tmp_path / "worktrees",
+            forge=fake_forge,
         )
         run_state = RunState(active_worktrees={})
         ctx = LaunchContext(
@@ -329,9 +343,9 @@ class TestLaunchSelectedTasksInvalidFootprint:
         )
 
         with (
-            patch("fake_forge_proxy.active_fake_forge.add_label") as mock_add_label,
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_comment,
+            patch.object(fake_forge, "add_label") as mock_add_label,
+            patch.object(fake_forge, "remove_label"),
+            patch.object(fake_forge, "add_comment") as mock_comment,
         ):
             _launch_selected_tasks(ctx)
 
@@ -363,7 +377,7 @@ class TestRetiredModelTierBlocksLaunchAndClaim:
             created_at="2026-01-01T00:00:00Z",
         )
 
-    def test_queued_task_is_excluded_blocked_and_commented(self, tmp_path):
+    def test_queued_task_is_excluded_blocked_and_commented(self, tmp_path, fake_forge):
         from unittest.mock import MagicMock, patch
 
         from orchestune.config_contracts import retired_model_tier_message
@@ -388,6 +402,7 @@ class TestRetiredModelTierBlocksLaunchAndClaim:
             events_log_path=tmp_path / "events.jsonl",
             run_state_path=tmp_path / "run_state.json",
             worktree_root=tmp_path / "worktrees",
+            forge=fake_forge,
         )
         claim_fn = MagicMock()
         ctx = LaunchContext(
@@ -401,9 +416,9 @@ class TestRetiredModelTierBlocksLaunchAndClaim:
         )
 
         with (
-            patch("fake_forge_proxy.active_fake_forge.add_label") as mock_add_label,
-            patch("fake_forge_proxy.active_fake_forge.remove_label") as mock_remove,
-            patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_comment,
+            patch.object(fake_forge, "add_label") as mock_add_label,
+            patch.object(fake_forge, "remove_label") as mock_remove,
+            patch.object(fake_forge, "add_comment") as mock_comment,
         ):
             _launch_selected_tasks(ctx)
 
