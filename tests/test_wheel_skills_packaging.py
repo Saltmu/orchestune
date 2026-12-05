@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).parents[1]
-pytestmark = pytest.mark.xdist_group("packaging")
+pytestmark = [pytest.mark.integration, pytest.mark.xdist_group("packaging")]
 DISTRIBUTABLE_SKILLS = frozenset(
     {
         "orchestune",
@@ -53,7 +53,6 @@ def built_artifacts(
     return built_package_artifacts
 
 
-@pytest.mark.integration
 def test_wheel_contains_distributable_skills(
     built_artifacts: tuple[Path, Path],
 ) -> None:
@@ -190,7 +189,6 @@ def test_wheel_and_sdist_contain_nested_skill_assets(
         assert rel_path in sdist_entries, f"Missing {rel_path} in sdist"
 
 
-@pytest.mark.integration
 def test_isolated_installation_and_skills_portability(
     built_artifacts: tuple[Path, Path],
     tmp_path: Path,
