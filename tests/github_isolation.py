@@ -288,8 +288,6 @@ def _extract_git_push_target(
         "--receive-pack",
         "--exec",
         "--repo",
-        "--force-with-lease",
-        "--signed",
     }
     repo_override: str | None = None
     positional: list[str] = []
@@ -321,15 +319,15 @@ def _extract_git_push_target(
     return target, effective_dir
 
 
-def _resolve_git_remote_url(
+def _resolve_git_remote_urls(
     popen_cls: type[subprocess.Popen[Any]],
     remote_name: str,
     cwd: Path | None,
-) -> str | None:
+) -> list[str]:
     cmd = ["git"]
     if cwd is not None:
         cmd.extend(["-C", str(cwd)])
-    cmd.extend(["remote", "get-url", remote_name])
+    cmd.extend(["remote", "get-url", "--push", "--all", remote_name])
     try:
         proc = popen_cls(
             cmd,
@@ -339,10 +337,10 @@ def _resolve_git_remote_url(
         )
         stdout, _ = proc.communicate(timeout=5)
     except (OSError, subprocess.SubprocessError):
-        return None
+        return []
     if proc.returncode != 0:
-        return None
-    return stdout.strip() or None
+        return []
+    return [line.strip() for line in stdout.splitlines() if line.strip()]
 
 
 def _would_push_non_local_git_remote(
@@ -371,10 +369,8 @@ def _would_push_non_local_git_remote(
         return False
     if popen_cls is None:
         return False
-    resolved_url = _resolve_git_remote_url(popen_cls, target, effective_cwd)
-    if resolved_url is None:
-        return False
-    return not _is_local_git_remote_target(resolved_url)
+    resolved_urls = _resolve_git_remote_urls(popen_cls, target, effective_cwd)
+    return any(not _is_local_git_remote_target(url) for url in resolved_urls)
 
 
 def _set_env_value(env: dict[str, str], name: str, value: str) -> None:

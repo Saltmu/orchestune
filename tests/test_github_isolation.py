@@ -597,3 +597,40 @@ def test_blocks_git_push_scp_style_and_dash_c(
             cwd=tmp_path,
             check=False,
         )
+
+
+def test_blocks_git_push_after_force_with_lease_and_pushurl(
+    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+) -> None:
+    bare = tmp_path / "local.git"
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "--bare", str(bare)], check=True)
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    subprocess.run(["git", "remote", "add", "origin", str(bare)], cwd=repo, check=True)
+    subprocess.run(
+        [
+            "git",
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            "https://github.com/Saltmu/orchestune.git",
+        ],
+        cwd=repo,
+        check=True,
+    )
+    github_access_isolation.expect("git_push", 2)
+    with pytest.raises(GitHubAccessBlocked):
+        subprocess.run(
+            [
+                "git",
+                "push",
+                "--force-with-lease",
+                "https://github.com/Saltmu/orchestune.git",
+                "main",
+            ],
+            cwd=tmp_path,
+            check=False,
+        )
+    with pytest.raises(GitHubAccessBlocked):
+        subprocess.run(["git", "push", "origin", "main"], cwd=repo, check=False)
