@@ -876,3 +876,60 @@ def test_transient_discovery_error_on_existing_parent_proceeds_to_cycles(
         == 4
     )
     run.assert_called_once_with(config)
+
+
+def test_lock_contended_cycles_do_not_consume_consecutive_error_budget(
+    config, runtime, clock
+):
+    contended = CycleExecutionOutcome(
+        2,
+        error_message="Could not acquire run_state lock: another process is currently holding the lock.",
+        lock_contended=True,
+    )
+    run = Mock(
+        side_effect=[
+            contended,
+            contended,
+            contended,
+            contended,
+            outcome(
+                phases=(
+                    PhaseResult(
+                        "process_parent_completion",
+                        PhaseStatus.SUCCESS,
+                        report={"status": "parent_closed"},
+                    ),
+                )
+            ),
+        ]
+    )
+    assert (
+        run_dispatch_loop(
+            config,
+            DispatchLoopOptions(interval=10, max_consecutive_errors=2),
+            run_cycle=run,
+            runtime=runtime,
+        )
+        == 0
+    )
+    assert run.call_count == 5
+    assert clock.waits == [10, 10, 10, 10]
+    assert "state_lock_contended" in runtime.stderr.getvalue()
+
+
+def test_pre_integration_lock_contention_returns_exit_2_and_lock_contended(
+    config, tmp_path, monkeypatch
+):
+    from orchestune.dispatch.reporting.report_output import ReportOutput
+
+    def contended(_cfg):
+        raise RuntimeError(
+            "Could not acquire run_state lock on 'run_state.lock': "
+            "another process is currently holding the lock."
+        )
+
+    monkeypatch.setattr(dispatcher, "run_pre_integration_cycle", contended)
+    output = ReportOutput(tmp_path / "result.json")
+    result = dispatcher._execute_and_save_with_outcome(config, output)
+    assert result.exit_code == 2
+    assert result.lock_contended is True

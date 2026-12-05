@@ -14,6 +14,7 @@ import os
 import sys
 import time as time
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -997,6 +998,13 @@ def _prepare_cycle_context(
     return issues, ctx, recovery_report, prior_merges
 
 
+DISPATCH_STATE_LOCK_WAIT_SECONDS = 5.0
+
+
+def _acquire_dispatch_state_lock(lock_path: Path) -> AbstractContextManager[None]:
+    return run_state_lock(lock_path, timeout=DISPATCH_STATE_LOCK_WAIT_SECONDS)
+
+
 def _build_execution_dependencies() -> (
     CycleExecutionDependencies[_ConsistencyRuntime | None, _RepairCycleState]
 ):
@@ -1004,7 +1012,7 @@ def _build_execution_dependencies() -> (
     return CycleExecutionDependencies(
         load_state=load_run_state,
         now=time.time,
-        state_lock=run_state_lock,
+        state_lock=_acquire_dispatch_state_lock,
         prepare_context=_prepare_cycle_context,
         start_consistency=_start_consistency_runtime,
         new_repair_state=_RepairCycleState,

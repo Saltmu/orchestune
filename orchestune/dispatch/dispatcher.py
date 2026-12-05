@@ -66,7 +66,10 @@ from orchestune.dispatch.targets import (
     build_dispatch_target as build_dispatch_target,  # compatibility patch surface
 )
 from orchestune.forge import ForgeAuthError
-from orchestune.infra.process_utils import platform_ci_script_relative
+from orchestune.infra.process_utils import (
+    FileLockContentionError,
+    platform_ci_script_relative,
+)
 from orchestune.infra.repository_config import find_and_load_config_file
 from orchestune.integrator import IntegrationStatus
 from orchestune.integrator.types import CHILD_REVIEW_REPORT_REASONS
@@ -331,8 +334,7 @@ def _run_scheduling_cycle_stage(
             )
         return run_dispatch_fn(config), None, False
     except RuntimeError as exc:
-        err_msg = str(exc)
-        if "holding the lock" in err_msg or "is currently held" in err_msg:
+        if _is_state_lock_contention(exc):
             config.progress.emit("cycle", "skipped", reason="state_lock_contended")
             return pre_integration_report, "state_lock_contended", True
         raise
@@ -730,15 +732,28 @@ def _save_cycle_report(
     output.save(final_dict)
 
 
+def _is_state_lock_contention(exc: BaseException) -> bool:
+    if isinstance(exc.__cause__, FileLockContentionError):
+        return True
+    err_msg = str(exc)
+    return isinstance(exc, RuntimeError) and (
+        "holding the lock" in err_msg or "is currently held" in err_msg
+    )
+
+
 def _failed_cycle(
     config: DispatcherConfig, output: ReportOutput, exc: Exception
 ) -> CycleExecutionOutcome:
+    lock_contended = _is_state_lock_contention(exc)
     config.progress.emit(
         "report", "skipped", reason=f"report not created: {output.path}"
     )
     safe_stderr(f"Error: {exc}; report not created: {output.path}")
     return CycleExecutionOutcome(
-        1, auth_error=isinstance(exc, ForgeAuthError), error_message=str(exc)
+        2 if lock_contended else 1,
+        auth_error=isinstance(exc, ForgeAuthError),
+        error_message=str(exc),
+        lock_contended=lock_contended,
     )
 
 
@@ -773,7 +788,12 @@ def _execute_and_save_with_outcome(
         "execution", "completed" if code == 0 else "failed", reason=f"exit_code={code}"
     )
     return CycleExecutionOutcome(
-        code, result, result.auth_error, saved_path, error_message
+        code,
+        result,
+        result.auth_error,
+        saved_path,
+        error_message,
+        lock_contended=result.lock_contended,
     )
 
 
