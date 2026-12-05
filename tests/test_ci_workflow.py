@@ -264,9 +264,11 @@ def test_ci_workflow_shards_ubuntu_and_combines_coverage():
         "ruff check",
         "mypy orchestune tests",
         "./scripts/quint-check.sh",
+        "--list-ast-scan",
         "tests/test_quint_dependency_replay.py",
         "tests/test_quint_dispatch_loop_replay.py",
         "tests/test_quint_scenario_cache.py",
+        "tests/test_local_ci_env_isolation.py",
         "tests/e2e",
         "detect_bloat.py --baseline .orchestune/bloat-baseline.json",
     ):
@@ -279,6 +281,8 @@ def test_ci_workflow_shards_ubuntu_and_combines_coverage():
     for token in (
         "select_test_shard.py",
         "--shard-count 2",
+        "--exclude-ast-scan",
+        "--exclude tests/test_local_ci_env_isolation.py",
         "--exclude tests/e2e",
         "--exclude tests/test_quint_dispatch_loop_replay.py",
         "--exclude tests/test_quint_scenario_cache.py",

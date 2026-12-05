@@ -41,6 +41,24 @@ HEAVY_TEST_MODULES: tuple[str, ...] = (
     "tests/test_workflow_readers.py",
 )
 
+ESTIMATED_DURATION_WEIGHTS: dict[str, int] = {
+    "tests/e2e/test_stale_read_gate.py": 950_000,
+    "tests/test_local_ci_env_isolation.py": 850_000,
+    "tests/test_dependency_liveness_stateful.py": 450_000,
+    "tests/e2e/test_local_trial.py": 350_000,
+    "tests/test_read_snapshot_publish.py": 250_000,
+    "tests/test_read_snapshot_storage.py": 200_000,
+    "tests/test_claim_concurrency.py": 200_000,
+    "tests/test_claim_crash_recovery.py": 180_000,
+    "tests/test_verification_contracts.py": 150_000,
+    "tests/test_workflow_readers.py": 150_000,
+    "tests/test_workflow_check.py": 150_000,
+    "tests/test_config_wizard_tui.py": 150_000,
+    "tests/test_planning_history_poc.py": 150_000,
+    "tests/test_dispatch_cycle_execution_typing.py": 150_000,
+    "tests/test_setup_git_hooks.py": 120_000,
+}
+
 
 def _normalize_rel_path(raw: str) -> str:
     path = raw.strip().replace("\\", "/")
@@ -56,6 +74,8 @@ def _is_excluded(rel: str, excluded: set[str]) -> bool:
 def _file_weight(module: str, worktree_root: Path | None) -> int:
     if worktree_root is None:
         return 1
+    if module in ESTIMATED_DURATION_WEIGHTS:
+        return ESTIMATED_DURATION_WEIGHTS[module]
     try:
         return max(1, (worktree_root / module).stat().st_size)
     except OSError:
@@ -83,7 +103,7 @@ def assign_test_shards(
     shard_count: int,
     worktree_root: Path | None = None,
 ) -> tuple[tuple[str, ...], ...]:
-    """Assign test files to shards deterministically using LPT by file size."""
+    """Assign test files to shards deterministically using LPT by weight."""
     available = set(test_files)
     shards: list[list[str]] = [[] for _ in range(shard_count)]
     weights: list[int] = [0] * shard_count
@@ -91,11 +111,14 @@ def assign_test_shards(
     shards[0].extend(ast_group)
     weights[0] += sum(_file_weight(m, worktree_root) for m in ast_group)
     assigned = set(ast_group)
-    heavy = [m for m in HEAVY_TEST_MODULES if m in available and m not in assigned]
-    for offset, module in enumerate(heavy):
-        idx = offset % shard_count
-        shards[idx].append(module)
-        weights[idx] += _file_weight(module, worktree_root)
+    heavy = sorted(
+        (m for m in HEAVY_TEST_MODULES if m in available and m not in assigned),
+        key=lambda m: (-_file_weight(m, worktree_root), m),
+    )
+    for module in heavy:
+        target = min(range(shard_count), key=lambda i: (weights[i], len(shards[i]), i))
+        shards[target].append(module)
+        weights[target] += _file_weight(module, worktree_root)
         assigned.add(module)
     remaining = sorted(
         (m for m in test_files if m not in assigned),
@@ -122,17 +145,27 @@ def select_test_shard(
     ]
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Select one deterministic shard of the test suite."
     )
-    parser.add_argument("--shard-index", type=int, required=True, help="1..N")
-    parser.add_argument("--shard-count", type=int, required=True, help="N >= 1")
+    parser.add_argument("--shard-index", type=int, default=None, help="1..N")
+    parser.add_argument("--shard-count", type=int, default=None, help="N >= 1")
     parser.add_argument(
         "--exclude",
         action="append",
         default=[],
         help="Repository-relative test path to exclude (repeatable)",
+    )
+    parser.add_argument(
+        "--list-ast-scan",
+        action="store_true",
+        help="List existing AST-scan test modules sorted one per line and exit",
+    )
+    parser.add_argument(
+        "--exclude-ast-scan",
+        action="store_true",
+        help="Exclude all AST-scan test modules from shard selection",
     )
     parser.add_argument(
         "--worktree",
@@ -143,15 +176,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--json", action="store_true", help="Emit the selection as JSON"
     )
-    args = parser.parse_args(argv)
-    if args.shard_count < 1 or not 1 <= args.shard_index <= args.shard_count:
+    return parser
+
+
+def _list_existing_ast_scan(worktree: Path) -> int:
+    existing = sorted(m for m in _AST_SCAN_TEST_MODULES if (worktree / m).is_file())
+    for test_path in existing:
+        print(test_path)
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    if args.list_ast_scan:
+        return _list_existing_ast_scan(args.worktree)
+    if (
+        args.shard_index is None
+        or args.shard_count is None
+        or args.shard_count < 1
+        or not 1 <= args.shard_index <= args.shard_count
+    ):
         print(
-            "error: require 1 <= --shard-index <= --shard-count "
+            "error: require --shard-index and --shard-count with "
+            "1 <= --shard-index <= --shard-count "
             f"(got index={args.shard_index}, count={args.shard_count})",
             file=sys.stderr,
         )
         return 2
-    excluded = sorted({_normalize_rel_path(entry) for entry in args.exclude})
+    exclude_entries = list(args.exclude)
+    if args.exclude_ast_scan:
+        exclude_entries.extend(_AST_SCAN_TEST_MODULES)
+    excluded = sorted({_normalize_rel_path(entry) for entry in exclude_entries})
     tests = select_test_shard(
         args.worktree, args.shard_index, args.shard_count, excluded
     )

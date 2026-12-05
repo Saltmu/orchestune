@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+import orchestune.dispatch.cycle.run as cycle_run
 from orchestune.branch_naming import build_task_branch_name
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.run import run_dispatch_cycle
@@ -745,9 +746,10 @@ class TestDispatchCycleRunStateLock:
 
     @pytest.mark.uses_real_file_lock
     def test_run_dispatch_cycle_fails_with_contention_diagnostic_when_lock_held(
-        self, tmp_path, fake_forge
+        self, tmp_path, fake_forge, monkeypatch
     ):
         """外部プロセスがロック保持中の場合、即座に競合診断メッセージを伴って失敗すること。"""
+        monkeypatch.setattr(cycle_run, "DISPATCH_STATE_LOCK_WAIT_SECONDS", 0.05)
         run_state_path = tmp_path / "run_state.json"
         lock_path = run_state_path.with_suffix(".lock")
         config = DispatcherConfig(

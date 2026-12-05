@@ -66,6 +66,7 @@ jobs:
           ./scripts/quint-check.sh
           QUINT_REPLAY_DIR="$(./scripts/create-session-dir.sh quint-replay 1276)"
           export ORCHESTUNE_QUINT_REPLAY_DIR="${QUINT_REPLAY_DIR}"
+          mapfile -t AST_SCAN_TESTS < <(uv run python scripts/select_test_shard.py --list-ast-scan)
           uv run pytest -n "${ORCHESTUNE_TEST_WORKERS}" --no-cov \
             tests/test_quint_dependency_replay.py \
             tests/test_quint_dispatch_loop_replay.py \
@@ -74,7 +75,9 @@ jobs:
             tests/test_status_reconciliation_stateful.py \
             tests/test_status_events_stateful.py \
             tests/test_status_machine_stateful.py \
-            tests/e2e
+            tests/test_local_ci_env_isolation.py \
+            tests/e2e \
+            "${AST_SCAN_TESTS[@]}"
           QUINT_SUMMARY="${QUINT_REPLAY_DIR}/test_bounded_exploration_replays_on_production/exploration-summary.json"
           if [ ! -s "${QUINT_SUMMARY}" ]; then
             echo "ERROR: the Quint exploration did not run (no ${QUINT_SUMMARY})." >&2
@@ -120,6 +123,8 @@ jobs:
           mapfile -t SHARD_TESTS < <(uv run python scripts/select_test_shard.py \
             --shard-index ${{ matrix.shard }} \
             --shard-count 2 \
+            --exclude-ast-scan \
+            --exclude tests/test_local_ci_env_isolation.py \
             --exclude tests/e2e \
             --exclude tests/test_quint_dependency_replay.py \
             --exclude tests/test_quint_dispatch_loop_replay.py \
