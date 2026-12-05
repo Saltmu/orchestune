@@ -521,7 +521,7 @@ class TestHandleBlockedRecomputeRecovery:
         assert ctx.task(1).status_labels == ("status:queued",)
 
     def _normal_promotion_dependency_result(
-        self, tmp_path, *, dependency_labels, confirmed=()
+        self, tmp_path, *, dependency_labels, issue_state="OPEN", confirmed=()
     ):
         subject = _task(
             issue_number=1,
@@ -535,6 +535,7 @@ class TestHandleBlockedRecomputeRecovery:
             subtask_id="dep",
             status_labels=dependency_labels,
             parent_number=100,
+            issue_state=issue_state,
         )
         run_state = RunState(active_worktrees={})
         ctx = _ctx(
@@ -572,22 +573,24 @@ class TestHandleBlockedRecomputeRecovery:
         return fact.value
 
     @pytest.mark.parametrize(
-        ("dependency_labels", "confirmed", "expected"),
+        ("dependency_labels", "issue_state", "confirmed", "expected"),
         (
-            (("status:done",), (), True),
-            (("status:not-needed",), (), True),
-            (("status:queued",), {2}, True),
-            (("status:queued",), (), False),
-            (("status:done", "status:queued"), (), False),
+            (("status:done",), "CLOSED", (), True),
+            (("status:done",), "OPEN", (), False),
+            (("status:not-needed",), "OPEN", (), True),
+            (("status:queued",), "OPEN", {2}, True),
+            (("status:queued",), "OPEN", (), False),
+            (("status:done", "status:queued"), "OPEN", (), False),
         ),
     )
     def test_normal_promotion_uses_dependency_assessment_policy(
-        self, tmp_path, dependency_labels, confirmed, expected, fake_forge
+        self, tmp_path, dependency_labels, issue_state, confirmed, expected, fake_forge
     ):
         assert (
             self._normal_promotion_dependency_result(
                 tmp_path,
                 dependency_labels=dependency_labels,
+                issue_state=issue_state,
                 confirmed=confirmed,
             )
             is expected
