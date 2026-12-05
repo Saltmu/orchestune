@@ -2,7 +2,7 @@
 
 [English](dispatch-and-integration.md) | [日本語](../../ja/usage/dispatch-and-integration.md)
 
-Detailed reference for `orchestune-dispatch`, integration & auto-rebase gates, launch control defaults, `orchestune status`, and `orchestune blocked`. Back to [Usage & Command Reference](../usage.md).
+Detailed reference for `orchestune-dispatch`, integration & auto-rebase gates, launch control defaults, and `orchestune status`. Back to [Usage & Command Reference](../usage.md).
 
 ---
 
@@ -104,7 +104,7 @@ orchestune dispatch --apply -p <N> --loop
 
 - Real-time parent Issue / worktree monitoring: `orchestune status -p <N> --watch` (or `orchestune status --watch` for all worktrees)
 - Saved-report parent integration status: `orchestune status -p <N> --dispatch-report <result.json>` (`--dispatch-report` and `--watch` cannot be used together)
-- Detailed blocked tasks: `orchestune blocked -p <N> --detail`
+- Detailed blocked tasks: `orchestune status -p <N> --detail`
 
 #### Exit Codes
 
@@ -677,15 +677,15 @@ The text is the last observation. Elapsed time alone does not mean a retry alrea
 
 ---
 
-## 5. Blocked-human-review marker census (`orchestune blocked`)
+## 5. Blocked-human-review triage (`orchestune status --detail`)
 
-`orchestune blocked` counts known markers on comments of open issues labeled `status:blocked-human-review`. It is read-only. It does not change issues, labels, or comments, and it does not follow related pull requests or parent issues. The counts are not a judgment of why work stopped.
+`orchestune status --detail` (`-d`) classifies known markers on comments of open issues labeled `status:blocked-human-review` and shows recommended next commands. It is read-only. It does not change issues, labels, or comments.
 
 ```bash
-orchestune blocked
-orchestune blocked --detail
-orchestune blocked -d -p 100
-orchestune blocked --json
+orchestune status --detail
+orchestune status -d -p 100
+orchestune status --json
+orchestune status -p 100 --json
 ```
 
-Default non-TTY output and `--json` remain fully backward-compatible. Default human output is limited to issue numbers, category names, and counts, without exposing comment bodies. `--detail` (`-d`) prints a Rich TTY triage table (or plain-text table when not a TTY) with titles and next commands. `-p` (`--parent-issue`) limits the census to children of that parent issue. An issue with no comments is shown as having no comments and is not added to the counts. When no issue matches, the text says so. `--json` prints only category names and counts, with every category set to 0 when nothing matches. A failed list or comment read, a comment body of the wrong type, or a list that reaches 1,000 issues exits 1 and prints no partial counts.
+When `-p` (`--parent-issue`) is given, `--detail` appends the triage table to the parent dashboard. Without `-p`, `--detail` runs cross-repository triage for all open `status:blocked-human-review` issues after the active worktrees summary. `--json` outputs a JSON object with `totals` (category counts) and `issues` (per-issue triage entries and recommended commands). `--detail` and `--json` cannot be combined with `--watch` or `--dispatch-report`. A failed list or comment read, a comment body of the wrong type, or a list that reaches 1,000 issues exits 1.

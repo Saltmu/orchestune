@@ -374,7 +374,7 @@ def test_next_actions_follow_the_contract_order(
     )
     argv = [action.argv for action in snapshot.next_actions.actions]
     assert argv == [
-        ("orchestune", "blocked", "-p", "1918", "--detail"),
+        ("orchestune", "status", "-p", "1918", "--detail"),
         ("orchestune", "review", "status", "--pr", "3"),
         ("orchestune", "review", "status", "--pr", "8"),
         ("orchestune", "review", "status", "--pr", "14"),
@@ -385,6 +385,7 @@ def test_next_actions_follow_the_contract_order(
         None,
         ("orchestune", "dispatch", "-p", "1918"),
     ]
+    assert "#30" in snapshot.next_actions.actions[0].description
     assert snapshot.next_actions.actions[8].description
     assert snapshot.next_actions.next_owner is NextOwner.USER
     assert snapshot.next_actions.progress is ProgressOutlook.MANUAL

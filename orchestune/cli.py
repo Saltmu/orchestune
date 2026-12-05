@@ -142,13 +142,6 @@ _COMMAND_SPECS: tuple[_Command, ...] = (
         "orchestune.monitor",
     ),
     _Command(
-        "blocked",
-        "Count blocked-human-review markers (read-only)",
-        "Run and monitor",
-        "orchestune.blocked_cli",
-        exit_with_return=True,
-    ),
-    _Command(
         "review",
         "Inspect, retry or override a Layer-2 semantic review",
         "Run and monitor",

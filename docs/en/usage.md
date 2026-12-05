@@ -11,7 +11,7 @@ Detailed CLI options, schemas, and operational procedures are organized by comma
 | Guide | Commands & Topics |
 | :--- | :--- |
 | [Planning, Provisioning & DAG Validation](usage/planning-and-provision.md) | Decomposition Plan schema, `orchestune provision`, `orchestune-dag`, `orchestune replan`, `orchestune remediate` |
-| [Dispatch, Integration & Monitoring](usage/dispatch-and-integration.md) | `orchestune-dispatch`, integration & review gates, launch control defaults, `orchestune status`, `orchestune blocked` |
+| [Dispatch, Integration & Monitoring](usage/dispatch-and-integration.md) | `orchestune-dispatch`, integration & review gates, launch control defaults, `orchestune status` |
 | [Claim, Workflow Gates, Completion & GC](usage/claim-and-complete.md) | `orchestune claim`, `orchestune complete`, `orchestune workflow next`, `orchestune workflow check`, `orchestune gc` |
 | [Recovery & Runtime Maintenance](usage/recovery-and-maintenance.md) | `orchestune recover`, `orchestune maintenance` (`compact` / `prune`) |
 | [Local Trial & Launch Context](usage/trial-and-context.md) | `orchestune trial`, `orchestune context`, `orchestune config`, `orchestune scratch` |

@@ -40,7 +40,7 @@ def test_format_integrator_warning_guidance_covers_execution_statuses() -> None:
         assert text is not None
         assert "pr=#2092" in text
         assert "orchestune status -p 1898" in text
-        assert "orchestune blocked -p 1898 --detail" in text
+        assert "orchestune status -p 1898 --detail" in text
 
 
 def test_format_semantic_review_warning_guidance_covers_warnings_and_cleanup() -> None:
@@ -119,7 +119,7 @@ def test_loop_cycle_status_lines_include_guidance_for_handoff_held_and_skips() -
     lines = loop._cycle_status_lines(cast(Any, outcome), parent=1898)  # noqa: SLF001
     joined = "\n".join(lines)
     assert "handoff_held=#101(dirty)" in joined
-    assert "orchestune blocked -p 1898 --detail" in joined
+    assert "orchestune status -p 1898 --detail" in joined
     assert "orchestune recover --issue 101" in joined
     assert "skipped=#102(external_lock)" in joined
 

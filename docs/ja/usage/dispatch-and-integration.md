@@ -2,7 +2,7 @@
 
 [English](../../en/usage/dispatch-and-integration.md) | [日本語](dispatch-and-integration.md)
 
-`orchestune-dispatch`、統合とレビューゲート、起動制御の既定値、`orchestune status`、`orchestune blocked` の詳細リファレンスです。[使用方法とコマンドリファレンス](../usage.md)へ戻る。
+`orchestune-dispatch`、統合とレビューゲート、起動制御の既定値、`orchestune status` の詳細リファレンスです。[使用方法とコマンドリファレンス](../usage.md)へ戻る。
 
 ---
 
@@ -104,7 +104,7 @@ orchestune dispatch --apply -p <N> --loop
 
 - 親 Issue・worktree のリアルタイム監視: `orchestune status -p <N> --watch`（全体の worktree のみなら `orchestune status --watch`）
 - 保存済みレポートによる親統合状態確認: `orchestune status -p <N> --dispatch-report <result.json>`（`--dispatch-report` と `--watch` は併用不可）
-- 人手介入待ちタスクの詳細確認: `orchestune blocked -p <N> --detail`
+- 人手介入待ちタスクの詳細確認: `orchestune status -p <N> --detail`
 
 #### 終了コード一覧
 
@@ -669,15 +669,15 @@ orchestune status --parent-issue 100 --dispatch-report .orchestune/reports/dispa
 
 ---
 
-## 5. 人手レビュー停止のマーカー集計（`orchestune blocked`）
+## 5. 人手レビュー停止のトリアージ（`orchestune status --detail`）
 
-`orchestune blocked` は、オープンかつ `status:blocked-human-review` の Issue コメントに現れた既知マーカーを数えます。読み取り専用です。Issue、ラベル、コメントは変更しません。関連する PR や親 Issue は辿りません。マーカーの件数は停止理由の判定には使いません。
+`orchestune status --detail`（`-d`）は、オープンかつ `status:blocked-human-review` の Issue コメントに現れた既知マーカーを分類し、原因カテゴリと推奨復旧コマンドを表示します。読み取り専用であり、Issue、ラベル、コメントは変更しません。
 
 ```bash
-orchestune blocked
-orchestune blocked --detail
-orchestune blocked -d -p 100
-orchestune blocked --json
+orchestune status --detail
+orchestune status -d -p 100
+orchestune status --json
+orchestune status -p 100 --json
 ```
 
-既定の非 TTY 出力および `--json` は完全な後方互換を保ちます。人向けの既定表示は Issue 番号、分類名、件数だけで、コメント本文は露出しません。`--detail`（`-d`）を付けると、タイトルと次の操作コマンドを含む Rich TTY トリアージ表（非 TTY ではプレーンテキスト表）を表示します。`-p`（`--parent-issue`）を付けると、その親 Issue の子 Issue だけに集計対象を絞ります。コメントが無い Issue は「コメントなし」と出し、件数には加えません。対象の Issue が無いときはその旨を出します。`--json` は分類名と件数だけのオブジェクトで、対象が無くても全分類を 0 で返します。一覧やコメントの取得失敗、コメント本文の型の異常、一覧が 1,000 件に達したときは終了コード 1 で、途中の件数は出しません。
+`-p`（`--parent-issue`）を指定した場合は親ダッシュボードに詳細トリアージを追加表示し、未指定の場合はリポジトリ横断で `status:blocked-human-review` Issue のトリアージを表示します。`--json` はカテゴリ別合計（`totals`）と Issue ごとの推奨コマンド（`issues`）を JSON で出力します。`--detail` および `--json` は `--watch` や `--dispatch-report` と併用できません。一覧やコメントの取得失敗、コメント本文の型の異常、一覧が 1,000 件に達したときは終了コード 1 で終了します。

@@ -16,7 +16,7 @@ Commands that mutate GitHub or local state default to **preview (read-only)** mo
 | Goal | Command (minimal form) | Purpose / Notes | Reference |
 | :--- | :--- | :--- | :--- |
 | Inspect parent & child progress | `orchestune status -p <EPIC>` | Parent dashboard, last integration observation, stuck tasks | [usage.md — status](usage/dispatch-and-integration.md#4-dispatch-status-orchestune-status) |
-| Census human-review blocks | `orchestune blocked` | Summarize reason markers on `status:blocked-human-review` | [usage.md — blocked](usage/dispatch-and-integration.md#5-blocked-human-review-marker-census-orchestune-blocked) |
+| Triage human-review blocks | `orchestune status --detail` | Summarize reason markers and next commands on `status:blocked-human-review` | [usage.md — status --detail](usage/dispatch-and-integration.md#5-blocked-human-review-triage-orchestune-status---detail) |
 | Check next workflow action | `orchestune workflow next --issue <N> --session-dir <dir> --json` | Read-only guidance for current stage and next step | [usage.md — workflow next](usage/claim-and-complete.md#3-next-workflow-action-orchestune-workflow-next) |
 | Audit pre-completion gates | `orchestune workflow check pre-complete --issue <N> --session-dir <dir>` | Read-only verification of PR, CI, review, and read evidence | [usage.md — workflow check](usage/claim-and-complete.md#4-read-only-workflow-gates-orchestune-workflow-check) |
 | Pull next eligible child task | `orchestune claim --next -p <EPIC> --apply --json` | Claim 1 eligible task after dependency, footprint, and lease checks (pairs with `orchestune-worker`) | [usage.md — Pull Workers](usage/claim-and-complete.md#participating-pull-workers-orchestune-claim---next-and-orchestune-worker) |
@@ -36,7 +36,7 @@ Commands that mutate GitHub or local state default to **preview (read-only)** mo
 Start by collecting the reason markers to see which gate stopped execution:
 
 ```bash
-orchestune blocked
+orchestune status --detail
 ```
 
 Common causes and first-response actions (see [status-labels.md](status-labels.md) for the canonical state transition rules):

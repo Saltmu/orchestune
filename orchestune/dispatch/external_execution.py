@@ -174,6 +174,7 @@ def hold_if_not_stopped(
 
 def _hold_notice(hold: ExternalExecutionHold) -> str:
     return (
+        f"<!-- orchestune:notice:{HELD_NOTICE_KIND} -->\n"
         f"外部実行の停止を確認できないため、自動回収（{hold.reason}）を見送り、"
         "status:blocked-human-reviewへ送りました。\n"
         f"実行状態: `{hold.runtime_state}`（external_id: `{hold.external_id}`）\n"

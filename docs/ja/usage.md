@@ -11,7 +11,7 @@
 | ガイド | 対象コマンド・トピック |
 | :--- | :--- |
 | [計画・起票・DAG検証](usage/planning-and-provision.md) | タスク分解計画スキーマ、`orchestune provision`、`orchestune-dag`、`orchestune replan`、`orchestune remediate` |
-| [ディスパッチ・統合・監視](usage/dispatch-and-integration.md) | `orchestune-dispatch`、統合とレビューゲート、起動制御の既定値、`orchestune status`、`orchestune blocked` |
+| [ディスパッチ・統合・監視](usage/dispatch-and-integration.md) | `orchestune-dispatch`、統合とレビューゲート、起動制御の既定値、`orchestune status` |
 | [タスク着手・ワークフローチェック・完了・GC](usage/claim-and-complete.md) | `orchestune claim`、`orchestune complete`、`orchestune workflow next`、`orchestune workflow check`、`orchestune gc` |
 | [復旧とランタイムメンテナンス](usage/recovery-and-maintenance.md) | `orchestune recover`、`orchestune maintenance`（`compact` / `prune`） |
 | [ローカル自律試行と起動コンテキスト](usage/trial-and-context.md) | `orchestune trial`、`orchestune context`、`orchestune config`、`orchestune scratch` |
