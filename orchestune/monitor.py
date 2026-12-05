@@ -549,7 +549,14 @@ def _emit_parent_dashboard(
         return 0
     if not args.watch:
         now = now_fn()
-        out.emit(parent_status_block(out, take_snapshot(now), now))
+        snapshot = take_snapshot(now)
+        out.emit(parent_status_block(out, snapshot, now))
+        if args.detail and snapshot.blocked_triage is None:
+            print(
+                snapshot.blocked_triage_note or "status: failed to collect triage",
+                file=sys.stderr,
+            )
+            return 1
         return 0
     footer = f"{args.interval}秒ごとに自動更新します。Ctrl+Cで終了してください。"
     try:

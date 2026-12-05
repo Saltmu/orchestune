@@ -1239,9 +1239,14 @@ def test_cross_repo_status_detail_and_json(tmp_path: Path) -> None:
 
 
 def test_status_detail_rejects_watch_and_reports_forge_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from unittest.mock import MagicMock
+
+    from orchestune.issue_parsing import ChildDiscoveryResult
+    from orchestune.models import IssueRecord
 
     with pytest.raises(SystemExit) as exc:
         main(["--detail", "--watch"])
@@ -1253,3 +1258,35 @@ def test_status_detail_rejects_watch_and_reports_forge_error(
     code = main(["--json"], forge=forge, output=out)
     assert code == 1
     assert "failed to list blocked issues" in capsys.readouterr().err
+
+    issues = ChildDiscoveryResult(
+        issues=[
+            IssueRecord(
+                number=99,
+                title="blocked",
+                body="",
+                labels=("status:blocked-human-review",),
+                state="OPEN",
+                created_at="",
+            )
+        ],
+        metadata_search_supported=True,
+    )
+    parent_forge = MagicMock()
+    parent_forge.list_all_issue_comments.side_effect = RuntimeError("comments down")
+    monkeypatch.setattr(
+        "orchestune.parent_status.find_children_by_parent", lambda _f, _p: issues
+    )
+    monkeypatch.setattr(
+        "orchestune.parent_status.find_open_attempts", lambda _f, _p: []
+    )
+    monkeypatch.chdir(tmp_path)
+    out_parent, _ = _output(tty=False)
+    parent_code = main(
+        ["-p", "1899", "--detail"],
+        forge=parent_forge,
+        output=out_parent,
+        clock=lambda: 100.0,
+    )
+    assert parent_code == 1
+    assert "failed to read comments for issue 99" in capsys.readouterr().err
