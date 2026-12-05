@@ -488,6 +488,7 @@ _CLAIM_WORKSPACE_STUB_TESTS = frozenset(
     {
         "test_dispatch_launch_basic.py",
         "test_dispatch_launch_persistence.py",
+        "test_dispatch_launch_persistence_crash_safety.py",
         "test_dispatch_launch_attempts.py",
         "test_dispatch_cycle.py",
         # #943: these exercise `run_dispatch_cycle` end-to-end (real launch path,
