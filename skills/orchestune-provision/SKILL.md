@@ -41,7 +41,7 @@ As an exception, a human may load this skill directly if they only want to manua
 Filing Issues from `<plan-path>` is fully codified into the `orchestune provision` command (#306). Given an approved plan, provisioning is a deterministic transformation — no agent needs to interpret the procedure.
 
 1. **Pre-flight**: Run `orchestune doctor --fix` to confirm `gh` authentication and the presence of the required labels (`status:*`, `priority:*`, `risk:flagged`, `progress:partial`, `not-needed-review:*`), filing any that are missing. If it fails (exit 1), stop here and follow its guidance (e.g. set up authentication) before retrying.
-2. **Preview**: Check the content before writing anything.
+2. **Preview**: For a plan with any `issue_source: adopted` subtasks, follow [the live adoption workflow](#live-preview-and-apply-for-adopted-child-issues) for steps 2 and 3. For a plan with only `derived` subtasks, use the offline preview and apply below. A confirmation token is only required for plans that adopt child Issues.
    ```bash
    orchestune provision --plan <plan-path>
    # Or when adopting a pre-existing plain issue for the first time:
@@ -68,10 +68,19 @@ Filing Issues from `<plan-path>` is fully codified into the `orchestune provisio
    # Or when using a custom issue template:
    # orchestune provision --apply --restore-plan <parent_number> --plan <plan-path> --template <template-path>
    ```
-   Restoration validates structural consistency between parent and children, checks for concurrent edits, and fails closed without damaging existing files if issues or templates mismatch.
-4. **Return the list of filed Issues to the [orchestune skill](../orchestune/SKILL.md)**, for it to report to the user or hand off to the [orchestune-dispatch skill](../orchestune-dispatch/SKILL.md).
+   Restoration validates structural consistency between parent and children, checks for concurrent edits, and fails closed without damaging existing files if issues or templates mismatch. For adopted children, it verifies the adoption marker and Footprint against the parent manifest and restores `issue_source: adopted` and the Footprint data from the child.
+4. **Return the list of provisioned Issues to the [orchestune skill](../orchestune/SKILL.md)**, for it to report to the user or hand off to the [orchestune-dispatch skill](../orchestune-dispatch/SKILL.md).
+
+### Live preview and apply for adopted child Issues
+
+1. Run `orchestune provision --plan <plan-path>` for a live preview. Pass `--parent-issue <P>` if the selected parent is an existing ordinary Issue being adopted for the first time.
+2. Review the target Issue numbers, proposed Footprint and `<!-- orchestune:adopted-subtask-v1 {...} -->` marker, labels, and dependencies. Resolve any blocking problems and rerun the preview. When the preview shows `Confirm token` with a `provision-adopt-preview-v1:sha256:<hash>` value, present the proposed changes to the user for approval.
+3. Apply with `orchestune provision --apply --plan <plan-path> --confirm-preview <token>`, using the same parent option as in the preview. Apply rechecks live state before writing. If the token no longer matches, get a fresh preview and review its changes before applying.
+4. Adoption preserves each child Issue's title, original body content, comments, and existing labels. It appends Footprint YAML and the adoption marker, adds the planned labels, sets parent and dependency links, and records the child as `issue_source: adopted` in the parent manifest. On retry, matching adoption metadata is reused.
 
 ### Fallback for environments without `gh` (manual filing)
+
+For plans that adopt child Issues, use the CLI so preview and apply can validate the live snapshot. The manual filing steps below cover derived child Issues.
 
 `orchestune provision` calls the `gh` CLI internally. In an environment where `gh` itself can't be installed or authenticated, use the GitHub MCP server, or guide the user through manual filing via the Web UI instead. In that case, replicate the following mapping by hand:
 
