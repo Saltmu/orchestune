@@ -29,8 +29,18 @@ from orchestune.consistency.supervisor import (
 )
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import (
+    ChangesRequestedEscalationCompletion,
     DeviationEvent,
+    EarlyDeathRequeuedCompletion,
+    InteractiveClosedTargetReleased,
+    PriorMergeEvidenceCompletion,
     PromotionEvent,
+    ReclaimedCompletion,
+    ReviewTimeoutRequeuedCompletion,
+    StaleEntryDiscardedCompletion,
+    TaskWorktreeCompletion,
+    UsageLimitCompletion,
+    WorktreeCompletion,
 )
 from orchestune.dispatch.cycle.run import CycleReport
 from orchestune.dispatch.reporting.summary import (
@@ -163,15 +173,39 @@ def _in_progress_summary(
     )
 
 
+_FINISHED_IN_CYCLE_COMPLETION_TYPES = (
+    WorktreeCompletion,
+    TaskWorktreeCompletion,
+    EarlyDeathRequeuedCompletion,
+    ReviewTimeoutRequeuedCompletion,
+    UsageLimitCompletion,
+    ReclaimedCompletion,
+    StaleEntryDiscardedCompletion,
+    ChangesRequestedEscalationCompletion,
+    PriorMergeEvidenceCompletion,
+    InteractiveClosedTargetReleased,
+)
+
+
 def _collect_in_progress_tasks(
     report: CycleReport, run_state_path: Path | None = None
 ) -> list[InProgressTaskSummary]:
     """`discovered_children` と `selected` から重複なく進行中タスクを抽出する。"""
     active_by_issue = _active_worktrees_by_issue(run_state_path)
+    selected_ids = {task.issue_number for task in report.selected}
+    finished_in_cycle = {
+        getattr(event, "issue_number", None)
+        for event in report.completion_events
+        if isinstance(event, _FINISHED_IN_CYCLE_COMPLETION_TYPES)
+    } - selected_ids
     by_issue: dict[int, InProgressTaskSummary] = {}
 
     for issue in report.discovered_children or ():
-        if issue.state.upper() != "OPEN" or StatusLabel.IN_PROGRESS not in issue.labels:
+        if (
+            issue.state.upper() != "OPEN"
+            or StatusLabel.IN_PROGRESS not in issue.labels
+            or issue.number in finished_in_cycle
+        ):
             continue
         subtask_id: str | None = None
         try:
@@ -428,6 +462,23 @@ def _has_duplicate_integration_status_comment(
     return latest_body is not None and integration_block in latest_body
 
 
+def _empty_cycle_skip_reason(
+    latest_body: str | None, integration_lines: list[str]
+) -> str | None:
+    if latest_body is not None and "### 🔄 進行中タスク（In-Progress）" in latest_body:
+        return None
+    if not integration_lines:
+        return "no events in this cycle"
+    integration_block = "\n".join(integration_lines).strip()
+    if (
+        latest_body is not None
+        and integration_block
+        and integration_block in latest_body
+    ):
+        return "duplicate integration status in this cycle"
+    return None
+
+
 def _post_event_log_comment_work(
     config: DispatcherConfig,
     report: CycleReport,
@@ -448,18 +499,13 @@ def _post_event_log_comment_work(
     integration_lines = _render_integration_status_markdown(
         integrator_report, parent_issue_number=config.parent_issue_number
     )
+    latest_body = _latest_cycle_report_body(
+        config.resolved_forge, config.parent_issue_number
+    )
     if not has_cycle_events and not in_progress_tasks:
-        if not integration_lines:
-            return {"posted": False, "reason": "no events in this cycle"}
-        if _has_duplicate_integration_status_comment(
-            config.resolved_forge,
-            config.parent_issue_number,
-            "\n".join(integration_lines).strip(),
-        ):
-            return {
-                "posted": False,
-                "reason": "duplicate integration status in this cycle",
-            }
+        skip_reason = _empty_cycle_skip_reason(latest_body, integration_lines)
+        if skip_reason is not None:
+            return {"posted": False, "reason": skip_reason}
 
     body = _format_event_log_comment(
         eff_report,
@@ -468,9 +514,6 @@ def _post_event_log_comment_work(
         integrator_report=integrator_report,
         parent_issue_number=config.parent_issue_number,
         in_progress_tasks=in_progress_tasks,
-    )
-    latest_body = _latest_cycle_report_body(
-        config.resolved_forge, config.parent_issue_number
     )
     if latest_body is not None and latest_body.strip() == body.strip():
         return {"posted": False, "reason": "duplicate cycle report"}

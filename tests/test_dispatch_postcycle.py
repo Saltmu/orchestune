@@ -991,28 +991,29 @@ class TestCycleReportImprovements:
         forge.list_comments.return_value = []
         return forge, make_dispatcher_config(tmp_path, apply=True, forge=forge)
 
+    IN_PROG = (StatusLabel.IN_PROGRESS.value,)
+
+    @staticmethod
+    def _prior_merge() -> PriorMergeEvidenceCompletion:
+        return PriorMergeEvidenceCompletion(
+            issue_number=2075,
+            pr_number=2132,
+            base_ref="parent/issue-1899",
+            merged_at="2026-12-05T00:00:00Z",
+            reason="already_merged",
+            action="already_merged",
+        )
+
     def test_skips_duplicate_cycle_report_with_completions_and_in_progress(
         self, tmp_path
     ):
         forge, config = self._forge_config(tmp_path)
         report = self._report(
-            completion_events=[
-                PriorMergeEvidenceCompletion(
-                    issue_number=2075,
-                    pr_number=2132,
-                    base_ref="parent/issue-1899",
-                    merged_at="2026-12-05T00:00:00Z",
-                    reason="already_merged",
-                    action="already_merged",
-                )
-            ],
+            completion_events=[self._prior_merge()],
             discovered_children=(
-                self._issue(
-                    2078, "adopt-flow-and-cli", (StatusLabel.IN_PROGRESS.value,)
-                ),
+                self._issue(2078, "adopt-flow-and-cli", self.IN_PROG),
             ),
         )
-
         first = _post_event_log_comment(config, report)
         assert first.status == PhaseStatus.SUCCESS
         assert first.report == {"posted": True, "issue_number": 100}
@@ -1021,49 +1022,43 @@ class TestCycleReportImprovements:
         forge.add_comment.reset_mock()
         forge.list_comments.return_value = [{"body": posted_body}]
         second = _post_event_log_comment(config, report)
-
         assert second.status == PhaseStatus.SUCCESS
         assert second.report == {"posted": False, "reason": "duplicate cycle report"}
         forge.add_comment.assert_not_called()
 
     def test_posts_new_comment_when_in_progress_or_completion_changes(self, tmp_path):
         forge, config = self._forge_config(tmp_path)
-        report1 = self._report(
-            discovered_children=(
-                self._issue(
-                    2078, "adopt-flow-and-cli", (StatusLabel.IN_PROGRESS.value,)
-                ),
-            )
-        )
-        _post_event_log_comment(config, report1)
-        posted_body = forge.add_comment.call_args.args[1]
-
+        c1 = self._issue(2078, "adopt-flow-and-cli", self.IN_PROG)
+        c2 = self._issue(2079, "next-task", self.IN_PROG)
+        _post_event_log_comment(config, self._report(discovered_children=(c1,)))
+        forge.list_comments.return_value = [
+            {"body": forge.add_comment.call_args.args[1]}
+        ]
         forge.add_comment.reset_mock()
-        forge.list_comments.return_value = [{"body": posted_body}]
-        report2 = self._report(
-            discovered_children=(
-                self._issue(
-                    2078, "adopt-flow-and-cli", (StatusLabel.IN_PROGRESS.value,)
-                ),
-                self._issue(2079, "next-task", (StatusLabel.IN_PROGRESS.value,)),
-            )
-        )
-        second = _post_event_log_comment(config, report2)
 
-        assert second.status == PhaseStatus.SUCCESS
+        second = _post_event_log_comment(
+            config, self._report(discovered_children=(c1, c2))
+        )
         assert second.report == {"posted": True, "issue_number": 100}
-        forge.add_comment.assert_called_once()
+
+        forge.list_comments.return_value = [
+            {"body": forge.add_comment.call_args.args[1]}
+        ]
+        forge.add_comment.reset_mock()
+        empty_report = self._report()
+        third = _post_event_log_comment(config, empty_report)
+        assert third.report == {"posted": True, "issue_number": 100}
+        assert "進行中タスク" not in forge.add_comment.call_args.args[1]
+
+        forge.list_comments.return_value = [
+            {"body": forge.add_comment.call_args.args[1]}
+        ]
+        res4 = _post_event_log_comment(config, empty_report)
+        assert res4.report == {"posted": False, "reason": "no events in this cycle"}
 
     def test_render_completions_markdown_table_and_escaping(self):
         events = [
-            PriorMergeEvidenceCompletion(
-                issue_number=2075,
-                pr_number=2132,
-                base_ref="parent/issue-1899",
-                merged_at="2026-12-05T00:00:00Z",
-                reason="already_merged",
-                action="already_merged",
-            ),
+            self._prior_merge(),
             ExternalExecutionHeldCompletion(
                 issue_number=2080,
                 subtask_id="held-task",
@@ -1129,18 +1124,29 @@ class TestCycleReportImprovements:
         in_prog = (StatusLabel.IN_PROGRESS.value,)
         report = self._report(
             selected=[selected_task],
+            completion_events=[
+                WorktreeCompletion(
+                    issue_number=2084,
+                    worktree_path="wt",
+                    action="completed",
+                    subtask_id="done-task",
+                )
+            ],
             discovered_children=(
                 self._issue(2078, "adopt-flow-and-cli", in_prog),
                 self._issue(2079, "other-active", in_prog),
                 self._issue(2082, "closed-task", in_prog, state="CLOSED"),
+                self._issue(2084, "done-task", in_prog),
             ),
         )
         rendered = _format_event_log_comment(report, [])
-        assert "### 🔄 進行中タスク（In-Progress）" in rendered
-        assert "| Issue | サブタスクID | 状態 / 詳細 |" in rendered
-        assert rendered.count("| #2078 |") == 1
-        assert "| #2079 | `other-active` |" in rendered
-        assert "#2082" not in rendered
+        block = rendered.split("### 🔄 進行中タスク（In-Progress）", 1)[1].split(
+            "###", 1
+        )[0]
+        assert "| Issue | サブタスクID | 状態 / 詳細 |" in block
+        assert block.count("| #2078 |") == 1
+        assert "| #2079 | `other-active` |" in block
+        assert "#2082" not in block and "#2084" not in block
         assert render_in_progress_markdown([]) == []
 
     def test_in_progress_enriches_owner_kind_and_branch_from_run_state(
