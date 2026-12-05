@@ -150,7 +150,7 @@ flowchart TD
 ### 3.6 開発者向けコード解析ツール導入と効果観測（Serena）
 - **関連 Issue**: [#822](https://github.com/Saltmu/orchestune/issues/822)（`OPEN`・観測継続中）
 - **実装済み範囲**:
-  - 手順・テンプレート: [`../../skills/local-ci-developer/references/impact-scope.md`](../../skills/local-ci-developer/references/impact-scope.md)（Step 2.6 影響範囲表の初版保存・照合）、[`../../skills/local-ci-developer/references/measurement.md`](../../skills/local-ci-developer/references/measurement.md)（PR 本文・Issue コメントでの記録形式と 5 PR 中間評価 / 20 PR 継続判断基準）。
+  - 手順・テンプレート: [`../../skills/local-ci-developer/references/impact-scope.md`](../../skills/local-ci-developer/references/impact-scope.md)（Step 2.6 影響範囲表の初版保存・照合）、[`./code-analysis-observation-822.md`](./code-analysis-observation-822.md)（PR 本文・Issue コメントでの記録形式と 5 PR 中間評価 / 20 PR 継続判断基準）。
 - **評価結果**:
   - 導入前ベースライン（PR #786–#817 のうちレビュー記録あり 15 PR・独立指摘 46 件）を定義済み。
   - 導入後 PR の個別観測コメントは `#822` に断続的に蓄積中だが、**5 PR 中間評価はまだ未作成**。

@@ -1,0 +1,62 @@
+# レビュープロトコル
+
+Step 11 のレビューループにおける低頻度・例外プロトコルです。通常経路を簡潔に保つため [review-loop.md](../../skills/local-ci-developer/references/review-loop.md) から切り出しています。入口は `review-loop.md` であり、以下のプロトコルの正本は本ドキュメントです。
+
+## 待機プロセスのアンチパターンと PID 管理
+
+アンチパターン: `pgrep -f` / `pkill -f`（例: `pgrep -f "wait_for_review.py"`）は呼び出し元自身のコマンドラインにも一致してしまい、シェルがハングまたは強制終了します。シェルでのプロセス検索ではなく、ツールのセッション／タスク ID を使用してください。
+シェルでの PID 管理が避けられない場合は、同一の親シェル内で `$!` を保存し、`wait "$PID"` で終了コードを取得してください。別シェルから `wait` は実行できず、`kill -0` は生存確認のみで完了や成功を判定できません。
+
+## MCP 投稿（GitHub MCP / App）
+
+オフライン CLI ではなく MCP クライアントが、前ラウンドの判断結果と次ラウンドのトリガーを 1 件の通常の PR コメント（`issue_comments`）としてまとめて投稿します。インライン返信・GitHub Review・2 件の別コメントには分割しないでください。CLI は検証と評価のみを行い、投稿・ポーリング・`gh` 呼び出しは一切行いません。
+
+1. Snapshot v1: `snapshot_version` を `1`（結果 JSON の `schema_version` とは別）とし、`repository`、`pr_number`、`acquisition`（`started_at`、`observed_at`、`head_before` / `head_after` は `{sha, fetched_at}`）を設定します。
+   PR の HEAD、`issue_comments`・`reviews`・`inline_comments` の全ページを生の MCP レコードとして取得した後、再度 HEAD を取得し、全ページ取得できたセクションのみ `completeness` を `complete` と宣言します。
+   HEAD の不一致、部分取得、`--max-snapshot-age`（既定 300 秒）超過はいずれも再取得が必要です。ローカル Git の HEAD や CLI の SHA で代用してはいけません。
+   `snapshot_version` のないスナップショットはレガシー扱いとなり、従来の読み取りは維持されますがラウンド・トリガー・HEAD を証明できないため、`--round`・`--body-file`・`--validate-request` では Exit 30 を返します。
+2. 投稿前（テスト・local CI・commit・push 完了後）に最新スナップショットを取得し、`uv --cache-dir .orchestune/uv-cache run python scripts/wait_for_review.py --pr <PR_NUMBER> --bot-name <bot> --review-state-file <session-dir>/review-state.json --validate-request [--body-file <session-dir>/review-reply.md] --output-file <session-dir>/review-request.json` を実行します。
+   次ラウンド `n` は PR 上の最大トリガーラウンド + 1（上限 5、`--max-rounds` 1〜5 で上限を引き上げることは不可、超過時は Exit 12：「最終ラウンドの判断投稿」を参照）となり、レビュアーは引き継がれます（`--switch-reviewer` は明示的なユーザー指示がある場合のみ）。
+   `n = 1` では判断表は不要です。`n >= 2` では、`round` が直前の判断対象ラウンド `r` と一致し、ラウンド `r` のすべての current ソース（自身の境界まで）を網羅する `orchestune-review-judgments` ブロックを 1 つだけ含む `review-reply.md` が必要です。Exit 2 の場合は表を修正し、投稿は行いません。
+   受領レシート（`operation: validate_request`）が投稿許可となるのは `validation_status: valid` のときだけです。`already_posted` は該当トリガーが既存または未取得であることを意味するため、再投稿せずそのラウンドで再開します。それ以外のステータスでは投稿しません。
+3. レシートの `trigger_body` を通常の PR コメントとして 1 回だけ投稿します：`@<bot> review`、返信本文（`n = 1` では省略）、続いて `<!-- orchestune:review-trigger bot=<bot> -->`、`<!-- orchestune:review-round <n> -->`、`<!-- orchestune:review-head <40-hex HEAD SHA> -->`。
+   投稿直前に HEAD と PR 上の同一 bot・ラウンド `n` の既存コメントを再確認します。既存があれば再投稿せず（HEAD や本文が異なる場合は調査）、HEAD・スナップショット・前ラウンドのソースが変化していれば再検証します。
+   返却された `id`・URL・`created_at` を保存し、再取得して本文・bot・ラウンド・HEAD を検証します。不明な失敗が発生した場合は先に再取得し、未確認のまま再送しないでください。再開やリトライでも同じ `n` を使います。
+   この操作はクライアント間でアトミックではなく、権限エラーは再投稿しても解消しません。
+4. 評価: 最新スナップショットを再取得し、`uv run python scripts/wait_for_review.py --pr <PR_NUMBER> --bot-name <bot> --review-state-file <session-dir>/review-state.json --round <n> --output-file <session-dir>/review-result.json` を実行します（`--round` 省略時は最新の投稿済みラウンドを評価。再実行しても投稿やラウンド加算は行われません。`--no-post` やタイムアウトオプションは渡さないでください）。
+   `repository`、`reviewer`、`round`、`trigger_id`、`triggered_at`、`requested_head_sha`、`current_head_sha`、`reviewed_head_sha`、`review_target_sha` は投稿済みトリガーと MCP 証跡からオンライン時と同じ意味で算出されます（`review_commit`、トリガーの head が取得した current head と一致する場合のみ `trigger_head_verified`、それ以外は `unknown`）。
+   過去ラウンド、後の編集、過去レビューのインラインコメント、トリガーコメント、テレメトリは当該ラウンドの結果には含まれません。ラウンド `n >= 2` では投稿済みトリガー本文内の判断表も検証します（`reply_validation`。任意の `--body-file` を渡す場合は一致が必須です）。
+   Exit 0 は取得完了のみを意味します。Exit 11/30 の場合は新規トリガーを打たずに再取得・再評価してください。過去ラウンドは参考情報であり、完了証跡には使えません。
+   Step 5/6 の条件を満たさない場合やスナップショット後に PR HEAD が進んだ場合は `done` に進めないでください。`orchestune complete` 自身が最新証跡を再検証するため、この JSON 単体でゲートは通過しません。
+
+## 最終ラウンドの判断投稿（ラウンド上限）
+
+判断対象ラウンド `r` が `MAX_REVIEW_ROUNDS`（5）以上の場合が最終ラウンドであり、それ以降のトリガーは発行できません（超過時は Exit 12。`--max-rounds` 1〜5 は上限を下げることしかできず、回避には使えません）。
+最終ラウンドでは、完了ゲートの HEAD 一致検証を通すため、PR をレビュー済み HEAD で凍結します（新規の commit / push や adopt 指摘の修正を行わない）。レビュー対象ラウンド `r` は保持されます（例: Round 5/5、`round: 5`）。
+
+1. 最終ラウンドで未解決のまま残る各行（未修正の `judgment: adopt`、`judgment: needs_information`、または `status: unresolved`）について、独立したフォローアップ Issue を起票します（footprint が重なる行は 1 Issue に集約可）。各指摘の出典リンク・根拠・修正計画を明記してください。
+   新しい `subtask_id`、残作業に限定した Footprint、`parent_issue_number: null`、`depends_on: []` を設定します。元の親 Issue 番号、元の `subtask_id`、`owner_kind`、`claim_id`、`reservation_kind` はコピーしないでください。
+   元に `subtask_id` がある場合でも、関連づけは `blocked-by #<元 Issue>` と元 PR／指摘 URL で記録します。`depends_on` の ID は同一 DAG 内の別タスクのみを指します。
+   元の親 EPIC のネイティブ sub-issue や親マニフェストへの追加は行わないでください（親計画への編入は別の明示的な計画変更です）。
+   queued ラベルは親子関係を決定せず、自動ディスパッチへの組み込みは別の明示的登録が必要です。最小 Footprint 例:
+
+```yaml
+subtask_id: followup-unique-id
+footprint:
+  - path/to/affected-file.py
+symbols: []
+depends_on: []
+parent_issue_number: null
+```
+
+   作成後に Issue 本文とネイティブ親を読み戻し、`parent_issue_number: null` かつネイティブ親が存在しないことを確認できた場合のみ `evidence` として使用します。
+   読み戻しに失敗した場合は未検証として停止し、最終判断表の投稿や `done` への進行を行わないでください。作成レスポンスが不明な場合は再検索し、重複起票しないでください。
+2. 判断表: 上記の行を `status: deferred` とし、`evidence` にフォローアップ Issue（同一リポジトリの `https://github.com/<owner>/<repo>/issues/<N>` URL または `#<N>`）を指定します。必ずオープンな Issue とし、PR・クローズ済み Issue・別リポジトリ・当該タスク自身の Issue/PR は不可です。
+   `adopt` および `needs_information` 行を `deferred` にできるのは最終ラウンドのみで、`status: unresolved` 行は残せません。
+3. コメント投稿: まず全ページにわたり既存 PR コメントを確認し、最終ラウンド用の返信がすでにあればそれを再利用して再投稿しません。
+   未投稿の場合は、`review-reply.md` の最初の非空行を `<!-- orchestune:review-reply -->` とし、続けて `Round X/5` とラウンド `r` の `orchestune-review-judgments` ブロックを記述します。再レビューを誘発しないよう、`@<bot> review` や trigger・round・head・selection マーカーは絶対に含めないでください。
+   1 回だけ投稿します：CLI/gh では `gh pr comment <PR_NUMBER> --body-file <session-dir>/review-reply.md`、GitHub MCP バックエンドでは同ファイル本文を `issue_comments` へ投稿します。
+4. 検証と完了: 返却されたコメント ID と URL を保存します。投稿レスポンスが不明な場合は次の操作の前に再取得して確認し、未確認のまま再送しないでください。
+   投稿確認後、`orchestune complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> --review-reply <session-dir>/review-reply.md` を実行します。ゲートが各フォローアップ Issue を再検証し（参照失敗時は `evidence_missing`）、`required_deferred` を記録します。`complete` が失敗してもコメントを再投稿しないでください。
+5. フォールバック（blocked）: 最終ラウンド後にすでに HEAD がレビュー済み HEAD と異なっている場合（手順スキップ・Exit 12 で検知・上限超過トリガー等）、完了ゲートは HEAD 不一致として拒否します。上記と同様に最終判断表を投稿したうえで、`orchestune complete --apply --issue <N> --result blocked --reason review-round-limit` を実行してください。
+   `--max-rounds` で引き下げた上限は最終ラウンドではないため、上限到達時は `deferred` ではなくこの `blocked` エスカレーションで終了します。

@@ -369,7 +369,7 @@ orchestune provision --apply --plan decomposition_plan.md --parent-issue 123
 
 ---
 
-## 3. DAG検証（orchestune-dag）
+## 3. DAG検証（`orchestune dag`）
 
 `decomposition_plan.md` から、明示的な`depends_on`だけを含むPrecedence DAGが非巡回であることを検証し、`footprint`・`symbols`・shared-contractから得た対称なConflict Graphを別に表示します。
 通常、AIエージェントが自動でこのコマンドを実行して計画を修正しますが、手動で検証を行うこともできます。
@@ -420,7 +420,7 @@ dag_similarity_threshold = 0.35
 
 ---
 
-## 4. ディスパッチャーの実行（orchestune-dispatch）
+## 4. ディスパッチャーの実行（`orchestune dispatch`）
 
 準備が整い、計画が承認されたら、ディスパッチャーを起動してサブタスクをエージェントに割り振り、実装を開始します。
 
@@ -1628,3 +1628,33 @@ Tier 2 は対象 Issue 自身を検索前に除く。残ったヒットは絶対
 
 対話実行では、実装の前に `orchestune context export --issue <issue_number>` の JSON を読みます。dispatch が書く `context.json` の代わりにはしません。`orchestune claim`、依存の完了、stale-read ゲートはこれまでどおり使います。
 
+## 対話的な設定管理（`orchestune config`）
+
+TOML キーを手書きせずに、リポジトリの `orchestune.toml` を対話形式で作成・編集できます。
+
+```bash
+# 新しい orchestune.toml を対話形式で作成
+orchestune config init
+
+# 既存の orchestune.toml を対話形式で編集
+orchestune config edit
+```
+
+`init`・`edit` 共通で以下のオプションを指定できます。
+
+- `--project-dir <path>`: 対象リポジトリのディレクトリ（省略時は最寄りの Git ルート、見つからない場合はカレントディレクトリ）。
+- `--tui` / `--no-tui`: Textual TUI を起動する（`orchestune[tui]` が必要）、または標準の行単位プロンプトを強制する。
+- `--lang {ja,en}`: TUI モードの表示言語（`ja` または `en`）。
+
+## 一時セッションディレクトリの作成（`orchestune scratch`）
+
+実装計画・PR 本文・レビュー返信・検証ログなどの一時成果物を格納するため、`.gitignore` 対象の一意なディレクトリ（`.orchestune/tmp/<artifact>-<issue_or_task>-<UTC timestamp>-<random>/`）を作成します。
+
+```bash
+orchestune scratch create planning my-task
+orchestune scratch create task 123 --project-dir /path/to/worktree
+```
+
+- `artifact`: 成果物カテゴリ（例: `planning`, `task`, `pr`）。
+- `issue_or_task`: Issue 番号または短いタスクスラッグ。
+- `--project-dir <path>`: 対象プロジェクトまたは worktree のディレクトリ（省略時はカレントディレクトリの Git ルート）。
