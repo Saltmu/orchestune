@@ -73,6 +73,9 @@ def _map_push_failure(status: str) -> DispatchLockStatus:
     return mapping.get(status, DispatchLockStatus.FAILED)
 
 
+_MAX_READ_ATTEMPTS = 3
+
+
 def _read_remote_lock(
     repository_root: str | Path,
     ref: str,
@@ -81,33 +84,48 @@ def _read_remote_lock(
 ) -> tuple[
     str | None, DispatchLockRecord | None, DispatchLockStatus | None, str | None
 ]:
-    """Read `(commit_sha, record, error_status, detail)` for `ref`."""
+    """Read `(commit_sha, record, error_status, detail)` for `ref`.
+
+    Retries bounded times when the remote tip moves between `list_remote_refs`
+    and `fetch_remote_ref_blob` (parentless lock commits are not fetched once
+    superseded by a concurrent takeover).
+    """
     try:
-        refs = list_remote_refs(repository_root, ref, remote=remote)
+        current_sha = list_remote_refs(repository_root, ref, remote=remote).get(ref)
     except _GIT_IO_ERRORS as exc:
         return (None, None, DispatchLockStatus.FAILED, str(exc))
 
-    current_sha = refs.get(ref)
-    if current_sha is None:
-        return (None, None, None, None)
+    for attempt in range(_MAX_READ_ATTEMPTS):
+        if current_sha is None:
+            return (None, None, None, None)
+        try:
+            text = fetch_remote_ref_blob(
+                repository_root,
+                ref,
+                current_sha,
+                DISPATCH_LOCK_BLOB_FILENAME,
+                remote=remote,
+            )
+        except _GIT_IO_ERRORS as exc:
+            if attempt + 1 >= _MAX_READ_ATTEMPTS:
+                return (current_sha, None, DispatchLockStatus.FAILED, str(exc))
+            try:
+                next_sha = list_remote_refs(repository_root, ref, remote=remote).get(
+                    ref
+                )
+            except _GIT_IO_ERRORS as relist_exc:
+                return (current_sha, None, DispatchLockStatus.FAILED, str(relist_exc))
+            if next_sha == current_sha:
+                return (current_sha, None, DispatchLockStatus.FAILED, str(exc))
+            current_sha = next_sha
+            continue
+        try:
+            record = DispatchLockRecord.from_json_text(text)
+        except ValueError as exc:
+            return (current_sha, None, DispatchLockStatus.CORRUPT, str(exc))
+        return (current_sha, record, None, None)
 
-    try:
-        text = fetch_remote_ref_blob(
-            repository_root,
-            ref,
-            current_sha,
-            DISPATCH_LOCK_BLOB_FILENAME,
-            remote=remote,
-        )
-    except _GIT_IO_ERRORS as exc:
-        return (current_sha, None, DispatchLockStatus.FAILED, str(exc))
-
-    try:
-        record = DispatchLockRecord.from_json_text(text)
-    except ValueError as exc:
-        return (current_sha, None, DispatchLockStatus.CORRUPT, str(exc))
-
-    return (current_sha, record, None, None)
+    return (None, None, None, None)
 
 
 def _conflict_result_from_remote(

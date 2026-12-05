@@ -620,3 +620,63 @@ def test_release_stale_sha_conflict_preserves_ref(tmp_path: Path) -> None:
     )
     assert rel.status is DispatchLockStatus.CONFLICT
     assert list_remote_refs(repo_a, acq.ref).get(acq.ref) == ren.commit_sha
+
+
+@pytest.mark.integration
+def test_acquire_retries_read_when_remote_tip_changes_during_fetch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, repo_a, repo_b = _init_bare_and_two_clones(tmp_path)
+    t0 = datetime(2026, 12, 5, 11, 30, 0, tzinfo=UTC)
+    initial = acquire_dispatch_lock(
+        repo_a,
+        parent_issue_number=2132,
+        mode="single",
+        ttl_seconds=60,
+        holder_id="stale-host",
+        lock_id="lock-stale",
+        now=t0,
+    )
+    assert initial.status is DispatchLockStatus.ACQUIRED
+
+    t_expired = t0 + timedelta(seconds=120)
+    real_list_remote_refs = remote_lock.list_remote_refs
+    race_injected = False
+    winner_result: list[Any] = []
+
+    def _list_with_takeover_race(
+        repository_root: str | Path, prefix: str, *, remote: str = "origin"
+    ) -> dict[str, str]:
+        nonlocal race_injected
+        refs = real_list_remote_refs(repository_root, prefix, remote=remote)
+        if not race_injected and Path(repository_root) == repo_b:
+            race_injected = True
+            winner = acquire_dispatch_lock(
+                repo_a,
+                parent_issue_number=2132,
+                mode="single",
+                ttl_seconds=900,
+                holder_id="winner-host",
+                lock_id="lock-winner",
+                now=t_expired,
+            )
+            winner_result.append(winner)
+        return refs
+
+    monkeypatch.setattr(remote_lock, "list_remote_refs", _list_with_takeover_race)
+
+    loser = acquire_dispatch_lock(
+        repo_b,
+        parent_issue_number=2132,
+        mode="single",
+        ttl_seconds=900,
+        holder_id="loser-host",
+        lock_id="lock-loser",
+        now=t_expired + timedelta(seconds=10),
+    )
+    assert len(winner_result) == 1
+    assert winner_result[0].status is DispatchLockStatus.ACQUIRED
+    assert loser.status is DispatchLockStatus.CONFLICT
+    assert loser.commit_sha == winner_result[0].commit_sha
+    assert loser.record == winner_result[0].record
+    assert loser.remaining_seconds == 890
