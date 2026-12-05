@@ -69,6 +69,7 @@ orchestune dag --plan "<saved-plan-path>"
 
 👉 詳細な仕組みについては [アーキテクチャと設計思想](docs/ja/architecture.md) を参照してください。
 👉 各`status:*`ラベルの意味とライフサイクルについては [status:* ラベルのライフサイクル](docs/ja/status-labels.md) を参照してください。
+👉 完了処理・GC 引き継ぎ・復旧・footprint 予約変更の手順については [オペレーター完了および GC ライフサイクル](docs/ja/operator-completion-lifecycle.md) を参照してください。
 
 ---
 

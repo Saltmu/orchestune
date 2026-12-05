@@ -69,6 +69,7 @@ For an existing project, check the GitHub onboarding prerequisites in the [Setup
 
 👉 For more details about the design, see [Architecture & Design](docs/en/architecture.md).
 👉 For the meaning and lifecycle of each `status:*` GitHub label, see [status:* Label Lifecycle](docs/en/status-labels.md).
+👉 For worktree completion, GC handoff, recovery, and footprint amendment procedures, see [Operator Completion & GC Lifecycle](docs/en/operator-completion-lifecycle.md).
 
 ---
 

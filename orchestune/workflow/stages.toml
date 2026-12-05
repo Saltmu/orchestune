@@ -104,8 +104,8 @@ order = 90
 gate = ""
 entry_conditions = ["terminal_receipt"]
 exit_conditions = ["terminal_receipt"]
-references = ["docs/operator-completion-lifecycle.md"]
+references = ["docs/en/operator-completion-lifecycle.md"]
 artifacts = ["outcome"]
 branches = { mode = ["interactive", "auto"], change_kind = ["code", "docs"], backend = ["gh", "mcp"] }
-actions = [{ id = "inspect_handoff", description = "Report the current-generation handed_off receipt and GC handoff; no further task action is required and the worktree is preserved.", references = ["docs/operator-completion-lifecycle.md"] }]
+actions = [{ id = "inspect_handoff", description = "Report the current-generation handed_off receipt and GC handoff; no further task action is required and the worktree is preserved.", references = ["docs/en/operator-completion-lifecycle.md"] }]
 on_failure = [{ id = "reconcile", description = "Treat conflicting blocked/handoff evidence as unmet; report the conflict and do not collect or restart the task.", reason_codes = ["terminal_receipt_conflict", "terminal_receipt_unavailable"], references = ["docs/plans/local-ci-workflow-enforcement.md#derived-stages"] }]
