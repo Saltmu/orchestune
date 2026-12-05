@@ -118,9 +118,9 @@ SECTION_CONTRACTS = (
     _SectionContract(
         document="overview",
         anchor="dependency-cycle-context",
-        shared=("CycleContext",),
-        ja=("公開`DispatchSnapshot`や サイクル凍結点は導入しません",),
-        en=("neither a public `DispatchSnapshot` nor a cycle freeze point",),
+        shared=("CycleContext", "DispatchSnapshot"),
+        ja=("サイクル凍結点",),
+        en=("cycle freeze point",),
     ),
     _SectionContract(
         document="state",

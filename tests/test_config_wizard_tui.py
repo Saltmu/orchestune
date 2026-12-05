@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
+from textual.pilot import Pilot
 from textual.widgets import Button, ContentSwitcher, Input, ListView, Static
 
 from orchestune.config_wizard import cli as config_cli_mod
@@ -15,6 +18,22 @@ from orchestune.config_wizard.tui import ConfigWizardApp, _prepare_session
 from orchestune.config_wizard.wizard import WizardResult
 from orchestune.tui import runtime as tui_runtime_mod
 from orchestune.tui.theme import CONCERT_HALL_THEME_NAME
+
+
+async def _wait_until(
+    pilot: Pilot[Any],
+    predicate: Callable[[], bool],
+    *,
+    timeout: float = 5.0,
+) -> None:
+    """Drain Textual messages until ``predicate()`` becomes true or timeout expires."""
+    await pilot.pause()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not predicate():
+        if loop.time() >= deadline:
+            break
+        await pilot.pause(0.02)
 
 
 class TestConfigWizardTuiPilot:
@@ -25,18 +44,31 @@ class TestConfigWizardTuiPilot:
             session = _prepare_session("init", tmp_path)
             app = ConfigWizardApp(session, lang="ja")
             async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.pause()
                 assert app.theme == CONCERT_HALL_THEME_NAME
 
                 ci_input = app.query_one("#field-ci_command", Input)
                 ci_input.value = "pytest -q"
                 conc_input = app.query_one("#field-max_concurrent", Input)
                 conc_input.value = "3"
-                await pilot.pause()
+                await _wait_until(
+                    pilot,
+                    lambda: (
+                        app._values.get("ci-command") == "pytest -q"
+                        and app._values.get("max-concurrent") == 3
+                    ),
+                )
 
                 # Switch category to timeouts via ListView
                 cat_list = app.query_one("#category-list", ListView)
                 cat_list.index = 1
-                await pilot.pause()
+                await _wait_until(
+                    pilot,
+                    lambda: (
+                        app.query_one("#category-switcher", ContentSwitcher).current
+                        == "timeouts"
+                    ),
+                )
                 assert (
                     app.query_one("#category-switcher", ContentSwitcher).current
                     == "timeouts"
@@ -44,7 +76,7 @@ class TestConfigWizardTuiPilot:
 
                 # Open Preview & Save modal and click Save
                 await pilot.press("ctrl+s")
-                await pilot.pause()
+                await _wait_until(pilot, lambda: bool(app.screen.query("#btn-save")))
                 save_btn = app.screen.query_one("#btn-save", Button)
                 assert save_btn.disabled is False
                 await pilot.click("#btn-save")
@@ -70,23 +102,30 @@ class TestConfigWizardTuiPilot:
             session = _prepare_session("edit", tmp_path)
             app = ConfigWizardApp(session, lang="en")
             async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.pause()
                 conc = app.query_one("#field-max_concurrent", Input)
                 conc.value = "not-an-int"
-                await pilot.pause()
+                await _wait_until(pilot, lambda: "max-concurrent" in app._field_errors)
                 assert "max-concurrent" in app._field_errors
 
                 await pilot.press("ctrl+s")
-                await pilot.pause()
+                await _wait_until(pilot, lambda: bool(app.screen.query("#btn-save")))
                 assert app.screen.query_one("#btn-save", Button).disabled is True
                 await pilot.click("#btn-back")
-                await pilot.pause()
+                await _wait_until(pilot, lambda: not app.screen.query("#btn-save"))
 
                 conc.value = "4"
-                await pilot.pause()
+                await _wait_until(
+                    pilot,
+                    lambda: (
+                        "max-concurrent" not in app._field_errors
+                        and app._values.get("max-concurrent") == 4
+                    ),
+                )
                 assert "max-concurrent" not in app._field_errors
 
                 await pilot.press("ctrl+s")
-                await pilot.pause()
+                await _wait_until(pilot, lambda: bool(app.screen.query("#btn-save")))
                 assert app.screen.query_one("#btn-save", Button).disabled is False
                 await pilot.click("#btn-save")
                 await pilot.pause()
@@ -104,10 +143,11 @@ class TestConfigWizardTuiPilot:
             session = _prepare_session("init", tmp_path)
             app = ConfigWizardApp(session, lang="ja")
             async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.pause()
                 assert "基本設定" in str(app.query_one("#cat-label-basic").render())
 
                 await pilot.press("f2")
-                await pilot.pause()
+                await _wait_until(pilot, lambda: app._lang == "en")
                 assert app._lang == "en"
                 assert "Basic" in str(app.query_one("#cat-label-basic").render())
                 assert "CI Command" in str(
@@ -118,16 +158,20 @@ class TestConfigWizardTuiPilot:
                 )
 
                 await pilot.press("f3")
-                await pilot.pause()
+                await _wait_until(pilot, lambda: app.theme != CONCERT_HALL_THEME_NAME)
                 switched_theme = app.theme
                 assert switched_theme != CONCERT_HALL_THEME_NAME
 
                 # Modify a field so quit asks for confirmation
                 app.query_one("#field-ci_command", Input).value = "make test"
-                await pilot.pause()
+                await _wait_until(
+                    pilot, lambda: app._values.get("ci-command") == "make test"
+                )
 
                 await pilot.press("ctrl+q")
-                await pilot.pause()
+                await _wait_until(
+                    pilot, lambda: bool(app.screen.query("#btn-confirm-discard"))
+                )
                 assert app.screen.query_one("#modal-title", Static) is not None
                 await pilot.click("#btn-confirm-discard")
                 await pilot.pause()
@@ -149,12 +193,15 @@ class TestConfigWizardTuiPilot:
             session = _prepare_session("edit", tmp_path)
             app = ConfigWizardApp(session, lang="en")
             async with app.run_test(size=(120, 40)) as pilot:
-                app.query_one("#field-max_concurrent", Input).value = "2x"
                 await pilot.pause()
+                app.query_one("#field-max_concurrent", Input).value = "2x"
+                await _wait_until(pilot, lambda: "max-concurrent" in app._field_errors)
                 assert "max-concurrent" in app._field_errors
 
                 await pilot.press("ctrl+q")
-                await pilot.pause()
+                await _wait_until(
+                    pilot, lambda: bool(app.screen.query("#btn-confirm-discard"))
+                )
                 modal_shown = app.screen.query_one("#modal-title", Static) is not None
                 await pilot.click("#btn-confirm-discard")
                 await pilot.pause()
@@ -175,10 +222,11 @@ class TestConfigWizardTuiPilot:
             session = _prepare_session("edit", tmp_path)
             app = ConfigWizardApp(session, lang="en")
             async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.pause()
                 app.query_one("#field-max_concurrent", Input).value = "3"
-                await pilot.pause()
+                await _wait_until(pilot, lambda: app._values.get("max-concurrent") == 3)
                 await pilot.press("ctrl+s")
-                await pilot.pause()
+                await _wait_until(pilot, lambda: bool(app.screen.query("#modal-diff")))
                 diff_widget = app.screen.query_one("#modal-diff", Static)
                 rendered = str(diff_widget.render())
                 await pilot.click("#btn-discard")
