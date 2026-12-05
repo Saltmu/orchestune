@@ -12,6 +12,8 @@ from tests.dispatch_launch_persistence_support import (
 from tests.dispatch_test_support import make_test_active_worktree
 from tests.dispatch_test_support import save_locked_run_state as save_run_state
 
+pytestmark = pytest.mark.integration
+
 
 def test_progress_never_claims_success_when_launch_persistence_fails(
     tmp_path, fake_forge

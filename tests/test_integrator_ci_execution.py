@@ -235,6 +235,7 @@ def test_cycle_syncs_again_only_when_dependency_manifests_change(
     assert [spec.stage for spec in runner.calls] == expected_stages
 
 
+@pytest.mark.integration
 def test_merging_two_tasks_syncs_dependencies_exactly_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

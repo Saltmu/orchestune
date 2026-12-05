@@ -16,6 +16,8 @@ from orchestune.ledger.run_state import (
     save_run_state,
 )
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture
 def unclaimed(tmp_path, monkeypatch):

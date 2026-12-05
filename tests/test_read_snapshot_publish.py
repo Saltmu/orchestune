@@ -42,6 +42,8 @@ from orchestune.read_dependencies.detection import detect_stale_reads
 from orchestune.read_dependencies.storage import read_snapshot
 from tests.conftest import require_git_receive_advertise_atomic
 
+pytestmark = pytest.mark.integration
+
 PARENT_REF = "refs/heads/parent/issue-1230"
 SNAPSHOT_REF = parent_read_snapshot_ref(1230)
 

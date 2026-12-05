@@ -17,6 +17,8 @@ from orchestune.review.markers import (
     review_trigger_marker,
 )
 
+pytestmark = pytest.mark.integration
+
 HEAD = "a" * 40
 LATER = "b" * 40
 SLUG = "Saltmu/orchestune"

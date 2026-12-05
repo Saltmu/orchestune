@@ -36,6 +36,8 @@ from orchestune.local_trial.models import (
 )
 from orchestune.local_trial.service import TrialDependencies
 
+pytestmark = pytest.mark.integration
+
 
 def _dummy_state(trial_id: str, phase: TrialPhase = TrialPhase.PLANNED) -> TrialState:
     req_text = "Implement feature XYZ"

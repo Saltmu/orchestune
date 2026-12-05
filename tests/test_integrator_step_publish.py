@@ -10,11 +10,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from unittest.mock import Mock
 
+import pytest
+
 from orchestune.integrator import Integrator, IntegratorConfig
 from orchestune.integrator.coordinator import IntegrationCoordinator
 from orchestune.models import PrRecord
 from orchestune.targets.contracts import DispatchHandle
 from tests.conftest import IntegratorEnv, make_done_issue
+
+pytestmark = pytest.mark.integration
 
 
 class _RecordingCoordinator(IntegrationCoordinator):

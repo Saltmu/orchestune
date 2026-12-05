@@ -36,6 +36,8 @@ from tests.dispatch_test_support import (
 )
 from tests.dispatch_test_support import save_locked_run_state as save_run_state
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture(autouse=True)
 def _stub_label_actor_permission_by_default(fake_forge):
@@ -78,6 +80,7 @@ class TestRunDispatchCycleCompletion:
             run_state_path,
         )
 
+    @pytest.mark.integration
     def test_completed_clean_worktree_is_removed_and_labeled_done(
         self, tmp_path, fake_forge
     ):

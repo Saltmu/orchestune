@@ -938,6 +938,7 @@ class TestClaudeCodeCloudRoutineDispatchTarget:
             assert target.is_complete(handle, forge=self.forge) is False
 
 
+@pytest.mark.integration
 class TestPushBranchAndVerifyWithRealGit:
     """#244: stacked base（依存先branch）・parent base（親branch）の変更が、
     push後のリモートtask branchに実際に含まれることを実gitリポジトリで検証する。"""

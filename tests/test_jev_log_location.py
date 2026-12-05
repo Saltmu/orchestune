@@ -9,6 +9,8 @@ import pytest
 
 from scripts.jev_filter import DEFAULT_JEV_LOG_PATH, _append_jev_log
 
+pytestmark = pytest.mark.integration
+
 
 def _git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)

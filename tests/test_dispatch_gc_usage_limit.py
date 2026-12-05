@@ -24,6 +24,8 @@ from orchestune.ledger.run_state import (
 from tests.conftest import FakeForge, make_issue, make_task
 from tests.dispatch_test_support import make_test_active_worktree
 
+pytestmark = pytest.mark.integration
+
 TOKYO = ZoneInfo("Asia/Tokyo")
 NOW = datetime(2026, 10, 10, 9, 0, tzinfo=TOKYO).timestamp()
 RESET = datetime(2026, 10, 10, 13, 0, tzinfo=TOKYO).timestamp()

@@ -71,6 +71,8 @@ from orchestune.review.semantic_gate import (
     parse_semantic_review_state_marker,
 )
 
+pytestmark = pytest.mark.integration
+
 P = SemanticReviewPhase
 PARENT = 1033
 PR = 500

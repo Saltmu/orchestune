@@ -88,6 +88,8 @@ from tests.verification_contract_test_support import (
     require,
 )
 
+pytestmark = pytest.mark.integration
+
 STORED = {entry["id"]: entry for entry in load_fixture(TRACES_FIXTURE)["traces"]}
 _STORED_TRACE_CACHE = StoredTraceCache(STORED)
 FAULTS = load_fixture(FAULTS_FIXTURE)["faults"]

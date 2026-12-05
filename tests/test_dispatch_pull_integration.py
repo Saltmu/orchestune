@@ -41,6 +41,8 @@ from orchestune.ledger.run_state import RunState
 from orchestune.models import IssueRecord, PrRecord
 from orchestune.task_metadata import CycleTask, TaskMetadata
 
+pytestmark = pytest.mark.integration
+
 
 def _task(issue_number: int, footprint: tuple[str, ...]) -> CycleTask:
     return CycleTask(

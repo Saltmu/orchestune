@@ -13,6 +13,8 @@ from tests.dispatch_test_support import (
     stub_label_actor_permission,
 )
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture(autouse=True)
 def _stub_forge_check_auth_by_default(fake_forge):

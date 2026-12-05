@@ -31,6 +31,8 @@ from orchestune.ledger.run_state import RunState
 from orchestune.models import IssueRecord
 from tests.dispatch_test_support import make_test_active_worktree
 
+pytestmark = pytest.mark.integration
+
 
 class ClockEvent(Event):
     def __init__(self):

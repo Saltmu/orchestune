@@ -385,6 +385,7 @@ def test_review_result_record_keeps_key_order_and_defaults():
     assert reviewed_head_sha([current, {**current, "commit_id": "b" * 40}]) is None
 
 
+@pytest.mark.integration
 def test_wait_for_review_help_text_is_unchanged():
     """\
     usage: wait_for_review.py [-h] [--pr PR]

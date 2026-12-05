@@ -17,6 +17,8 @@ from orchestune.remediation.preview import build_remediation_preview
 from orchestune.remediation.snapshot import collect_remediation_snapshot
 from orchestune.remediation.spec import load_remediation_spec
 
+pytestmark = pytest.mark.integration
+
 
 class ApplyForge(FakeForge):
     children: list[IssueRecord]

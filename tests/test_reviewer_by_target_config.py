@@ -23,6 +23,8 @@ from orchestune.dispatch.semantic_review.adapters import (
 from orchestune.dispatch.semantic_review.postcycle import SemanticReviewCycleRunner
 from orchestune.dispatch.targets import TargetBuildConfig, build_dispatch_target
 
+pytestmark = pytest.mark.integration
+
 MAPPING = {"agy-cli": "claude", "claude-cli": "codex", "grok-cli": "codex"}
 
 

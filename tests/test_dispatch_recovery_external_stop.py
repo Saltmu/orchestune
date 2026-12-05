@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 
+import pytest
+
 from orchestune.consistency.models import ConsistencyScope, RepairCommand
 from orchestune.dispatch.attempt_record import LaunchAttempt
 from orchestune.dispatch.config.model import DispatcherConfig
@@ -13,6 +15,8 @@ from orchestune.dispatch.recovery.service import (
 from orchestune.ledger.run_state import load_run_state_readonly
 from orchestune.recovery.service import recover_claim
 from tests.test_recovery_external_stop import external_claim as _external_claim
+
+pytestmark = pytest.mark.integration
 
 external_claim = _external_claim
 pytest_plugins = ["tests.test_local_claim_identity"]

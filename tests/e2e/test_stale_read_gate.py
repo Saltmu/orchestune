@@ -26,7 +26,7 @@ from tests.stale_read_e2e_support import (
     git,
 )
 
-pytestmark = pytest.mark.e2e
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture

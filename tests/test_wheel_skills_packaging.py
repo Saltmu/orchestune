@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).parents[1]
-pytestmark = pytest.mark.xdist_group("packaging")
+pytestmark = [pytest.mark.integration, pytest.mark.xdist_group("packaging")]
 DISTRIBUTABLE_SKILLS = frozenset(
     {
         "orchestune",

@@ -10,6 +10,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.gc.cloud_completion import _finalize_abandoned_cloud_worktree
 from orchestune.dispatch.gc.completion_status import _local_pr_completion_status
@@ -17,6 +19,8 @@ from orchestune.ledger.run_state import RunState, TaskReclaimRecord
 from orchestune.models import PrRecord
 from orchestune.outcome_record import OutcomeRecord
 from tests.dispatch_gc_test_support import _active, _task
+
+pytestmark = pytest.mark.integration
 
 tmp_path = Path(tempfile.mkdtemp(prefix="orchestune-test-state-"))
 

@@ -9,6 +9,8 @@ test_dispatch_gc_stale_rules.py、完了ルールは test_dispatch_gc_completed_
 import subprocess
 from unittest.mock import patch
 
+import pytest
+
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.run import run_dispatch_cycle
 from orchestune.ledger.run_state import (
@@ -18,6 +20,8 @@ from orchestune.ledger.run_state import (
 from tests.dispatch_gc_test_support import _issue
 from tests.dispatch_test_support import flat_active_worktree
 from tests.dispatch_test_support import save_locked_run_state as save_run_state
+
+pytestmark = pytest.mark.integration
 
 
 class TestGC:

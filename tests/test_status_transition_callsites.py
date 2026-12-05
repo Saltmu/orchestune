@@ -64,6 +64,8 @@ from tests.status_transition_callsite_drivers import (
     completion_abandoned_finalize,
 )
 
+pytestmark = pytest.mark.integration
+
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "orchestune"
 
 Q = StatusLabel.QUEUED

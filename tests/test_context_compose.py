@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from orchestune.context.compose import (
     append_cloud_context,
     compose_for_dispatch,
@@ -543,6 +545,7 @@ def _capture_launch(
     return seen["args"], list(worktree.glob(".orchestune/tmp/**/context.json"))
 
 
+@pytest.mark.integration
 def test_builtin_grok_writes_context_without_changing_flags(tmp_path: Path) -> None:
     cmd, written = _capture_launch(tmp_path, GROK_CLI_LOCAL_CMD_TEMPLATE, _context())
 
@@ -563,6 +566,7 @@ def test_builtin_grok_writes_context_without_changing_flags(tmp_path: Path) -> N
     assert "size_bytes" in payload
 
 
+@pytest.mark.integration
 def test_custom_placeholder_dry_run_and_absent_context_keep_their_argv(
     tmp_path: Path,
 ) -> None:
@@ -854,6 +858,7 @@ def test_native_dependency_and_later_blocked_outcome_and_comment_failure(
     assert "50" in failed_res.unavailable_reason
 
 
+@pytest.mark.integration
 def test_tier2_filters_repository_and_preserves_provenance_in_local_and_cloud(
     tmp_path: Path,
 ) -> None:
@@ -945,6 +950,7 @@ def test_tier2_filters_repository_and_preserves_provenance_in_local_and_cloud(
         assert "unknown" in prompt
 
 
+@pytest.mark.integration
 def test_local_and_cloud_actual_utf8_byte_budget_and_over_budget(
     tmp_path: Path,
 ) -> None:
@@ -1057,6 +1063,7 @@ def test_numeric_depends_on_scalar_depends_on_and_repo_mismatch(
     assert "repository mismatch" in mismatch_res.unavailable_reason
 
 
+@pytest.mark.integration
 def test_fit_local_context_preserves_prior_reduction_state(tmp_path: Path) -> None:
     reduced = _context(
         tier2_status="reduced",

@@ -6,8 +6,12 @@
 
 from __future__ import annotations
 
+import pytest
+
 from orchestune.integrator import Integrator, IntegratorConfig
 from tests.conftest import IntegratorEnv, make_done_issue
+
+pytestmark = pytest.mark.integration
 
 _EMPTY_FOOTPRINT_BODY = "```yaml\n```\n"
 

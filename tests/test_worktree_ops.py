@@ -6,6 +6,8 @@ import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from orchestune.models import PrRecord
 from orchestune.worktree_ops.claim_marker import (
     claim_lock_path,
@@ -66,6 +68,7 @@ def test_claim_marker_round_trip_and_lock_are_siblings(tmp_path: Path) -> None:
     assert read_claim_marker(worktree) is None
 
 
+@pytest.mark.integration
 def test_prepare_task_worktree_preserves_base_and_ownership(
     tmp_path: Path, monkeypatch
 ):

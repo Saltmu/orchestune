@@ -17,6 +17,8 @@ from orchestune.dispatch.config.schema import validate_toml_config
 from orchestune.dispatch.pre_scheduling_integration import _build_integrator_config
 from orchestune.integrator.types import IntegratorConfig
 
+pytestmark = pytest.mark.integration
+
 
 class TestChildReviewGateConfigPrecedence:
     """CLI --child-review-gate > TOML child-review-gate > env ORCHESTUNE_CHILD_REVIEW_GATE > default ("required")."""

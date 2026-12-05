@@ -208,6 +208,7 @@ def test_blob_validation_never_runs_invalid_arguments() -> None:
         run.assert_not_called()
 
 
+@pytest.mark.integration
 def test_blob_reads_git_revision_with_limits(tmp_path, monkeypatch) -> None:
     import subprocess
 
@@ -408,6 +409,7 @@ def test_contradictory_source_provenance_prevents_exclusion() -> None:
     assert "execution.provenance" in normalize_context(context)["missing"]
 
 
+@pytest.mark.integration
 def test_left_uses_diff_merge_base_in_divergent_history(tmp_path, monkeypatch) -> None:
     import subprocess
 

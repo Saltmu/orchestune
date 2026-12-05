@@ -14,6 +14,8 @@ from orchestune.targets.contracts import DispatchHandle
 from tests.dispatch_test_support import replace_flat
 from tests.test_dispatch_gc_policies import policy_case
 
+pytestmark = pytest.mark.integration
+
 
 def make_review(state, config):
     record = confirmed_records(state)[0]

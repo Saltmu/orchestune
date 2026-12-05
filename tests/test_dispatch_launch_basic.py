@@ -3,6 +3,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from orchestune.branch_naming import build_task_branch_name, parse_task_branch_name
 from orchestune.dependencies.resolution import resolve_all_dependencies
 from orchestune.dispatch.config.model import DispatcherConfig
@@ -22,6 +24,8 @@ from orchestune.task_branch_resolution import (
     TaskBranchResolver,
 )
 from tests.conftest import real_claim_fn, register_task_issue
+
+pytestmark = pytest.mark.integration
 
 tmp_path = Path(tempfile.mkdtemp(prefix="orchestune-test-state-"))
 

@@ -10,6 +10,8 @@ from orchestune.dispatch.attempt_record import LaunchAttempt
 from orchestune.dispatch.config.model import DispatcherConfig
 from tests.dispatch_test_support import replace_flat
 
+pytestmark = pytest.mark.integration
+
 pytest_plugins = ["tests.test_local_claim_identity"]
 
 

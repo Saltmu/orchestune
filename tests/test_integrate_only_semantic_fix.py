@@ -19,6 +19,8 @@ from orchestune.review.semantic_gate import SemanticOperationStatus
 from orchestune.targets.contracts import DispatchHandle
 from tests.review.semantic_review_state_support import HEAD
 
+pytestmark = pytest.mark.integration
+
 
 def test_integrate_only_apply_with_unsafe_flag_allows_semantic_fix_launch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

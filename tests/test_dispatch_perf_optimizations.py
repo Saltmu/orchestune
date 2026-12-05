@@ -6,6 +6,8 @@ from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from orchestune.consistency.supervisor import ConsistencyCycleReport, ConsistencyMode
 from orchestune.dispatch import dispatcher as dispatcher_mod
 from orchestune.dispatch.config.model import DispatcherConfig
@@ -43,6 +45,8 @@ from orchestune.ledger.active_records import (
 from orchestune.ledger.run_state import RunState
 from orchestune.lock_contracts import ExternalLockScanResult
 from orchestune.models import IssueRecord
+
+pytestmark = pytest.mark.integration
 
 
 def _make_issue(

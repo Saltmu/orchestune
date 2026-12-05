@@ -7,6 +7,8 @@ from orchestune.dispatch import dispatcher
 from orchestune.dispatch.dispatcher import main
 from orchestune.infra.process_utils import platform_ci_script_relative
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture(autouse=True)
 def repository(tmp_path, fake_forge):

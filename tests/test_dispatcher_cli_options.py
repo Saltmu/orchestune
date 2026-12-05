@@ -25,6 +25,8 @@ from tests.dispatch_test_support import (
     stub_label_actor_permission,
 )
 
+pytestmark = pytest.mark.integration
+
 tmp_path = Path(tempfile.mkdtemp(prefix="orchestune-test-state-"))
 
 

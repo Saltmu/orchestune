@@ -143,7 +143,7 @@ Every collected test belongs to exactly one suite:
 - `integration`: coordination across components or a real boundary such as git, subprocesses, or file locks.
 - `e2e`: a public CLI or major workflow exercised from its entry point through the resulting outcome.
 
-Tests without a more specific marker default to `unit`. The collection guard rejects conflicting suite markers, while `uses_real_file_lock` remains an orthogonal execution-characteristic marker.
+Tests without a more specific marker default to `unit`. The collection guard rejects conflicting suite markers, while `uses_real_file_lock` and `uses_real_parent_branch` remain orthogonal execution-characteristic markers.
 
 Run a selected suite with strict marker validation:
 ```bash
@@ -151,6 +151,16 @@ uv run pytest --strict-markers -m unit
 uv run pytest --strict-markers -m integration
 uv run pytest --strict-markers -m e2e
 ```
+
+For fast local TDD cycles, run pure unit tests without launching external git binaries or subprocesses:
+```bash
+uv run pytest -m "not integration" -q
+```
+To run integration tests that exercise real Git repositories, subprocesses, or process control:
+```bash
+uv run pytest -m "integration" -q
+```
+Before commit or push, run full verification via `./scripts/local-ci.sh` (or `.\scripts\local-ci.ps1` on Windows).
 
 Coverage instrumentation is intentionally left out of the default `pytest` run to keep the local dev loop fast. To check coverage, pass the flags explicitly (this is also what `local-ci.sh` runs):
 ```bash

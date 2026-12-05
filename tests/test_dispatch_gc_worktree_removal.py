@@ -24,6 +24,8 @@ from tests.dispatch_gc_git_primitives_support import (
 )
 from tests.dispatch_test_support import flat_active_worktree
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture(scope="session")
 def _git_remote_template(

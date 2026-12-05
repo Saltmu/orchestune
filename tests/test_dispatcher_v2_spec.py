@@ -19,6 +19,8 @@ from orchestune.dispatch.execution_profiles import (
     validate_profile_for_target,
 )
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture(autouse=True)
 def _resolve_legacy_temp_cwds(monkeypatch):

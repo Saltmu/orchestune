@@ -1,7 +1,11 @@
 from pathlib import Path
 
+import pytest
+
 from orchestune.scratch.cli import main as scratch_main
 from tests.cli_tty_support import patch_tty_stdout
+
+pytestmark = pytest.mark.integration
 
 
 def test_scratch_cli_create(tmp_path: Path, capsys):

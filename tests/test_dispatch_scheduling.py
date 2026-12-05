@@ -19,6 +19,8 @@ from orchestune.ledger.run_state import CompletedWorktree, RunState
 from orchestune.models import Task, Usage
 from tests.dispatch_test_support import make_test_active_worktree
 
+pytestmark = pytest.mark.integration
+
 NOW = 1_800_000_000.0
 CREATED_AT = "2026-01-01T00:00:00+00:00"
 

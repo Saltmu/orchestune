@@ -134,6 +134,33 @@ OS名だけでskipせず、それ以外のファイルシステムエラーは�
 判定テストは両環境で実行します。製品の安全性チェックは変更せず、テストが
 Windowsの権限やセキュリティ設定を変更することもありません。
 
+### テストスイートマーカー
+
+収集されるすべてのテストは、以下のいずれか 1 つのスイートに属します:
+
+- `unit`: 実インフラ境界を持たず、フェイク／モックで完結する分離されたモジュール・クラス・関数のテスト。
+- `integration`: git、サブプロセス、ファイルロックなどの実境界をまたぐテスト。
+- `e2e`: 公開 CLI や主要ワークフローをエントリポイントから成果物まで通しで検証するテスト。
+
+マーカーが明示されていないテストは既定で `unit` と分類されます。スイートマーカーの重複付与は拒否されますが、`uses_real_file_lock` や `uses_real_parent_branch` などの実行特性マーカーは直交して併用できます。
+
+厳密なマーカー検証付きでスイートを実行する場合:
+```bash
+uv run pytest --strict-markers -m unit
+uv run pytest --strict-markers -m integration
+uv run pytest --strict-markers -m e2e
+```
+
+ローカル開発の高速 TDD サイクルでは、実 git バイナリや外部サブプロセスを起動しない純粋ユニットテストを数十秒で実行できます:
+```bash
+uv run pytest -m "not integration" -q
+```
+実 Git リポジトリやサブプロセス、プロセス制御を検証するテストを実行する場合:
+```bash
+uv run pytest -m "integration" -q
+```
+コミットまたはプッシュの前には、必ず `./scripts/local-ci.sh`（Windows は `.\scripts\local-ci.ps1`）でフル検証を行ってください。
+
 ローカルの開発ループを軽くするため、デフォルトの`pytest`実行にはカバレッジ計装を含めていません。カバレッジを確認する場合は、以下のように明示的にオプションを指定してください（`local-ci.sh`もこのオプション付きで実行します）。
 ```bash
 uv run pytest --cov=orchestune --cov-branch --cov-report=term-missing

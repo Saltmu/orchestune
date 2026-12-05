@@ -250,6 +250,7 @@ def _advance_and_rebase(repo: Path, worktree: Path) -> str:
     return run_git(["merge-base", "HEAD", "main"], cwd=worktree).stdout.strip()
 
 
+@pytest.mark.integration
 def test_service_resume_after_label_failure_keeps_checkpoint(
     claim_env: dict[str, Path],
 ) -> None:
@@ -285,6 +286,7 @@ def test_service_resume_after_label_failure_keeps_checkpoint(
     assert forge.list_all_issue_comments(ISSUE) == comments
 
 
+@pytest.mark.integration
 def test_checkpoint_publication_failure_preserves_ownership_and_labels(
     claim_env: dict[str, Path],
 ) -> None:

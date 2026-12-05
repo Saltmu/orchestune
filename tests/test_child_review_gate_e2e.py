@@ -39,6 +39,8 @@ from tests.conftest import (
     make_done_issue,
 )
 
+pytestmark = pytest.mark.integration
+
 CHILD = 1110
 PR = 42
 PARENT = 100

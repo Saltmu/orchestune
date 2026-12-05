@@ -46,7 +46,7 @@ from orchestune.provisioning.flow import provision_issues
 from orchestune.task_metadata import TaskMetadata
 from tests.conftest import FakeForge
 
-pytestmark = pytest.mark.e2e
+pytestmark = pytest.mark.integration
 
 
 class RecordingDispatchTarget(DispatchTarget):

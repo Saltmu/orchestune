@@ -44,6 +44,8 @@ from tests.verification_contract_test_support import (
     require,
 )
 
+pytestmark = pytest.mark.integration
+
 CASES = {case.name: case for case in CASE_TABLE}
 
 

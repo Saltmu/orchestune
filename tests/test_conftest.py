@@ -49,6 +49,45 @@ def test_guard_dispatch_cycle_ensure_parent_branch_is_isolated_in_unit_tests():
         orchestune.dispatch.phase.rebase.ensure_parent_branch(181)
 
 
+@pytest.mark.integration
+def test_guard_dispatch_cycle_ensure_parent_branch_still_guards_integration_tests():
+    """Integration marker alone does not bypass ensure_parent_branch guard."""
+    import orchestune.dispatch.phase.rebase
+
+    with pytest.raises(pytest.fail.Exception, match="unmocked `ensure_parent_branch"):
+        orchestune.dispatch.phase.rebase.ensure_parent_branch(181)
+
+
+@pytest.mark.uses_real_parent_branch
+def test_guard_dispatch_cycle_ensure_parent_branch_bypasses_with_dedicated_marker():
+    """`uses_real_parent_branch` marker bypasses the guard."""
+    from tests.conftest import _parent_branch_guard_active
+
+    assert not _parent_branch_guard_active
+
+
+def test_guard_unmocked_git_fails_in_unit_test():
+    """Tests without @pytest.mark.integration fail if they execute real git."""
+    from pathlib import Path
+
+    from orchestune.infra.git_cli import run_git
+
+    with pytest.raises(pytest.fail.Exception, match="unmocked real git command"):
+        run_git(["version"], cwd=Path.cwd())
+
+
+@pytest.mark.integration
+def test_guard_unmocked_git_permits_in_integration_test():
+    """Tests with @pytest.mark.integration are permitted to execute real git."""
+    from pathlib import Path
+
+    from orchestune.infra.git_cli import run_git
+
+    proc = run_git(["version"], cwd=Path.cwd())
+    assert proc.returncode == 0
+    assert "git version" in proc.stdout
+
+
 def test_guard_forge_fallback_fails_on_default_dispatcher_init(tmp_path: Path):
     """`DispatcherConfig` initialized without explicit forge should fail immediately in tests."""
     with pytest.raises(pytest.fail.Exception) as exc_info:

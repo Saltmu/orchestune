@@ -16,6 +16,8 @@ from orchestune.infra.detached_process import (
     start_detached_process,
 )
 
+pytestmark = pytest.mark.integration
+
 
 def _wait_for_log_bytes(log_path: Path, *needles: bytes, timeout: float = 5.0) -> bytes:
     """Wait until every needle appears in the log, then return its bytes.

@@ -169,6 +169,7 @@ class _RecordingRunner:
         )
 
 
+@pytest.mark.integration
 class TestSyncDependenciesBounded:
     def test_skips_a_repository_without_pyproject(self, tmp_path: Path) -> None:
         runner = _RecordingRunner(ProcessOutcome.SUCCESS)

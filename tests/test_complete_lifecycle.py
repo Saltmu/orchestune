@@ -8,6 +8,8 @@ import pytest
 from orchestune.complete.contracts import CompleteRequest, CompleteResult, CompleteStage
 from orchestune.ledger import run_state
 
+pytestmark = pytest.mark.integration
+
 
 def test_explicit_completion_identity_is_preserved_by_factories():
     request = CompleteRequest.done(1110, 10, completion_id="completion-fixed")

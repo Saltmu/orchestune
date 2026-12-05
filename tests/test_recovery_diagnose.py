@@ -16,6 +16,8 @@ from orchestune.recovery.contracts import RecoveryRequest
 from orchestune.recovery.diagnose import RecoveryObservation, plan_recovery
 from orchestune.recovery.service import recover_claim
 
+pytestmark = pytest.mark.integration
+
 pytest_plugins = ["tests.test_local_claim_identity"]
 
 

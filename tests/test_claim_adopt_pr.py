@@ -79,6 +79,7 @@ def test_adoption_option_is_explicit_and_exclusive_with_resume():
         parser.parse_args(["42", "--adopt-pr", "12", "--resume", "claim-id"])
 
 
+@pytest.mark.integration
 def test_adoption_does_not_fall_back_to_ordinary_claim(claim_env):
     forge = MockForge({42: _make_issue(number=42)})
     outcome = claim_task(
@@ -99,6 +100,7 @@ def test_adopted_claim_rejects_changed_pr_or_head():
     _check_adopted_pr(claim, "blocked", None, "b" * 40)
 
 
+@pytest.mark.integration
 def test_adopted_claim_completes_with_matching_head_and_ci(tmp_path, monkeypatch):
     from complete_lifecycle_test_support import lifecycle_environment
 
@@ -229,6 +231,7 @@ def test_escalation_must_be_latest_and_trusted(pr):
         )
 
 
+@pytest.mark.integration
 def test_adoption_preview_validates_before_side_effects(claim_env):
     root, state_path = claim_env["repo_root"], claim_env["state_path"]
     workspace = resolve_claim_workspace(root, explicit_state_path=state_path)
@@ -282,6 +285,7 @@ def test_adoption_preview_validates_before_side_effects(claim_env):
     prepare.assert_not_called()
 
 
+@pytest.mark.integration
 def test_duplicate_notice_adoption_without_orphan_receipt(claim_env):
     root, state_path = claim_env["repo_root"], claim_env["state_path"]
     workspace = resolve_claim_workspace(root, explicit_state_path=state_path)
@@ -386,6 +390,7 @@ def test_duplicate_notice_adoption_without_orphan_receipt(claim_env):
 
 
 @pytest.mark.parametrize("move_head", [False, True])
+@pytest.mark.integration
 def test_adoption_reserves_exact_pr_head_and_finalizes(claim_env, move_head):
     root, state_path = claim_env["repo_root"], claim_env["state_path"]
     workspace = resolve_claim_workspace(root, explicit_state_path=state_path)
@@ -469,6 +474,7 @@ def test_adoption_reserves_exact_pr_head_and_finalizes(claim_env, move_head):
         assert key not in load_run_state(state_path).recovery_receipts
 
 
+@pytest.mark.integration
 def test_interrupted_adoption_revalidates_before_resume(claim_env):
     root, state_path = claim_env["repo_root"], claim_env["state_path"]
     workspace = resolve_claim_workspace(root, explicit_state_path=state_path)

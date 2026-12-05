@@ -456,6 +456,7 @@ class TestMain:
         assert code == 2
         assert "missing.jsonl" in capsys.readouterr().err
 
+    @pytest.mark.integration
     def test_default_log_is_resolved_from_shared_root(
         self,
         tmp_path: Path,

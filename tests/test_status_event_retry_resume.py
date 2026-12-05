@@ -67,6 +67,8 @@ from tests.verification_contract_test_support import (
     require,
 )
 
+pytestmark = pytest.mark.integration
+
 P = StatusLabel.IN_PROGRESS
 Q = StatusLabel.QUEUED
 H = StatusLabel.BLOCKED_HUMAN_REVIEW

@@ -28,6 +28,8 @@ from orchestune.ledger.run_state import (
 from tests.claim_helpers import MockForge, _make_issue
 from tests.dispatch_test_support import make_test_active_worktree, replace_flat
 
+pytestmark = pytest.mark.integration
+
 CLAIM_ID = "claim-amend-201"
 
 

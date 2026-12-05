@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.integration
+
 _COMPLETION_CONTEXT = (
     "ORCHESTUNE_EXPECTED_HEAD",
     "ORCHESTUNE_EXPECTED_TREE",

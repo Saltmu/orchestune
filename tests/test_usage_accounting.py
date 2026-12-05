@@ -2,6 +2,8 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import WorktreeCompletion
 from orchestune.dispatch.gc.completion import _apply_completed_worktree_outcome
@@ -24,6 +26,8 @@ from orchestune.task_metadata import TaskMetadata
 from tests.dispatch_gc_test_support import _rule_ctx
 from tests.dispatch_test_support import make_test_active_worktree
 from tests.dispatch_test_support import save_locked_run_state as save_run_state
+
+pytestmark = pytest.mark.integration
 
 
 class _DummyDispatchTarget(DispatchTarget):

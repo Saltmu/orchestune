@@ -117,6 +117,7 @@ def test_ids_are_unique_and_well_formed() -> None:
         assert contract.phase in {"1", "2", "3a", "3b", "3c"}
 
 
+@pytest.mark.integration
 def test_every_referenced_node_exists_and_is_not_skipped(
     collected: dict[str, dict[str, bool]],
 ) -> None:

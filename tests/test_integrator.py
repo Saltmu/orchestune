@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import ANY, MagicMock
 
+import pytest
+
 from orchestune.forge import Forge
 from orchestune.integrator import (
     AutoMergeChildIntegrationStep,
@@ -50,6 +52,8 @@ from orchestune.integrator.steps import (
 )
 from orchestune.integrator.steps import SetupWorktreeStep as ExtractedSetupWorktreeStep
 from tests.conftest import IntegratorEnv, make_done_issue
+
+pytestmark = pytest.mark.integration
 
 
 def test_legacy_step_exports_reference_extracted_implementations():

@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from orchestune.consistency.supervisor import ConsistencyMode
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.actions import CycleActionAdapter
@@ -18,6 +20,8 @@ from orchestune.forge import Forge
 from orchestune.ledger.run_state import RunState
 from orchestune.models import Task
 from tests.dispatch_test_support import flat_active_worktree
+
+pytestmark = pytest.mark.integration
 
 tmp_path = Path(tempfile.mkdtemp(prefix="orchestune-test-same-cycle-"))
 

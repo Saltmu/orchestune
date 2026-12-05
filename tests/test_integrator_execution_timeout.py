@@ -45,6 +45,8 @@ from tests.integrator_execution_timeout_support import (
     make_one_task,
 )
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture
 def one_task(integrator_env: IntegratorEnv) -> IntegratorEnv:

@@ -20,6 +20,8 @@ from orchestune.dispatch.pre_scheduling_integration import (
 )
 from orchestune.integrator.types import IntegratorConfig
 
+pytestmark = pytest.mark.integration
+
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 

@@ -29,6 +29,8 @@ from orchestune.complete.ci_evidence import (
 from orchestune.complete.contracts import CompleteRequest
 from tests.complete_ci_evidence_support import make_git_worktree
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture
 def git_worktree(tmp_path: Path) -> Path:

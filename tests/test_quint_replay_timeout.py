@@ -111,6 +111,7 @@ def test_is_pid_alive_falls_back_to_true_when_proc_is_unavailable(
     assert _is_pid_alive(12345) is True
 
 
+@pytest.mark.integration
 def test_run_bounded_terminates_process_tree_on_timeout(tmp_path: Path) -> None:
     pid_file = tmp_path / "grandchild.pid"
     # Child spawns a grandchild that sleeps 60s and inherits stdout/stderr pipes,
@@ -144,6 +145,7 @@ def test_run_bounded_terminates_process_tree_on_timeout(tmp_path: Path) -> None:
     ), f"Grandchild {grandchild_pid} should have been terminated"
 
 
+@pytest.mark.integration
 def test_run_bounded_normal_completion() -> None:
     cmd = [
         sys.executable,

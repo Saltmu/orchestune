@@ -30,6 +30,8 @@ from orchestune.worktree_ops.preparation import (
     prepare_task_worktree,
 )
 
+pytestmark = pytest.mark.integration
+
 
 def _init_repo(path):
     subprocess.run(["git", "init"], cwd=path, check=True, capture_output=True)

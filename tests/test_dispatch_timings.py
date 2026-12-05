@@ -15,6 +15,8 @@ from orchestune.dispatch.timings import (
     timing_snapshot,
 )
 
+pytestmark = pytest.mark.integration
+
 
 def collector_at(values):
     ticks = iter(values)
@@ -71,6 +73,7 @@ def test_cycle_gh_counts_are_isolated_and_freeze_before_event_io(tmp_path, fake_
 @pytest.mark.parametrize(
     "status,expected", [("success", 0), ("retryable_failure", 2), ("fatal_failure", 1)]
 )
+@pytest.mark.integration
 def test_metrics_failure_preserves_cli_exit_and_saved_json(
     tmp_path, fake_forge, status, expected
 ):
@@ -258,6 +261,7 @@ def test_broken_stdout_does_not_disable_collection(capsys):
     assert capsys.readouterr().err.count("progress unavailable") == 1
 
 
+@pytest.mark.integration
 def test_cycle_integration_preserves_report_progress_and_old_event_fields(
     tmp_path, fake_forge
 ):
@@ -298,6 +302,7 @@ def test_cycle_integration_preserves_report_progress_and_old_event_fields(
 
 
 @pytest.mark.parametrize("failure", ["setup", "observe", "snapshot"])
+@pytest.mark.integration
 def test_metrics_failure_keeps_cycle_result_and_executes_once(
     tmp_path, fake_forge, failure
 ):
@@ -333,6 +338,7 @@ def test_metrics_failure_keeps_cycle_result_and_executes_once(
     assert entry["timings"]["collection_status"] in {"partial", "unavailable"}
 
 
+@pytest.mark.integration
 def test_dry_run_and_business_exception_do_not_create_event_records(
     tmp_path, fake_forge
 ):

@@ -20,6 +20,8 @@ from orchestune.read_dependencies.git import (
     observe_changed_resources,
 )
 
+pytestmark = pytest.mark.integration
+
 
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(

@@ -268,6 +268,7 @@ def test_missing_or_malformed_resource_is_an_error(monkeypatch, tmp_path):
 
 
 @pytest.mark.xdist_group("packaging")
+@pytest.mark.integration
 def test_real_wheel_and_sdist_include_loadable_resource(
     tmp_path: Path, built_package_artifacts: tuple[Path, Path]
 ):

@@ -48,6 +48,8 @@ from orchestune.worktree_ops.claim_marker import (
 from tests.claim_helpers import MockForge
 from tests.complete_lifecycle_test_support import PublicationForge
 
+pytestmark = pytest.mark.integration
+
 ISSUE = 1939
 BRANCH = "claude/issue-1939-dispatch-blocked-docs"
 FOOTPRINT = ("README.md", "notes.txt")

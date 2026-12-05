@@ -50,6 +50,8 @@ from tests.dispatch_test_support import (
 )
 from tests.dispatch_test_support import save_locked_run_state as save_run_state
 
+pytestmark = pytest.mark.integration
+
 tmp_path = Path(tempfile.mkdtemp(prefix="orchestune-test-state-"))
 
 
@@ -597,6 +599,7 @@ class TestRunDispatchCycle:
 
         assert not config.run_state_path.exists()
 
+    @pytest.mark.integration
     def test_quota_exhausted_selects_nothing(self, tmp_path, fake_forge):
         run_state_path = tmp_path / "run_state.json"
         save_run_state(

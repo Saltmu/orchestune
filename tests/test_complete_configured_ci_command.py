@@ -17,6 +17,8 @@ from orchestune.complete.ci_evidence import (
 from orchestune.complete.contracts import CompleteRequest
 from tests import test_complete_ci_evidence as ci_support
 
+pytestmark = pytest.mark.integration
+
 git_worktree = ci_support.git_worktree
 
 

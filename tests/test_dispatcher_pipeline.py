@@ -59,6 +59,8 @@ from tests.dispatch_test_support import (
     save_locked_run_state as save_run_state,
 )
 
+pytestmark = pytest.mark.integration
+
 tmp_path = Path(tempfile.mkdtemp(prefix="orchestune-test-state-"))
 
 

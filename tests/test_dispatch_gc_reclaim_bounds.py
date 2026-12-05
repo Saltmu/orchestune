@@ -9,6 +9,8 @@
 from dataclasses import replace
 from unittest.mock import patch
 
+import pytest
+
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.gc.zombies import (
     ZombieOrTimeoutReclaim,
@@ -28,6 +30,8 @@ from tests.dispatch_gc_test_support import (
 from tests.dispatch_gc_test_support import (
     run_gc_reclaims as _collect_zombies_and_timeouts,
 )
+
+pytestmark = pytest.mark.integration
 
 _NOW = 2_000.0
 

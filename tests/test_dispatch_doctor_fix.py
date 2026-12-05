@@ -9,6 +9,8 @@ import pytest
 from orchestune.dispatch.doctor.fix import run_bootstrap
 from orchestune.forge import BootstrapResult, ForgeAuthError, ForgeError
 
+pytestmark = pytest.mark.integration
+
 
 def _fake_forge(*, auth_error: ForgeAuthError | None = None, result=None) -> MagicMock:
     forge = MagicMock()

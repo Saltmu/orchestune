@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.integration
+
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_SH = REPOSITORY_ROOT / "scripts" / "create-session-dir.sh"
 SCRIPT_PS1 = REPOSITORY_ROOT / "scripts" / "create-session-dir.ps1"

@@ -43,7 +43,7 @@ from orchestune.dispatch.cycle.run import (
 )
 from tests.conftest import make_issue
 
-pytestmark = pytest.mark.e2e
+pytestmark = pytest.mark.integration
 
 
 def _outcome(disposition: RepairDisposition) -> ConsistencyRepairOutcome:

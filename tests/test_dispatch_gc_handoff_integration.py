@@ -21,6 +21,8 @@ from orchestune.outcome_record import OutcomeRecord
 from orchestune.worktree_ops.claim_marker import claim_marker_path, write_claim_marker
 from tests.dispatch_test_support import replace_flat
 
+pytestmark = pytest.mark.integration
+
 
 class FakeHandoffForge:
     def __init__(self, comment: dict, pr: PrRecord, *, reachable: bool = True):

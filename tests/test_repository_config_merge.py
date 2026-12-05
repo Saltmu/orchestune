@@ -14,6 +14,8 @@ from orchestune.infra.repository_config import (
     find_and_load_config_with_sources,
 )
 
+pytestmark = pytest.mark.integration
+
 
 def test_local_orchestune_toml_merges_over_pyproject_per_key(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text(

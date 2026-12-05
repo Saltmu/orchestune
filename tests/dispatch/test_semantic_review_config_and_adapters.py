@@ -30,6 +30,8 @@ from orchestune.review.semantic_gate import (
 )
 from orchestune.targets.contracts import DispatchHandle
 
+pytestmark = pytest.mark.integration
+
 HEAD = "a" * 40
 FIXED = "b" * 40
 ATTEMPT = "123456789abc" + "d" * 52

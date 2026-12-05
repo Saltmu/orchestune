@@ -21,6 +21,8 @@ from orchestune.infra.repository_config import (
 from orchestune.maintenance.cli import _resolve_paths as resolve_maintenance_paths
 from orchestune.targets.completion_policy import snapshot_publication_policy
 
+pytestmark = pytest.mark.integration
+
 
 def _git(cwd: Path, *args: str) -> None:
     subprocess.run(

@@ -41,6 +41,8 @@ from orchestune.labels import StatusLabel
 from tests.conftest import make_issue, make_task
 from tests.test_consistency_status_repair import _config, _evidence, _plan
 
+pytestmark = pytest.mark.integration
+
 NOW = datetime(2026, 8, 30, 0, 0, tzinfo=UTC)
 PROMOTION_OPERATION = (
     f"supervisor-status-repair:{COMMAND_TRANSITION_LABEL}:"

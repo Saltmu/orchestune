@@ -17,6 +17,8 @@ from tests.dispatch_test_support import (
     stub_label_actor_permission,
 )
 
+pytestmark = pytest.mark.integration
+
 _APPLY_WARNING = (
     "Local CLI launch with --apply requires explicit --allow-unsafe-agent-execution."
 )

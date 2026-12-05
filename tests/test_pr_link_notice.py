@@ -10,6 +10,8 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.run import run_dispatch_cycle
 from orchestune.models import PrRecord
@@ -35,6 +37,8 @@ from orchestune.pr_link_notice_trust import (
     TrustContext,
 )
 from tests.conftest import make_issue, make_pr, make_task
+
+pytestmark = pytest.mark.integration
 
 
 class TestExtractIssueNumbersFromPr:

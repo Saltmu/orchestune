@@ -15,6 +15,8 @@ from orchestune.recovery.external_completion import completion_retention
 from orchestune.recovery.service import recover_claim
 from tests.dispatch_test_support import replace_flat
 
+pytestmark = pytest.mark.integration
+
 pytest_plugins = ["tests.test_recovery_external_stop"]
 
 

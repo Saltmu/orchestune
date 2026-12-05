@@ -9,6 +9,8 @@ from tests.dispatch_launch_persistence_support import (
     _task,
 )
 
+pytestmark = pytest.mark.integration
+
 
 class TestApplyTaskLaunchesLaunchHistoryCrashSafety:
     """#519レビュー指摘(P1/P2): 親Issueへのリモート書き込みが、既存の

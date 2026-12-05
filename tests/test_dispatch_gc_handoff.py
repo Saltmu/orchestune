@@ -21,6 +21,8 @@ from tests.test_dispatch_gc_handoff_integration import (
     _write_state,
 )
 
+pytestmark = pytest.mark.integration
+
 
 def _inspect(active, repo: Path, forge, *, cwd: Path | None = None):
     from orchestune.dispatch.gc.handoff import inspect_handoff

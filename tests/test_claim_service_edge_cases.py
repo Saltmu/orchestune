@@ -31,6 +31,8 @@ from orchestune.worktree_ops.preparation import WorktreePreparation
 from tests.claim_helpers import MockForge, _make_issue
 from tests.dispatch_test_support import make_test_active_worktree
 
+pytestmark = pytest.mark.integration
+
 
 class TestAdditionalClaimServiceEdgeCases:
     """Verifies edge cases such as empty tokens, repository-wide conflicts, and stage resumption."""

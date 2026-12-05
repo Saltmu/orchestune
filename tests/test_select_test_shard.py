@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from scripts.select_test_shard import (
     HEAVY_TEST_MODULES,
     assign_test_shards,
@@ -90,6 +92,7 @@ def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+@pytest.mark.integration
 def test_cli_rejects_out_of_range_shard_arguments() -> None:
     for args in (
         ("--shard-index", "0", "--shard-count", "3"),
@@ -101,6 +104,7 @@ def test_cli_rejects_out_of_range_shard_arguments() -> None:
         assert result.stderr.strip(), args
 
 
+@pytest.mark.integration
 def test_cli_json_output_is_deterministic() -> None:
     args = (
         "--shard-index",

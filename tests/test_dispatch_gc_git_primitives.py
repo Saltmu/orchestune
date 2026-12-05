@@ -40,6 +40,8 @@ from tests.dispatch_gc_git_primitives_support import (
     clone_git_repo_pair,
 )
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture(scope="session")
 def _git_remote_template(
@@ -470,6 +472,7 @@ class TestRemoveWorktree:
         assert claim_marker_path(worktree_path).exists()
 
 
+@pytest.mark.integration
 class TestWorktreeHasNewCommitsIntegration:
     """#172回帰テスト: ローカルに parent/issue-<N> ブランチがなく、
     origin/parent/issue-<N> のみ存在する状況で、子ブランチへコミットが積まれている場合に

@@ -12,6 +12,8 @@ from tests.dispatch_test_support import (
     stub_label_actor_permission,
 )
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture(autouse=True)
 def _stub_github_auth(fake_forge):

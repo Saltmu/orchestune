@@ -10,6 +10,8 @@ import pytest
 
 from orchestune.claim.service import _perform_git_fetch
 
+pytestmark = pytest.mark.integration
+
 
 def _git(*args: str, cwd: Path) -> str:
     result = subprocess.run(

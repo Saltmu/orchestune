@@ -68,6 +68,7 @@ def test_phase_failure_does_not_emit_completed():
     assert events == [("recovery", "started"), ("recovery", "failed")]
 
 
+@pytest.mark.integration
 def test_closed_stdout_pipe_preserves_process_exit_code():
     import os
     import subprocess

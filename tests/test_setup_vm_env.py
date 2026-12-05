@@ -22,9 +22,12 @@ from typing import Any
 
 import pytest
 
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason="setup-vm-env.sh targets Linux VMs"
-)
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        sys.platform == "win32", reason="setup-vm-env.sh targets Linux VMs"
+    ),
+]
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_SRC = ROOT / "scripts" / "setup-vm-env.sh"

@@ -5,6 +5,8 @@ from orchestune.dispatch.reviewer import (
     reviewer_for_installed_vendors,
 )
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.mark.parametrize(
     "installed, expected",

@@ -33,6 +33,8 @@ from orchestune.config_schema import (
 from orchestune.forge.pr_merge_state import GitHubPullRequestMergeStateMixin
 from orchestune.models import CommitCheck
 
+pytestmark = pytest.mark.integration
+
 
 def _init_git_repo(path: Path, toml_content: str | None = None) -> str:
     subprocess.run(

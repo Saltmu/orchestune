@@ -34,6 +34,8 @@ from orchestune.local_trial.models import (
 )
 from orchestune.local_trial.workspace import LocalTrialWorkspace, workspace_digest
 
+pytestmark = pytest.mark.integration
+
 
 def _init_git_repo(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)

@@ -180,6 +180,7 @@ def _claim(claim_env: dict[str, Path], forge: MockForge):
         return claim_task(request, forge=forge, cwd=claim_env["repo_root"])
 
 
+@pytest.mark.integration
 class TestClaimKeepsLabelOnlyForceSerial:
     def test_the_flag_outlives_the_stripped_label(
         self, claim_env: dict[str, Path]

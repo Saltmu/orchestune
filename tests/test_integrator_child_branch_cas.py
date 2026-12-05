@@ -40,6 +40,8 @@ from tests.conftest import (
 )
 from tests.forge_event_support import install_receipt_lookup_adapter
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture(autouse=True)
 def receipt_lookup_compatibility(fake_forge):
