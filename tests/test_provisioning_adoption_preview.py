@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import orchestune.provisioning.adoption_preview as adoption_preview_mod
 from orchestune.claim.lease_contracts import RemoteLeaseEntry, RemoteLeaseRecord
 from orchestune.dag.models import ISSUE_SOURCE_ADOPTED, SubTask
 from orchestune.issue_parsing import PARENT_MARKER
@@ -279,8 +280,7 @@ def test_rejects_active_claim_metadata_and_remote_lease(
         ),
     )
     monkeypatch.setattr(
-        "orchestune.provisioning.adoption_preview.list_remote_leases",
-        lambda _root: (entry,),
+        adoption_preview_mod, "list_remote_leases", lambda _root: (entry,)
     )
 
     res = build_adoption_preview(
