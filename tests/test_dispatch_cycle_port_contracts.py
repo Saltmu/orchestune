@@ -54,6 +54,8 @@ from orchestune.task_metadata import TaskMetadata
 from tests.dispatch_cycle_context_test_support import _ctx, _task
 from tests.dispatch_test_support import flat_active_worktree
 
+pytestmark = pytest.mark.integration
+
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 

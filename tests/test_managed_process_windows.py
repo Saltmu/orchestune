@@ -20,7 +20,10 @@ from orchestune.infra.managed_process import (
     run_managed,
 )
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Objects")
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Objects"),
+]
 
 PY = sys.executable
 
