@@ -527,15 +527,36 @@ def _stable_hash(payload: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _serialize_subtask_for_token(subtask: SubTask) -> dict[str, Any]:
+    return {
+        "id": subtask.id,
+        "issue_source": subtask.issue_source,
+        "issue_number": subtask.issue_number,
+        "description": subtask.description,
+        "overview": subtask.overview,
+        "proposed_changes": list(subtask.proposed_changes),
+        "acceptance_criteria": list(subtask.acceptance_criteria),
+        "verification_plan": list(subtask.verification_plan),
+        "footprint": [normalize_footprint_path(p) for p in subtask.footprint],
+        "symbols": list(subtask.symbols),
+        "depends_on": list(subtask.depends_on),
+        "priority": subtask.priority,
+        "risk": bool(subtask.risk),
+        "shared_contract": subtask.shared_contract,
+        "writes_shared_contract": bool(subtask.writes_shared_contract),
+        "execution_profile": subtask.execution_profile,
+    }
+
+
 def compute_adoption_preview_token(
     parent: ParentSnapshot,
     subtasks: Sequence[SubTask],
     snapshots: Mapping[int, AdoptedIssueSnapshot | None],
 ) -> str:
-    """Compute a deterministic confirmation token bound to plan targets and snapshots."""
-    adopted = sorted(
-        (s for s in subtasks if s.issue_source == ISSUE_SOURCE_ADOPTED),
-        key=lambda s: (s.id, s.issue_number or 0),
+    """Compute a deterministic confirmation token bound to full plan and snapshots."""
+    ordered_subtasks = sorted(
+        subtasks,
+        key=lambda s: (s.id, s.issue_source, s.issue_number or 0),
     )
     payload = {
         "parent": {
@@ -546,21 +567,7 @@ def compute_adoption_preview_token(
             "body": parent.body,
             "labels": sorted(parent.labels),
         },
-        "targets": [
-            {
-                "id": s.id,
-                "issue_number": s.issue_number,
-                "footprint": [normalize_footprint_path(p) for p in s.footprint],
-                "symbols": list(s.symbols),
-                "depends_on": list(s.depends_on),
-                "priority": s.priority,
-                "risk": bool(s.risk),
-                "shared_contract": s.shared_contract,
-                "writes_shared_contract": bool(s.writes_shared_contract),
-                "execution_profile": s.execution_profile,
-            }
-            for s in adopted
-        ],
+        "subtasks": [_serialize_subtask_for_token(s) for s in ordered_subtasks],
         "snapshot": [
             {
                 "number": snap.number,
@@ -595,10 +602,11 @@ def verify_adoption_confirm_token(
 
 def _evaluate_all_targets(
     forge: IssueForge,
-    adopted: Sequence[SubTask],
+    subtasks: Sequence[SubTask],
     snapshots: Mapping[int, AdoptedIssueSnapshot | None],
     parent_issue_number: int | None,
 ) -> tuple[list[AdoptedTargetPreview], list[AdoptionProblem]]:
+    adopted = [s for s in subtasks if s.issue_source == ISSUE_SOURCE_ADOPTED]
     issue_counts = Counter(
         s.issue_number
         for s in adopted
@@ -606,7 +614,7 @@ def _evaluate_all_targets(
     )
     issue_by_subtask_id = {
         s.id: s.issue_number
-        for s in adopted
+        for s in subtasks
         if _is_positive_int(s.issue_number) and s.issue_number is not None
     }
     target_previews: list[AdoptedTargetPreview] = []
@@ -646,9 +654,8 @@ def build_adoption_preview(
         repo_root=repo_root,
         active_lease_issues=active_lease_issues,
     )
-    adopted = [s for s in subtasks if s.issue_source == ISSUE_SOURCE_ADOPTED]
     target_previews, all_problems = _evaluate_all_targets(
-        forge, adopted, snapshots, parent_issue_number
+        forge, subtasks, snapshots, parent_issue_number
     )
     _check_parent_body_limit(parent, subtasks, raw_frontmatter, all_problems)
     token = (

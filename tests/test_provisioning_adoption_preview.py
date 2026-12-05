@@ -415,3 +415,33 @@ def test_token_changes_on_any_mutation_and_verify_rejects_mismatch() -> None:
         verify_adoption_confirm_token(base.token, "   ")
     with pytest.raises(ValueError, match="mismatch"):
         verify_adoption_confirm_token(base.token, fp_changed.token)
+
+
+def test_token_changes_when_derived_subtask_changes_and_resolves_derived_blockers() -> (
+    None
+):
+    forge = _StubForge(
+        {
+            1899: _issue(1899, body=PARENT_MARKER),
+            101: _issue(101, blocked_by=(102,)),
+            102: _issue(102, state="OPEN"),
+        }
+    )
+    adopted = _subtask("a", 101, depends_on=("b",))
+    derived = replace(
+        _subtask("b", 102, footprint=("orchestune/derived.py",)),
+        issue_source="derived",
+    )
+
+    res1 = build_adoption_preview(
+        forge, [adopted, derived], 1899, active_lease_issues=frozenset()
+    )
+    assert res1.ok is True
+    assert res1.token is not None
+
+    derived_changed = replace(derived, description="Updated derived task")
+    res2 = build_adoption_preview(
+        forge, [adopted, derived_changed], 1899, active_lease_issues=frozenset()
+    )
+    assert res2.ok is True
+    assert res2.token != res1.token
