@@ -655,3 +655,39 @@ def test_blocks_git_push_with_dash_c_remote_config_override(
             cwd=repo,
             check=False,
         )
+
+
+def test_blocks_git_push_recurse_submodules_and_push_default(
+    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+) -> None:
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    github_access_isolation.expect("git_push", 2)
+    with pytest.raises(GitHubAccessBlocked):
+        subprocess.run(
+            [
+                "git",
+                "push",
+                "--recurse-submodules",
+                "no",
+                "https://github.com/Saltmu/orchestune.git",
+                "HEAD",
+            ],
+            cwd=repo,
+            check=False,
+        )
+    with pytest.raises(GitHubAccessBlocked):
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "remote.guardprobe.url=https://github.com/Saltmu/orchestune.git",
+                "-c",
+                "remote.pushDefault=guardprobe",
+                "-c",
+                "push.default=current",
+                "push",
+            ],
+            cwd=repo,
+            check=False,
+        )

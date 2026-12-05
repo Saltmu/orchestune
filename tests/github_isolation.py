@@ -291,7 +291,14 @@ def _extract_git_push_target(
     if index >= len(tokens) or tokens[index] != "push":
         return None, None, []
 
-    push_value_flags = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
+    push_value_flags = {
+        "-o",
+        "--push-option",
+        "--receive-pack",
+        "--exec",
+        "--repo",
+        "--recurse-submodules",
+    }
     repo_override: str | None = None
     positional: list[str] = []
     pos = index + 1
@@ -314,8 +321,50 @@ def _extract_git_push_target(
             positional.append(tok)
             pos += 1
 
-    target = repo_override or (positional[0] if positional else "origin")
+    target = repo_override or (positional[0] if positional else None)
     return target, effective_dir, config_args
+
+
+def _run_git_query(
+    popen_cls: type[subprocess.Popen[Any]],
+    base: Sequence[str],
+    *args: str,
+) -> tuple[int, str]:
+    try:
+        proc = popen_cls(
+            [*base, *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        stdout, _ = proc.communicate(timeout=5)
+        return proc.returncode, stdout
+    except (OSError, subprocess.SubprocessError):
+        return 1, ""
+
+
+def _resolve_default_push_remote(
+    popen_cls: type[subprocess.Popen[Any]],
+    cwd: Path | None,
+    config_args: Sequence[str] = (),
+) -> str:
+    base = ["git"]
+    if cwd is not None:
+        base.extend(["-C", str(cwd)])
+    base.extend(config_args)
+    rc, out = _run_git_query(popen_cls, base, "config", "--get", "remote.pushDefault")
+    if rc == 0 and out.strip():
+        return out.strip()
+    rc, branch_out = _run_git_query(
+        popen_cls, base, "symbolic-ref", "--quiet", "--short", "HEAD"
+    )
+    if rc == 0 and branch_out.strip():
+        branch = branch_out.strip()
+        for key in (f"branch.{branch}.pushRemote", f"branch.{branch}.remote"):
+            rc, val = _run_git_query(popen_cls, base, "config", "--get", key)
+            if rc == 0 and val.strip():
+                return val.strip()
+    return "origin"
 
 
 def _resolve_git_remote_urls(
@@ -329,23 +378,14 @@ def _resolve_git_remote_urls(
         base.extend(["-C", str(cwd)])
     base.extend(config_args)
     queries = (
-        [*base, "remote", "get-url", "--push", "--all", remote_name],
-        [*base, "config", "--get-all", f"remote.{remote_name}.pushurl"],
-        [*base, "config", "--get-all", f"remote.{remote_name}.url"],
+        ("remote", "get-url", "--push", "--all", remote_name),
+        ("config", "--get-all", f"remote.{remote_name}.pushurl"),
+        ("config", "--get-all", f"remote.{remote_name}.url"),
     )
     urls: list[str] = []
-    for cmd in queries:
-        try:
-            proc = popen_cls(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            stdout, _ = proc.communicate(timeout=5)
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if proc.returncode == 0:
+    for query in queries:
+        rc, stdout = _run_git_query(popen_cls, base, *query)
+        if rc == 0:
             urls.extend(line.strip() for line in stdout.splitlines() if line.strip())
     return urls
 
@@ -366,9 +406,14 @@ def _would_push_non_local_git_remote(
     exe = executable if executable is not None else parts[0]
     if not _is_git_executable(exe):
         return False
+    index, effective_cwd, config_args = _parse_git_global_options(parts, cwd)
+    if index >= len(parts) or parts[index] != "push":
+        return False
     target, effective_cwd, config_args = _extract_git_push_target(parts, cwd)
     if target is None:
-        return False
+        if popen_cls is None:
+            return False
+        target = _resolve_default_push_remote(popen_cls, effective_cwd, config_args)
     if not _is_local_git_remote_target(target):
         return True
     # If target looks like a local filesystem path, allow it without remote lookup.
