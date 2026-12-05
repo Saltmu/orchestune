@@ -605,3 +605,48 @@ def test_loop_cycle_phase_boundary_takeover_stops_loop_with_exit_2(
     )
     assert code == 2
     assert "lock_contended exit_code=2" in stderr.getvalue()
+
+
+def test_remote_lock_uses_checkout_even_when_run_state_path_is_outside_and_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, repo_a, _ = _init_bare_and_two_clones(tmp_path)
+    _patch_fake_forge(monkeypatch)
+    outside_state = tmp_path / "outside_nonexistent" / "nested" / "run_state.json"
+    _write_orchestune_toml(
+        repo_a,
+        f'dispatch-remote-lock = "required"\nrun-state-path = "{outside_state.as_posix()}"\n',
+    )
+    ref = lock_ref_for_parent(2123)
+
+    # 1. Single apply with cwd=None (resolved via chdir to repo_a)
+    monkeypatch.chdir(repo_a)
+    seen_single: dict[str, str] = {}
+
+    def fake_execute(config: DispatcherConfig, output: Any, **kwargs: Any) -> int:
+        seen_single.update(list_remote_refs(repo_a, ref, remote="origin"))
+        return 0
+
+    monkeypatch.setattr(dispatcher, "_execute_and_save", fake_execute)
+    assert dispatcher.main(["-p", "2123", "--apply"]) == 0
+    assert ref in seen_single
+    assert list_remote_refs(repo_a, ref, remote="origin") == {}
+
+    # 2. Loop mode via dispatcher.main with outside/missing run_state_path
+    seen_loop: dict[str, str] = {}
+    config_loop = _make_config(repo_a, dispatch_remote_lock="required")
+    config_loop.run_state_path = outside_state
+    monkeypatch.setattr(
+        dispatcher, "load_and_resolve_config", lambda **_kw: config_loop
+    )
+
+    def fake_run_loop_cycle(cfg: DispatcherConfig) -> CycleExecutionOutcome:
+        seen_loop.update(list_remote_refs(repo_a, ref, remote="origin"))
+        return _closed_parent_outcome()
+
+    monkeypatch.setattr(dispatcher, "_run_loop_cycle", fake_run_loop_cycle)
+    assert (
+        dispatcher.main(["-p", "2123", "--apply", "--loop", "--max-cycles", "1"]) == 0
+    )
+    assert ref in seen_loop
+    assert list_remote_refs(repo_a, ref, remote="origin") == {}

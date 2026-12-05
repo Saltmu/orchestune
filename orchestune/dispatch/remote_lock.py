@@ -613,15 +613,34 @@ def active_lock_session(session: DispatchLockSession | None) -> Iterator[None]:
         _ACTIVE_LOCK_SESSION.reset(token)
 
 
+_ACTIVE_LOCK_REPO_ROOT: ContextVar[Path | None] = ContextVar(
+    "orchestune_active_dispatch_lock_repo_root", default=None
+)
+
+
+def current_lock_repo_root() -> Path | None:
+    """Return the dispatch checkout root bound by `dispatcher._main_with_sink`, if any."""
+    return _ACTIVE_LOCK_REPO_ROOT.get()
+
+
+@contextmanager
+def active_lock_repo_root(repo_root: Path | None) -> Iterator[None]:
+    """Bind `repo_root` as the dispatch checkout root for `run_dispatch_loop`."""
+    token = _ACTIVE_LOCK_REPO_ROOT.set(repo_root)
+    try:
+        yield
+    finally:
+        _ACTIVE_LOCK_REPO_ROOT.reset(token)
+
+
 def resolve_lock_repo_root(target: Path) -> Path | None:
-    """Return the Git checkout root for `target` only when `.git` exists above it."""
+    """Return the Git checkout root for `target` when `.git` exists at or above it."""
     try:
         resolved = target.resolve()
-        if not any(
-            (parent / ".git").exists() for parent in (resolved, *resolved.parents)
-        ):
-            return None
-        _, checkout = resolve_checkout_roots(target)
+        for candidate in (resolved, *resolved.parents):
+            if (candidate / ".git").exists():
+                _, checkout = resolve_checkout_roots(candidate)
+                return checkout
+        return None
     except (ValueError, TypeError, OSError):
         return None
-    return checkout

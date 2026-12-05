@@ -42,6 +42,7 @@ from orchestune.dispatch.pre_scheduling_integration import (
 from orchestune.dispatch.remote_lock import (
     DispatchLockError,
     DispatchLockSession,
+    active_lock_repo_root,
     current_lock_session,
     resolve_lock_repo_root,
 )
@@ -550,7 +551,7 @@ def _main_with_sink(
     config.progress = sink
     try:
         if loop_options is not None:
-            return run_dispatch_loop(config, loop_options, run_cycle=_run_loop_cycle)
+            return _run_loop_apply(cwd, config, loop_options)
         if not config.apply:
             with _cycle_output(config, sink) as output:
                 return _execute_and_save(config, output)
@@ -563,16 +564,25 @@ def _main_with_sink(
         return 1
 
 
-def _resolve_lock_repo_root(cwd: Path | None, config: DispatcherConfig) -> Path | None:
-    target = cwd if cwd is not None else Path(config.run_state_path).parent
-    return resolve_lock_repo_root(target)
+def _run_loop_apply(
+    cwd: Path | None, config: DispatcherConfig, loop_options: Any
+) -> int:
+    repo_root = (
+        None if config.dispatch_remote_lock == "off" else _resolve_lock_repo_root(cwd)
+    )
+    with active_lock_repo_root(repo_root):
+        return run_dispatch_loop(config, loop_options, run_cycle=_run_loop_cycle)
+
+
+def _resolve_lock_repo_root(cwd: Path | None) -> Path | None:
+    return resolve_lock_repo_root(cwd or Path.cwd())
 
 
 def _run_single_apply(
     cwd: Path | None, config: DispatcherConfig, sink: DispatchProgressSink
 ) -> int:
     lock_session = DispatchLockSession(
-        repository_root=_resolve_lock_repo_root(cwd, config),
+        repository_root=_resolve_lock_repo_root(cwd),
         parent_issue_number=config.parent_issue_number,
         mode="single",
         policy=config.dispatch_remote_lock,

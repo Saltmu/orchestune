@@ -23,6 +23,7 @@ from orchestune.dispatch.remote_lock import (
     DispatchLockError,
     DispatchLockSession,
     active_lock_session,
+    current_lock_repo_root,
     resolve_lock_repo_root,
 )
 from orchestune.dispatch.reporting.summary import (
@@ -817,7 +818,9 @@ def _resolve_loop_lock_session(
         provided = runtime.open_lock(config)
         if provided is not None:
             return provided
-    repo_root = resolve_lock_repo_root(Path(config.run_state_path).parent)
+    repo_root = current_lock_repo_root()
+    if repo_root is None:
+        repo_root = resolve_lock_repo_root(Path(config.run_state_path).parent)
     policy = getattr(config, "dispatch_remote_lock", "auto")
     ttl_seconds = getattr(config, "dispatch_lock_ttl_seconds", 900)
     return DispatchLockSession(
