@@ -604,8 +604,12 @@ def _blocked_action(
     if len(blocked) > 5:
         nums += " 他"
     done_label = StatusLabel.DONE.value
-    has_done = any(done_label in issue.labels for issue in blocked)
-    suffix = "（status:done 併存あり）" if has_done else ""
+    done_blocked = [issue for issue in blocked if done_label in issue.labels]
+    suffix = (
+        f"（status:done 併存あり: `orchestune recover --issue {done_blocked[0].number}` で解消可）"
+        if done_blocked
+        else ""
+    )
     return GuidanceAction(
         description=f"親 #{parent} の blocked-human-review（{nums}）{suffix}を確認してください。",
         argv=("orchestune", "status", "-p", str(parent), "--detail"),

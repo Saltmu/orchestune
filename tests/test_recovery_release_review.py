@@ -176,9 +176,8 @@ def test_recover_claim_release_to_review_preview(tmp_path: Path) -> None:
 
     req = RecoveryRequest(
         issue_number=1629,
-        claim_id="claim-1629",
+        to="blocked-human-review",
         reason="ワーカー停止確認",
-        release_to_review=True,
         state_path=state_file,
     )
 
@@ -217,9 +216,8 @@ def test_recover_claim_release_to_review_apply(tmp_path: Path) -> None:
 
     req = RecoveryRequest(
         issue_number=1629,
-        claim_id="claim-1629",
+        to="blocked-human-review",
         reason="ワーカー停止確認",
-        release_to_review=True,
         apply=True,
         state_path=state_file,
     )
@@ -251,8 +249,7 @@ def test_recover_claim_release_to_review_apply(tmp_path: Path) -> None:
 def test_recover_claim_release_to_review_already_released_receipt(
     tmp_path: Path,
 ) -> None:
-    """#1643: Operator ran normal recover first (leaving receipt without label transition).
-    Running --release-to-review reconciles the label using the existing release receipt."""
+    """#1643 / #2169: Existing release receipt with no active claim returns already_released when issue is not in-progress."""
     ws, repo, state_file = _setup_workspace(tmp_path)
     wt = tmp_path / "wt-1629"
     wt.mkdir(parents=True)
@@ -277,14 +274,13 @@ def test_recover_claim_release_to_review_already_released_receipt(
     )
 
     body = "## Footprint\n```yaml\nclaim_id: claim-1629\n```"
-    issue = _issue(1629, [StatusLabel.IN_PROGRESS], state="OPEN", body=body)
+    issue = _issue(1629, [StatusLabel.BLOCKED_HUMAN_REVIEW], state="OPEN", body=body)
     forge = MockForge({1629: issue})
 
     req = RecoveryRequest(
         issue_number=1629,
-        claim_id="claim-1629",
+        to="blocked-human-review",
         reason="ラベル復旧",
-        release_to_review=True,
         apply=True,
         state_path=state_file,
     )
@@ -292,9 +288,7 @@ def test_recover_claim_release_to_review_already_released_receipt(
     result = recover_claim(req, cwd=repo, forge=forge)
 
     assert result.success is True
-    assert result.action == "released_to_review"
-    assert (1629, StatusLabel.BLOCKED_HUMAN_REVIEW) in forge.labels_added
-    assert (1629, StatusLabel.IN_PROGRESS) in forge.labels_removed
+    assert result.action == "already_released"
 
 
 def test_verify_release_review_target_rejects_malformed_yaml() -> None:
@@ -306,26 +300,14 @@ def test_verify_release_review_target_rejects_malformed_yaml() -> None:
         verify_release_review_target(forge, 1629, "claim-1629")
 
 
-def test_recovery_request_validate_rejects_release_to_review_with_external_id() -> None:
+def test_recovery_request_validate_rejects_invalid_to() -> None:
     req = RecoveryRequest(
         issue_number=1629,
-        claim_id="claim-1629",
+        to="invalid-target",
         reason="test",
-        release_to_review=True,
-        external_id="ext-123",
     )
-    with pytest.raises(ValueError, match="cannot mix recovery modes"):
+    with pytest.raises(ValueError, match="--to must be one of"):
         req.validate()
-
-    req2 = RecoveryRequest(
-        issue_number=1629,
-        claim_id="claim-1629",
-        reason="test",
-        release_to_review=True,
-        launch_attempt_id="launch-123",
-    )
-    with pytest.raises(ValueError, match="cannot mix recovery modes"):
-        req2.validate()
 
 
 def test_verify_abandoned_in_progress_target_checks_state_and_labels() -> None:

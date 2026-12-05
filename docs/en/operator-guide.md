@@ -46,23 +46,23 @@ Common causes and first-response actions (see [status-labels.md](status-labels.m
 | `child-review-gate` (`legacy` / `skipped` / `not_pass` / `sha_mismatch` / `absent`) | A child PR lacked passing review evidence matching the commit SHA being merged, so the parent branch update stopped fail-closed | **Before handoff (`absent` or rejected `complete`)**: finish review for the latest HEAD and run `orchestune complete --apply`. **Already handed off (`legacy` / `skipped` / `not_pass` / `sha_mismatch`)**: rerunning `complete` for the same claim only replays the saved result (changed review args fail with `request_fingerprint_mismatch`), so only for runs you explicitly accept, resume with `--child-review-gate off` and clear `status:blocked-human-review` on the parent issue (details: [Dispatch & Integration §2.5](usage/dispatch-and-integration.md#25-child-review-evidence-gate-and-layer-2-semantic-review-gate)) |
 | `final_pr_conflict` | Pre-PR merge-tree check detected a conflict between `origin/main` and `parent/issue-<N>` | Merge `origin/main` into `parent/issue-<N>`, resolve conflicts, and push; the next cycle resumes automatically |
 | `manual-merge-required` | Rebase or integration hit a merge conflict or CI failure on a child branch | Rebase and fix the branch manually until CI passes, then resume via `recover` if needed |
-| Restarting a completed `blocked` task | Blocker is resolved and you want to restart the task under a new claim generation | From the primary checkout, run `orchestune recover --issue <N> --claim-id <old> --reason "blocker resolved" --restart-blocked` (preview first, then add `--apply`) |
+| Restarting a completed `blocked` task | Blocker is resolved and you want to restart the task under a new claim generation | From the primary checkout, run `orchestune recover --issue <N>` (preview first, then add `--apply`) |
 
 ---
 
 ### 2.2 Releasing an orphaned `status:in-progress` issue
 
-When an interrupted session or another machine leaves an issue stuck in `status:in-progress` with no local claim, worktree, remote branch, or open PR, release it safely with `--release-abandoned-in-progress`:
+When an interrupted session or another machine leaves an issue stuck in `status:in-progress` with no local claim, worktree, remote branch, or open PR, preview and release it safely with `orchestune recover`:
 
 ```bash
 # 1. Preview first to verify all orphan safety checks pass
-orchestune recover --issue <N> --release-abandoned-in-progress
+orchestune recover --issue <N>
 
 # 2. Apply (returns the issue to status:queued by default)
-orchestune recover --issue <N> --release-abandoned-in-progress --apply
+orchestune recover --issue <N> --apply
 
 # Or route it to human review instead
-orchestune recover --issue <N> --release-abandoned-in-progress --target-status blocked-human-review --apply
+orchestune recover --issue <N> --to blocked-human-review --apply
 ```
 
 - If a local active worktree, valid remote lease, remote branch, or open PR still exists, the command **rejects fail-closed**.

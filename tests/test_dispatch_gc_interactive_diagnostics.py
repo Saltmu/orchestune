@@ -87,7 +87,7 @@ def test_diagnose_open_interactive_claim_with_no_pid(tmp_path: Path) -> None:
     assert event.pid is None
     assert event.process_state == "unknown"
     assert (
-        "orchestune recover --issue 1629 --claim-id claim-1629 --release-to-review"
+        "orchestune recover --issue 1629 --to blocked-human-review --apply"
         in event.recovery_command
     )
     assert event.action == "interactive_claim_inspection_required"
@@ -320,7 +320,7 @@ def test_diagnose_in_progress_interactive_claim_keeps_release_to_review(
     assert len(events) == 1
     event = events[0]
     assert (
-        "orchestune recover --issue 2086 --claim-id claim-2086 --release-to-review"
+        "orchestune recover --issue 2086 --to blocked-human-review --apply"
         in event.recovery_command
     )
 

@@ -119,7 +119,7 @@ Run diagnostics from the primary checkout. The default mode is a preview with no
 orchestune recover --issue <N>
 orchestune recover --issue <N> --claim-id <ID> --reason "worker process stopped" --apply
 # Repair a missing marker and resume uncompleted completion:
-orchestune recover --issue <N> --claim-id <ID> --reason "missing marker" --restore-marker --apply
+orchestune recover --issue <N> --to restore-marker --apply
 ```
 
 Specify the claim ID discovered in diagnostics. When applying, the command re-evaluates preconditions under shared state and worktree locks.

@@ -46,23 +46,23 @@ orchestune status --detail
 | `child-review-gate`（`legacy` / `skipped` / `not_pass` / `sha_mismatch` / `absent`） | 子 PR のレビュー証跡が未達、またはマージ対象 SHA と不一致のため親ブランチ更新を停止 | **未 handoff（`absent` や `complete` 拒否時）**: 最新 HEAD のレビュー完了後に `orchestune complete --apply` を実行。**handoff 済み（`legacy` / `skipped` / `not_pass` / `sha_mismatch`）**: 同一 claim の `complete` 再実行は再生のみ（引数変更は `request_fingerprint_mismatch` で拒否）となるため、受け入れる実行に限り明示的に `--child-review-gate off` で再開し、親 Issue の `status:blocked-human-review` ラベルを解除する（詳細: [ディスパッチ・統合・監視 §2.5](usage/dispatch-and-integration.md#25-子レビュー証跡ゲートと第2層セマンティックレビューゲート)） |
 | `final_pr_conflict` | 全子完了後の最終 PR 作成前試しマージで `origin/main` と `parent/issue-<N>` が競合 | `parent/issue-<N>` へ `origin/main` を取り込んで競合解消・push すると、次サイクルで自動再開する |
 | `manual-merge-required` | 子ブランチのリベースや統合でコンフリクトまたは CI 失敗が発生 | 対象ブランチを手動でリベース・修正して CI 通過させ、必要に応じて `recover` で再開する |
-| 対話タスクの停止後再開 | ブロッカー解消後に完了済み `blocked` タスクを新世代で再開したい | プライマリ checkout から `orchestune recover --issue <N> --claim-id <old> --reason "blocker resolved" --restart-blocked`（プレビュー確認後に `--apply`）を実行する |
+| 対話タスクの停止後再開 | ブロッカー解消後に完了済み `blocked` タスクを新世代で再開したい | プライマリ checkout から `orchestune recover --issue <N>`（プレビュー確認後に `--apply`）を実行する |
 
 ---
 
 ### 2.2 放置された `status:in-progress` Issue を解放したい
 
-別マシンや中断セッションの残骸で、ローカル claim・worktree・リモートブランチ・オープン PR のいずれも存在しないのに `status:in-progress` だけが残った場合は、`--release-abandoned-in-progress` で安全に解放できます。
+別マシンや中断セッションの残骸で、ローカル claim・worktree・リモートブランチ・オープン PR のいずれも存在しないのに `status:in-progress` だけが残った場合は、`orchestune recover` で自動診断して安全に解放できます。
 
 ```bash
 # 1. まずプレビューで安全条件（孤立状態であること）を確認
-orchestune recover --issue <N> --release-abandoned-in-progress
+orchestune recover --issue <N>
 
 # 2. 問題なければ適用（既定で status:queued へ戻す）
-orchestune recover --issue <N> --release-abandoned-in-progress --apply
+orchestune recover --issue <N> --apply
 
 # 人手確認へ送りたい場合は --target-status を指定
-orchestune recover --issue <N> --release-abandoned-in-progress --target-status blocked-human-review --apply
+orchestune recover --issue <N> --to blocked-human-review --apply
 ```
 
 - ローカルの active worktree、有効なリモートリース、リモートブランチ、またはオープン PR が 1 つでも残っている場合は **Fail-Closed で拒否**されます。

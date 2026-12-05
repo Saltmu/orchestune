@@ -37,12 +37,18 @@ from orchestune.worktree_ops.claim_marker import claim_lock_path
 
 
 def _select(
-    request: RecoveryRequest, state: RunState, workspace: ClaimWorkspace
+    issue_number: int,
+    state: RunState,
+    workspace: ClaimWorkspace,
+    *,
+    expected_claim_id: str | None = None,
+    expected_external_id: str | None = None,
+    expected_launch_attempt_id: str | None = None,
 ) -> tuple[str, ActiveWorktree] | None:
     matches = [
         (k, a)
         for k, a in state.active_worktrees.items()
-        if a.core.issue_number == request.issue_number
+        if a.core.issue_number == issue_number
     ]
     if not matches:
         return None
@@ -52,12 +58,25 @@ def _select(
     identity = execution_identity(active)
     if (
         identity.repository_id != workspace.repository_identity
-        or identity.claim_id != request.claim_id
-        or identity.external_id != request.external_id
-        or identity.launch_attempt_id != request.launch_attempt_id
+        or (expected_claim_id is not None and identity.claim_id != expected_claim_id)
+        or (
+            expected_external_id is not None
+            and identity.external_id != expected_external_id
+        )
+        or (
+            expected_launch_attempt_id is not None
+            and identity.launch_attempt_id != expected_launch_attempt_id
+        )
     ):
         raise ValueError("external execution generation changed")
-    receipts = _requested_confirmations(request, state, workspace)
+    receipts = _requested_confirmations(
+        issue_number,
+        state,
+        workspace,
+        claim_id=identity.claim_id,
+        external_id=identity.external_id,
+        launch_attempt_id=identity.launch_attempt_id,
+    )
     if receipts and (
         len(receipts) != 1
         or receipts[0][0] != confirmation_key(active)
@@ -68,22 +87,22 @@ def _select(
 
 
 def _absent(
-    request: RecoveryRequest, state: RunState, workspace: ClaimWorkspace
+    issue_number: int, state: RunState, workspace: ClaimWorkspace
 ) -> RecoveryResult:
-    matches = _requested_confirmations(request, state, workspace)
+    matches = _requested_confirmations(issue_number, state, workspace)
     if len(matches) != 1 or not valid_confirmation(*matches[0]):
         raise ValueError("no unique valid external confirmation")
     key, confirmation = matches[0]
     release: RecoveryReceiptValue | None = state.recovery_receipts.get(
-        f"{workspace.repository_identity}::{request.issue_number}::{request.claim_id}::release",
+        f"{workspace.repository_identity}::{issue_number}::{confirmation.claim_id}::release",
         None,
     )
     released = (
         isinstance(release, ReleaseReceipt)
         and release.confirmation_receipt_key == key
         and release.repository_id == workspace.repository_identity
-        and release.issue_number == request.issue_number
-        and release.claim_id == request.claim_id
+        and release.issue_number == issue_number
+        and release.claim_id == confirmation.claim_id
         and release.execution_identity == confirmation.execution_identity
     )
     if (
@@ -96,27 +115,28 @@ def _absent(
         "released" if released else "active_absent"
     )
     return RecoveryResult(
-        True, request.issue_number, action, "saved operator confirmation; active absent"
+        True, issue_number, action, "saved operator confirmation; active absent"
     )
 
 
 def _requested_confirmations(
-    request: RecoveryRequest, state: RunState, workspace: ClaimWorkspace
+    issue_number: int,
+    state: RunState,
+    workspace: ClaimWorkspace,
+    *,
+    claim_id: str | None = None,
+    external_id: str | None = None,
+    launch_attempt_id: str | None = None,
 ) -> list[tuple[str, ExternalStopConfirmation]]:
     matches = [
         (k, r)
         for k, r in state.recovery_receipts.items()
         if isinstance(r, ExternalStopConfirmation)
-        and all(
-            actual == expected
-            for actual, expected in (
-                (r.repository_id, workspace.repository_identity),
-                (r.issue_number, request.issue_number),
-                (r.claim_id, request.claim_id),
-                (r.external_id, request.external_id),
-                (r.launch_attempt_id, request.launch_attempt_id),
-            )
-        )
+        and r.repository_id == workspace.repository_identity
+        and r.issue_number == issue_number
+        and (claim_id is None or r.claim_id == claim_id)
+        and (external_id is None or r.external_id == external_id)
+        and (launch_attempt_id is None or r.launch_attempt_id == launch_attempt_id)
     ]
     return matches
 
@@ -167,16 +187,20 @@ def _inspect(
 
 
 def recover_external(
-    request: RecoveryRequest, workspace: ClaimWorkspace, cwd: Path
+    request: RecoveryRequest,
+    workspace: ClaimWorkspace,
+    cwd: Path,
+    *,
+    reason: str | None = None,
 ) -> RecoveryResult:
     primary, checkout = claim_workspace.resolve_checkout_roots(cwd)
     if primary != checkout:
         raise ValueError("run recovery from the primary checkout")
     state = load_run_state_readonly(workspace.run_state_path)
-    selected = _select(request, state, workspace)
+    selected = _select(request.issue_number, state, workspace)
     if selected is None:
-        return _absent(request, state, workspace)
-    key, active = selected
+        return _absent(request.issue_number, state, workspace)
+    _key, active = selected
     diagnostics, problem, retain = _inspect(request, active, state, workspace, cwd)
     if problem:
         return RecoveryResult(False, request.issue_number, "held", problem, diagnostics)
@@ -191,7 +215,10 @@ def recover_external(
             "verified external generation; work retained",
             diagnostics,
         )
-    return _apply_external(request, workspace, cwd, active)
+    effective_reason = (
+        reason or request.reason or "external execution confirmed stopped by operator"
+    ).strip()
+    return _apply_external(request, workspace, cwd, active, effective_reason)
 
 
 def _apply_external(
@@ -199,18 +226,25 @@ def _apply_external(
     workspace: ClaimWorkspace,
     cwd: Path,
     active: ActiveWorktree,
+    effective_reason: str,
 ) -> RecoveryResult:
     target = registered_claim_path(active, workspace.run_state_path)
+    expected_identity = execution_identity(active)
     with (
         FileLock(claim_lock_path(target), timeout=request.timeout_seconds)
         if active.core.worktree_path
         else nullcontext()
     ):
         fresh = load_run_state_readonly(workspace.run_state_path)
-        selected = _select(request, fresh, workspace)
-        if selected is None or execution_identity(selected[1]) != execution_identity(
-            active
-        ):
+        selected = _select(
+            request.issue_number,
+            fresh,
+            workspace,
+            expected_claim_id=expected_identity.claim_id,
+            expected_external_id=expected_identity.external_id,
+            expected_launch_attempt_id=expected_identity.launch_attempt_id,
+        )
+        if selected is None or execution_identity(selected[1]) != expected_identity:
             raise ValueError("external execution generation changed")
         diagnostics, problem, retain = _inspect(
             request, selected[1], fresh, workspace, cwd
@@ -228,6 +262,7 @@ def _apply_external(
             retain,
             diagnostics,
             cwd,
+            effective_reason,
         )
 
 
@@ -240,6 +275,7 @@ def _save(
     retain: bool,
     diagnostics: dict[str, Any],
     cwd: Path,
+    effective_reason: str,
 ) -> RecoveryResult:
     state, active, retain = _refresh_after_observation(
         request, workspace, active, cwd, diagnostics
@@ -256,7 +292,7 @@ def _save(
         )
     raw = json.loads(workspace.run_state_path.read_text(encoding="utf-8"))
     receipts = raw.setdefault("recovery_receipts", {})
-    confirmation_value = confirmation_record(active, request.reason or "")
+    confirmation_value = confirmation_record(active, effective_reason)
     receipts.setdefault(confirmation, confirmation_value.to_dict())
     if not retain:
         release_key = f"{workspace.repository_identity}::{request.issue_number}::{active.claim.claim_id}::release"
@@ -308,10 +344,16 @@ def _refresh_after_observation(
     diagnostics: dict[str, Any],
 ) -> tuple[RunState, ActiveWorktree, bool]:
     state = load_run_state_readonly(workspace.run_state_path)
-    selected = _select(request, state, workspace)
-    if selected is None or execution_identity(selected[1]) != execution_identity(
-        active
-    ):
+    expected_identity = execution_identity(active)
+    selected = _select(
+        request.issue_number,
+        state,
+        workspace,
+        expected_claim_id=expected_identity.claim_id,
+        expected_external_id=expected_identity.external_id,
+        expected_launch_attempt_id=expected_identity.launch_attempt_id,
+    )
+    if selected is None or execution_identity(selected[1]) != expected_identity:
         raise ValueError("external execution generation changed")
     current = selected[1]
     _, problem = inspect_claim(

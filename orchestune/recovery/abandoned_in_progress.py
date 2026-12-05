@@ -89,11 +89,11 @@ def _check_local_run_state(
         claim_id = active.claim.claim_id or "<claim_id>"
         next_action = (
             f"orchestune recover --issue {issue_number} "
-            f'--claim-id {claim_id} --release-to-review --reason "<reason>"'
+            f"--to blocked-human-review --apply"
         )
         return _held(
             issue_number,
-            f"local active claim exists ({claim_id}); use --release-to-review",
+            f"local active claim exists ({claim_id})",
             {"local_active_claim": claim_id, "next_action": next_action},
         )
 
@@ -251,7 +251,10 @@ def release_abandoned_in_progress(
 ) -> RecoveryResult:
     """Safely release an orphaned status:in-progress issue after fail-closed checks."""
     issue_number = request.issue_number
-    target_label = _TARGET_LABELS[request.target_status]
+    target_key = (
+        "blocked-human-review" if request.to == "blocked-human-review" else "queued"
+    )
+    target_label = _TARGET_LABELS[target_key]
 
     held = _check_local_run_state(workspace, issue_number) or _check_local_worktrees(
         workspace, issue_number

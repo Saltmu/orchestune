@@ -114,7 +114,7 @@ primary checkoutから診断してください。既定は変更を行わないp
 orchestune recover --issue <N>
 orchestune recover --issue <N> --claim-id <ID> --reason "worker停止を確認" --apply
 # marker欠損時は修復し、未完了のcompleteを再開する:
-orchestune recover --issue <N> --claim-id <ID> --reason "marker消失" --restore-marker --apply
+orchestune recover --issue <N> --to restore-marker --apply
 ```
 
 診断で確認したclaim IDを指定します。適用時も共有state lockとworktree lock内で再検証します。

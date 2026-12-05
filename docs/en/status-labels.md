@@ -412,12 +412,12 @@ conflicts require manual resolution.
 - Not cleared by the gate: this step never removes the label itself, even after the evidence is fixed and a later cycle integrates the child. Resume and migration steps: [Dispatch & Integration §2.5](./usage/dispatch-and-integration.md#25-child-review-evidence-gate-and-layer-2-semantic-review-gate).
 
 ### 15. `status:in-progress` → `status:blocked-human-review` (operator recovery of abandoned interactive claim) (#1643)
-- Source: `apply_release_review_label` in `orchestune/recovery/release_review.py` via `orchestune recover --release-to-review`
+- Source: `apply_release_review_label` in `orchestune/recovery/release_review.py` via `orchestune recover --to blocked-human-review`
 - Condition: an operator explicitly inspects and releases an abandoned interactive claim that was causing footprint overlap conflicts.
 - Validation: verifies the Issue is OPEN, matches `claim_id` with footprint if present, refuses completed/cancelled or already escalated issues, and transitions the label to `status:blocked-human-review`.
 
 ### 16. `status:in-progress` → `status:queued` / `status:blocked-human-review` (fail-closed recovery of orphaned `in-progress` issue) (#2025)
-- Source: `apply_abandoned_in_progress_label` in `orchestune/recovery/release_review.py` via `orchestune recover --release-abandoned-in-progress`
+- Source: `apply_abandoned_in_progress_label` in `orchestune/recovery/release_review.py` via `orchestune recover`
 - Condition: an Issue left in `status:in-progress` after another session or environment vanished is released back to `status:queued` (or `status:blocked-human-review`) after confirming no local claim, local worktree, open PR, or remote task branch exists.
 - Validation: fail-closed checks confirm zero local active claims or pending completion reservations in `run_state.json`, zero matching local Git worktrees, zero matching open PRs, zero matching remote `origin` task branches, and an `OPEN` Issue with `status:in-progress` (and no done/not-needed/terminal-escalation labels), then post an audit comment (`<!-- orchestune:abandoned-in-progress-recovery -->`).
 

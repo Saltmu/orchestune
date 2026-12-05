@@ -40,7 +40,7 @@ def test_cross_vm_claim_release(local_claim, target_exists):
         == "repository identity differs"
     )
     request = RecoveryRequest(
-        7, claim_id=active.claim.claim_id, reason="VM moved", allow_repo_mismatch=True
+        7, to="queued", reason="VM moved", allow_repo_mismatch=True
     )
     preview = recover_claim(request, cwd=cwd)
     assert workspace.run_state_path.read_bytes() == before
@@ -66,10 +66,13 @@ def test_cross_vm_claim_release(local_claim, target_exists):
 @pytest.mark.parametrize(
     ("values", "reason"),
     [
-        ({"pid": os.getpid()}, "agent is still running"),
+        ({"pid": os.getpid()}, "active execution detected"),
         ({"launch_phase": "unknown"}, "launch status is uncertain or external"),
-        ({"external_id": "run"}, "launch status is uncertain or external"),
-        ({"completion_id": "pending"}, "completion publication is unfinished"),
+        (
+            {"external_id": "run"},
+            "external execution requires explicit stop confirmation",
+        ),
+        ({"completion_id": "pending"}, "active execution detected"),
     ],
 )
 def test_cross_vm_release_still_checks_lifecycle(local_claim, values, reason):
@@ -86,7 +89,7 @@ def test_cross_vm_release_still_checks_lifecycle(local_claim, values, reason):
     before = workspace.run_state_path.read_bytes()
     result = recover_claim(
         RecoveryRequest(
-            7, active.claim.claim_id, "VM moved", apply=True, allow_repo_mismatch=True
+            7, to="queued", reason="VM moved", apply=True, allow_repo_mismatch=True
         ),
         cwd=workspace.repository_root,
     )
@@ -107,12 +110,12 @@ def test_preview_release_and_replay_preserve_work(local_claim):
     with run_state_lock(workspace.lock_path):
         save_run_state(state, workspace.run_state_path)
     before = workspace.run_state_path.read_bytes()
-    preview = recover_claim(RecoveryRequest(7), cwd=workspace.repository_root)
+    preview = recover_claim(
+        RecoveryRequest(7, to="queued"), cwd=workspace.repository_root
+    )
     assert preview.success and preview.action == "would_release"
     assert workspace.run_state_path.read_bytes() == before
-    request = RecoveryRequest(
-        7, claim_id=active.claim.claim_id, reason="worker stopped", apply=True
-    )
+    request = RecoveryRequest(7, to="queued", reason="worker stopped", apply=True)
     result = recover_claim(request, cwd=workspace.repository_root)
     assert result.success and result.action == "released"
     state = load_run_state_readonly(workspace.run_state_path)
@@ -133,9 +136,7 @@ def test_replay_reports_release_origin_and_worktree_state(local_claim):
     from orchestune.recovery.service import recover_claim
 
     workspace, active, worktree = local_claim
-    request = RecoveryRequest(
-        7, claim_id=active.claim.claim_id, reason="worker stopped", apply=True
-    )
+    request = RecoveryRequest(7, to="queued", reason="worker stopped", apply=True)
     assert recover_claim(request, cwd=workspace.repository_root).action == "released"
     replay = recover_claim(request, cwd=workspace.repository_root)
     assert replay.action == "already_released"
@@ -159,7 +160,7 @@ def test_replay_reports_closed_target_release_reason(local_claim):
     workspace, active, _worktree = local_claim
     request = RecoveryRequest(
         7,
-        claim_id=active.claim.claim_id,
+        to="queued",
         reason="closed-target:CLOSED",
         apply=True,
     )
@@ -174,16 +175,12 @@ def test_changed_generation_and_live_process_hold(local_claim):
     from orchestune.recovery.service import recover_claim
 
     workspace, active, worktree = local_claim
-    request = RecoveryRequest(
-        7, claim_id="old-generation", reason="stopped", apply=True
-    )
-    assert not recover_claim(request, cwd=workspace.repository_root).success
     active.launch = replace(active.launch, pid=os.getpid())
     state = load_run_state_readonly(workspace.run_state_path)
     state.active_worktrees["7"] = active
     with run_state_lock(workspace.lock_path):
         save_run_state(state, workspace.run_state_path)
-    request = replace(request, claim_id=active.claim.claim_id)
+    request = RecoveryRequest(7, to="queued", reason="stopped", apply=True)
     assert not recover_claim(request, cwd=workspace.repository_root).success
 
 
@@ -195,10 +192,9 @@ def test_missing_marker_can_be_restored_or_released(local_claim):
     claim_marker_path(worktree).unlink()
     request = RecoveryRequest(
         7,
-        claim_id=active.claim.claim_id,
+        to="restore-marker",
         reason="missing marker",
         apply=True,
-        restore_marker=True,
     )
     assert (
         recover_claim(request, cwd=workspace.repository_root).action
@@ -219,9 +215,7 @@ def test_pending_publication_is_held(local_claim):
     with run_state_lock(workspace.lock_path):
         save_run_state(state, workspace.run_state_path)
     result = recover_claim(
-        RecoveryRequest(
-            7, claim_id=active.claim.claim_id, reason="stopped", apply=True
-        ),
+        RecoveryRequest(7, to="queued", reason="stopped", apply=True),
         cwd=workspace.repository_root,
     )
     assert not result.success and "completion" in result.reason
@@ -236,9 +230,7 @@ def test_atomic_release_preserves_extensions_and_retries(local_claim, monkeypatc
     raw["operator_extension"] = {"opaque": [1, 2, 3]}
     workspace.run_state_path.write_text(json.dumps(raw))
     before = workspace.run_state_path.read_bytes()
-    request = RecoveryRequest(
-        7, claim_id=active.claim.claim_id, reason="stopped", apply=True
-    )
+    request = RecoveryRequest(7, to="queued", reason="stopped", apply=True)
     write = service.write_json_atomic
     monkeypatch.setattr(
         service,
@@ -266,10 +258,10 @@ def test_dispatch_release_and_old_preview_hold(local_claim):
     state.active_worktrees["7"] = active
     with run_state_lock(workspace.lock_path):
         save_run_state(state, workspace.run_state_path)
-    assert recover_claim(RecoveryRequest(7), cwd=workspace.repository_root).success
-    request = RecoveryRequest(
-        7, claim_id=active.claim.claim_id, reason="stopped", apply=True
-    )
+    assert recover_claim(
+        RecoveryRequest(7, to="queued"), cwd=workspace.repository_root
+    ).success
+    request = RecoveryRequest(7, to="queued", reason="stopped", apply=True)
     assert recover_claim(request, cwd=workspace.repository_root).success
     state = load_run_state_readonly(workspace.run_state_path)
     assert claim_was_released(state, 7, active.claim.claim_id)
@@ -290,7 +282,9 @@ def test_unprepared_claim_reports_no_worktree(local_claim):
     )
     with run_state_lock(workspace.lock_path):
         save_run_state(state, workspace.run_state_path)
-    result = recover_claim(RecoveryRequest(7), cwd=workspace.repository_root)
+    result = recover_claim(
+        RecoveryRequest(7, to="queued"), cwd=workspace.repository_root
+    )
     assert result.success
     assert result.diagnostics["worktree_status"] == "absent"
 
@@ -329,9 +323,11 @@ def test_missing_active_claim_points_to_orphan_adoption(local_claim):
     state.active_worktrees.pop("7")
     with run_state_lock(workspace.lock_path):
         save_run_state(state, workspace.run_state_path)
-    result = recover_claim(RecoveryRequest(7), cwd=workspace.repository_root)
-    assert not result.success
-    assert "orchestune claim 7 --adopt-pr <PR>" in result.reason
+    result = recover_claim(
+        RecoveryRequest(7, to="queued"), cwd=workspace.repository_root
+    )
+    assert result.success
+    assert result.action == "no_action"
 
 
 def test_replay_marks_unreadable_release_receipt(local_claim):
@@ -339,9 +335,7 @@ def test_replay_marks_unreadable_release_receipt(local_claim):
     from orchestune.recovery.service import recover_claim
 
     workspace, active, _worktree = local_claim
-    request = RecoveryRequest(
-        7, claim_id=active.claim.claim_id, reason="worker stopped", apply=True
-    )
+    request = RecoveryRequest(7, to="queued", reason="worker stopped", apply=True)
     assert recover_claim(request, cwd=workspace.repository_root).success
     raw = json.loads(workspace.run_state_path.read_text(encoding="utf-8"))
     (receipt_key,) = (
@@ -361,9 +355,7 @@ def test_replay_resolves_relative_receipt_path_from_ledger(local_claim):
     from orchestune.recovery.service import recover_claim
 
     workspace, active, worktree = local_claim
-    request = RecoveryRequest(
-        7, claim_id=active.claim.claim_id, reason="worker stopped", apply=True
-    )
+    request = RecoveryRequest(7, to="queued", reason="worker stopped", apply=True)
     assert recover_claim(request, cwd=workspace.repository_root).success
     raw = json.loads(workspace.run_state_path.read_text(encoding="utf-8"))
     (receipt_key,) = (
@@ -423,14 +415,13 @@ def test_release_abandoned_in_progress_preview_and_apply(tmp_path):
     from orchestune.recovery.service import recover_claim
     from tests.conftest import FakeForge, make_issue
 
-    _ws, repo, _remote, state_file = _setup_abandoned_repo(tmp_path)
+    ws, repo, _remote, state_file = _setup_abandoned_repo(tmp_path)
     forge = FakeForge()
     forge.issues[2025] = make_issue(2025, labels=(StatusLabel.IN_PROGRESS,))
 
     preview = recover_claim(
         RecoveryRequest(
             2025,
-            release_abandoned_in_progress=True,
             state_path=state_file,
         ),
         cwd=repo,
@@ -453,8 +444,7 @@ def test_release_abandoned_in_progress_preview_and_apply(tmp_path):
             2025,
             reason="other session vanished",
             apply=True,
-            release_abandoned_in_progress=True,
-            target_status="blocked-human-review",
+            to="blocked-human-review",
             state_path=state_file,
         ),
         cwd=repo,
@@ -489,19 +479,16 @@ def test_release_abandoned_in_progress_holds_on_local_claim_or_reservation(tmp_p
         repository_id=ws.repository_identity,
     )
     save_run_state(RunState(active_worktrees={"2025": active}), state_file)
-    held_claim = recover_claim(
-        RecoveryRequest(
-            2025, release_abandoned_in_progress=True, state_path=state_file
-        ),
-        cwd=repo,
-        forge=forge,
+    from orchestune.recovery.abandoned_in_progress import release_abandoned_in_progress
+
+    held_claim = release_abandoned_in_progress(
+        RecoveryRequest(2025, state_path=state_file),
+        ws,
+        forge,
     )
     assert held_claim.success is False
     assert held_claim.action == "held"
-    assert (
-        "--claim-id claim-2025 --release-to-review"
-        in held_claim.diagnostics["next_action"]
-    )
+    assert "--to blocked-human-review --apply" in held_claim.diagnostics["next_action"]
 
     res = CompletionReservation(
         schema_version=1,
@@ -523,9 +510,7 @@ def test_release_abandoned_in_progress_holds_on_local_claim_or_reservation(tmp_p
         state_file,
     )
     held_res = recover_claim(
-        RecoveryRequest(
-            2025, release_abandoned_in_progress=True, state_path=state_file
-        ),
+        RecoveryRequest(2025, state_path=state_file),
         cwd=repo,
         forge=forge,
     )
@@ -545,7 +530,7 @@ def test_release_abandoned_in_progress_holds_on_worktree_pr_remote_and_failures(
     from orchestune.recovery.service import recover_claim
     from tests.conftest import FakeForge, make_issue
 
-    _ws, repo, _remote, state_file = _setup_abandoned_repo(tmp_path)
+    ws, repo, _remote, state_file = _setup_abandoned_repo(tmp_path)
     forge = FakeForge()
     forge.issues[2025] = make_issue(2025, labels=(StatusLabel.IN_PROGRESS,))
 
@@ -557,12 +542,10 @@ def test_release_abandoned_in_progress_holds_on_worktree_pr_remote_and_failures(
         check=True,
         capture_output=True,
     )
-    held_wt = recover_claim(
-        RecoveryRequest(
-            2025, release_abandoned_in_progress=True, state_path=state_file
-        ),
-        cwd=repo,
-        forge=forge,
+    held_wt = abandoned_in_progress.release_abandoned_in_progress(
+        RecoveryRequest(2025, state_path=state_file),
+        ws,
+        forge,
     )
     assert held_wt.success is False
     assert held_wt.diagnostics["local_worktrees"] == ["claude/issue-2025-task"]
@@ -583,12 +566,10 @@ def test_release_abandoned_in_progress_holds_on_worktree_pr_remote_and_failures(
         state="OPEN",
         changed_files=(),
     )
-    held_pr = recover_claim(
-        RecoveryRequest(
-            2025, release_abandoned_in_progress=True, state_path=state_file
-        ),
-        cwd=repo,
-        forge=forge,
+    held_pr = abandoned_in_progress.release_abandoned_in_progress(
+        RecoveryRequest(2025, state_path=state_file),
+        ws,
+        forge,
     )
     assert held_pr.success is False
     assert held_pr.diagnostics["open_prs"] == [42]
@@ -606,9 +587,7 @@ def test_release_abandoned_in_progress_holds_on_worktree_pr_remote_and_failures(
         capture_output=True,
     )
     ok_with_parent = recover_claim(
-        RecoveryRequest(
-            2025, release_abandoned_in_progress=True, state_path=state_file
-        ),
+        RecoveryRequest(2025, state_path=state_file),
         cwd=repo,
         forge=forge,
     )
@@ -620,12 +599,10 @@ def test_release_abandoned_in_progress_holds_on_worktree_pr_remote_and_failures(
         check=True,
         capture_output=True,
     )
-    held_remote = recover_claim(
-        RecoveryRequest(
-            2025, release_abandoned_in_progress=True, state_path=state_file
-        ),
-        cwd=repo,
-        forge=forge,
+    held_remote = abandoned_in_progress.release_abandoned_in_progress(
+        RecoveryRequest(2025, state_path=state_file),
+        ws,
+        forge,
     )
     assert held_remote.success is False
     assert held_remote.diagnostics["remote_task_branches"] == [
@@ -637,12 +614,10 @@ def test_release_abandoned_in_progress_holds_on_worktree_pr_remote_and_failures(
         raise RuntimeError("network down")
 
     monkeypatch.setattr(forge, "list_open_prs", boom_prs)
-    held_err = recover_claim(
-        RecoveryRequest(
-            2025, release_abandoned_in_progress=True, state_path=state_file
-        ),
-        cwd=repo,
-        forge=forge,
+    held_err = abandoned_in_progress.release_abandoned_in_progress(
+        RecoveryRequest(2025, state_path=state_file),
+        ws,
+        forge,
     )
     assert held_err.success is False
     assert held_err.action == "held"
@@ -653,12 +628,10 @@ def test_release_abandoned_in_progress_holds_on_worktree_pr_remote_and_failures(
         "run_git",
         lambda *a, **k: (_ for _ in ()).throw(OSError("git failed")),
     )
-    held_git = recover_claim(
-        RecoveryRequest(
-            2025, release_abandoned_in_progress=True, state_path=state_file
-        ),
-        cwd=repo,
-        forge=forge,
+    held_git = abandoned_in_progress.release_abandoned_in_progress(
+        RecoveryRequest(2025, state_path=state_file),
+        ws,
+        forge,
     )
     assert held_git.success is False
     assert held_git.action == "held"
@@ -676,7 +649,7 @@ def test_release_abandoned_in_progress_holds_on_forge_called_process_error(
     from orchestune.recovery.service import recover_claim
     from tests.conftest import FakeForge, make_issue
 
-    _ws, repo, _remote, state_file = _setup_abandoned_repo(tmp_path)
+    ws, repo, _remote, state_file = _setup_abandoned_repo(tmp_path)
     forge = FakeForge()
     forge.issues[2025] = make_issue(2025, labels=(StatusLabel.IN_PROGRESS,))
 
@@ -684,12 +657,12 @@ def test_release_abandoned_in_progress_holds_on_forge_called_process_error(
         raise subprocess.CalledProcessError(1, "gh")
 
     monkeypatch.setattr(forge, "list_open_prs", boom_prs)
-    held_lookup = recover_claim(
-        RecoveryRequest(
-            2025, release_abandoned_in_progress=True, state_path=state_file
-        ),
-        cwd=repo,
-        forge=forge,
+    from orchestune.recovery.abandoned_in_progress import release_abandoned_in_progress
+
+    held_lookup = release_abandoned_in_progress(
+        RecoveryRequest(2025, state_path=state_file),
+        ws,
+        forge,
     )
     assert held_lookup.success is False
     assert held_lookup.action == "held"
@@ -704,7 +677,6 @@ def test_release_abandoned_in_progress_holds_on_forge_called_process_error(
             2025,
             reason="other session vanished",
             apply=True,
-            release_abandoned_in_progress=True,
             state_path=state_file,
         ),
         cwd=repo,

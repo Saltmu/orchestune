@@ -27,11 +27,11 @@ orchestune recover --issue <N> --claim-id <ID> --reason "moved to another VM" --
 
 ## 完了済み blocked ローカルタスクの再起動
 
-`blocked` の Outcome がすでに handed off されている対話的ローカルタスクについては、まず人間がブロッカーを解消し、オープンな Issue を in-progress 状態に設定する必要があります。プライマリチェックアウトから `orchestune recover --issue <N> --claim-id <old-claim-id> --reason "blocker resolved" --restart-blocked` で明示的な再起動をプレビューし、続けて `--apply` を付けて同じリクエストを適用してください。
+`blocked` の Outcome がすでに handed off されている対話的ローカルタスクについては、まず人間がブロッカーを解消し、オープンな Issue を in-progress 状態に設定する必要があります。プライマリチェックアウトから `orchestune recover --issue <N>` で自動診断と再起動をプレビューし、続けて `--apply` を付けて適用してください。
 
-`--restart-blocked` を適用すると、旧 Outcome・ジャーナル・リプレイレシートが保持され、ブランチ・worktree・footprint を維持したまま新しい世代が割り当てられるため、別途 claim し直すことなく報告された worktree 内で作業を継続できます。中断された公開処理を再度世代交代させずに調停するには、同じ旧 claim ID と reason で再試行してください（古い `--completion-id` は引き続き不変の結果をリプレイします）。
+再起動を適用すると、旧 Outcome・ジャーナル・リプレイレシートが保持され、ブランチ・worktree・footprint を維持したまま新しい世代が割り当てられるため、別途 claim し直すことなく報告された worktree 内で作業を継続できます。中断された公開処理を再度世代交代させずに調停するには、同じリクエストで再試行してください（古い `--completion-id` は引き続き不変の結果をリプレイします）。
 
-`blocked` の Outcome が handed off されている停止済みのローカル `dispatch` claim については、`--restart-blocked` に `--takeover-dispatch` を併用して `interactive` として引き継ぐことができます（または `orchestune recover --apply` で解放し、再キューして `orchestune claim <N> --apply` を実行します）。保留中の公開処理、稼働中のワーカー、外部／クラウドの claim、footprint 外の変更がある場合は拒否されます。CI／レビューゲートは引き続き適用されるため、`done` にする前に現在のクリーンな HEAD に対する CI 成功が必要です。
+`blocked` の Outcome が handed off されている停止済みのローカル `dispatch` claim についても、`orchestune recover --issue <N> --apply` で自動的に `interactive` として引き継ぐことができます（解放して再キューする場合は `--to queued --apply` を指定して `orchestune claim <N> --apply` を実行します）。保留中の公開処理、稼働中のワーカー、外部／クラウドの claim、footprint 外の変更がある場合は拒否されます。CI／レビューゲートは引き続き適用されるため、`done` にする前に現在のクリーンな HEAD に対する CI 成功が必要です。
 
 中断から再開する場合は、続行前に明示的なセッション・claim/Issue・Git 状態・PR・証跡を再読み込みしてください。中断前に表示されたステージだけでは現在の準備完了状態は保証されず、世代や worktree が変化している場合は調停が必要です。
 
