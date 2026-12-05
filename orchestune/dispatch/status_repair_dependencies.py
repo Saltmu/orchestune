@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from orchestune.consistency.desired import TaskLifecycle
@@ -110,23 +110,68 @@ def task_lifecycle(
     return TaskLifecycle.OPEN
 
 
+def is_dependency_terminal(
+    *,
+    issue_state: str,
+    status_labels: tuple[str, ...],
+    parent_number: int | None,
+    prior_merged: bool = False,
+    same_cycle_completed: bool = False,
+) -> bool:
+    """Return True only when a dependency's output is available to downstream tasks."""
+    if NOT_NEEDED_REVIEW_PENDING in status_labels:
+        return False
+    if StatusLabel.NOT_NEEDED in status_labels:
+        return True
+    if issue_state.upper() == "CLOSED":
+        return True
+    if parent_number is not None:
+        return prior_merged
+    return (
+        task_lifecycle(status_labels, completed=(prior_merged or same_cycle_completed))
+        in _TERMINAL_LIFECYCLES
+    )
+
+
+def _fetch_dependency_state(
+    forge: IssueForge,
+    issue_number: int,
+    fresh_tasks: Mapping[int, Task],
+) -> str:
+    getter = getattr(forge, "get_issue_state", None)
+    if callable(getter):
+        try:
+            state = getter(issue_number)
+        except Exception:  # noqa: BLE001 - fail-closed fallback to cached state/OPEN
+            state = None
+        if isinstance(state, str) and state.strip():
+            return state
+    cached = fresh_tasks.get(issue_number)
+    return cached.issue_state if cached is not None else "OPEN"
+
+
 @dataclass(frozen=True, slots=True)
 class _FreshDependencyStateView:
     """Classify only terminal completion; status repair does not inspect PR state."""
 
     completion_evidence: CompletionEvidenceView
     labels_by_issue: Mapping[int, tuple[str, ...]]
+    states_by_issue: Mapping[int, str] = field(default_factory=dict)
+    parent_by_issue: Mapping[int, int | None] = field(default_factory=dict)
 
     def is_effectively_done(self, issue_number: int) -> bool:
-        if NOT_NEEDED_REVIEW_PENDING in self.labels_by_issue.get(issue_number, ()):
+        labels = self.labels_by_issue.get(issue_number, ())
+        if NOT_NEEDED_REVIEW_PENDING in labels:
             return False
         blocked = getattr(self.completion_evidence, "is_completion_blocked", None)
         if callable(blocked) and blocked(issue_number):
             return False
         if self.completion_evidence.is_completion_confirmed(issue_number):
             return True
-        return task_lifecycle(self.labels_by_issue.get(issue_number, ())) in (
-            _TERMINAL_LIFECYCLES
+        return is_dependency_terminal(
+            issue_state=self.states_by_issue.get(issue_number, "OPEN"),
+            status_labels=labels,
+            parent_number=self.parent_by_issue.get(issue_number),
         )
 
     def has_changes_requested(self, issue_number: int) -> bool:
@@ -157,9 +202,26 @@ def evaluate_fresh_dependencies(
         issue_number: tuple(forge.get_issue_labels(issue_number))
         for issue_number in dependencies.resolved
     }
+    states_by_issue = {
+        issue_number: _fetch_dependency_state(forge, issue_number, fresh_tasks)
+        for issue_number in dependencies.resolved
+    }
+    parent_by_issue = {
+        issue_number: (
+            fresh_tasks[issue_number].parent_number
+            if issue_number in fresh_tasks
+            else fresh_task.parent_number
+        )
+        for issue_number in dependencies.resolved
+    }
     assessment = assess_dependencies(
         dependencies,
-        _FreshDependencyStateView(completion_evidence, labels_by_issue),
+        _FreshDependencyStateView(
+            completion_evidence,
+            labels_by_issue,
+            states_by_issue,
+            parent_by_issue,
+        ),
     )
     return FreshDependencyEvaluation(fresh_task, dependencies, assessment)
 
@@ -170,5 +232,6 @@ __all__ = [
     "DependencyAssessmentView",
     "FreshDependencyEvaluation",
     "evaluate_fresh_dependencies",
+    "is_dependency_terminal",
     "task_lifecycle",
 ]

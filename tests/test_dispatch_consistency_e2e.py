@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from unittest.mock import patch
 
@@ -647,13 +648,16 @@ def test_cycle_resumes_partial_forge_failure_once_on_the_next_cycle(
     remove_attempts = 0
 
     def current_issue(issue_number):
-        return make_issue(
-            issue_number,
-            labels=tuple(labels[issue_number]),
-            subtask_id="adapter-foundation"
-            if issue_number == 742
-            else "status-cutover",
-            depends_on=() if issue_number == 742 else ("adapter-foundation",),
+        return replace(
+            make_issue(
+                issue_number,
+                labels=tuple(labels[issue_number]),
+                subtask_id="adapter-foundation"
+                if issue_number == 742
+                else "status-cutover",
+                depends_on=() if issue_number == 742 else ("adapter-foundation",),
+            ),
+            state="CLOSED" if labels[issue_number] == ["status:done"] else "OPEN",
         )
 
     def list_issues(label, *args, **kwargs):
@@ -678,7 +682,9 @@ def test_cycle_resumes_partial_forge_failure_once_on_the_next_cycle(
     fake_forge.list_issues_by_label.side_effect = list_issues
     fake_forge.list_open_prs.return_value = []
     fake_forge.get_issue.side_effect = current_issue
-    fake_forge.get_issue_state.return_value = "OPEN"
+    fake_forge.get_issue_state.side_effect = lambda issue_number: (
+        "CLOSED" if labels[issue_number] == ["status:done"] else "OPEN"
+    )
     fake_forge.get_issue_labels.side_effect = lambda issue_number: tuple(
         labels[issue_number]
     )
@@ -841,15 +847,18 @@ def test_applied_status_intent_is_verified_next_cycle_after_read_failure(
     fail_verification_read = True
 
     def current_issue(issue_number):
-        return make_issue(
-            issue_number,
-            labels=tuple(labels[issue_number]),
-            subtask_id="dependency" if issue_number == 758 else "main-merge",
-            depends_on=() if issue_number == 758 else ("dependency",),
-            # #799: 依存解決は`(parent_number, subtask_id)`でスコープするため、
-            # 依存元(758)・依存先(759)が同じ親を持つ必要がある（`make_issue`の
-            # 既定`{"number": 100}`のままでよい。このテストは758が
-            # `status:done`になった後に759が解決される展開を検証する）。
+        return replace(
+            make_issue(
+                issue_number,
+                labels=tuple(labels[issue_number]),
+                subtask_id="dependency" if issue_number == 758 else "main-merge",
+                depends_on=() if issue_number == 758 else ("dependency",),
+                # #799: 依存解決は`(parent_number, subtask_id)`でスコープするため、
+                # 依存元(758)・依存先(759)が同じ親を持つ必要がある（`make_issue`の
+                # 既定`{"number": 100}`のままでよい。このテストは758が
+                # `status:done`になった後に759が解決される展開を検証する）。
+            ),
+            state="CLOSED" if labels[issue_number] == ["status:done"] else "OPEN",
         )
 
     def list_issues(label, *args, **kwargs):
@@ -878,7 +887,9 @@ def test_applied_status_intent_is_verified_next_cycle_after_read_failure(
     fake_forge.list_issues_by_label.side_effect = list_issues
     fake_forge.list_open_prs.return_value = []
     fake_forge.get_issue.side_effect = current_issue
-    fake_forge.get_issue_state.return_value = "OPEN"
+    fake_forge.get_issue_state.side_effect = lambda issue_number: (
+        "CLOSED" if labels[issue_number] == ["status:done"] else "OPEN"
+    )
     fake_forge.get_issue_labels.side_effect = get_issue_labels
     fake_forge.get_label_actor.return_value = "trusted-actor"
     fake_forge.get_actor_permission.return_value = "write"

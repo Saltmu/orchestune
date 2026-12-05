@@ -737,7 +737,7 @@ class TestBranchStacking:
                 return_value=WorktreeCompletion(
                     issue_number=1,
                     worktree_path="worktrees/claude-issue-1-task-1",
-                    action="completed",
+                    action="already_merged",
                     subtask_id="task-1",
                     commit_sha="abc1234",
                 ),

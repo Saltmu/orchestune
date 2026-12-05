@@ -102,7 +102,7 @@ def test_reparses_subject_and_uses_changed_dependency_declaration(in_memory_forg
         )
     )
     in_memory_forge.seed_issue(
-        make_issue(2, subtask_id="dep", labels=(StatusLabel.DONE,))
+        make_issue(2, subtask_id="dep", labels=(StatusLabel.DONE,), state="CLOSED")
     )
 
     result = _evaluate(stale, {1: stale, 2: dependency}, in_memory_forge)
@@ -191,13 +191,16 @@ def test_live_lifecycle_truth_table(in_memory_forge):
         make_issue(2, subtask_id="dep", labels=(StatusLabel.DONE,))
     )
 
-    for labels, expected in (
-        ((StatusLabel.DONE,), True),
-        ((StatusLabel.NOT_NEEDED,), True),
-        ((StatusLabel.DONE, StatusLabel.QUEUED), False),
-        ((StatusLabel.QUEUED,), False),
+    for labels, state, expected in (
+        ((StatusLabel.DONE,), "CLOSED", True),
+        ((StatusLabel.DONE,), "OPEN", False),
+        ((StatusLabel.NOT_NEEDED,), "OPEN", True),
+        ((StatusLabel.DONE, StatusLabel.QUEUED), "OPEN", False),
+        ((StatusLabel.QUEUED,), "OPEN", False),
     ):
-        in_memory_forge.seed_issue(make_issue(2, subtask_id="dep", labels=labels))
+        in_memory_forge.seed_issue(
+            make_issue(2, subtask_id="dep", labels=labels, state=state)
+        )
         result = _evaluate(stale, {1: stale, 2: dependency}, in_memory_forge)
         assert result is not None
         assert dependencies_completed(result.assessment) is expected
@@ -577,7 +580,9 @@ def test_does_not_promote_blocked_task_when_it_reported_blocked_outcome(
         status_labels=("status:blocked",),
         depends_on=("dep",),
     )
-    in_memory_forge.seed_issue(make_issue(1, subtask_id="dep", labels=("status:done",)))
+    in_memory_forge.seed_issue(
+        make_issue(1, subtask_id="dep", labels=("status:done",), state="CLOSED")
+    )
     in_memory_forge.seed_issue(
         make_issue(
             2,
@@ -631,7 +636,9 @@ def test_promotes_blocked_task_when_latest_blocked_outcome_is_from_older_generat
         status_labels=("status:blocked",),
         depends_on=("dep",),
     )
-    in_memory_forge.seed_issue(make_issue(1, subtask_id="dep", labels=("status:done",)))
+    in_memory_forge.seed_issue(
+        make_issue(1, subtask_id="dep", labels=("status:done",), state="CLOSED")
+    )
     in_memory_forge.seed_issue(
         make_issue(
             2,
@@ -684,7 +691,9 @@ def test_does_not_promote_blocked_task_when_comment_fetching_fails(
         status_labels=("status:blocked",),
         depends_on=("dep",),
     )
-    in_memory_forge.seed_issue(make_issue(1, subtask_id="dep", labels=("status:done",)))
+    in_memory_forge.seed_issue(
+        make_issue(1, subtask_id="dep", labels=("status:done",), state="CLOSED")
+    )
     in_memory_forge.seed_issue(
         make_issue(
             2,

@@ -79,16 +79,26 @@ def _install_mutable_issue_snapshot(fake_forge, specs):
         issue_number: list(labels) for issue_number, _, labels, _ in specs
     }
 
+    def _issue_state(issue_number: int) -> str:
+        return (
+            "CLOSED"
+            if tuple(labels_by_issue[issue_number]) == ("status:done",)
+            else "OPEN"
+        )
+
     def current_issues(label, **_):
         return [
-            _full_issue(
-                issue_number,
-                labels=tuple(labels_by_issue[issue_number]),
-                subtask_id=subtask_id,
-                depends_on=depends_on,
-                # #799: 依存解決は`(parent_number, subtask_id)`でスコープする
-                # ため、依存し合うIssue同士は同じ親を持つ必要がある。
-                parent_number=100,
+            replace(
+                _full_issue(
+                    issue_number,
+                    labels=tuple(labels_by_issue[issue_number]),
+                    subtask_id=subtask_id,
+                    depends_on=depends_on,
+                    # #799: 依存解決は`(parent_number, subtask_id)`でスコープする
+                    # ため、依存し合うIssue同士は同じ親を持つ必要がある。
+                    parent_number=100,
+                ),
+                state=_issue_state(issue_number),
             )
             for issue_number, subtask_id, _, depends_on in specs
             if label in labels_by_issue[issue_number]
@@ -105,21 +115,26 @@ def _install_mutable_issue_snapshot(fake_forge, specs):
     fake_forge.get_issue_labels.side_effect = lambda issue_number: tuple(
         labels_by_issue[issue_number]
     )
-    fake_forge.get_issue_state.return_value = "OPEN"
-    fake_forge.get_issue.side_effect = lambda issue_number: _full_issue(
-        int(issue_number),
-        labels=tuple(labels_by_issue[int(issue_number)]),
-        subtask_id=next(
-            subtask_id
-            for number, subtask_id, _, _ in specs
-            if number == int(issue_number)
+    fake_forge.get_issue_state.side_effect = lambda issue_number: _issue_state(
+        int(issue_number)
+    )
+    fake_forge.get_issue.side_effect = lambda issue_number: replace(
+        _full_issue(
+            int(issue_number),
+            labels=tuple(labels_by_issue[int(issue_number)]),
+            subtask_id=next(
+                subtask_id
+                for number, subtask_id, _, _ in specs
+                if number == int(issue_number)
+            ),
+            depends_on=next(
+                depends_on
+                for number, _, _, depends_on in specs
+                if number == int(issue_number)
+            ),
+            parent_number=100,
         ),
-        depends_on=next(
-            depends_on
-            for number, _, _, depends_on in specs
-            if number == int(issue_number)
-        ),
-        parent_number=100,
+        state=_issue_state(int(issue_number)),
     )
     fake_forge.add_label.side_effect = add_label
     fake_forge.remove_label.side_effect = remove_label
@@ -151,7 +166,9 @@ class TestRunDispatchCycleBlockedPromotion:
         self, tmp_path, fake_forge
     ):
         config = self._config(tmp_path)
-        done_issue = _full_issue(1, labels=("status:done",), subtask_id="task-a")
+        done_issue = replace(
+            _full_issue(1, labels=("status:done",), subtask_id="task-a"), state="CLOSED"
+        )
         blocked_issue = _full_issue(
             2,
             labels=("status:blocked",),
@@ -193,7 +210,9 @@ class TestRunDispatchCycleBlockedPromotion:
 
     def test_resolves_depends_on_from_blocked_by(self, tmp_path, fake_forge):
         config = self._config(tmp_path)
-        done_issue = _full_issue(1, labels=("status:done",), subtask_id="task-a")
+        done_issue = replace(
+            _full_issue(1, labels=("status:done",), subtask_id="task-a"), state="CLOSED"
+        )
         blocked = _full_issue(
             2, labels=("status:blocked",), subtask_id="task-b", depends_on=()
         )
@@ -243,7 +262,9 @@ class TestRunDispatchCycleBlockedPromotion:
         """#236: 完了Issueが通常のGitHub運用でCloseされていても、
         status:done検索がstate="all"で呼ばれる限り依存解決できる。"""
         config = self._config(tmp_path)
-        done_issue = _full_issue(1, labels=("status:done",), subtask_id="task-a")
+        done_issue = replace(
+            _full_issue(1, labels=("status:done",), subtask_id="task-a"), state="CLOSED"
+        )
         blocked_issue = _full_issue(
             2,
             labels=("status:blocked",),
@@ -354,8 +375,23 @@ class TestRunDispatchCycleBlockedPromotion:
         mock_list = fake_forge.list_issues_by_label
         fake_forge.list_open_prs.reset_mock(side_effect=True)
         fake_forge.list_open_prs.return_value = []
+        merged_pr = PrRecord(
+            number=10,
+            head_ref="claude/issue-1-task-a",
+            changed_files=(),
+            state="MERGED",
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            closes_issue_numbers=(1,),
+            merged_at="2026-09-01T12:00:00Z",
+            merge_commit_oid="a" * 40,
+        )
         fake_forge.list_prs.reset_mock(side_effect=True)
-        fake_forge.list_prs.return_value = []
+        fake_forge.list_prs.return_value = [merged_pr]
+        fake_forge.list_merged_prs_for_base.reset_mock(side_effect=True)
+        fake_forge.list_merged_prs_for_base.side_effect = (
+            lambda base, **_: [merged_pr] if base == "parent/issue-100" else []
+        )
         fake_forge.list_comments.reset_mock(side_effect=True)
         fake_forge.list_comments.return_value = [
             {"body": outcome.render(), "created_at": "2026-01-01T00:00:00Z"}
@@ -479,7 +515,9 @@ class TestRunDispatchCycleBlockedPromotion:
 
     def test_dry_run_promotion_does_not_call_github(self, tmp_path, fake_forge):
         config = self._config(tmp_path, apply=False)
-        done_issue = _full_issue(1, labels=("status:done",), subtask_id="task-a")
+        done_issue = replace(
+            _full_issue(1, labels=("status:done",), subtask_id="task-a"), state="CLOSED"
+        )
         blocked_issue = _full_issue(
             2,
             labels=("status:blocked",),
