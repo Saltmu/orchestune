@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 from io import StringIO
@@ -9,6 +10,7 @@ import pytest
 
 import orchestune.infra.git_cli as git_cli
 from orchestune.infra.git_cli import (
+    DANGEROUS_GIT_ENV_VARS,
     GitResult,
     MergeProbeStatus,
     branch_changed_files,
@@ -22,41 +24,69 @@ from orchestune.infra.git_cli import (
 )
 
 
+def _isolated_git_env(isolated_gitconfig: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    for var in DANGEROUS_GIT_ENV_VARS:
+        env.pop(var, None)
+    env["GIT_CONFIG_GLOBAL"] = str(isolated_gitconfig)
+    env["GIT_CONFIG_COUNT"] = "1"
+    env["GIT_CONFIG_KEY_0"] = "core.filemode"
+    env["GIT_CONFIG_VALUE_0"] = "false"
+    return env
+
+
 @pytest.fixture(scope="session")
-def _git_repo_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def _git_repo_template(
+    tmp_path_factory: pytest.TempPathFactory, _isolated_gitconfig: Path
+) -> Path:
+    env = _isolated_git_env(_isolated_gitconfig)
     repo = tmp_path_factory.mktemp("git-template") / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), env=env, check=True)
     subprocess.run(
-        ["git", "config", "user.name", "Test User"], cwd=str(repo), check=True
+        ["git", "config", "user.name", "Test User"], cwd=str(repo), env=env, check=True
     )
     subprocess.run(
-        ["git", "config", "user.email", "test@example.com"], cwd=str(repo), check=True
+        ["git", "config", "user.email", "test@example.com"],
+        cwd=str(repo),
+        env=env,
+        check=True,
     )
     (repo / "README.md").write_text("initial\n", encoding="utf-8")
-    subprocess.run(["git", "add", "README.md"], cwd=str(repo), check=True)
-    subprocess.run(["git", "commit", "-m", "initial commit"], cwd=str(repo), check=True)
+    subprocess.run(["git", "add", "README.md"], cwd=str(repo), env=env, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "initial commit"], cwd=str(repo), env=env, check=True
+    )
     return repo
 
 
 @pytest.fixture(scope="session")
 def _git_remote_template(
-    tmp_path_factory: pytest.TempPathFactory, _git_repo_template: Path
+    tmp_path_factory: pytest.TempPathFactory,
+    _git_repo_template: Path,
+    _isolated_gitconfig: Path,
 ) -> tuple[Path, Path]:
+    env = _isolated_git_env(_isolated_gitconfig)
     base = tmp_path_factory.mktemp("git-remote-template")
     remote = base / "remote.git"
-    subprocess.run(["git", "init", "--bare", str(remote)], check=True)
+    subprocess.run(["git", "init", "--bare", str(remote)], env=env, check=True)
     subprocess.run(
         ["git", "symbolic-ref", "HEAD", "refs/heads/main"],
         cwd=str(remote),
+        env=env,
         check=True,
     )
     work = base / "work"
     shutil.copytree(_git_repo_template, work)
     subprocess.run(
-        ["git", "remote", "add", "origin", str(remote)], cwd=str(work), check=True
+        ["git", "remote", "add", "origin", str(remote)],
+        cwd=str(work),
+        env=env,
+        check=True,
     )
-    subprocess.run(["git", "push", "-u", "origin", "main"], cwd=str(work), check=True)
+    subprocess.run(
+        ["git", "push", "-u", "origin", "main"], cwd=str(work), env=env, check=True
+    )
     return remote, work
 
 

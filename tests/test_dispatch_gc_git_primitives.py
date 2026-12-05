@@ -33,6 +33,7 @@ from orchestune.dispatch.gc.completion import (
 from orchestune.dispatch.gc.zombies import (
     ZombieOrTimeoutReclaim as ExtractedZombieOrTimeoutReclaim,
 )
+from orchestune.infra.git_cli import DANGEROUS_GIT_ENV_VARS
 from orchestune.models import PrRecord
 from orchestune.worktree_ops.temp_branches import (
     prune_stale_integration_temp_branches,
@@ -40,34 +41,59 @@ from orchestune.worktree_ops.temp_branches import (
 from tests.dispatch_test_support import flat_active_worktree
 
 
+def _isolated_git_env(isolated_gitconfig: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    for var in DANGEROUS_GIT_ENV_VARS:
+        env.pop(var, None)
+    env["GIT_CONFIG_GLOBAL"] = str(isolated_gitconfig)
+    env["GIT_CONFIG_COUNT"] = "1"
+    env["GIT_CONFIG_KEY_0"] = "core.filemode"
+    env["GIT_CONFIG_VALUE_0"] = "false"
+    return env
+
+
 @pytest.fixture(scope="session")
-def _git_remote_template(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+def _git_remote_template(
+    tmp_path_factory: pytest.TempPathFactory, _isolated_gitconfig: Path
+) -> tuple[Path, Path]:
+    env = _isolated_git_env(_isolated_gitconfig)
     base = tmp_path_factory.mktemp("gc-git-remote-template")
     remote = base / "remote"
     remote.mkdir()
-    subprocess.run(["git", "init", "--bare"], cwd=str(remote), check=True)
+    subprocess.run(["git", "init", "--bare"], cwd=str(remote), env=env, check=True)
     subprocess.run(
-        ["git", "symbolic-ref", "HEAD", "refs/heads/main"], cwd=str(remote), check=True
+        ["git", "symbolic-ref", "HEAD", "refs/heads/main"],
+        cwd=str(remote),
+        env=env,
+        check=True,
     )
 
     local = base / "local"
     local.mkdir()
-    subprocess.run(["git", "init", "-b", "main"], cwd=str(local), check=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=str(local), env=env, check=True)
     subprocess.run(
-        ["git", "config", "user.name", "Test User"], cwd=str(local), check=True
+        ["git", "config", "user.name", "Test User"], cwd=str(local), env=env, check=True
     )
     subprocess.run(
-        ["git", "config", "user.email", "test@example.com"], cwd=str(local), check=True
+        ["git", "config", "user.email", "test@example.com"],
+        cwd=str(local),
+        env=env,
+        check=True,
     )
     (local / "file.txt").write_text("initial", encoding="utf-8")
-    subprocess.run(["git", "add", "file.txt"], cwd=str(local), check=True)
+    subprocess.run(["git", "add", "file.txt"], cwd=str(local), env=env, check=True)
     subprocess.run(
-        ["git", "commit", "-m", "initial commit"], cwd=str(local), check=True
+        ["git", "commit", "-m", "initial commit"], cwd=str(local), env=env, check=True
     )
     subprocess.run(
-        ["git", "remote", "add", "origin", str(remote)], cwd=str(local), check=True
+        ["git", "remote", "add", "origin", str(remote)],
+        cwd=str(local),
+        env=env,
+        check=True,
     )
-    subprocess.run(["git", "push", "origin", "main"], cwd=str(local), check=True)
+    subprocess.run(
+        ["git", "push", "origin", "main"], cwd=str(local), env=env, check=True
+    )
     return remote, local
 
 
