@@ -26,7 +26,19 @@ from tests.conftest import real_claim_fn, register_task_issue
 tmp_path = Path(tempfile.mkdtemp(prefix="orchestune-test-state-"))
 
 
-def _ctx(**overrides):
+def _config(base_dir: Path, forge=None, **overrides) -> DispatcherConfig:
+    defaults = dict(
+        parent_issue_number=100,
+        events_log_path=base_dir / "events.jsonl",
+        run_state_path=base_dir / "run_state.json",
+        worktree_root=base_dir / "worktrees",
+        forge=forge,
+    )
+    defaults.update(overrides)
+    return DispatcherConfig(**defaults)
+
+
+def _ctx(*, forge=None, **overrides):
     defaults = dict(
         run_state=RunState(active_worktrees={}),
         tasks_by_issue={},
@@ -35,12 +47,7 @@ def _ctx(**overrides):
         changes_requested_issue_numbers=set(),
         branch_by_issue_number={},
         prs=[],
-        config=DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-        ),
+        config=_config(tmp_path, forge=forge),
     )
     defaults.update(overrides)
     prs = defaults["prs"]
@@ -69,8 +76,11 @@ def _stack_view(
     dependency_resolution,
     ci_passed_pr_issue_numbers,
     branch_by_issue_number,
+    *,
+    forge=None,
 ):
     return _ctx(
+        forge=forge,
         tasks_by_issue=tasks_by_issue,
         dependency_resolution=dependency_resolution,
         ci_passed_pr_issue_numbers=ci_passed_pr_issue_numbers,
@@ -78,9 +88,9 @@ def _stack_view(
     )
 
 
-def _task(issue_number, subtask_id=None, yaml_error=False):
+def _task(issue_number, subtask_id=None, yaml_error=False, forge=None):
     resolved_subtask_id = subtask_id or f"task-{issue_number}"
-    register_task_issue(issue_number, resolved_subtask_id)
+    register_task_issue(issue_number, resolved_subtask_id, forge=forge)
     return Task(
         issue_number=issue_number,
         subtask_id=resolved_subtask_id,
@@ -111,33 +121,25 @@ class TestDecideYamlErrorTasks:
 class TestDecideTaskLaunchPlan:
     """decide層: githubやworktreeへの副作用なしで起動計画のみを算出する。"""
 
-    def test_uses_stack_base_branch_when_available(self, tmp_path):
-        task = _task(1)
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-        )
+    def test_uses_stack_base_branch_when_available(self, tmp_path, fake_forge):
+        task = _task(1, forge=fake_forge)
+        config = _config(tmp_path, forge=fake_forge)
         plans = _decide_task_launch_plan([task], {1: "claude/issue-0-task-0"}, config)
         assert len(plans) == 1
         assert plans[0].branch_name == "task/issue-1-task-1"
         assert plans[0].base_branch_for_launch == "claude/issue-0-task-0"
         assert plans[0].base_branch_for_state == "claude/issue-0-task-0"
 
-    def test_uses_parent_branch_when_configured(self, tmp_path):
-        task = _task(1)
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=99,
-        )
+    def test_uses_parent_branch_when_configured(self, tmp_path, fake_forge):
+        task = _task(1, forge=fake_forge)
+        config = _config(tmp_path, parent_issue_number=99, forge=fake_forge)
         plans = _decide_task_launch_plan([task], {}, config)
         assert plans[0].base_branch_for_launch == "parent/issue-99"
         assert plans[0].base_branch_for_state == "parent/issue-99"
 
-    def test_empty_subtask_id_matches_claims_canonical_fallback(self, tmp_path):
+    def test_empty_subtask_id_matches_claims_canonical_fallback(
+        self, tmp_path, fake_forge
+    ):
         """#943レビュー対応(Codex P2): 空subtask_idのフォールバックを
         claim_task側の`resolve_claim_subtask_id`（`task-{issue}`）に揃える。"""
         task = Task(
@@ -152,16 +154,13 @@ class TestDecideTaskLaunchPlan:
             created_at="2023-01-01T00:00:00+00:00",
             depends_on=(),
         )
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-        )
+        config = _config(tmp_path, forge=fake_forge)
         plans = _decide_task_launch_plan([task], {}, config)
         assert plans[0].branch_name == "task/issue-1-task-1"
 
-    def test_cloud_routine_target_falls_back_to_claude_prefix(self, tmp_path):
+    def test_cloud_routine_target_falls_back_to_claude_prefix(
+        self, tmp_path, fake_forge
+    ):
         """#2065: `cloud-routine` ターゲット時のみ、ルーチン側のデフォルト
         push 制限（`claude/` のみ許可）に合わせて `claude/` へフォールバックする。
         それ以外のターゲットは既定の `task/` を使う（上記テスト群）。"""
@@ -169,18 +168,16 @@ class TestDecideTaskLaunchPlan:
             ClaudeCodeCloudRoutineDispatchTarget,
         )
 
-        task = _task(1)
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
+        task = _task(1, forge=fake_forge)
+        config = _config(
+            tmp_path,
             dispatch_target=ClaudeCodeCloudRoutineDispatchTarget("rid", "rtok"),
+            forge=fake_forge,
         )
         plans = _decide_task_launch_plan([task], {}, config)
         assert plans[0].branch_name == "claude/issue-1-task-1"
 
-    def test_resolves_execution_selection_in_plan(self, tmp_path):
+    def test_resolves_execution_selection_in_plan(self, tmp_path, fake_forge):
         from orchestune.dispatch.execution_profiles import (
             ExecutionProfileConfig,
             TargetExecutionConfig,
@@ -212,16 +209,14 @@ class TestDecideTaskLaunchPlan:
             LocalProcessDispatchTarget,
         )
 
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
+        config = _config(
+            tmp_path,
             execution_profile_config=profile_config,
             dispatch_target=LocalProcessDispatchTarget(
                 log_dir=tmp_path / "logs",
                 local_cmd=CLAUDE_CLI_LOCAL_CMD_TEMPLATE,
             ),
+            forge=fake_forge,
         )
 
         plans = _decide_task_launch_plan([task], {}, config)
@@ -235,14 +230,14 @@ class TestDecideTaskLaunchPlan:
 class TestDecideDuplicateCandidates:
     """decide層: git ls-remoteの読み取りのみで重複判定し、githubへの書き込みは行わない。"""
 
-    def test_no_existing_pr_is_not_duplicate(self):
+    def test_no_existing_pr_is_not_duplicate(self, fake_forge):
         task = _task(1)
-        decisions = _decide_duplicate_candidates([task], _ctx())
+        decisions = _decide_duplicate_candidates([task], _ctx(forge=fake_forge))
         assert len(decisions) == 1
         assert decisions[0].is_duplicate is False
         assert decisions[0].existing_pr is None
 
-    def test_existing_pr_without_completion_history_is_duplicate(self):
+    def test_existing_pr_without_completion_history_is_duplicate(self, fake_forge):
         task = _task(1)
         pr = PrRecord(
             number=5,
@@ -252,6 +247,7 @@ class TestDecideDuplicateCandidates:
             is_cross_repository=False,
         )
         ctx = _ctx(
+            forge=fake_forge,
             run_state=RunState(active_worktrees={}, completed_worktrees=[]),
             prs=[pr],
         )
@@ -259,7 +255,7 @@ class TestDecideDuplicateCandidates:
         assert decisions[0].is_duplicate is True
         assert decisions[0].existing_pr is pr
 
-    def test_unrelated_closes_issue_pr_is_not_duplicate(self):
+    def test_unrelated_closes_issue_pr_is_not_duplicate(self, fake_forge):
         task = _task(1)
         pr = PrRecord(
             number=6,
@@ -268,6 +264,7 @@ class TestDecideDuplicateCandidates:
             closes_issue_numbers=(1,),
         )
         ctx = _ctx(
+            forge=fake_forge,
             run_state=RunState(active_worktrees={}, completed_worktrees=[]),
             prs=[pr],
         )
@@ -275,7 +272,7 @@ class TestDecideDuplicateCandidates:
         assert decisions[0].is_duplicate is False
         assert decisions[0].existing_pr is None
 
-    def test_orchestune_branch_closes_issue_pr_is_duplicate(self):
+    def test_orchestune_branch_closes_issue_pr_is_duplicate(self, fake_forge):
         task = _task(1)
         pr = PrRecord(
             number=7,
@@ -285,6 +282,7 @@ class TestDecideDuplicateCandidates:
             is_cross_repository=False,
         )
         ctx = _ctx(
+            forge=fake_forge,
             run_state=RunState(active_worktrees={}, completed_worktrees=[]),
             prs=[pr],
         )
@@ -292,7 +290,9 @@ class TestDecideDuplicateCandidates:
         assert decisions[0].is_duplicate is True
         assert decisions[0].existing_pr is pr
 
-    def test_non_claude_prefixed_orchestune_shaped_branch_is_duplicate(self):
+    def test_non_claude_prefixed_orchestune_shaped_branch_is_duplicate(
+        self, fake_forge
+    ):
         """#777: 安全弁（Closes一致フォールバック）は`claude/`固定から
         `issue-{N}-{subtask_id}`形状一致へ広がったため、Codex等が作成した
         同形状のブランチも重複として認識できる。"""
@@ -305,6 +305,7 @@ class TestDecideDuplicateCandidates:
             is_cross_repository=False,
         )
         ctx = _ctx(
+            forge=fake_forge,
             run_state=RunState(active_worktrees={}, completed_worktrees=[]),
             prs=[pr],
         )
@@ -312,7 +313,7 @@ class TestDecideDuplicateCandidates:
         assert decisions[0].is_duplicate is True
         assert decisions[0].existing_pr is pr
 
-    def test_closes_issue_pr_with_non_shaped_branch_is_not_duplicate(self):
+    def test_closes_issue_pr_with_non_shaped_branch_is_not_duplicate(self, fake_forge):
         """#777の安全弁: `Closes #N`とだけ書かれた無関係PRは、head_refが
         `issue-{N}-{subtask_id}`形状に一致しない限り重複として誤検出しては
         ならない（無条件に全プレフィックスを許すわけではない）。誤検出すると
@@ -326,6 +327,7 @@ class TestDecideDuplicateCandidates:
             is_cross_repository=False,
         )
         ctx = _ctx(
+            forge=fake_forge,
             run_state=RunState(active_worktrees={}, completed_worktrees=[]),
             prs=[pr],
         )
@@ -333,7 +335,7 @@ class TestDecideDuplicateCandidates:
         assert decisions[0].is_duplicate is False
         assert decisions[0].existing_pr is None
 
-    def test_ls_remote_failure_is_treated_as_duplicate(self, monkeypatch):
+    def test_ls_remote_failure_is_treated_as_duplicate(self, monkeypatch, fake_forge):
         task = _task(1)
         pr = PrRecord(
             number=5,
@@ -364,6 +366,7 @@ class TestDecideDuplicateCandidates:
             _raise,
         )
         ctx = _ctx(
+            forge=fake_forge,
             run_state=run_state,
             prs=[pr],
         )
@@ -372,7 +375,7 @@ class TestDecideDuplicateCandidates:
 
 
 class TestApplyTaskLaunches:
-    def test_invalid_subtask_id_blocks_only_affected_task(self, tmp_path):
+    def test_invalid_subtask_id_blocks_only_affected_task(self, tmp_path, fake_forge):
         from unittest.mock import MagicMock
 
         from orchestune.dispatch.launch.service import _apply_task_launches
@@ -381,8 +384,8 @@ class TestApplyTaskLaunches:
             default_dry_run_command_builder,
         )
 
-        ok_task = _task(1, subtask_id="valid-task")
-        bad_task = _task(2, subtask_id="invalid task@")
+        ok_task = _task(1, subtask_id="valid-task", forge=fake_forge)
+        bad_task = _task(2, subtask_id="invalid task@", forge=fake_forge)
 
         plans = [
             TaskLaunchPlan(ok_task, "claude/issue-1-valid-task", None, "origin/main"),
@@ -394,13 +397,7 @@ class TestApplyTaskLaunches:
         dispatch_target = LocalProcessDispatchTarget(
             default_dry_run_command_builder, log_dir=tmp_path / "logs"
         )
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            dispatch_target=dispatch_target,
-        )
+        config = _config(tmp_path, dispatch_target=dispatch_target, forge=fake_forge)
         run_state = RunState(active_worktrees={})
 
         with (
@@ -411,8 +408,8 @@ class TestApplyTaskLaunches:
             ),
             patch("orchestune.infra.git_cli.subprocess.run") as mock_run,
             patch("orchestune.dispatch.targets.subprocess.Popen") as mock_popen,
-            patch("fake_forge_proxy.active_fake_forge.add_label") as mock_add_label,
-            patch("fake_forge_proxy.active_fake_forge.add_comment") as mock_add_comment,
+            patch.object(fake_forge, "add_label") as mock_add_label,
+            patch.object(fake_forge, "add_comment") as mock_add_comment,
         ):
             mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
             mock_popen.return_value.pid = 4_201_234
@@ -430,7 +427,9 @@ class TestApplyTaskLaunches:
         assert mock_add_comment.call_args[0][0] == 2
 
     def test_active_worktree_started_at_uses_dispatch_boundary_time_not_cycle_now(
-        self, tmp_path
+        self,
+        tmp_path,
+        fake_forge,
     ):
         """#262レビュー対応 Reproducer: ActiveWorktree.started_atがサイクル共通の
         `now`だと、各タスクの実起動（cloud routine fire等）は必ずそれより後の
@@ -448,18 +447,12 @@ class TestApplyTaskLaunches:
             default_dry_run_command_builder,
         )
 
-        task = _task(1, subtask_id="task-1")
+        task = _task(1, subtask_id="task-1", forge=fake_forge)
         plans = [TaskLaunchPlan(task, "claude/issue-1-task-1", None, "origin/main")]
         dispatch_target = LocalProcessDispatchTarget(
             default_dry_run_command_builder, log_dir=tmp_path / "logs"
         )
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            dispatch_target=dispatch_target,
-        )
+        config = _config(tmp_path, dispatch_target=dispatch_target, forge=fake_forge)
         run_state = RunState(active_worktrees={})
         cycle_now = 1_000.0
         dispatch_boundary_time = 1_050.0
@@ -487,7 +480,9 @@ class TestApplyTaskLaunches:
         assert active.launch.started_at == dispatch_boundary_time
         assert active.launch.started_at != cycle_now
 
-    def test_apply_task_launches_passes_base_branch_to_target(self, tmp_path):
+    def test_apply_task_launches_passes_base_branch_to_target(
+        self, tmp_path, fake_forge
+    ):
         from unittest.mock import MagicMock
 
         from orchestune.dispatch.launch.service import _apply_task_launches
@@ -504,7 +499,7 @@ class TestApplyTaskLaunches:
             status_labels=("status:queued",),
             created_at="2023-01-01T00:00:00+00:00",
         )
-        register_task_issue(1, "task-1", parent={"number": 700})
+        register_task_issue(1, "task-1", parent={"number": 700}, forge=fake_forge)
         plans = [
             TaskLaunchPlan(
                 task,
@@ -517,12 +512,11 @@ class TestApplyTaskLaunches:
             log_dir=tmp_path / "logs",
             local_cmd="runner --base {base_branch} --issue {issue_number}",
         )
-        config = DispatcherConfig(
+        config = _config(
+            tmp_path,
             parent_issue_number=700,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             dispatch_target=target,
+            forge=fake_forge,
         )
         run_state = RunState(active_worktrees={})
 
@@ -549,7 +543,9 @@ class TestApplyTaskLaunches:
             "1",
         ]
 
-    def test_active_worktree_records_execution_selection_fields(self, tmp_path):
+    def test_active_worktree_records_execution_selection_fields(
+        self, tmp_path, fake_forge
+    ):
         from unittest.mock import MagicMock
 
         from orchestune.dispatch.execution_profiles import ExecutionSelection
@@ -559,7 +555,7 @@ class TestApplyTaskLaunches:
             default_dry_run_command_builder,
         )
 
-        register_task_issue(1, "task-1")
+        register_task_issue(1, "task-1", forge=fake_forge)
         task = Task(
             issue_number=1,
             subtask_id="task-1",
@@ -590,13 +586,7 @@ class TestApplyTaskLaunches:
         dispatch_target = LocalProcessDispatchTarget(
             default_dry_run_command_builder, log_dir=tmp_path / "logs"
         )
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            dispatch_target=dispatch_target,
-        )
+        config = _config(tmp_path, dispatch_target=dispatch_target, forge=fake_forge)
         run_state = RunState(active_worktrees={})
 
         with (
@@ -624,7 +614,9 @@ class TestApplyTaskLaunches:
         )
 
     def test_invalid_subtask_id_with_resolved_dependency_is_not_requeued_on_next_cycle(
-        self, tmp_path
+        self,
+        tmp_path,
+        fake_forge,
     ):
         """不正なsubtask_idを持つタスクが解決済み依存関係を持っていても、1サイクル目で
         status:blocked-human-reviewに遷移し、2サイクル目以降にstatus:queuedへ自動昇格
@@ -640,7 +632,7 @@ class TestApplyTaskLaunches:
         )
 
         # 解決済みの依存先dep-taskを持つ不正タスク(issue #2)
-        bad_task = _task(2, subtask_id="invalid task@")
+        bad_task = _task(2, subtask_id="invalid task@", forge=fake_forge)
         bad_task = Task(
             issue_number=2,
             subtask_id="invalid task@",
@@ -664,13 +656,7 @@ class TestApplyTaskLaunches:
         dispatch_target = LocalProcessDispatchTarget(
             default_dry_run_command_builder, log_dir=tmp_path / "logs"
         )
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            dispatch_target=dispatch_target,
-        )
+        config = _config(tmp_path, dispatch_target=dispatch_target, forge=fake_forge)
         run_state = RunState(active_worktrees={})
 
         added_labels = []
@@ -686,11 +672,12 @@ class TestApplyTaskLaunches:
             ),
             patch("orchestune.infra.git_cli.subprocess.run") as mock_run,
             patch("orchestune.dispatch.targets.subprocess.Popen") as mock_popen,
-            patch(
-                "fake_forge_proxy.active_fake_forge.add_label",
+            patch.object(
+                fake_forge,
+                "add_label",
                 side_effect=fake_add_label,
             ),
-            patch("fake_forge_proxy.active_fake_forge.add_comment"),
+            patch.object(fake_forge, "add_comment"),
         ):
             mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
             mock_popen.return_value.pid = 4_201_234
@@ -712,7 +699,9 @@ class TestApplyTaskLaunchesLabelOrdering:
     順だと、途中でプロセスがクラッシュした場合にIssueがどのstatus:*ラベルも
     持たない状態になり、以降のどのサイクルからも発見できなくなる。"""
 
-    def test_success_path_adds_in_progress_before_removing_queued(self, tmp_path):
+    def test_success_path_adds_in_progress_before_removing_queued(
+        self, tmp_path, fake_forge
+    ):
         from unittest.mock import MagicMock
 
         from orchestune.dispatch.launch.service import _apply_task_launches
@@ -721,18 +710,12 @@ class TestApplyTaskLaunchesLabelOrdering:
             default_dry_run_command_builder,
         )
 
-        task = _task(1, subtask_id="task-1")
+        task = _task(1, subtask_id="task-1", forge=fake_forge)
         plans = [TaskLaunchPlan(task, "claude/issue-1-task-1", None, "origin/main")]
         dispatch_target = LocalProcessDispatchTarget(
             default_dry_run_command_builder, log_dir=tmp_path / "logs"
         )
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            dispatch_target=dispatch_target,
-        )
+        config = _config(tmp_path, dispatch_target=dispatch_target, forge=fake_forge)
         run_state = RunState(active_worktrees={})
         call_order: list[tuple[str, str]] = []
 
@@ -744,12 +727,14 @@ class TestApplyTaskLaunchesLabelOrdering:
             ),
             patch("orchestune.infra.git_cli.subprocess.run") as mock_run,
             patch("orchestune.dispatch.targets.subprocess.Popen") as mock_popen,
-            patch(
-                "fake_forge_proxy.active_fake_forge.add_label",
+            patch.object(
+                fake_forge,
+                "add_label",
                 side_effect=lambda issue, label: call_order.append(("add", label)),
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.remove_label",
+            patch.object(
+                fake_forge,
+                "remove_label",
                 side_effect=lambda issue, label: call_order.append(("remove", label)),
             ),
         ):
@@ -771,14 +756,16 @@ class TestApplyTaskLaunchesLabelOrdering:
             ("remove", "status:queued"),
         ]
 
-    def test_failure_path_adds_new_status_before_removing_queued(self, tmp_path):
+    def test_failure_path_adds_new_status_before_removing_queued(
+        self, tmp_path, fake_forge
+    ):
         from orchestune.dispatch.launch.service import _apply_task_launches
         from orchestune.dispatch.targets import (
             LocalProcessDispatchTarget,
             default_dry_run_command_builder,
         )
 
-        bad_task = _task(1, subtask_id="invalid task@")
+        bad_task = _task(1, subtask_id="invalid task@", forge=fake_forge)
         plans = [
             TaskLaunchPlan(
                 bad_task, "claude/issue-1-invalid task@", None, "origin/main"
@@ -787,13 +774,7 @@ class TestApplyTaskLaunchesLabelOrdering:
         dispatch_target = LocalProcessDispatchTarget(
             default_dry_run_command_builder, log_dir=tmp_path / "logs"
         )
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            dispatch_target=dispatch_target,
-        )
+        config = _config(tmp_path, dispatch_target=dispatch_target, forge=fake_forge)
         run_state = RunState(active_worktrees={})
         call_order: list[tuple[str, str]] = []
 
@@ -803,15 +784,17 @@ class TestApplyTaskLaunchesLabelOrdering:
                 autospec=True,
                 return_value=False,
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.add_label",
+            patch.object(
+                fake_forge,
+                "add_label",
                 side_effect=lambda issue, label: call_order.append(("add", label)),
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.remove_label",
+            patch.object(
+                fake_forge,
+                "remove_label",
                 side_effect=lambda issue, label: call_order.append(("remove", label)),
             ),
-            patch("fake_forge_proxy.active_fake_forge.add_comment"),
+            patch.object(fake_forge, "add_comment"),
         ):
             _apply_task_launches(
                 plans, run_state, 1000.0, config, claim_fn=real_claim_fn(config)
@@ -824,28 +807,25 @@ class TestApplyTaskLaunchesLabelOrdering:
 
 
 class TestApplyYamlErrorBlockingLabelOrdering:
-    def test_adds_blocked_before_removing_queued(self, tmp_path):
+    def test_adds_blocked_before_removing_queued(self, tmp_path, fake_forge):
         from orchestune.dispatch.launch.service import _apply_yaml_error_blocking
 
-        task = _task(1, subtask_id="task-1", yaml_error=True)
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-        )
+        task = _task(1, subtask_id="task-1", yaml_error=True, forge=fake_forge)
+        config = _config(tmp_path, forge=fake_forge)
         call_order: list[tuple[str, str]] = []
 
         with (
-            patch(
-                "fake_forge_proxy.active_fake_forge.add_label",
+            patch.object(
+                fake_forge,
+                "add_label",
                 side_effect=lambda issue, label: call_order.append(("add", label)),
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.remove_label",
+            patch.object(
+                fake_forge,
+                "remove_label",
                 side_effect=lambda issue, label: call_order.append(("remove", label)),
             ),
-            patch("fake_forge_proxy.active_fake_forge.add_comment"),
+            patch.object(fake_forge, "add_comment"),
         ):
             _apply_yaml_error_blocking([task], config)
 
@@ -857,7 +837,7 @@ class TestLaunchSelectedTasks:
     リファクタリング後も、decide+applyの薄いラッパーとしての挙動が維持されることを
     LaunchContext経由の呼び出しで検証する。"""
 
-    def test_launches_selected_task_via_launch_context(self, tmp_path):
+    def test_launches_selected_task_via_launch_context(self, tmp_path, fake_forge):
         from unittest.mock import MagicMock
 
         from orchestune.dispatch.launch.service import (
@@ -869,17 +849,11 @@ class TestLaunchSelectedTasks:
             default_dry_run_command_builder,
         )
 
-        task = _task(1, subtask_id="task-1")
+        task = _task(1, subtask_id="task-1", forge=fake_forge)
         dispatch_target = LocalProcessDispatchTarget(
             default_dry_run_command_builder, log_dir=tmp_path / "logs"
         )
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            dispatch_target=dispatch_target,
-        )
+        config = _config(tmp_path, dispatch_target=dispatch_target, forge=fake_forge)
         run_state = RunState(active_worktrees={})
         ctx = LaunchContext(
             selected=[task],
@@ -900,8 +874,8 @@ class TestLaunchSelectedTasks:
             ),
             patch("orchestune.infra.git_cli.subprocess.run") as mock_run,
             patch("orchestune.dispatch.targets.subprocess.Popen") as mock_popen,
-            patch("fake_forge_proxy.active_fake_forge.add_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_comment"),
+            patch.object(fake_forge, "add_label"),
+            patch.object(fake_forge, "add_comment"),
         ):
             mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
             mock_popen.return_value.pid = 4_201_234
@@ -910,19 +884,16 @@ class TestLaunchSelectedTasks:
         assert selected == [task]
         assert "1" in run_state.active_worktrees
 
-    def test_blocks_yaml_error_candidate_not_included_in_selected(self, tmp_path):
+    def test_blocks_yaml_error_candidate_not_included_in_selected(
+        self, tmp_path, fake_forge
+    ):
         from orchestune.dispatch.launch.service import (
             LaunchContext,
             _launch_selected_tasks,
         )
 
-        bad_task = _task(1, subtask_id="bad-task", yaml_error=True)
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-        )
+        bad_task = _task(1, subtask_id="bad-task", yaml_error=True, forge=fake_forge)
+        config = _config(tmp_path, forge=fake_forge)
         run_state = RunState(active_worktrees={})
         ctx = LaunchContext(
             selected=[],
@@ -935,9 +906,9 @@ class TestLaunchSelectedTasks:
         )
 
         with (
-            patch("fake_forge_proxy.active_fake_forge.add_label") as mock_add_label,
-            patch("fake_forge_proxy.active_fake_forge.remove_label"),
-            patch("fake_forge_proxy.active_fake_forge.add_comment"),
+            patch.object(fake_forge, "add_label") as mock_add_label,
+            patch.object(fake_forge, "remove_label"),
+            patch.object(fake_forge, "add_comment"),
         ):
             selected = _launch_selected_tasks(ctx)
 
@@ -946,7 +917,7 @@ class TestLaunchSelectedTasks:
 
 
 class TestGetStackEligibleTasks:
-    def test_uses_context_tasks_by_issue_over_raw_yaml_depends_on(self):
+    def test_uses_context_tasks_by_issue_over_raw_yaml_depends_on(self, fake_forge):
         """Issue #252: _get_stack_eligible_tasks が parse_task_from_issue で raw YAML を
         再パースせず、tasks_by_issue の context 済み Task（GitHub native blocked_by が反映されたもの）
         を優先して採用することを検証する。"""
@@ -978,13 +949,14 @@ class TestGetStackEligibleTasks:
                 dependency_resolution,
                 {1},
                 {1: "claude/issue-1-gh-native-dep"},
+                forge=fake_forge,
             ),
         )
 
         assert eligible_tasks == [task2]
         assert base_branches == {2: "claude/issue-1-gh-native-dep"}
 
-    def test_excludes_task_that_still_has_status_in_progress(self):
+    def test_excludes_task_that_still_has_status_in_progress(self, fake_forge):
         # #381レビュー対応(Codex P2): stacked launch成功時のtransition_status_label
         # がadd(status:in-progress)後のremove(status:blocked)に失敗すると、
         # Issueがstatus:blocked/status:in-progressを同時に持つ中断状態のまま
@@ -1015,12 +987,15 @@ class TestGetStackEligibleTasks:
                 dependency_resolution,
                 {1},
                 {1: "claude/issue-1-dep-task"},
+                forge=fake_forge,
             ),
         )
 
         assert eligible_tasks == []
 
-    def test_respects_unpassed_native_blocked_by_even_if_yaml_dep_passed(self):
+    def test_respects_unpassed_native_blocked_by_even_if_yaml_dep_passed(
+        self, fake_forge
+    ):
         """GitHub blocked_byの依存先がCI未通過の場合、YAMLの依存先がCI通過していても
         スタッキング対象外となることを検証する。"""
         task1 = _task(1, subtask_id="gh-unpassed-dep")
@@ -1064,13 +1039,14 @@ class TestGetStackEligibleTasks:
                 dependency_resolution,
                 {3},
                 {3: "claude/issue-0-yaml", 1: "claude/issue-1-gh"},
+                forge=fake_forge,
             ),
         )
 
         assert eligible_tasks == []
         assert base_branches == {}
 
-    def test_fails_closed_when_native_blocker_missing_from_mapping(self):
+    def test_fails_closed_when_native_blocker_missing_from_mapping(self, fake_forge):
         """Codex Review 指摘: blocked_by に複数Issue (例: 1, 3) が含まれるが、
         一部のIssue (3) が cycle context / mapping に含まれず省略されている場合、
         既知のblocker (1) が CI 通過していても fail closed となりスタッキング対象外となることを検証する。"""
@@ -1102,13 +1078,16 @@ class TestGetStackEligibleTasks:
                 dependency_resolution,
                 {1},
                 {1: "claude/issue-1-dep-1"},
+                forge=fake_forge,
             ),
         )
 
         assert eligible_tasks == []
         assert base_branches == {}
 
-    def test_same_subtask_id_in_different_epic_does_not_stack_across_epics(self):
+    def test_same_subtask_id_in_different_epic_does_not_stack_across_epics(
+        self, fake_forge
+    ):
         """#799: 別EPIC（別parent）が同名subtask_idを使っていても、
         スタッキング起動のbase選定が取り違わない。"""
         # Two different EPICs (parent 100 and parent 200) each have their own
@@ -1168,6 +1147,7 @@ class TestGetStackEligibleTasks:
                     900: "claude/issue-900-backend-api",
                     1: "claude/issue-1-backend-api",
                 },
+                forge=fake_forge,
             ),
         )
 

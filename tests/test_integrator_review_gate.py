@@ -323,14 +323,14 @@ class TestDigestAndCommentFormatting:
         assert "再レビュー・判断表の補完" in row
         assert "`orchestune complete --apply` を再実行" in row
         assert (
-            "https://github.com/Saltmu/orchestune/blob/main/docs/ja/usage.md#45-子レビュー証跡ゲート"
+            "https://github.com/Saltmu/orchestune/blob/main/docs/ja/usage/dispatch-and-integration.md#25-子レビュー証跡ゲートと第2層セマンティックレビューゲート"
             in row
         )
         assert (
-            "https://github.com/Saltmu/orchestune/blob/main/docs/en/usage.md#45-child-review-evidence-gate"
+            "https://github.com/Saltmu/orchestune/blob/main/docs/en/usage/dispatch-and-integration.md#25-child-review-evidence-gate-and-layer-2-semantic-review-gate"
             in row
         )
-        assert "§4.5" in row
+        assert "§2.5" in row
 
     @pytest.mark.parametrize(
         ("reason", "instruction"),

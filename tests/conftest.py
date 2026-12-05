@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import functools
 import subprocess
-import sys
 import tempfile
 import threading
 from collections.abc import Callable, Iterator, Sequence
@@ -427,48 +426,6 @@ def fake_forge(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return forge
 
 
-_FAKE_FORGE_MIGRATION_TESTS = frozenset(
-    {
-        "test_dispatch_reconciliation_recovery.py",
-        "test_dispatch_reconciliation_promotions.py",
-        "test_dispatch_rebase.py",
-        "test_dispatch_rebase_git.py",
-        "test_dispatch_rebase_stacking.py",
-        "test_dispatch_recovery.py",
-        "test_dispatch_recovery_restoration.py",
-        "test_dispatch_locks.py",
-        "test_dispatch_launch_basic.py",
-        "test_dispatch_launch_persistence.py",
-        "test_dispatch_launch_claim_mapping.py",
-    }
-)
-_FAKE_FORGE_MIGRATION_MODULES = (
-    "orchestune.dispatch.actor_verification",
-    "orchestune.dispatch.config.model",
-    "orchestune.ledger.escalation",
-    "orchestune.dispatch.rebase",
-)
-
-
-@pytest.fixture(autouse=True)
-def inject_fake_forge_for_dispatch_migration(
-    request: pytest.FixtureRequest,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Route Issue #625 tests' default forge construction to their shared fake."""
-    if request.path.name not in _FAKE_FORGE_MIGRATION_TESTS:
-        return
-
-    from fake_forge_proxy import active_fake_forge
-
-    fake_forge = request.getfixturevalue("fake_forge")
-    active_fake_forge.forge = fake_forge
-    for module_name in _FAKE_FORGE_MIGRATION_MODULES:
-        module = sys.modules.get(module_name)
-        if module is not None:
-            monkeypatch.setattr(module, "GitHubForge", lambda: fake_forge)
-
-
 _CLAIM_WORKSPACE_STUB_TESTS = frozenset(
     {
         "test_dispatch_launch_basic.py",
@@ -491,7 +448,6 @@ _CLAIM_WORKSPACE_STUB_TESTS = frozenset(
 def stub_claim_workspace_git_repo(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
 ) -> None:
     """#943: dispatchのlaunchがclaim_task経由になったことで、これらのテストは
     `orchestune.claim.workspace.resolve_claim_workspace`（内部で
@@ -518,6 +474,8 @@ def stub_claim_workspace_git_repo(
     """
     if request.path.name not in _CLAIM_WORKSPACE_STUB_TESTS:
         return
+
+    tmp_path = request.getfixturevalue("tmp_path")
 
     from orchestune.claim import service as claim_service
     from orchestune.claim import workspace as claim_workspace
@@ -556,16 +514,18 @@ def real_claim_fn(config: DispatcherConfig) -> Callable[[Any, str], Any]:
     return _claim_fn
 
 
-def register_task_issue(issue_number: int, subtask_id: str, **overrides: Any) -> None:
+def register_task_issue(
+    issue_number: int,
+    subtask_id: str,
+    forge: MagicMock | None = None,
+    **overrides: Any,
+) -> None:
     """#943: dispatch launchはclaim_taskを経由してforgeからIssueを再取得する
     ようになったため、`_apply_task_launches`を通す既存テストが引き続き成功する
     には、テストが手で組み立てた`Task`と一致するIssueRecord（同じsubtask_id/
     status:queuedラベル）が共有fake forgeへ登録されている必要がある。純粋な
     decide層テスト（forgeを使わない、または`spec=Forge`のMagicMockでない
     forgeを使う）では何もしない。"""
-    from fake_forge_proxy import active_fake_forge
-
-    forge = active_fake_forge.forge
     if not isinstance(forge, MagicMock):
         return
     try:
@@ -807,70 +767,111 @@ def forge() -> GitHubForge:
     return GitHubForge()
 
 
-@pytest.fixture(autouse=True)
-def _stub_file_lock_by_default(request: pytest.FixtureRequest):
-    """Avoid process-wide fcntl contention except in lock-specific tests."""
-    if request.node.get_closest_marker("uses_real_file_lock") is not None:
+_use_real_file_lock: bool = False
+_use_real_lock_assertion: bool = False
+_allow_real_forge: bool = False
+
+
+@contextlib.contextmanager
+def _in_memory_run_state_lock(
+    lock_path: Path,
+    *args: Any,
+    **kwargs: Any,
+) -> Iterator[None]:
+    from orchestune.infra.process_utils import _get_run_state_lock_state
+
+    norm_path = Path(lock_path).resolve()
+    state = _get_run_state_lock_state(norm_path)
+    current_thread = threading.get_ident()
+
+    with state.cond:
+        while state.owner_thread is not None and state.owner_thread != current_thread:
+            state.cond.wait()
+        if state.owner_thread == current_thread:
+            state.count += 1
+        else:
+            state.owner_thread = current_thread
+            state.count = 1
+    try:
         yield
-        return
-
-    @contextlib.contextmanager
-    def _in_memory_run_state_lock(
-        lock_path: Path,
-        *args: Any,
-        **kwargs: Any,
-    ) -> Iterator[None]:
-        from orchestune.infra.process_utils import _get_run_state_lock_state
-
-        norm_path = Path(lock_path).resolve()
-        state = _get_run_state_lock_state(norm_path)
-        current_thread = threading.get_ident()
-
+    finally:
         with state.cond:
-            while (
-                state.owner_thread is not None and state.owner_thread != current_thread
-            ):
-                state.cond.wait()
-            if state.owner_thread == current_thread:
-                state.count += 1
-            else:
-                state.owner_thread = current_thread
-                state.count = 1
-        try:
-            yield
-        finally:
-            with state.cond:
-                state.count -= 1
-                if state.count == 0:
-                    state.owner_thread = None
-                    state.cond.notify_all()
+            state.count -= 1
+            if state.count == 0:
+                state.owner_thread = None
+                state.cond.notify_all()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _install_lock_stubs_session():
+    """Install session-wide lock wrappers controlled by per-test flags."""
+    from orchestune.dispatch.cycle import run as cycle_run
+    from orchestune.integrator import coordinator as integrator_coordinator
+    from orchestune.integrator import steps as integrator_steps
+    from orchestune.ledger import run_state as ledger_run_state
+
+    orig_run_state_lock = cycle_run.run_state_lock
+    orig_coord_file_lock = integrator_coordinator.file_lock
+    orig_steps_file_lock = integrator_steps.file_lock
+    orig_assert_lock = ledger_run_state.assert_run_state_lock_held
+
+    def _run_state_lock_wrapper(lock_path: Path, *args: Any, **kwargs: Any):
+        if _use_real_file_lock:
+            return orig_run_state_lock(lock_path, *args, **kwargs)
+        return _in_memory_run_state_lock(lock_path, *args, **kwargs)
+
+    def _coord_file_lock_wrapper(lock_path: Path, *args: Any, **kwargs: Any):
+        if _use_real_file_lock:
+            return orig_coord_file_lock(lock_path, *args, **kwargs)
+        return contextlib.nullcontext()
+
+    def _steps_file_lock_wrapper(lock_path: Path, *args: Any, **kwargs: Any):
+        if _use_real_file_lock:
+            return orig_steps_file_lock(lock_path, *args, **kwargs)
+        return contextlib.nullcontext()
+
+    def _assert_lock_wrapper(*args: Any, **kwargs: Any) -> None:
+        if _use_real_lock_assertion:
+            orig_assert_lock(*args, **kwargs)
 
     with (
+        patch("orchestune.dispatch.cycle.run.run_state_lock", _run_state_lock_wrapper),
+        patch("orchestune.integrator.coordinator.file_lock", _coord_file_lock_wrapper),
+        patch("orchestune.integrator.steps.file_lock", _steps_file_lock_wrapper),
         patch(
-            "orchestune.dispatch.cycle.run.run_state_lock",
-            _in_memory_run_state_lock,
-        ),
-        patch(
-            "orchestune.integrator.coordinator.file_lock",
-            lambda _lock_path: contextlib.nullcontext(),
-        ),
-        patch(
-            "orchestune.integrator.steps.file_lock",
-            lambda _lock_path: contextlib.nullcontext(),
+            "orchestune.ledger.run_state.assert_run_state_lock_held",
+            _assert_lock_wrapper,
         ),
     ):
         yield
 
 
 @pytest.fixture(autouse=True)
-def _stub_run_state_lock_assertion_by_default(request: pytest.FixtureRequest):
-    """Keep focused unit tests independent of cycle-level lock orchestration."""
-    if request.node.get_closest_marker("uses_run_state_lock_assertion") is not None:
+def _stub_file_lock_by_default(request: pytest.FixtureRequest):
+    """Avoid process-wide fcntl contention except in lock-specific tests."""
+    global _use_real_file_lock
+    if request.node.get_closest_marker("uses_real_file_lock") is None:
         yield
         return
-
-    with patch("orchestune.ledger.run_state.assert_run_state_lock_held"):
+    _use_real_file_lock = True
+    try:
         yield
+    finally:
+        _use_real_file_lock = False
+
+
+@pytest.fixture(autouse=True)
+def _stub_run_state_lock_assertion_by_default(request: pytest.FixtureRequest):
+    """Keep focused unit tests independent of cycle-level lock orchestration."""
+    global _use_real_lock_assertion
+    if request.node.get_closest_marker("uses_run_state_lock_assertion") is None:
+        yield
+        return
+    _use_real_lock_assertion = True
+    try:
+        yield
+    finally:
+        _use_real_lock_assertion = False
 
 
 _ROOT_EVENTS_LOG = Path(__file__).resolve().parent.parent / "events.jsonl"
@@ -884,21 +885,52 @@ def _events_log_state(path: Path) -> tuple[float, int] | None:
         return None
 
 
-@pytest.fixture(autouse=True)
-def _guard_events_log_path(monkeypatch: pytest.MonkeyPatch):
-    """Ensure tests do not create or modify 'events.jsonl' in the repository root."""
-    orig_init = DispatcherConfig.__init__
+@pytest.fixture(scope="session", autouse=True)
+def _install_config_guards_session():
+    """Install session-wide DispatcherConfig/IntegratorConfig isolation guards."""
+    orig_dispatcher_init = DispatcherConfig.__init__
+    orig_integrator_init = IntegratorConfig.__init__
 
-    def guarded_init(self: DispatcherConfig, *args: Any, **kwargs: Any) -> None:
-        orig_init(self, *args, **kwargs)
+    def guarded_dispatcher_init(
+        self: DispatcherConfig, *args: Any, **kwargs: Any
+    ) -> None:
+        orig_dispatcher_init(self, *args, **kwargs)
         if self.events_log_path == Path("events.jsonl"):
             pytest.fail(
                 "DispatcherConfig initialized with default events_log_path ('events.jsonl'). "
                 "Specify events_log_path=tmp_path / 'events.jsonl' in tests for isolation."
             )
+        if not _allow_real_forge and type(self.forge) is GitHubForge:
+            pytest.fail(
+                "DispatcherConfig initialized with real GitHubForge (forge=None fallback). "
+                "Specify forge=fake_forge or use the fake_forge fixture in tests for isolation, "
+                "or mark with @pytest.mark.uses_real_forge if intentionally testing real forge creation."
+            )
 
-    monkeypatch.setattr(DispatcherConfig, "__init__", guarded_init)
+    def guarded_integrator_init(
+        self: IntegratorConfig, *args: Any, **kwargs: Any
+    ) -> None:
+        orig_integrator_init(self, *args, **kwargs)
+        if not _allow_real_forge and type(self.forge) is GitHubForge:
+            pytest.fail(
+                "IntegratorConfig initialized with real GitHubForge (forge=None fallback). "
+                "Specify forge=fake_forge or use the integrator_env fixture in tests for isolation, "
+                "or mark with @pytest.mark.uses_real_forge if intentionally testing real forge creation."
+            )
 
+    mp = pytest.MonkeyPatch()
+    mp.setattr(DispatcherConfig, "__init__", guarded_dispatcher_init)
+    mp.setattr(IntegratorConfig, "__init__", guarded_integrator_init)
+    try:
+        yield
+    finally:
+        mp.undo()
+
+
+@pytest.fixture(autouse=True)
+def _guard_events_log_path(monkeypatch: pytest.MonkeyPatch):
+    """Ensure tests do not create or modify 'events.jsonl' in the repository root."""
+    _ = monkeypatch
     state_before = _events_log_state(_ROOT_EVENTS_LOG)
     yield
     state_after = _events_log_state(_ROOT_EVENTS_LOG)
@@ -915,42 +947,17 @@ def _guard_events_log_path(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
-def _guard_forge_fallback(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-):
+def _guard_forge_fallback(request: pytest.FixtureRequest):
     """Ensure tests do not construct DispatcherConfig or IntegratorConfig with real GitHubForge."""
-    if request.node.get_closest_marker("uses_real_forge") is not None:
+    global _allow_real_forge
+    if request.node.get_closest_marker("uses_real_forge") is None:
         yield
         return
-
-    orig_dispatcher_init = DispatcherConfig.__init__
-    orig_integrator_init = IntegratorConfig.__init__
-
-    def guarded_dispatcher_init(
-        self: DispatcherConfig, *args: Any, **kwargs: Any
-    ) -> None:
-        orig_dispatcher_init(self, *args, **kwargs)
-        if type(self.forge) is GitHubForge:
-            pytest.fail(
-                "DispatcherConfig initialized with real GitHubForge (forge=None fallback). "
-                "Specify forge=fake_forge or use the fake_forge fixture in tests for isolation, "
-                "or mark with @pytest.mark.uses_real_forge if intentionally testing real forge creation."
-            )
-
-    def guarded_integrator_init(
-        self: IntegratorConfig, *args: Any, **kwargs: Any
-    ) -> None:
-        orig_integrator_init(self, *args, **kwargs)
-        if type(self.forge) is GitHubForge:
-            pytest.fail(
-                "IntegratorConfig initialized with real GitHubForge (forge=None fallback). "
-                "Specify forge=fake_forge or use the integrator_env fixture in tests for isolation, "
-                "or mark with @pytest.mark.uses_real_forge if intentionally testing real forge creation."
-            )
-
-    monkeypatch.setattr(DispatcherConfig, "__init__", guarded_dispatcher_init)
-    monkeypatch.setattr(IntegratorConfig, "__init__", guarded_integrator_init)
-    yield
+    _allow_real_forge = True
+    try:
+        yield
+    finally:
+        _allow_real_forge = False
 
 
 @pytest.fixture(autouse=True)

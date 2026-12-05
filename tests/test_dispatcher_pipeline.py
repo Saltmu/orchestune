@@ -19,7 +19,6 @@ import pytest
 
 from orchestune.consistency.models import RepairStatus
 from orchestune.consistency.repairs.execution import COMMAND_REQUEUE
-from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import (
     ForgeFailureCompletion,
     PromotionEvent,
@@ -49,6 +48,7 @@ from orchestune.ledger.run_state import (
 )
 from orchestune.models import PrRecord, Task
 from orchestune.outcome_record import OutcomeRecord
+from tests.dispatch_test_factories import make_dispatcher_config
 from tests.dispatch_test_support import make_footprint_issue as _issue
 from tests.dispatch_test_support import (
     make_test_active_worktree,
@@ -211,14 +211,8 @@ class TestRecoveredActiveTask:
         self, tmp_path, fake_forge
     ):
         """Supervisor の typed repair が実行資源のないタスクを再キューする。"""
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            log_dir=tmp_path / "logs",
-            apply=True,
-            task_timeout_seconds=60,
+        config = make_dispatcher_config(
+            tmp_path, log_dir=tmp_path / "logs", apply=True, task_timeout_seconds=60
         )
         issue = _issue(1, labels=("status:in-progress",), subtask_id="task-a")
 
@@ -279,14 +273,7 @@ class TestRecoveredActiveTask:
     def test_next_cycle_completes_recovered_task_when_closing_pr_appears(
         self, tmp_path, fake_forge
     ):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            log_dir=tmp_path / "logs",
-            apply=True,
-        )
+        config = make_dispatcher_config(tmp_path, log_dir=tmp_path / "logs", apply=True)
         active = make_test_active_worktree(
             issue_number=1,
             branch="task/issue-1-task-a",
@@ -355,12 +342,7 @@ class TestDispatcherLocking:
     def test_run_dispatch_cycle_raises_runtime_error_if_locked(
         self, tmp_path, fake_forge
     ):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            apply=False,
-        )
+        config = make_dispatcher_config(tmp_path, apply=False)
         lock_path = Path(config.run_state_path).with_suffix(".lock")
         lock_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -393,15 +375,12 @@ class TestLaunchOrderingCrashSafety:
     def test_run_state_is_persisted_before_label_transition_and_survives_crash(
         self, tmp_path, fake_forge
     ):
-        config = DispatcherConfig(
-            parent_issue_number=100,
+        config = make_dispatcher_config(
+            tmp_path,
             max_concurrent=2,
             max_launches_per_window=2,
             window_seconds=3600,
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
-            events_log_path=tmp_path / "events.jsonl",
             apply=True,
         )
         queued_issue = _issue(1)
@@ -495,15 +474,13 @@ class TestStaleActiveEntryReconciliation:
             ),
             run_state_path,
         )
-        config = DispatcherConfig(
-            parent_issue_number=100,
+        config = make_dispatcher_config(
+            tmp_path,
             max_concurrent=0,
             max_launches_per_window=0,
             window_seconds=3600,
             run_state_path=run_state_path,
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
-            events_log_path=tmp_path / "events.jsonl",
             apply=True,
         )
         # 起動処理自体はcreate_worktree_and_launch成功後の何らかの時点で
@@ -568,15 +545,12 @@ class TestPreventDuplicateSessions:
         mock_remove_label = fake_forge.remove_label
         mock_list_prs = fake_forge.list_open_prs
         mock_list_issues = fake_forge.list_issues_by_label
-        config = DispatcherConfig(
-            parent_issue_number=100,
+        config = make_dispatcher_config(
+            tmp_path,
             max_concurrent=2,
             max_launches_per_window=2,
             window_seconds=3600,
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
-            events_log_path=tmp_path / "events.jsonl",
             apply=True,
             forge=fake_forge,
         )
@@ -636,15 +610,12 @@ class TestPreventDuplicateSessions:
         mock_remove_label = fake_forge.remove_label
         mock_list_prs = fake_forge.list_open_prs
         mock_list_issues = fake_forge.list_issues_by_label
-        config = DispatcherConfig(
-            parent_issue_number=100,
+        config = make_dispatcher_config(
+            tmp_path,
             max_concurrent=2,
             max_launches_per_window=2,
             window_seconds=3600,
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
-            events_log_path=tmp_path / "events.jsonl",
             apply=True,
             forge=fake_forge,
         )
@@ -685,15 +656,12 @@ class TestPreventDuplicateSessions:
     def test_ls_remote_uses_existing_pr_head_ref_for_closes_issue_match(
         self, tmp_path, fake_forge
     ):
-        config = DispatcherConfig(
-            parent_issue_number=100,
+        config = make_dispatcher_config(
+            tmp_path,
             max_concurrent=2,
             max_launches_per_window=2,
             window_seconds=3600,
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
-            events_log_path=tmp_path / "events.jsonl",
             apply=True,
         )
         queued_issue = _issue(1, subtask_id="task-1")
@@ -794,15 +762,12 @@ class TestPreventDuplicateSessions:
         self, tmp_path, fake_forge
     ):
         """ls-remoteが例外等で失敗した場合は、安全のため重複とみなして起動をスキップする。"""
-        config = DispatcherConfig(
-            parent_issue_number=100,
+        config = make_dispatcher_config(
+            tmp_path,
             max_concurrent=2,
             max_launches_per_window=2,
             window_seconds=3600,
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
-            events_log_path=tmp_path / "events.jsonl",
             apply=True,
         )
         # すでに過去の完了履歴があり、かつオープンなPRがあるタスク

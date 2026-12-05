@@ -108,6 +108,6 @@ The consistency status kernel derives lifecycle vocabulary from the status-machi
 
 - Its invariant/planner/fresh executor protect FINAL and ESCALATION labels, retain the exact done+queued rollback exception, and honor promotion holds for initialization and conflict repair.
 - The executor persists and verifies Intents; its transition-table warning is observational only.
-- Supervisor pass/cycle distinction and bounded convergence assumptions are documented in [status labels](../status-labels.md#status-reconciliation-safety-and-convergence-1218).
+- Supervisor pass/cycle distinction and bounded convergence assumptions are documented in [status labels](./status-label-model.md#status-reconciliation-safety-and-convergence-1218).
 
 Policy choices in RuleChain, GC, rebase and Integrator remain separate.

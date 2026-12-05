@@ -12,7 +12,6 @@ from unittest.mock import ANY, MagicMock, patch
 import pytest
 
 from orchestune.dag.models import compile_extra_ignore_patterns
-from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import (
     AlreadyForcedSerialDeviation,
     ForcedSerialDeviation,
@@ -40,6 +39,7 @@ from orchestune.dispatch.targets import (
 )
 from orchestune.forge import ForgeAuthError
 from orchestune.models import Task
+from tests.dispatch_test_factories import make_dispatcher_config
 
 
 class TestDecideSemanticReviewEnabled:
@@ -219,11 +219,8 @@ class TestRunSemanticIntegrator:
         pass
 
     def test_enables_semantic_review_for_cloud_routine_target(self, tmp_path):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
+        config = make_dispatcher_config(
+            tmp_path,
             dispatch_target=ClaudeCodeCloudRoutineDispatchTarget("rid", "rtok"),
             semantic_review_mode="advisory",
         )
@@ -250,11 +247,8 @@ class TestRunSemanticIntegrator:
         mock_coordinator_cls.assert_called_once_with(config.dispatch_target)
 
     def test_disables_semantic_review_when_flag_off(self, tmp_path):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
+        config = make_dispatcher_config(
+            tmp_path,
             dispatch_target=ClaudeCodeCloudRoutineDispatchTarget("rid", "rtok"),
             semantic_review_mode="advisory",
         )
@@ -273,11 +267,8 @@ class TestRunSemanticIntegrator:
         assert integrator_config.enable_semantic_review is False
 
     def test_disables_semantic_review_for_non_cloud_routine_target(self, tmp_path):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
+        config = make_dispatcher_config(
+            tmp_path,
             dispatch_target=LocalProcessDispatchTarget(log_dir=tmp_path / "logs"),
             semantic_review_mode="advisory",
         )
@@ -309,13 +300,8 @@ class TestRunSemanticIntegrator:
         ]
         for target in targets:
             for flag in (True, False):
-                config = DispatcherConfig(
-                    parent_issue_number=100,
-                    events_log_path=tmp_path / "events.jsonl",
-                    run_state_path=tmp_path / "run_state.json",
-                    worktree_root=tmp_path / "worktrees",
-                    dispatch_target=target,
-                    semantic_review_mode="required",
+                config = make_dispatcher_config(
+                    tmp_path, dispatch_target=target, semantic_review_mode="required"
                 )
                 integrator_cfg = _build_integrator_config(
                     config, semantic_review_enabled=flag
@@ -329,11 +315,8 @@ class TestRunSemanticIntegrator:
             _build_integrator_config,
         )
 
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
+        config = make_dispatcher_config(
+            tmp_path,
             dispatch_target=ClaudeCodeCloudRoutineDispatchTarget("rid", "rtok"),
             semantic_review_mode="off",
         )
@@ -344,11 +327,8 @@ class TestRunSemanticIntegrator:
     def test_propagates_ci_command_from_dispatcher_config(self, tmp_path):
         """#394: `DispatcherConfig.ci_command`が`IntegratorConfig.ci_command`
         へそのまま伝播すること。"""
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
+        config = make_dispatcher_config(
+            tmp_path,
             dispatch_target=LocalProcessDispatchTarget(log_dir=tmp_path / "logs"),
             ci_command=["make", "ci"],
         )
@@ -371,11 +351,8 @@ class TestRunSemanticIntegrator:
         footprint衝突を明示的な依存関係と組み合わせて偽のDagCycleErrorを
         誘発しうる（dispatch_rebase.py/provisioning.pyと同じ回帰）。"""
         ignore_patterns = compile_extra_ignore_patterns([r"(^|/)package\.json$"])
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
+        config = make_dispatcher_config(
+            tmp_path,
             dispatch_target=LocalProcessDispatchTarget(log_dir=tmp_path / "logs"),
             dag_ignore_patterns=ignore_patterns,
         )
@@ -394,11 +371,8 @@ class TestRunSemanticIntegrator:
     def test_dag_ignore_patterns_default_empty_when_unset(self, tmp_path):
         """#407: `DispatcherConfig.dag_ignore_patterns`未設定時は
         `IntegratorConfig.dag_ignore_patterns`も空タプルのまま。"""
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
+        config = make_dispatcher_config(
+            tmp_path,
             dispatch_target=LocalProcessDispatchTarget(log_dir=tmp_path / "logs"),
         )
         mock_instance = MagicMock()
@@ -416,11 +390,8 @@ class TestRunSemanticIntegrator:
     def test_propagates_dag_similarity_threshold_from_dispatcher_config(self, tmp_path):
         """#407/#415レビュー指摘: `DispatcherConfig.dag_similarity_threshold`が
         `IntegratorConfig.dag_similarity_threshold`へそのまま伝播すること。"""
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
+        config = make_dispatcher_config(
+            tmp_path,
             dispatch_target=LocalProcessDispatchTarget(log_dir=tmp_path / "logs"),
             dag_similarity_threshold=0.1,
         )
@@ -442,11 +413,8 @@ class TestRunSemanticIntegrator:
         のまま。"""
         from orchestune.dag.similarity import DEFAULT_SIMILARITY_THRESHOLD
 
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
+        config = make_dispatcher_config(
+            tmp_path,
             dispatch_target=LocalProcessDispatchTarget(log_dir=tmp_path / "logs"),
         )
         mock_instance = MagicMock()
@@ -466,11 +434,8 @@ class TestRunSemanticIntegrator:
     def test_ci_command_none_when_unset(self, tmp_path):
         """#394: `DispatcherConfig.ci_command`未設定時は`IntegratorConfig.ci_command`
         も`None`のままで、Integrator側の既定値フォールバックに委ねる。"""
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
+        config = make_dispatcher_config(
+            tmp_path,
             dispatch_target=LocalProcessDispatchTarget(log_dir=tmp_path / "logs"),
         )
         mock_instance = MagicMock()
@@ -487,11 +452,8 @@ class TestRunSemanticIntegrator:
 
     def test_propagates_child_review_gate_from_dispatcher_config(self, tmp_path):
         """#1031: DispatcherConfig.child_review_gate が IntegratorConfig へ伝播すること。"""
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
+        config = make_dispatcher_config(
+            tmp_path,
             dispatch_target=LocalProcessDispatchTarget(log_dir=tmp_path / "logs"),
             child_review_gate="off",
         )
@@ -512,11 +474,8 @@ class TestRunSemanticIntegrator:
         非再試行の WARNING PhaseResult として処理されること。"""
         from orchestune.integrator.types import IntegrationStatus
 
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
+        config = make_dispatcher_config(
+            tmp_path,
             dispatch_target=LocalProcessDispatchTarget(log_dir=tmp_path / "logs"),
         )
         mock_instance = MagicMock()
@@ -536,12 +495,7 @@ class TestRunSemanticIntegrator:
         assert result.report == {"status": IntegrationStatus.REVIEW_GATE_BLOCKED}
 
     def test_returns_none_and_warns_on_failure(self, capsys, tmp_path):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-        )
+        config = make_dispatcher_config(tmp_path)
         with patch(
             "orchestune.dispatch.pre_scheduling_integration.Integrator",
             autospec=True,
@@ -556,12 +510,7 @@ class TestRunSemanticIntegrator:
         assert "boom" in capsys.readouterr().err
 
     def test_returns_retryable_failure_when_report_has_failed_tasks(self, tmp_path):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-        )
+        config = make_dispatcher_config(tmp_path)
         mock_instance = MagicMock()
         mock_instance.run.return_value = {"status": "failure", "failed": ["task-1"]}
         with patch(
@@ -592,12 +541,7 @@ class TestRunSemanticIntegrator:
         """#207: パイプラインが早期returnするエラーステータスは`failed`キーを
         伴わないため、ホワイトリスト方式（success/no_done_tasks以外は失敗）で
         判定されなければならない。"""
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-        )
+        config = make_dispatcher_config(tmp_path)
         mock_instance = MagicMock()
         mock_instance.run.return_value = {"status": error_status, "error": "boom"}
         with patch(
@@ -614,12 +558,7 @@ class TestRunSemanticIntegrator:
 
     @pytest.mark.parametrize("success_status", ["success", "no_done_tasks"])
     def test_returns_success_for_whitelisted_statuses(self, success_status, tmp_path):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-        )
+        config = make_dispatcher_config(tmp_path)
         mock_instance = MagicMock()
         mock_instance.run.return_value = {"status": success_status}
         with patch(
@@ -634,12 +573,7 @@ class TestRunSemanticIntegrator:
         assert result.retryable is False
 
     def test_returns_fatal_failure_on_forge_auth_error(self, capsys, tmp_path):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-        )
+        config = make_dispatcher_config(tmp_path)
         result = _run_semantic_integrator(
             config,
             semantic_review_enabled=False,
@@ -661,13 +595,7 @@ class TestProcessParentCompletion:
         pass
 
     def test_returns_report_on_success(self, tmp_path):
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=100,
-            apply=True,
-        )
+        config = make_dispatcher_config(tmp_path, apply=True)
         with patch(
             "orchestune.dispatch.postcycle.process_parent_completion",
             autospec=True,
@@ -690,13 +618,7 @@ class TestProcessParentCompletion:
         )
 
     def test_returns_none_and_warns_on_failure(self, capsys, tmp_path):
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=100,
-            apply=True,
-        )
+        config = make_dispatcher_config(tmp_path, apply=True)
         with patch(
             "orchestune.dispatch.postcycle.process_parent_completion",
             autospec=True,
@@ -711,13 +633,7 @@ class TestProcessParentCompletion:
         assert "boom" in capsys.readouterr().err
 
     def test_returns_fatal_failure_on_forge_auth_error(self, capsys, tmp_path):
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=100,
-            apply=True,
-        )
+        config = make_dispatcher_config(tmp_path, apply=True)
         result = _process_parent_completion(
             config, auth_error=ForgeAuthError("auth-failed")
         )
@@ -783,14 +699,7 @@ class TestPostEventLogComment:
 
     def test_posts_comment_with_selected_tasks_rendered(self, tmp_path):
         """#402レビュー指摘: selected分岐の整形が未検証だった。"""
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=100,
-            apply=True,
-            forge=MagicMock(),
-        )
+        config = make_dispatcher_config(tmp_path, apply=True, forge=MagicMock())
         report = CycleReport(
             selected=[self._task(issue_number=42, subtask_id="task-x")],
             quota_slots_available=1,
@@ -812,14 +721,7 @@ class TestPostEventLogComment:
         self, tmp_path
     ):
         """#402レビュー指摘: completion/promotion分岐の整形が未検証だった。"""
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=100,
-            apply=True,
-            forge=MagicMock(),
-        )
+        config = make_dispatcher_config(tmp_path, apply=True, forge=MagicMock())
         report = CycleReport(
             selected=[],
             quota_slots_available=1,
@@ -848,14 +750,7 @@ class TestPostEventLogComment:
         self, tmp_path
     ):
         """#1296: the comment must not present a late report as this cycle's change."""
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=100,
-            apply=True,
-            forge=MagicMock(),
-        )
+        config = make_dispatcher_config(tmp_path, apply=True, forge=MagicMock())
         report = CycleReport(
             selected=[],
             quota_slots_available=1,
@@ -889,14 +784,7 @@ class TestPostEventLogComment:
         force-serial状態が続く限り毎サイクル同じ内容のコメントが投稿され、
         本来このガードが防ぐはずの「空コメントで埋め尽くされる」問題が
         非空コメントで再現してしまう。"""
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=100,
-            apply=True,
-            forge=MagicMock(),
-        )
+        config = make_dispatcher_config(tmp_path, apply=True, forge=MagicMock())
         report = CycleReport(
             selected=[],
             quota_slots_available=1,
@@ -919,14 +807,7 @@ class TestPostEventLogComment:
     def test_posts_comment_when_deviation_events_include_a_new_action(self, tmp_path):
         """定常状態の逸脱イベントに混ざっていても、`forced_serial`/`recomputed`
         のような新しい判断・状態遷移を表すイベントがあれば投稿する。"""
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=100,
-            apply=True,
-            forge=MagicMock(),
-        )
+        config = make_dispatcher_config(tmp_path, apply=True, forge=MagicMock())
         report = CycleReport(
             selected=[],
             quota_slots_available=1,
@@ -951,14 +832,7 @@ class TestPostEventLogComment:
         assert "already_forced_serial" not in posted_body
 
     def test_posts_comment_when_cycle_has_events(self, tmp_path):
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=100,
-            apply=True,
-            forge=MagicMock(),
-        )
+        config = make_dispatcher_config(tmp_path, apply=True, forge=MagicMock())
 
         result = _post_event_log_comment(config, self._report_with_events())
 
@@ -972,14 +846,7 @@ class TestPostEventLogComment:
     def test_skips_comment_when_cycle_has_no_events(self, tmp_path):
         """頻繁なディスパッチサイクルで親Issueが空コメントに埋め尽くされる
         のを防ぐため、何も起きなかったサイクルではコメントを投稿しない。"""
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=100,
-            apply=True,
-            forge=MagicMock(),
-        )
+        config = make_dispatcher_config(tmp_path, apply=True, forge=MagicMock())
 
         result = _post_event_log_comment(config, self._empty_report())
 
@@ -990,14 +857,7 @@ class TestPostEventLogComment:
         assert result.report["posted"] is False
 
     def _config(self, tmp_path):
-        return DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=100,
-            apply=True,
-            forge=MagicMock(),
-        )
+        return make_dispatcher_config(tmp_path, apply=True, forge=MagicMock())
 
     def test_includes_the_skipped_task_summary(self, tmp_path):
         """#787: 起動されなかったタスクの理由を親Issueのサイクルコメントに載せる。"""
@@ -1037,14 +897,7 @@ class TestPostEventLogComment:
         config.forge.add_comment.assert_not_called()
 
     def test_returns_retryable_failure_when_add_comment_raises(self, tmp_path, capsys):
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=100,
-            apply=True,
-            forge=MagicMock(),
-        )
+        config = make_dispatcher_config(tmp_path, apply=True, forge=MagicMock())
         config.forge.add_comment.side_effect = RuntimeError("boom")
 
         result = _post_event_log_comment(config, self._report_with_events())
@@ -1056,13 +909,7 @@ class TestPostEventLogComment:
         assert "boom" in capsys.readouterr().err
 
     def test_returns_fatal_failure_on_forge_auth_error(self, tmp_path, capsys):
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=100,
-            apply=True,
-        )
+        config = make_dispatcher_config(tmp_path, apply=True)
 
         result = _post_event_log_comment(
             config,
@@ -1078,14 +925,8 @@ class TestPostEventLogComment:
 
     def test_child_review_gate_off_warning_in_report_comment(self, tmp_path):
         """#1031: child_review_gate == 'off' のとき、ディスパッチサイクルレポートに警告が記載されること。"""
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=100,
-            apply=True,
-            child_review_gate="off",
-            forge=MagicMock(),
+        config = make_dispatcher_config(
+            tmp_path, apply=True, child_review_gate="off", forge=MagicMock()
         )
         result = _post_event_log_comment(config, self._report_with_events())
 
@@ -1108,15 +949,14 @@ class TestPostEventLogComment:
 def test_final_acceptance_reviewer_wiring(tmp_path, provider, target, mode, expected):
     from types import SimpleNamespace
 
-    config = DispatcherConfig(
-        parent_issue_number=100,
+    config = make_dispatcher_config(
+        tmp_path,
         apply=True,
         forge=MagicMock(),
         dispatch_target=SimpleNamespace(target_name=target),
         semantic_review_provider=provider,
         semantic_review_mode="off",
         final_acceptance_review=mode,
-        events_log_path=tmp_path / "events.jsonl",
     )
     with patch(
         "orchestune.dispatch.postcycle.process_parent_completion",

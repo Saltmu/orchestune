@@ -58,4 +58,4 @@ and if a fix advances HEAD, re-run CI, push, and the backend command before `orc
 
 - MCP posting: [docs/en/review-protocols.md#mcp-posting-github-mcp--app](../../../docs/en/review-protocols.md#mcp-posting-github-mcp--app)
 - Terminal judgment posting: [docs/en/review-protocols.md#terminal-judgment-posting-round-limit](../../../docs/en/review-protocols.md#terminal-judgment-posting-round-limit)
-- Trigger failure diagnosis: [docs/en/usage.md#resuming-and-replacing-review-triggers](../../../docs/en/usage.md#resuming-and-replacing-review-triggers)
+- Trigger failure diagnosis: [docs/en/usage/claim-and-complete.md#resuming-and-replacing-review-triggers](../../../docs/en/usage/claim-and-complete.md#resuming-and-replacing-review-triggers)

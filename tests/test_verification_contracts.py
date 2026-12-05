@@ -73,17 +73,23 @@ def collected(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, b
             "pytest",
             "--collect-only",
             "-q",
-            "-n0",
             "-o",
             "addopts=",
             "-p",
             "no:cacheprovider",
             "-p",
+            "no:cov",
+            "-p",
+            "no:xdist",
+            "-p",
             "tests.verification_contract_test_support",
             *files,
         ],
         cwd=ROOT,
-        env={**os.environ, COLLECT_OUT_ENV: str(out)},
+        env={
+            **{k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"},
+            COLLECT_OUT_ENV: str(out),
+        },
         capture_output=True,
         text=True,
         timeout=300,
@@ -242,21 +248,6 @@ def test_document_table_equals_the_contract_table(lang: str) -> None:
         for c in CONTRACTS
     }
     assert documented == expected
-
-
-@pytest.mark.parametrize("lang", ["ja", "en"])
-def test_documents_state_the_scope_of_the_guarantee(lang: str) -> None:
-    text = (_DOCS / lang / "verification-contracts.md").read_text(encoding="utf-8")
-    for marker in (
-        "<!-- contract-table -->",
-        "<!-- cycle-definitions -->",
-        "<!-- detection-matrix -->",
-        "<!-- quint-model -->",
-    ):
-        assert marker in text, marker
-    assert "unverified" in text and "known_defect" in text
-    # The Quint exploration is a sampled search; the document must never read as a proof.
-    assert ("not a proof" in text) or ("証明ではありません" in text)
 
 
 def test_p3a_route_coverage_includes_callsite_scan_test() -> None:

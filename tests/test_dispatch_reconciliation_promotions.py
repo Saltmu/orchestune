@@ -88,7 +88,7 @@ class _IssuesStub:
 
 
 class TestCollectActiveConflictSubtaskIds:
-    def test_skips_active_worktree_without_matching_task(self, tmp_path):
+    def test_skips_active_worktree_without_matching_task(self, tmp_path, fake_forge):
         active = _active(issue_number=99)
         run_state = RunState(active_worktrees={"w1": active})
         ctx = _ctx(tasks_by_issue={})
@@ -108,7 +108,9 @@ class TestCollectActiveConflictSubtaskIds:
 
         assert result == set()
 
-    def test_skips_active_worktree_when_task_has_no_subtask_id(self, tmp_path):
+    def test_skips_active_worktree_when_task_has_no_subtask_id(
+        self, tmp_path, fake_forge
+    ):
         task = _task(issue_number=1, subtask_id="")
         active = _active(issue_number=1)
         run_state = RunState(active_worktrees={"w1": active})
@@ -129,7 +131,7 @@ class TestCollectActiveConflictSubtaskIds:
 
         assert result == set()
 
-    def test_fail_closed_when_deviation_undetectable(self, tmp_path):
+    def test_fail_closed_when_deviation_undetectable(self, tmp_path, fake_forge):
         """deviatedがNone（検出不能エラー）の場合は全サブタスクを競合中として扱う。"""
         task = _task(issue_number=1, subtask_id="task-a")
         active = _active(issue_number=1)
@@ -154,7 +156,9 @@ class TestCollectActiveConflictSubtaskIds:
 
         assert result == {"task-a", "task-b"}
 
-    def test_adds_blocked_subtask_ids_from_recomputed_conflicts(self, tmp_path):
+    def test_adds_blocked_subtask_ids_from_recomputed_conflicts(
+        self, tmp_path, fake_forge
+    ):
         task = _task(issue_number=1, subtask_id="task-a", footprint=("a.py",))
         active = _active(
             issue_number=1,
@@ -204,7 +208,7 @@ class TestCollectActiveConflictSubtaskIds:
             ignore_patterns=config.dag_ignore_patterns,
         )
 
-    def test_conflict_without_blocked_subtask_id_is_ignored(self, tmp_path):
+    def test_conflict_without_blocked_subtask_id_is_ignored(self, tmp_path, fake_forge):
         task = _task(issue_number=1, subtask_id="task-a")
         active = _active(issue_number=1)
         run_state = RunState(active_worktrees={"w1": active})
@@ -240,7 +244,7 @@ class TestCollectActiveConflictSubtaskIds:
 
         assert result == set()
 
-    def test_fail_closed_when_recompute_raises(self, tmp_path):
+    def test_fail_closed_when_recompute_raises(self, tmp_path, fake_forge):
         task = _task(issue_number=1, subtask_id="task-a")
         active = _active(issue_number=1)
         run_state = RunState(active_worktrees={"w1": active})
@@ -282,7 +286,9 @@ class TestCollectActiveConflictSubtaskIds:
             risk_reasons=(),
         )
 
-    def test_dag_ignore_patterns_suppresses_recompute_conflict(self, tmp_path):
+    def test_dag_ignore_patterns_suppresses_recompute_conflict(
+        self, tmp_path, fake_forge
+    ):
         """#398/#404: orchestune-dag向けのdag_ignore_patternsは、
         dispatcherの実行時DAG再計算（reconciliation側）にも適用され、
         初回検証で無視される設定のファイルの衝突を誤って競合検知しないこと。"""
@@ -328,7 +334,9 @@ class TestCollectActiveConflictSubtaskIds:
             )
         assert result_with_ignore == set()
 
-    def test_dag_similarity_threshold_is_forwarded_to_recompute(self, tmp_path):
+    def test_dag_similarity_threshold_is_forwarded_to_recompute(
+        self, tmp_path, fake_forge
+    ):
         """#407/#415レビュー指摘: dag_similarity_thresholdもdag_ignore_patterns
         と同様にreconciliation側の実行時DAG再計算へ伝搬させること。"""
         task = _task(issue_number=1, subtask_id="task-a", footprint=("src/only_a.py",))
@@ -396,7 +404,7 @@ class TestHandleBlockedRecomputeRecovery:
         )
         return forge, run_state, ctx, config, _IssuesStub([subject, dependency])
 
-    def test_returns_empty_when_no_blocked_recompute_issues(self, tmp_path):
+    def test_returns_empty_when_no_blocked_recompute_issues(self, tmp_path, fake_forge):
         run_state = RunState(active_worktrees={})
         ctx = _ctx()
         config = DispatcherConfig(
@@ -415,7 +423,7 @@ class TestHandleBlockedRecomputeRecovery:
 
         assert result == []
 
-    def test_issue_without_matching_task_is_skipped(self, tmp_path):
+    def test_issue_without_matching_task_is_skipped(self, tmp_path, fake_forge):
         run_state = RunState(active_worktrees={})
         ctx = _ctx(tasks_by_issue={})
         config = DispatcherConfig(
@@ -426,24 +434,20 @@ class TestHandleBlockedRecomputeRecovery:
             apply=True,
         )
 
-        with (
-            patch("fake_forge_proxy.active_fake_forge.remove_label") as mock_remove,
-            patch("fake_forge_proxy.active_fake_forge.add_label") as mock_add,
-        ):
-            result = _handle_blocked_recompute_recovery(
-                _IssuesStub(
-                    [_issue(1, labels=("status:blocked-recompute", "status:blocked"))]
-                ),
-                run_state,
-                ctx,
-                config,
-            )
+        result = _handle_blocked_recompute_recovery(
+            _IssuesStub(
+                [_issue(1, labels=("status:blocked-recompute", "status:blocked"))]
+            ),
+            run_state,
+            ctx,
+            config,
+        )
 
-        mock_remove.assert_not_called()
-        mock_add.assert_not_called()
+        fake_forge.remove_label.assert_not_called()
+        fake_forge.add_label.assert_not_called()
         assert result == []
 
-    def test_closed_issue_with_blocked_recompute_is_skipped(self, tmp_path):
+    def test_closed_issue_with_blocked_recompute_is_skipped(self, tmp_path, fake_forge):
         """#865: クローズ済みIssueがstatus:blocked-recomputeを持っていても、
         自動復帰処理でstatus:queuedへ再投入されないよう除外される。"""
         task = _task(
@@ -462,22 +466,18 @@ class TestHandleBlockedRecomputeRecovery:
         closed_issue = _issue(
             1, labels=("status:blocked-recompute", "status:blocked"), state="CLOSED"
         )
-        with (
-            patch("fake_forge_proxy.active_fake_forge.remove_label") as mock_remove,
-            patch("fake_forge_proxy.active_fake_forge.add_label") as mock_add,
-        ):
-            result = _handle_blocked_recompute_recovery(
-                _IssuesStub([closed_issue]),
-                run_state,
-                ctx,
-                config,
-            )
+        result = _handle_blocked_recompute_recovery(
+            _IssuesStub([closed_issue]),
+            run_state,
+            ctx,
+            config,
+        )
 
-        mock_remove.assert_not_called()
-        mock_add.assert_not_called()
+        fake_forge.remove_label.assert_not_called()
+        fake_forge.add_label.assert_not_called()
         assert result == []
 
-    def test_dry_run_returns_event_without_calling_github(self, tmp_path):
+    def test_dry_run_returns_event_without_calling_github(self, tmp_path, fake_forge):
         task = _task(
             issue_number=1, subtask_id="task-a", depends_on=(), status_labels=()
         )
@@ -491,21 +491,17 @@ class TestHandleBlockedRecomputeRecovery:
             apply=False,
         )
 
-        with (
-            patch("fake_forge_proxy.active_fake_forge.remove_label") as mock_remove,
-            patch("fake_forge_proxy.active_fake_forge.add_label") as mock_add,
-        ):
-            result = _handle_blocked_recompute_recovery(
-                _IssuesStub(
-                    [_issue(1, labels=("status:blocked-recompute", "status:blocked"))]
-                ),
-                run_state,
-                ctx,
-                config,
-            )
+        result = _handle_blocked_recompute_recovery(
+            _IssuesStub(
+                [_issue(1, labels=("status:blocked-recompute", "status:blocked"))]
+            ),
+            run_state,
+            ctx,
+            config,
+        )
 
-        mock_remove.assert_not_called()
-        mock_add.assert_not_called()
+        fake_forge.remove_label.assert_not_called()
+        fake_forge.add_label.assert_not_called()
         assert [event.to_dict() for event in result] == [
             {"issue_number": 1, "subtask_id": "task-a"}
         ]
@@ -586,7 +582,7 @@ class TestHandleBlockedRecomputeRecovery:
         ),
     )
     def test_normal_promotion_uses_dependency_assessment_policy(
-        self, tmp_path, dependency_labels, confirmed, expected
+        self, tmp_path, dependency_labels, confirmed, expected, fake_forge
     ):
         assert (
             self._normal_promotion_dependency_result(

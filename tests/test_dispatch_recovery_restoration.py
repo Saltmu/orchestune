@@ -29,7 +29,9 @@ def _project_restoration_candidates(
 class TestRestorationCandidateProjection:
     """Supervisor adapter が観測する復元候補の projection を検証する。"""
 
-    def test_missing_issue_without_pr_decides_synthetic_branch(self, tmp_path):
+    def test_missing_issue_without_pr_decides_synthetic_branch(
+        self, tmp_path, fake_forge
+    ):
         run_state = RunState(active_worktrees={})
         issue = _issue_with_footprint(
             101, subtask_id="task-a", footprint=["src/foo.py"]
@@ -39,9 +41,10 @@ class TestRestorationCandidateProjection:
             events_log_path=tmp_path / "events.jsonl",
             run_state_path=tmp_path / "run_state.json",
             worktree_root=tmp_path / "worktrees",
+            forge=fake_forge,
         )
 
-        with patch("fake_forge_proxy.active_fake_forge.list_open_prs", return_value=[]):
+        with patch.object(fake_forge, "list_open_prs", return_value=[]):
             result = _project_restoration_candidates(run_state, [issue], config)
 
         assert len(result) == 1
@@ -54,7 +57,9 @@ class TestRestorationCandidateProjection:
         # decide層はrun_stateを変更しない
         assert run_state.active_worktrees == {}
 
-    def test_falls_back_to_repository_reservation_on_footprint_error(self, tmp_path):
+    def test_falls_back_to_repository_reservation_on_footprint_error(
+        self, tmp_path, fake_forge
+    ):
         run_state = RunState(active_worktrees={})
         issue = _issue_with_footprint(
             101, subtask_id="task-a", footprint=["../outside.py"]
@@ -66,7 +71,7 @@ class TestRestorationCandidateProjection:
             worktree_root=tmp_path / "worktrees",
         )
 
-        with patch("fake_forge_proxy.active_fake_forge.list_open_prs", return_value=[]):
+        with patch.object(fake_forge, "list_open_prs", return_value=[]):
             result = _project_restoration_candidates(run_state, [issue], config)
 
         assert len(result) == 1
@@ -74,7 +79,9 @@ class TestRestorationCandidateProjection:
         assert active.core.declared_footprint == ()
         assert active.claim.reservation_kind == "repository"
 
-    def test_restores_recompute_count_and_forced_serial_from_issue_body(self, tmp_path):
+    def test_restores_recompute_count_and_forced_serial_from_issue_body(
+        self, tmp_path, fake_forge
+    ):
         """#513再現テスト: run_state.json消失時、Issue本文に永続化された
         recompute_count/forced_serialから復元されるべきだが、現状は常に
         (0, False)へ初期化される（DAG再計算のリトライ上限とforced_serial
@@ -94,14 +101,16 @@ class TestRestorationCandidateProjection:
             worktree_root=tmp_path / "worktrees",
         )
 
-        with patch("fake_forge_proxy.active_fake_forge.list_open_prs", return_value=[]):
+        with patch.object(fake_forge, "list_open_prs", return_value=[]):
             result = _project_restoration_candidates(run_state, [issue], config)
 
         active = result[0][2]
         assert active.launch.recompute_count == 2
         assert active.launch.forced_serial is True
 
-    def test_restores_zero_and_false_when_issue_predates_the_fields(self, tmp_path):
+    def test_restores_zero_and_false_when_issue_predates_the_fields(
+        self, tmp_path, fake_forge
+    ):
         """#513: 本フィールド導入前に作られたIssue（フェンスにフィールドが
         無い）は、後方互換として(0, False)にフォールバックする。"""
         run_state = RunState(active_worktrees={})
@@ -115,14 +124,16 @@ class TestRestorationCandidateProjection:
             worktree_root=tmp_path / "worktrees",
         )
 
-        with patch("fake_forge_proxy.active_fake_forge.list_open_prs", return_value=[]):
+        with patch.object(fake_forge, "list_open_prs", return_value=[]):
             result = _project_restoration_candidates(run_state, [issue], config)
 
         active = result[0][2]
         assert active.launch.recompute_count == 0
         assert active.launch.forced_serial is False
 
-    def test_treats_legacy_force_serial_label_as_authoritative(self, tmp_path):
+    def test_treats_legacy_force_serial_label_as_authoritative(
+        self, tmp_path, fake_forge
+    ):
         """#516再2巡目レビュー指摘: 本フィールド導入前からforced_serialだった
         Issue（本文にフィールドは無いがstatus:force-serialラベルは付いている）
         を、run_state.json消失後に「直列化されていない」と誤って復元しては
@@ -146,12 +157,12 @@ class TestRestorationCandidateProjection:
             worktree_root=tmp_path / "worktrees",
         )
 
-        with patch("fake_forge_proxy.active_fake_forge.list_open_prs", return_value=[]):
+        with patch.object(fake_forge, "list_open_prs", return_value=[]):
             result = _project_restoration_candidates(run_state, [issue], config)
 
         assert result[0][2].launch.forced_serial is True
 
-    def test_restored_old_issue_has_unknown_start_time(self, tmp_path):
+    def test_restored_old_issue_has_unknown_start_time(self, tmp_path, fake_forge):
         """#198: Issue作成日時はdispatch開始日時ではないため、復元Taskの
         timeout基準に使ってはならない。"""
         run_state = RunState(active_worktrees={})
@@ -167,12 +178,12 @@ class TestRestorationCandidateProjection:
             worktree_root=tmp_path / "worktrees",
         )
 
-        with patch("fake_forge_proxy.active_fake_forge.list_open_prs", return_value=[]):
+        with patch.object(fake_forge, "list_open_prs", return_value=[]):
             result = _project_restoration_candidates(run_state, [issue], config)
 
         assert result[0][2].launch.started_at is None
 
-    def test_restored_cloud_task_has_unknown_start_time(self, tmp_path):
+    def test_restored_cloud_task_has_unknown_start_time(self, tmp_path, fake_forge):
         """PRに紐付くクラウドTaskでも、PRメタデータから実行開始時刻は復元できない。"""
         run_state = RunState(active_worktrees={})
         issue = _issue_with_footprint(
@@ -195,11 +206,10 @@ class TestRestorationCandidateProjection:
         )
 
         with (
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_open_prs", return_value=[pr]
-            ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.branch_exists",
+            patch.object(fake_forge, "list_open_prs", return_value=[pr]),
+            patch.object(
+                fake_forge,
+                "branch_exists",
                 return_value=False,
             ),
         ):
@@ -212,6 +222,7 @@ class TestRestorationCandidateProjection:
     def test_missing_issue_base_branch_uses_own_parent_not_multiple_parent_config(
         self,
         tmp_path,
+        fake_forge,
     ):
         """#182: 自己修復はリポジトリ全体のin-progress Issueを対象にするため、
         `config.parent_issue_number`（現在のdispatcher起動時の親）ではなく、
@@ -230,7 +241,7 @@ class TestRestorationCandidateProjection:
             parent_issue_number=100,
         )
 
-        with patch("fake_forge_proxy.active_fake_forge.list_open_prs", return_value=[]):
+        with patch.object(fake_forge, "list_open_prs", return_value=[]):
             result = _project_restoration_candidates(
                 run_state,
                 [issue_under_parent_100, issue_under_parent_200],
@@ -241,7 +252,9 @@ class TestRestorationCandidateProjection:
         assert active_by_key["101"].core.base_branch == "parent/issue-100"
         assert active_by_key["201"].core.base_branch == "parent/issue-200"
 
-    def test_yaml_dependency_restores_open_dependency_pr_as_base_branch(self, tmp_path):
+    def test_yaml_dependency_restores_open_dependency_pr_as_base_branch(
+        self, tmp_path, fake_forge
+    ):
         """#305: GitHub MCP起票でnative blocked_byが空でも、Footprint YAMLの
         depends_onから依存PRのhead branchを復元する。
 
@@ -273,8 +286,9 @@ class TestRestorationCandidateProjection:
             worktree_root=tmp_path / "worktrees",
         )
 
-        with patch(
-            "fake_forge_proxy.active_fake_forge.list_open_prs",
+        with patch.object(
+            fake_forge,
+            "list_open_prs",
             return_value=[dependency_pr],
         ):
             result = _project_restoration_candidates(
@@ -286,7 +300,9 @@ class TestRestorationCandidateProjection:
         active_by_key = {key: active for key, _, active in result}
         assert active_by_key["102"].core.base_branch == "task/issue-101-task-a"
 
-    def test_native_blocked_by_takes_precedence_over_yaml_dependency(self, tmp_path):
+    def test_native_blocked_by_takes_precedence_over_yaml_dependency(
+        self, tmp_path, fake_forge
+    ):
         run_state = RunState(active_worktrees={})
         yaml_dependency = _issue_with_footprint(101, subtask_id="task-a")
         native_dependency = _issue_with_footprint(103, subtask_id="task-c")
@@ -317,8 +333,9 @@ class TestRestorationCandidateProjection:
             worktree_root=tmp_path / "worktrees",
         )
 
-        with patch(
-            "fake_forge_proxy.active_fake_forge.list_open_prs",
+        with patch.object(
+            fake_forge,
+            "list_open_prs",
             return_value=[yaml_dependency_pr, native_dependency_pr],
         ):
             result = _project_restoration_candidates(
@@ -330,7 +347,9 @@ class TestRestorationCandidateProjection:
         active_by_key = {key: active for key, _, active in result}
         assert active_by_key["102"].core.base_branch == "task/issue-103-task-c"
 
-    def test_unresolved_yaml_dependency_keeps_parent_base_branch(self, tmp_path):
+    def test_unresolved_yaml_dependency_keeps_parent_base_branch(
+        self, tmp_path, fake_forge
+    ):
         run_state = RunState(active_worktrees={})
         dependent = _issue_with_footprint(
             102,
@@ -345,7 +364,7 @@ class TestRestorationCandidateProjection:
             worktree_root=tmp_path / "worktrees",
         )
 
-        with patch("fake_forge_proxy.active_fake_forge.list_open_prs", return_value=[]):
+        with patch.object(fake_forge, "list_open_prs", return_value=[]):
             result = _project_restoration_candidates(
                 run_state,
                 [dependent],
@@ -354,7 +373,7 @@ class TestRestorationCandidateProjection:
 
         assert result[0][2].core.base_branch == "parent/issue-100"
 
-    def test_cross_epic_same_subtask_id_does_not_collide(self, tmp_path):
+    def test_cross_epic_same_subtask_id_does_not_collide(self, tmp_path, fake_forge):
         """#886: 2つの異なるEPIC（親Issue）配下に、同名subtask_idを持つ
         別々のタスクが存在する母集団でも、depends_onは自タスクの親でスコープ
         して解決しなければならない（旧: グローバルな
@@ -396,8 +415,9 @@ class TestRestorationCandidateProjection:
             worktree_root=tmp_path / "worktrees",
         )
 
-        with patch(
-            "fake_forge_proxy.active_fake_forge.list_open_prs",
+        with patch.object(
+            fake_forge,
+            "list_open_prs",
             return_value=[epic_a_pr, epic_b_pr],
         ):
             result = _project_restoration_candidates(
@@ -412,7 +432,7 @@ class TestRestorationCandidateProjection:
         assert active_by_key["302"].core.base_branch == "task/issue-301-task-a"
 
     def test_partially_unresolved_dependencies_still_use_the_resolved_ones(
-        self, tmp_path
+        self, tmp_path, fake_forge
     ):
         """#886: 複数の本文依存のうち一部が未解決でも、解決できた依存の
         PRは採用してよい（「一部未解決」は「全て未採用」を意味しない）。
@@ -441,8 +461,9 @@ class TestRestorationCandidateProjection:
             worktree_root=tmp_path / "worktrees",
         )
 
-        with patch(
-            "fake_forge_proxy.active_fake_forge.list_open_prs",
+        with patch.object(
+            fake_forge,
+            "list_open_prs",
             return_value=[resolvable_pr],
         ):
             result = _project_restoration_candidates(
@@ -454,7 +475,9 @@ class TestRestorationCandidateProjection:
         active_by_key = {key: active for key, _, active in result}
         assert active_by_key["102"].core.base_branch == "task/issue-101-task-a"
 
-    def test_native_blocked_by_without_subtask_identity_fails_closed(self, tmp_path):
+    def test_native_blocked_by_without_subtask_identity_fails_closed(
+        self, tmp_path, fake_forge
+    ):
         """#783: blockerのsubtask identityが母集団から取得できない場合、
         Issue番号だけでPRを採用せず既定baseへfail closedする。
         """
@@ -480,8 +503,9 @@ class TestRestorationCandidateProjection:
             worktree_root=tmp_path / "worktrees",
         )
 
-        with patch(
-            "fake_forge_proxy.active_fake_forge.list_open_prs",
+        with patch.object(
+            fake_forge,
+            "list_open_prs",
             return_value=[blocker_pr],
         ):
             result = _project_restoration_candidates(
@@ -494,7 +518,7 @@ class TestRestorationCandidateProjection:
         assert active_by_key["102"].core.base_branch == "origin/main"
 
     def test_restores_active_worktree_from_open_pr_with_empty_closes_issues_via_head_ref(
-        self, tmp_path
+        self, tmp_path, fake_forge
     ):
         """#739: 非デフォルトブランチ宛てPRでcloses_issue_numbersが空でも、
         head_ref（例: codex/issue-709-guarded-repair-rollout）からPR番号とブランチを復元する。
@@ -519,11 +543,10 @@ class TestRestorationCandidateProjection:
         )
 
         with (
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_open_prs", return_value=[pr]
-            ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.branch_exists",
+            patch.object(fake_forge, "list_open_prs", return_value=[pr]),
+            patch.object(
+                fake_forge,
+                "branch_exists",
                 return_value=False,
             ),
         ):
@@ -538,7 +561,7 @@ class TestRestorationCandidateProjection:
         assert active.launch.external_url == "PR#737"
 
     def test_restores_open_dependency_pr_with_empty_closes_issues_as_base_branch(
-        self, tmp_path
+        self, tmp_path, fake_forge
     ):
         """#739: 依存先PRのcloses_issue_numbersが空でもhead_refから依存PRを解決する。
 
@@ -570,12 +593,14 @@ class TestRestorationCandidateProjection:
         )
 
         with (
-            patch(
-                "fake_forge_proxy.active_fake_forge.list_open_prs",
+            patch.object(
+                fake_forge,
+                "list_open_prs",
                 return_value=[dependency_pr],
             ),
-            patch(
-                "fake_forge_proxy.active_fake_forge.branch_exists",
+            patch.object(
+                fake_forge,
+                "branch_exists",
                 return_value=False,
             ) as mock_branch_exists,
         ):
@@ -590,7 +615,7 @@ class TestRestorationCandidateProjection:
         mock_branch_exists.assert_called_once_with("task/issue-709-task-a")
 
     def test_build_restored_standard_worktree_accepts_resolution_and_claim_info(
-        self, tmp_path
+        self, tmp_path, fake_forge
     ):
         """#1666: _build_restored_standard_worktree accepts RecoveryResolutionContext and ClaimInfo."""
         from orchestune.dispatch.recovery.restoration import (
@@ -623,7 +648,7 @@ class TestRestorationCandidateProjection:
             recompute_count=2,
             forced_serial=True,
         )
-        with patch("fake_forge_proxy.active_fake_forge.list_open_prs", return_value=[]):
+        with patch.object(fake_forge, "list_open_prs", return_value=[]):
             active = _build_restored_standard_worktree(
                 issue,
                 "task-a",

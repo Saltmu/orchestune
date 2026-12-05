@@ -6,62 +6,16 @@ from orchestune.dispatch.scoring import (
     select_next_tasks,
 )
 from orchestune.ledger.run_state import CompletedWorktree, RunState
-from orchestune.models import IssueRecord, Usage
-from tests.dispatch_test_support import make_test_active_worktree
-
-
-def _issue(
-    number,
-    labels=("status:queued",),
-    footprint=("src/foo.py",),
-    symbols=("foo.Foo",),
-    subtask_id="task-a",
-    depends_on=(),
-    created_at="2026-01-01T00:00:00+00:00",
-):
-    footprint_lines = "\n".join(f"  - {f}" for f in footprint) if footprint else "  []"
-    symbols_lines = "\n".join(f"  - {s}" for s in symbols) if symbols else "  []"
-    depends_on_lines = (
-        "\n".join(f"  - {d}" for d in depends_on) if depends_on else "  []"
-    )
-    body = (
-        "## Footprint\n"
-        "```yaml\n"
-        f"subtask_id: {subtask_id}\n"
-        "footprint:\n"
-        f"{footprint_lines}\n"
-        "symbols:\n"
-        f"{symbols_lines}\n"
-        "depends_on:\n"
-        f"{depends_on_lines}\n"
-        "```\n"
-    )
-    return IssueRecord(
-        number=number, title="t", body=body, labels=labels, created_at=created_at
-    )
-
-
-def _task(
-    issue_number,
-    priority="medium",
-    risk=False,
-    progress_partial=False,
-    created_at="2023-01-01T00:00:00+00:00",
-    footprint=("src/foo.py",),
-    depends_on=(),
-):
-    return Task(
-        issue_number=issue_number,
-        subtask_id=f"task-{issue_number}",
-        footprint=footprint,
-        symbols=(),
-        risk=risk,
-        priority=priority,
-        progress_partial=progress_partial,
-        status_labels=("status:queued",),
-        created_at=created_at,
-        depends_on=depends_on,
-    )
+from orchestune.models import Usage
+from tests.dispatch_test_factories import (
+    make_active_worktree as make_test_active_worktree,
+)
+from tests.dispatch_test_factories import (
+    make_issue_record as _issue,
+)
+from tests.dispatch_test_factories import (
+    make_task_record as _task,
+)
 
 
 class TestParseTaskFromIssue:
@@ -74,8 +28,8 @@ class TestParseTaskFromIssue:
 
     def test_parses_shared_contract_metadata_from_body(self):
         issue = _issue(16)
-        issue = IssueRecord(
-            number=issue.number,
+        issue = _issue(
+            issue.number,
             title=issue.title,
             body=issue.body.replace(
                 "depends_on:\n  []\n",
@@ -92,13 +46,7 @@ class TestParseTaskFromIssue:
         assert task.writes_shared_contract is True
 
     def test_missing_footprint_block_defaults_to_empty(self):
-        issue = IssueRecord(
-            number=2,
-            title="t",
-            body="no block here",
-            labels=(),
-            created_at="2026-01-01T00:00:00+00:00",
-        )
+        issue = _issue(2, body="no block here", labels=())
         task = parse_task_from_issue(issue)
         assert task.footprint == ()
         assert task.symbols == ()
@@ -148,8 +96,8 @@ class TestParseTaskFromIssue:
 
     def test_non_iterable_depends_on_metadata_defaults_to_empty(self):
         issue = _issue(17)
-        issue = IssueRecord(
-            number=issue.number,
+        issue = _issue(
+            issue.number,
             title=issue.title,
             body=issue.body.replace("depends_on:\n  []\n", "depends_on: 123\n"),
             labels=issue.labels,
@@ -168,23 +116,11 @@ class TestParseTaskFromIssue:
             "depends_on: []\n"
             "```\n"
         )
-        issue = IssueRecord(
-            number=71,
-            title="t",
-            body=body,
-            labels=(),
-            created_at="2026-01-01T00:00:00+00:00",
-        )
+        issue = _issue(71, body=body, labels=())
         assert parse_task_from_issue(issue).depends_on == ()
 
     def test_missing_depends_on_defaults_to_empty(self):
-        issue = IssueRecord(
-            number=8,
-            title="t",
-            body="no block here",
-            labels=(),
-            created_at="2026-01-01T00:00:00+00:00",
-        )
+        issue = _issue(8, body="no block here", labels=())
         assert parse_task_from_issue(issue).depends_on == ()
 
     def test_invalid_yaml_sets_yaml_error(self):
@@ -196,13 +132,7 @@ class TestParseTaskFromIssue:
             "  - [invalid-yaml-structure:\n"
             "```\n"
         )
-        issue = IssueRecord(
-            number=9,
-            title="t",
-            body=body,
-            labels=(),
-            created_at="2026-01-01T00:00:00+00:00",
-        )
+        issue = _issue(9, body=body, labels=())
         task = parse_task_from_issue(issue)
         assert task.yaml_error is True
         assert task.subtask_id == ""
@@ -216,13 +146,7 @@ class TestParseTaskFromIssue:
             "  - ../escape.py\n"
             "```\n"
         )
-        issue = IssueRecord(
-            number=9,
-            title="t",
-            body=body,
-            labels=(),
-            created_at="2026-01-01T00:00:00+00:00",
-        )
+        issue = _issue(9, body=body, labels=())
         task = parse_task_from_issue(issue)
         assert task.yaml_error is False
         assert task.footprint_error is not None
@@ -230,14 +154,7 @@ class TestParseTaskFromIssue:
         assert task.footprint == ()
 
     def test_parses_parent_number_from_issue(self):
-        issue = IssueRecord(
-            number=10,
-            title="t",
-            body="no yaml",
-            labels=(),
-            created_at="2026-01-01T00:00:00+00:00",
-            parent={"number": 100},
-        )
+        issue = _issue(10, body="no yaml", labels=(), parent={"number": 100})
         task = parse_task_from_issue(issue)
         assert task.parent_number == 100
 
@@ -245,12 +162,10 @@ class TestParseTaskFromIssue:
         # #485: MCP-only環境等でネイティブSub-issue関係を作れなかった
         # Issueでも、Footprint YAMLフェンスのparent_issue_numberから
         # 親を復元できる。
-        issue = IssueRecord(
-            number=13,
-            title="t",
+        issue = _issue(
+            13,
             body="```yaml\nsubtask_id: task-a\nparent_issue_number: 55\n```\n",
             labels=(),
-            created_at="2026-01-01T00:00:00+00:00",
             parent=None,
         )
         task = parse_task_from_issue(issue)
@@ -258,12 +173,10 @@ class TestParseTaskFromIssue:
         assert task.parent_state is None
 
     def test_native_parent_takes_precedence_over_body_metadata(self):
-        issue = IssueRecord(
-            number=14,
-            title="t",
+        issue = _issue(
+            14,
             body="```yaml\nsubtask_id: task-a\nparent_issue_number: 55\n```\n",
             labels=(),
-            created_at="2026-01-01T00:00:00+00:00",
             parent={"number": 100, "state": "OPEN"},
         )
         task = parse_task_from_issue(issue)
@@ -273,13 +186,8 @@ class TestParseTaskFromIssue:
     def test_self_parenting_native_parent_is_excluded(self):
         """#799/#802: `Task.parent_number`も`effective_parent_number`と同様、
         自分自身を親とする自己親化を除外しなければならない。"""
-        issue = IssueRecord(
-            number=15,
-            title="t",
-            body="no yaml",
-            labels=(),
-            created_at="2026-01-01T00:00:00+00:00",
-            parent={"number": 15, "state": "OPEN"},
+        issue = _issue(
+            15, body="no yaml", labels=(), parent={"number": 15, "state": "OPEN"}
         )
         task = parse_task_from_issue(issue)
         assert task.parent_number is None
@@ -290,25 +198,16 @@ class TestParseTaskFromIssue:
         保持し、本文の`depends_on`（subtask_id文字列）とは混ぜない
         （依存解決は`orchestune.dependencies.resolution`が担う）。
         """
-        issue = IssueRecord(
-            number=11,
-            title="t",
-            body="no yaml",
-            labels=(),
-            created_at="2026-01-01T00:00:00+00:00",
-            blocked_by=(20, 30),
-        )
+        issue = _issue(11, body="no yaml", labels=(), blocked_by=(20, 30))
         task = parse_task_from_issue(issue)
         assert task.native_depends_on == (20, 30)
         assert task.depends_on == ()
 
     def test_body_depends_on_and_native_depends_on_are_independent(self):
-        issue = IssueRecord(
-            number=12,
-            title="t",
-            body=("```yaml\nsubtask_id: task-a\ndepends_on: [task-yaml-a]\n```\n"),
+        issue = _issue(
+            12,
+            body="```yaml\nsubtask_id: task-a\ndepends_on: [task-yaml-a]\n```\n",
             labels=(),
-            created_at="2026-01-01T00:00:00+00:00",
             blocked_by=(20,),
         )
         task = parse_task_from_issue(issue)

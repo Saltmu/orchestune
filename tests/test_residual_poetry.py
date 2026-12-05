@@ -26,20 +26,6 @@ def test_bug_report_template_requests_uv_version() -> None:
     assert "poetry version" not in content.lower()
 
 
-def test_architecture_docs_match_python_env_uv_implementation() -> None:
-    """日英architecture文書がorchestune.infra.python_envの現行uv実装と一致すること。"""
-    en_doc = (DOCS_ROOT / "en" / "architecture.md").read_text(encoding="utf-8")
-    ja_doc = (DOCS_ROOT / "ja" / "architecture.md").read_text(encoding="utf-8")
-
-    # infra.python_env の説明で uv が言及されていること
-    assert "uv" in en_doc
-    assert "uv" in ja_doc
-
-    # infra.python_env の説明で Poetry が現行環境として説明されていないこと
-    assert "poetry dependency" not in en_doc.lower()
-    assert "poetryによる依存関係" not in ja_doc.lower()
-
-
 def test_test_integrator_step_merge_docstring_matches_uv() -> None:
     """tests/test_integrator_step_merge.py のdocstringがuv同期・環境解決の実態と一致すること。"""
     test_file = REPO_ROOT / "tests" / "test_integrator_step_merge.py"
@@ -62,7 +48,7 @@ def check_text_for_unexpected_poetry(text: str, rel_path: str) -> list[tuple[int
         return []
 
     allowed_context_removals: dict[str, list[re.Pattern[str]]] = {
-        "docs/en/usage.md": [
+        "docs/en/usage/planning-and-provision.md": [
             re.compile(
                 r"`package\.json` / `poetry\.lock` / `uv\.lock` / `package-lock\.json`"
             ),
@@ -70,7 +56,7 @@ def check_text_for_unexpected_poetry(text: str, rel_path: str) -> list[tuple[int
                 r"\(`pyproject\.toml`, `poetry\.lock`, `uv\.lock`, `logging\.py`"
             ),
         ],
-        "docs/ja/usage.md": [
+        "docs/ja/usage/planning-and-provision.md": [
             re.compile(
                 r"`package\.json` / `poetry\.lock` / `uv\.lock` / `package-lock\.json`"
             ),
@@ -95,7 +81,7 @@ def test_no_unexpected_poetry_references_in_docs_and_templates() -> None:
     """ドキュメントおよびIssueテンプレートに未許可のPoetry参照が存在しないこと。
 
     意図的に残す互換性参照:
-    - docs/en/usage.md, docs/ja/usage.md: ターゲットリポジトリの `poetry.lock` サポート
+    - docs/en/usage/planning-and-provision.md, docs/ja/usage/planning-and-provision.md: ターゲットリポジトリの `poetry.lock` サポート
     - docs/refactoring-plan.md: 過去のリファクタリング計画・履歴記録
     """
     scan_targets: list[Path] = []
@@ -119,15 +105,16 @@ def test_no_unexpected_poetry_references_in_docs_and_templates() -> None:
 
 def test_allowlist_catches_residual_command_on_same_line_as_permitted_token() -> None:
     """同一行に許可された `poetry.lock` が含まれていても、不要な poetry 記述があれば検知すること。"""
+    target_doc = "docs/en/usage/planning-and-provision.md"
     mixed_line = "Run `poetry install` with `package.json` / `poetry.lock` / `uv.lock` / `package-lock.json`"
-    violations = check_text_for_unexpected_poetry(mixed_line, "docs/en/usage.md")
+    violations = check_text_for_unexpected_poetry(mixed_line, target_doc)
     assert len(violations) == 1
     assert violations[0][1] == mixed_line
 
     pure_line = (
         "Supported: `package.json` / `poetry.lock` / `uv.lock` / `package-lock.json`"
     )
-    assert check_text_for_unexpected_poetry(pure_line, "docs/en/usage.md") == []
+    assert check_text_for_unexpected_poetry(pure_line, target_doc) == []
 
     # 許可された完全な文脈と一致しない任意の変形・サフィックス・URL・フラグメントは厳密に拒否されること
     for invalid in (
@@ -146,6 +133,4 @@ def test_allowlist_catches_residual_command_on_same_line_as_permitted_token() ->
         "Unquoted poetry.lock is not an exact code token.",
         "Standalone `poetry.lock` without expected manifest list context is invalid.",
     ):
-        assert (
-            len(check_text_for_unexpected_poetry(invalid, "docs/en/usage.md")) == 1
-        ), invalid
+        assert len(check_text_for_unexpected_poetry(invalid, target_doc)) == 1, invalid

@@ -1,6 +1,6 @@
 # Review Protocols
 
-Low-frequency and exception protocols for the Step 11 review loop, externalized from [review-loop.md](../skills/local-ci-developer/references/review-loop.md) so the routine path stays compact. The review loop is the entry point; this document is the canonical home of the protocols below.
+Low-frequency and exception protocols for the Step 11 review loop, externalized from [review-loop.md](../../skills/local-ci-developer/references/review-loop.md) so the routine path stays compact. The review loop is the entry point; this document is the canonical home of the protocols below.
 
 ## Wait process anti-patterns and PID handling
 

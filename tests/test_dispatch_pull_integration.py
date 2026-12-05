@@ -593,6 +593,38 @@ def test_resolve_dispatch_repo_root_uses_claim_workspace_for_external_state(
     assert gc_phase_mod.resolve_dispatch_repo_root(external_state) == expected_repo
 
 
+@pytest.mark.parametrize(
+    "relative_scratch",
+    [
+        ".pytest_tmp/case/run_state.json",
+        ".orchestune/tmp/task-1/run_state.json",
+    ],
+)
+def test_resolve_dispatch_repo_root_ignores_scratch_paths_inside_repo(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, relative_scratch: str
+) -> None:
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    scratch_state = repo_root / relative_scratch
+    scratch_state.parent.mkdir(parents=True)
+
+    class _Ws:
+        repository_root = repo_root
+        run_state_path = scratch_state
+
+    class _DefaultWs:
+        repository_root = repo_root
+        run_state_path = repo_root / "run_state.json"
+
+    def _fake_resolve(*, explicit_state_path: Path | None = None) -> object:
+        return _Ws() if explicit_state_path is not None else _DefaultWs()
+
+    monkeypatch.setattr(gc_phase_mod, "resolve_claim_workspace", _fake_resolve)
+    assert (
+        gc_phase_mod.resolve_dispatch_repo_root(scratch_state) == scratch_state.parent
+    )
+
+
 def test_gc_retains_expired_lease_when_issue_lookup_returns_none(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

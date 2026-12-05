@@ -41,3 +41,20 @@ assignees: ''
 
 ## 補足情報
 <!-- その他、原因特定に役立つ情報（関連するPRやIssueなど）があれば記述してください。 -->
+
+---
+
+## Footprint (ディスパッチャー読み取り用)
+<!-- 
+Orchestuneによる並列開発・スケジューリングを行う場合、以下のFootprint YAMLブロックを記述してください。
+ディスパッチャーが依存関係を自動計算する際に読み取ります。不要な場合はこのセクションを削除するか、空にしてください。
+-->
+
+```yaml
+subtask_id: <subtask_id>
+footprint:
+  - <path/to/modified_file>
+symbols:
+  - <modified_class_or_function>
+depends_on: []
+```

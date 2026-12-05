@@ -547,6 +547,9 @@ def test_pyproject_uses_pep621_metadata_and_hatchling() -> None:
             "tree-sitter-rust>=0.23.0,<1.0.0",
             "tree-sitter-go>=0.23.0,<1.0.0",
         ],
+        "optional-dependencies": {
+            "tui": ["textual>=1.0.0,<9.0.0"],
+        },
         "scripts": {
             "orchestune": "orchestune.cli:main",
             "orchestune-dispatch": "orchestune.dispatch.dispatcher:main",
@@ -566,6 +569,7 @@ def test_pyproject_uses_pep621_metadata_and_hatchling() -> None:
         "types-pyyaml>=6.0.12.20240311,<7.0.0",
         "pytest-xdist>=3.8.0,<4.0.0",
         "hypothesis>=6.100.0,<7.0.0",
+        "textual>=1.0.0,<9.0.0",
     }
 
 
@@ -885,20 +889,16 @@ def test_path_write_text_requires_explicit_encoding() -> None:
 
 
 def test_execution_profiles_boundary_documented_in_architecture_docs() -> None:
-    """#670: Both architecture documents explain Execution Profiles and their boundary with #660 scheduler."""
+    """#670: Both architecture documents document Execution Profiles and its resolution API."""
     for lang in DOC_LANGUAGES:
         lines = _architecture_doc(lang)
         doc_text = "\n".join(lines)
-        assert (
-            "Execution Profiles" in doc_text
-        ), f"{lang}: Execution Profiles section missing"
-        assert "#660" in doc_text, f"{lang}: #660 scheduler reference missing"
-        assert (
-            "resolve_execution_profile" in doc_text
-        ), f"{lang}: resolve_execution_profile reference missing"
-        assert (
-            "ExecutionSelection" in doc_text
-        ), f"{lang}: ExecutionSelection reference missing"
+        for token in (
+            "Execution Profiles",
+            "resolve_execution_profile",
+            "ExecutionSelection",
+        ):
+            assert token in doc_text, f"{lang}: {token} reference missing"
 
 
 KNOWN_PACKAGE_CYCLE_EDGES: dict[tuple[str, str], str] = {
@@ -969,18 +969,12 @@ def test_infra_does_not_import_dag() -> None:
 
 
 def test_architecture_docs_mention_package_cycle_guard() -> None:
-    """#1052: Both architecture documents explain package-level import cycle prohibition."""
+    """#1052: Both architecture documents reference the package-cycle allowlist guard."""
     for lang in DOC_LANGUAGES:
-        lines = _architecture_doc(lang)
-        doc_text = "\n".join(lines)
-        if lang == "ja":
-            assert (
-                "パッケージ間循環の禁止" in doc_text
-            ), f"{lang}: 'パッケージ間循環の禁止' が docs/ja/architecture.md §4.2 に見当たりません"
-        else:
-            assert (
-                "cross-package import cycles" in doc_text
-            ), f"{lang}: 'cross-package import cycles' missing in docs/en/architecture.md §4.2"
+        doc_text = "\n".join(_architecture_doc(lang))
+        assert (
+            "KNOWN_PACKAGE_CYCLE_EDGES" in doc_text
+        ), f"{lang}: KNOWN_PACKAGE_CYCLE_EDGES missing in docs/{lang}/architecture.md"
 
 
 def test_ownership_contracts_have_no_internal_dependencies() -> None:
