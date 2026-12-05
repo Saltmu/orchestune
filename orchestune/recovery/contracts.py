@@ -29,6 +29,10 @@ class RecoveryRequest:
             raise ValueError(
                 "--to must be one of: auto, queued, blocked-human-review, restart, restore-marker"
             )
+        if self.confirm_external_stopped and self.to == "restore-marker":
+            raise ValueError(
+                "--confirm-external-stopped cannot be combined with --to restore-marker"
+            )
         if self.reason is not None and not self.reason.strip():
             raise ValueError("--reason must not be blank")
 

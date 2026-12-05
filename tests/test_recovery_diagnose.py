@@ -572,3 +572,22 @@ def test_orphaned_in_progress_rejects_incompatible_targets(local_claim, target: 
         assert res.action == "held"
         assert target in res.reason
         assert forge.labels == [StatusLabel.IN_PROGRESS.value]
+
+
+def test_external_claim_rejects_restore_marker():
+    with pytest.raises(ValueError, match="restore-marker"):
+        RecoveryRequest(
+            issue_number=7,
+            to="restore-marker",
+            confirm_external_stopped=True,
+            reason="stopped",
+        ).validate()
+
+    obs = _obs(
+        has_active_claim=True,
+        claim_id="claim-ext-1",
+        external_id="exec-1",
+    )
+    plan = plan_recovery(obs, RecoveryRequest(issue_number=7, to="restore-marker"))
+    assert plan.action == "refuse_incompatible"
+    assert "restore-marker" in plan.reason

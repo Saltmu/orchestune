@@ -429,6 +429,15 @@ def _plan_external(
 ) -> RecoveryPlan | None:
     issue = obs.issue_number
     if obs.has_active_claim and obs.external_id:
+        if request.to == "restore-marker":
+            return RecoveryPlan(
+                action="refuse_incompatible",
+                reason="--to restore-marker cannot be combined with external-stop recovery",
+                summary="Cannot restore local marker on an external execution.",
+                next_command=f"orchestune recover --issue {issue} --confirm-external-stopped --apply",
+                claim_id=obs.claim_id,
+                diagnostics=diag,
+            )
         if not request.confirm_external_stopped:
             return RecoveryPlan(
                 action="confirm_external_stopped",
