@@ -816,7 +816,9 @@ _EVENT_TABLE_ROW = re.compile(
 @pytest.mark.parametrize("lang", ["ja", "en"])
 class TestStatusLabelsDocumentMatchesEventTable:
     def test_document_lists_every_event_route(self, lang: str) -> None:
-        doc = (_DOCS_ROOT / lang / "status-labels.md").read_text(encoding="utf-8")
+        doc = (_DOCS_ROOT / lang / "architecture" / "status-label-model.md").read_text(
+            encoding="utf-8"
+        )
         rows = _EVENT_TABLE_ROW.findall(doc)
         assert len(rows) == sum(len(routes) for routes in EVENT_BY_SOURCE.values())
 
@@ -829,7 +831,9 @@ class TestStatusLabelsDocumentMatchesEventTable:
         assert documented_rows == expected_rows
 
     def test_document_event_targets_and_sources_match_specs(self, lang: str) -> None:
-        doc = (_DOCS_ROOT / lang / "status-labels.md").read_text(encoding="utf-8")
+        doc = (_DOCS_ROOT / lang / "architecture" / "status-label-model.md").read_text(
+            encoding="utf-8"
+        )
         for ev, kind, src_cell, tgt_cell, src in _EVENT_TABLE_ROW.findall(doc):
             event = Event[ev]
             k = Kind[kind]
