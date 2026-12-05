@@ -750,15 +750,34 @@ def _reclaim_external_or_local(
     )
 
 
+def _refresh_status_labels(
+    issue_number: int,
+    fallback: tuple[str, ...],
+    config: DispatcherConfig,
+) -> tuple[str, ...]:
+    """回収適用直前に最新のstatus:*ラベルを再取得する。失敗時はfallbackを維持する。"""
+    try:
+        live_labels = tuple(config.resolved_forge.get_issue_labels(issue_number))
+    except Exception as exc:  # noqa: BLE001 - 取得失敗時は既存スナップショットを維持し、外部保持側はfail-closed検証する
+        logger.warning(
+            "failed to refresh live status labels for issue #%s: %s",
+            issue_number,
+            exc,
+        )
+        return fallback
+    live_status = tuple(label for label in live_labels if label.startswith("status:"))
+    return live_status if live_status else fallback
+
+
 def _refresh_reclaim(
     run_state: RunState,
     reclaim: ZombieOrTimeoutReclaim,
     config: DispatcherConfig,
     precondition: ReclaimPrecondition,
 ) -> ZombieOrTimeoutReclaim:
-    reclaim_count = _resolve_reclaim_count(
-        run_state, precondition.active.core.issue_number
-    )
+    issue_number = precondition.active.core.issue_number
+    reclaim_count = _resolve_reclaim_count(run_state, issue_number)
+    status_labels = _refresh_status_labels(issue_number, reclaim.status_labels, config)
     return ZombieOrTimeoutReclaim(
         key=reclaim.key,
         active=precondition.active,
@@ -769,7 +788,7 @@ def _refresh_reclaim(
         ),
         is_timeout=precondition.timed_out,
         process_alive=precondition.process_alive,
-        status_labels=reclaim.status_labels,
+        status_labels=status_labels,
         reclaim_count=reclaim_count,
         escalate=exceeds_limit(reclaim_count, config.max_task_reclaims),
         now=precondition.observed_at,

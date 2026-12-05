@@ -4,7 +4,9 @@ from unittest.mock import patch
 
 import pytest
 
+from orchestune.consistency.invariants.execution import EXECUTION_TIMED_OUT
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.execution_repair import ReclaimPrecondition
 from orchestune.dispatch.external_execution import (
     ACTION_EXTERNAL_EXECUTION_HELD,
     ExternalExecutionHold,
@@ -16,6 +18,7 @@ from orchestune.dispatch.gc.rule_chain import _apply_stale_active_entry_discard
 from orchestune.dispatch.gc.zombies import (
     ZombieOrTimeoutReclaim,
     _apply_zombie_or_timeout_reclaim,
+    _refresh_reclaim,
 )
 from orchestune.ledger.run_state import RunState
 from tests.dispatch_gc_test_support import _active
@@ -333,3 +336,113 @@ def test_send_hold_to_human_review_handles_done_notice_error(
     assert escalated is False
     fake_forge.add_label.assert_not_called()
     assert "[orchestune:warn]" in capsys.readouterr().err
+
+
+def test_send_hold_to_human_review_refreshes_live_done_label(tmp_path, fake_forge):
+    """#2208: 呼び出し元のスナップショットが status:in-progress でも、最新ラベルが status:done なら完了保持通知のみ行う。"""
+    fake_forge.list_comments.return_value = []
+    fake_forge.get_issue_labels.return_value = ("priority:low", "status:done")
+    config = _config(tmp_path, fake_forge)
+
+    escalated = send_hold_to_human_review(_hold(), ("status:in-progress",), config)
+
+    assert escalated is False
+    fake_forge.get_issue_labels.assert_called_once_with(280)
+    fake_forge.add_label.assert_not_called()
+    fake_forge.remove_label.assert_not_called()
+    fake_forge.add_comment.assert_called_once()
+    issue_number, body = fake_forge.add_comment.call_args.args
+    assert issue_number == 280
+    assert "完了結果を保つためラベルは変更していません" in body
+
+
+def test_send_hold_to_human_review_skips_when_live_already_blocked_human_review(
+    tmp_path, fake_forge
+):
+    """#2208: 最新ラベルに既に status:blocked-human-review が付いていれば重複通知しない。"""
+    fake_forge.get_issue_labels.return_value = ("status:blocked-human-review",)
+    config = _config(tmp_path, fake_forge)
+
+    escalated = send_hold_to_human_review(_hold(), ("status:in-progress",), config)
+
+    assert escalated is False
+    fake_forge.add_label.assert_not_called()
+    fake_forge.add_comment.assert_not_called()
+
+
+def test_send_hold_to_human_review_fails_closed_on_live_label_fetch_error(
+    tmp_path, fake_forge, capsys
+):
+    """#2208: 最新ラベル取得に失敗した場合は fail-closed で status:blocked-human-review を付与しない。"""
+    fake_forge.get_issue_labels.side_effect = RuntimeError("github 502")
+    config = _config(tmp_path, fake_forge)
+
+    escalated = send_hold_to_human_review(_hold(), ("status:in-progress",), config)
+
+    assert escalated is False
+    fake_forge.add_label.assert_not_called()
+    fake_forge.add_comment.assert_not_called()
+    assert (
+        "Warning: failed to send the held external execution" in capsys.readouterr().err
+    )
+
+
+def test_refresh_reclaim_updates_stale_status_labels_from_live_forge(
+    tmp_path, fake_forge
+):
+    """#2208: _refresh_reclaim は最新の status:* ラベルを取得して reclaim.status_labels を更新する。"""
+    active = _external(tmp_path)
+    run_state = RunState(active_worktrees={"280": active})
+    config = _config(tmp_path, fake_forge)
+    fake_forge.get_issue_labels.return_value = ("priority:high", "status:done")
+    reclaim = ZombieOrTimeoutReclaim(
+        **{**_reclaim(active).__dict__, "finding_codes": (EXECUTION_TIMED_OUT,)}
+    )
+    precondition = ReclaimPrecondition(
+        active=active, timed_out=True, process_alive=False, observed_at=100.0
+    )
+
+    refreshed = _refresh_reclaim(run_state, reclaim, config, precondition)
+
+    assert refreshed.status_labels == ("status:done",)
+
+
+def test_refresh_reclaim_falls_back_when_live_label_fetch_fails(tmp_path, fake_forge):
+    """#2208: _refresh_reclaim で最新ラベル取得が失敗した場合は元の status_labels を維持する。"""
+    active = _external(tmp_path)
+    run_state = RunState(active_worktrees={"280": active})
+    config = _config(tmp_path, fake_forge)
+    fake_forge.get_issue_labels.side_effect = RuntimeError("network timeout")
+    reclaim = ZombieOrTimeoutReclaim(
+        **{**_reclaim(active).__dict__, "finding_codes": (EXECUTION_TIMED_OUT,)}
+    )
+    precondition = ReclaimPrecondition(
+        active=active, timed_out=True, process_alive=False, observed_at=100.0
+    )
+
+    refreshed = _refresh_reclaim(run_state, reclaim, config, precondition)
+
+    assert refreshed.status_labels == ("status:in-progress",)
+
+
+def test_stale_reclaim_hold_with_stale_snapshot_and_live_done_does_not_escalate(
+    tmp_path, fake_forge
+):
+    """#2208: stale 保持判定で古い status:in-progress が渡されても、最新が status:done なら blocked-human-review を付与しない。"""
+    fake_forge.list_comments.return_value = []
+    fake_forge.get_issue_labels.return_value = ("status:done",)
+    active = _external(tmp_path)
+    run_state = RunState(active_worktrees={"280": active})
+    config = _config(tmp_path, fake_forge)
+    reclaim = _reclaim(active, is_timeout=False)
+    with patch.object(
+        config.dispatch_target, "execution_status", return_value="unknown"
+    ):
+        event = _apply_zombie_or_timeout_reclaim(run_state, reclaim, config)
+
+    assert event is not None
+    assert event.to_dict()["action"] == ACTION_EXTERNAL_EXECUTION_HELD
+    assert "280" in run_state.active_worktrees
+    fake_forge.add_label.assert_not_called()
+    fake_forge.remove_label.assert_not_called()
+    fake_forge.add_comment.assert_called_once()
