@@ -146,7 +146,7 @@ def _enrich_already_in_progress_failure(
         claim_id = active.claim.claim_id or "<claim_id>"
         next_actions: tuple[str, ...] = (
             f"orchestune claim {issue_number} --apply --resume {claim_id}",
-            f'orchestune recover --issue {issue_number} --claim-id {claim_id} --release-to-review --reason "<reason>"',
+            f"orchestune recover --issue {issue_number} --to blocked-human-review --apply",
         )
         return dataclasses.replace(failure, next_actions=next_actions)
 
@@ -171,9 +171,7 @@ def _enrich_already_in_progress_failure(
             f"orchestune claim {issue_number} --adopt-pr {matching_prs[0]} --apply",
         )
     else:
-        next_actions = (
-            f'orchestune recover --issue {issue_number} --release-abandoned-in-progress --reason "<reason>"',
-        )
+        next_actions = (f"orchestune recover --issue {issue_number} --apply",)
     return dataclasses.replace(failure, next_actions=next_actions)
 
 

@@ -305,9 +305,7 @@ def test_recovery_receipt_matches_operator_release_shape(local_claim):
     (gc_receipt,) = state.recovery_receipts.values()
 
     result = recover_claim(
-        RecoveryRequest(
-            7, claim_id=active.claim.claim_id, reason="operator", apply=True
-        ),
+        RecoveryRequest(7, to="queued", reason="operator", apply=True),
         cwd=workspace.repository_root,
     )
     assert result.action == "released"

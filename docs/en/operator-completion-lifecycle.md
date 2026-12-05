@@ -57,7 +57,7 @@ For an open issue, preview the explicit ledger release with the following comman
 Add `--apply` when ready to release the claim.
 
 ```bash
-orchestune recover --issue <N> --claim-id <ID> --reason "moved to another VM" --allow-repo-mismatch
+orchestune recover --issue <N> --reason "moved to another VM" --allow-repo-mismatch
 ```
 
 Both paths require the recorded worktree to be absent when the repository
@@ -70,17 +70,16 @@ A successful release records a receipt and leaves branches and markers intact.
 For an interactive local task whose `blocked` Outcome is already handed off, a human
 must first resolve its blocker and set the open Issue to the in-progress state. From
 the primary checkout, preview the explicit restart with
-`orchestune recover --issue <N> --claim-id <old-claim-id> --reason "blocker resolved" --restart-blocked`,
+`orchestune recover --issue <N>`,
 then apply the same request with `--apply`.
 
-Applying `--restart-blocked` preserves the old Outcome, journal, and replay receipt,
+Applying the restart preserves the old Outcome, journal, and replay receipt,
 keeps the branch, worktree, and footprint, and assigns a new generation so work
 continues in the reported worktree without a separate claim. Retry the same old claim
 ID and reason to reconcile interrupted publication without rotating again; an old
 `--completion-id` still replays its immutable result.
 
-For a stopped local `dispatch` claim whose `blocked` Outcome is handed off, pass
-`--takeover-dispatch` with `--restart-blocked` to take over as `interactive` (or
+For a stopped local `dispatch` claim whose `blocked` Outcome is handed off, run `orchestune recover --issue <N> --apply` to automatically take over as `interactive` (or
 release with `orchestune recover --apply`, requeue, and run
 `orchestune claim <N> --apply`). Pending publication, live workers, external/cloud
 claims, and out-of-footprint changes are rejected. CI/review gates still apply:

@@ -256,7 +256,7 @@ def test_recover_release_then_interactive_claim_and_done_preserves_old_outcome(
     released = recover_claim(
         RecoveryRequest(
             ISSUE,
-            claim_id=OLD_CLAIM,
+            to="queued",
             reason="interactive takeover after review limit",
             apply=True,
         ),
@@ -344,7 +344,7 @@ def test_recover_release_reclaim_rejects_unsafe_conditions(
     released = recover_claim(
         RecoveryRequest(
             ISSUE,
-            claim_id=OLD_CLAIM,
+            to="queued",
             reason="interactive takeover",
             apply=True,
         ),
@@ -392,31 +392,13 @@ def test_restart_blocked_takeover_dispatch_switches_to_interactive_and_completes
     (env.worktree / "notes.txt").write_text("retained note\n", encoding="utf-8")
     before_worktree = _snapshot(env.worktree)
 
-    # Without --takeover-dispatch, dispatch claims remain rejected with a clear hint.
-    plain = recover_claim(
-        RecoveryRequest(
-            ISSUE,
-            claim_id=OLD_CLAIM,
-            reason="resolved",
-            restart_blocked=True,
-            apply=True,
-        ),
-        cwd=env.repo,
-        forge=env.forge,
-    )
-    assert not plain.success
-    assert "--takeover-dispatch" in plain.reason
-
     # Preview leaves run_state and marker untouched.
     before_state = env.state_path.read_bytes()
     before_marker = claim_marker_path(env.worktree).read_bytes()
     preview = recover_claim(
         RecoveryRequest(
             ISSUE,
-            claim_id=OLD_CLAIM,
             reason="human resolved review limit",
-            restart_blocked=True,
-            takeover_dispatch=True,
             apply=False,
         ),
         cwd=env.repo,
@@ -429,10 +411,7 @@ def test_restart_blocked_takeover_dispatch_switches_to_interactive_and_completes
     # Apply switches generation to interactive and clears dispatch launch state.
     request = RecoveryRequest(
         ISSUE,
-        claim_id=OLD_CLAIM,
         reason="human resolved review limit",
-        restart_blocked=True,
-        takeover_dispatch=True,
         apply=True,
     )
     result = recover_claim(request, cwd=env.repo, forge=env.forge)
@@ -453,8 +432,8 @@ def test_restart_blocked_takeover_dispatch_switches_to_interactive_and_completes
     assert current.claim.claim_id in env.forge.body
     assert "interactive" in env.forge.body
 
-    # Idempotent replay of the same request.
-    retry = recover_claim(request, cwd=env.repo, forge=env.forge)
+    # Idempotent replay of the restart request.
+    retry = recover_claim(replace(request, to="restart"), cwd=env.repo, forge=env.forge)
     assert retry.success and retry.action == "already_restarted_blocked"
 
     # Commit and push the retained in-footprint work, then complete with done; old blocked receipt stays intact.
@@ -525,10 +504,7 @@ def test_restart_blocked_takeover_dispatch_rejects_unsafe_conditions(
     result = recover_claim(
         RecoveryRequest(
             ISSUE,
-            claim_id=OLD_CLAIM,
             reason="resolved",
-            restart_blocked=True,
-            takeover_dispatch=True,
             apply=True,
         ),
         cwd=env.repo,
@@ -547,10 +523,7 @@ def test_restart_blocked_takeover_dispatch_resumes_after_crash(
     env.forge.labels = {StatusLabel.IN_PROGRESS}
     request = RecoveryRequest(
         ISSUE,
-        claim_id=OLD_CLAIM,
         reason="resolved",
-        restart_blocked=True,
-        takeover_dispatch=True,
         apply=True,
     )
     original = blocked_restart._persist
@@ -585,7 +558,9 @@ def test_takeover_dispatch_cli_validation(
 ) -> None:
     requests: list[RecoveryRequest] = []
 
-    def capture(request: RecoveryRequest) -> RecoveryResult:
+    def capture(
+        request: RecoveryRequest, forge=None, forge_factory=None
+    ) -> RecoveryResult:
         requests.append(request)
         return RecoveryResult(
             True, request.issue_number, "would_restart_blocked", "preview"
@@ -597,8 +572,6 @@ def test_takeover_dispatch_cli_validation(
             [
                 "--issue",
                 str(ISSUE),
-                "--claim-id",
-                OLD_CLAIM,
                 "--reason",
                 "resolved",
                 "--takeover-dispatch",
@@ -611,13 +584,14 @@ def test_takeover_dispatch_cli_validation(
         [
             "--issue",
             str(ISSUE),
-            "--claim-id",
-            OLD_CLAIM,
+            "--to",
+            "restart",
             "--reason",
             "resolved",
-            "--restart-blocked",
-            "--takeover-dispatch",
+            "--json",
         ]
     )
     assert exit_code == 0
-    assert requests[0].restart_blocked and requests[0].takeover_dispatch
+    assert requests[0].to == "restart"
+    assert requests[0].reason == "resolved"
+    capsys.readouterr()

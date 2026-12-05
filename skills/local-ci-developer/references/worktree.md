@@ -26,9 +26,9 @@ Run all implementation, tests, local CI, PR creation, review, and `orchestune co
 ### Restart a completed blocked local task
 
 After a human resolves the blocker and sets the Issue to in-progress, preview and apply from the primary checkout:
-`orchestune recover --issue <N> --claim-id <old-claim-id> --reason "blocker resolved" --restart-blocked`
+`orchestune recover --issue <N>` (preview) -> `orchestune recover --issue <N> --apply`
 
-For `--takeover-dispatch`, guardrails, and interruption recovery details, see
+For guardrails and interruption recovery details, see
 [docs/operator-completion-lifecycle.md](../../../docs/en/operator-completion-lifecycle.md#restarting-a-completed-blocked-local-task).
 `orchestune complete` preserves the worktree. Before GC, follow [operator completion and GC lifecycle](../../../docs/en/operator-completion-lifecycle.md).
 
