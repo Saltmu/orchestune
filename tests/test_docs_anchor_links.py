@@ -24,21 +24,8 @@ _RUNTIME_DOC_REF_RE = re.compile(
 _REQUIRED_LAYER_DOCS = frozenset(
     {"quickstart.md", "operator-guide.md", "setup.md", "usage.md"}
 )
-_EN_ONLY_INTERNAL_DOCS = frozenset({"review-protocols.md"})
-# Pre-existing broken links outside #2087's footprint; tracked explicitly so no
-# new broken links can be introduced and entries can be removed once fixed.
-_KNOWN_LEGACY_BROKEN_LINKS = frozenset(
-    {
-        (
-            "docs/en/review-protocols.md",
-            "../skills/local-ci-developer/references/review-loop.md",
-        ),
-        (
-            "skills/workflow-template/references/review-loop.md",
-            "measurement.md",
-        ),
-    }
-)
+_EN_ONLY_INTERNAL_DOCS: frozenset[str] = frozenset()
+_KNOWN_LEGACY_BROKEN_LINKS: frozenset[tuple[str, str]] = frozenset()
 
 
 def _github_heading_slug(heading: str) -> str:
