@@ -39,6 +39,12 @@ from orchestune.dispatch.postcycle import (
 from orchestune.dispatch.pre_scheduling_integration import (
     _decide_semantic_review_enabled as _decide_semantic_review_enabled,
 )
+from orchestune.dispatch.remote_lock import (
+    DispatchLockError,
+    DispatchLockSession,
+    current_lock_session,
+    resolve_lock_repo_root,
+)
 from orchestune.dispatch.reporting.progress import (
     DispatchProgressSink,
     progress_phase,
@@ -372,19 +378,29 @@ def _run_post_cycle_phases(
     return post_results, phase_auth_error
 
 
-def _run_dispatcher(config: DispatcherConfig) -> _DispatcherRunResult:
+def _run_dry_run_dispatcher(config: DispatcherConfig) -> _DispatcherRunResult:
+    report = run_dispatch_cycle(config)
+    preview = local_cli_preview_from_target(config.dispatch_target)
+    if preview is not None:
+        report.local_cli_preview = preview
+    for name, _call, _enabled in _post_cycle_steps(config, report, False, None):
+        config.progress.emit(name, "skipped", reason="dry_run")
+    return _DispatcherRunResult(
+        report=report, post_cycle_results=[], integrator_run_report=None
+    )
+
+
+def _run_dispatcher(
+    config: DispatcherConfig,
+    *,
+    lock_session: DispatchLockSession | None = None,
+) -> _DispatcherRunResult:
     if not config.apply:
-        report = run_dispatch_cycle(config)
-        preview = local_cli_preview_from_target(config.dispatch_target)
-        if preview is not None:
-            report.local_cli_preview = preview
-        for name, _call, _enabled in _post_cycle_steps(config, report, False, None):
-            config.progress.emit(name, "skipped", reason="dry_run")
-        return _DispatcherRunResult(
-            report=report, post_cycle_results=[], integrator_run_report=None
-        )
+        return _run_dry_run_dispatcher(config)
 
     pre_integration_report = run_pre_integration_cycle(config)
+    if lock_session is not None:
+        lock_session.renew_if_needed()
     (
         integration_results,
         integrator_report,
@@ -393,6 +409,8 @@ def _run_dispatcher(config: DispatcherConfig) -> _DispatcherRunResult:
         stopped,
         integration_auth_error,
     ) = _run_integration_boundary(config, _decide_semantic_review_enabled)
+    if lock_session is not None:
+        lock_session.renew_if_needed()
 
     scheduling_report, deferred_reason, lock_contended = _run_scheduling_cycle_stage(
         config,
@@ -403,6 +421,8 @@ def _run_dispatcher(config: DispatcherConfig) -> _DispatcherRunResult:
         integration_results=integration_results,
         integrator_report=integrator_report,
     )
+    if lock_session is not None:
+        lock_session.renew_if_needed()
 
     post_results, post_auth_error = _run_post_cycle_phases(
         config,
@@ -531,14 +551,43 @@ def _main_with_sink(
     try:
         if loop_options is not None:
             return run_dispatch_loop(config, loop_options, run_cycle=_run_loop_cycle)
-        with _cycle_output(config, sink) as output:
-            return _execute_and_save(config, output)
+        if not config.apply:
+            with _cycle_output(config, sink) as output:
+                return _execute_and_save(config, output)
+        return _run_single_apply(cwd, config, sink)
     except KeyboardInterrupt:
         sink.emit("execution", "failed", reason="interrupted; report not created")
         raise
     except Exception as exc:  # noqa: BLE001 - boundary: normalize phase, execution, and report callback failures into existing status/exit results
         safe_stderr(f"Error: {exc}")
         return 1
+
+
+def _resolve_lock_repo_root(cwd: Path | None, config: DispatcherConfig) -> Path | None:
+    target = cwd if cwd is not None else Path(config.run_state_path).parent
+    return resolve_lock_repo_root(target)
+
+
+def _run_single_apply(
+    cwd: Path | None, config: DispatcherConfig, sink: DispatchProgressSink
+) -> int:
+    lock_session = DispatchLockSession(
+        repository_root=_resolve_lock_repo_root(cwd, config),
+        parent_issue_number=config.parent_issue_number,
+        mode="single",
+        policy=config.dispatch_remote_lock,
+        ttl_seconds=config.dispatch_lock_ttl_seconds,
+    )
+    try:
+        lock_session.acquire()
+    except DispatchLockError as exc:
+        safe_stderr(f"Error: {exc}")
+        return 2
+    try:
+        with _cycle_output(config, sink) as output:
+            return _execute_and_save(config, output, lock_session=lock_session)
+    finally:
+        lock_session.release(warn_fn=safe_stderr)
 
 
 @contextmanager
@@ -559,7 +608,9 @@ def _run_loop_cycle(config: DispatcherConfig) -> CycleExecutionOutcome:
         sink.apply = config.apply
         config.progress = sink
         with _cycle_output(config, sink) as output:
-            return _execute_and_save_with_outcome(config, output)
+            return _execute_and_save_with_outcome(
+                config, output, lock_session=current_lock_session()
+            )
     except Exception as exc:  # noqa: BLE001 - report reservation failures count as cycle errors
         safe_stderr(f"Error: {exc}")
         return CycleExecutionOutcome(1, error_message=str(exc))
@@ -705,8 +756,15 @@ def _plain_token(value: Any) -> str | None:
     return value
 
 
-def _execute_and_save(config: DispatcherConfig, output: ReportOutput) -> int:
-    return _execute_and_save_with_outcome(config, output).exit_code
+def _execute_and_save(
+    config: DispatcherConfig,
+    output: ReportOutput,
+    *,
+    lock_session: DispatchLockSession | None = None,
+) -> int:
+    return _execute_and_save_with_outcome(
+        config, output, lock_session=lock_session
+    ).exit_code
 
 
 def _save_cycle_report(
@@ -744,7 +802,8 @@ def _is_state_lock_contention(exc: BaseException) -> bool:
 def _failed_cycle(
     config: DispatcherConfig, output: ReportOutput, exc: Exception
 ) -> CycleExecutionOutcome:
-    lock_contended = _is_state_lock_contention(exc)
+    remote_lock_error = str(exc) if isinstance(exc, DispatchLockError) else None
+    lock_contended = _is_state_lock_contention(exc) or remote_lock_error is not None
     config.progress.emit(
         "report", "skipped", reason=f"report not created: {output.path}"
     )
@@ -754,14 +813,22 @@ def _failed_cycle(
         auth_error=isinstance(exc, ForgeAuthError),
         error_message=str(exc),
         lock_contended=lock_contended,
+        remote_lock_error=remote_lock_error,
     )
 
 
 def _execute_and_save_with_outcome(
-    config: DispatcherConfig, output: ReportOutput
+    config: DispatcherConfig,
+    output: ReportOutput,
+    *,
+    lock_session: DispatchLockSession | None = None,
 ) -> CycleExecutionOutcome:
     try:
-        result = _run_dispatcher(config)
+        result = (
+            _run_dispatcher(config)
+            if lock_session is None
+            else _run_dispatcher(config, lock_session=lock_session)
+        )
     except Exception as exc:  # noqa: BLE001 - preserve auth errors and normalize other cycle failures
         return _failed_cycle(config, output, exc)
     code = _post_cycle_exit_code(
