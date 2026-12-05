@@ -14,11 +14,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from orchestune.config_schema import (
-    VALID_FINAL_ACCEPTANCE_REVIEW_MODES as VALID_FINAL_ACCEPTANCE_REVIEW_MODES,
-)
-from orchestune.config_schema import (
+    VALID_DISPATCH_REMOTE_LOCK_MODES,
     VALID_STALE_READ_GATE_MODES,
     stale_read_gate_conflict,
+)
+from orchestune.config_schema import (
+    VALID_FINAL_ACCEPTANCE_REVIEW_MODES as VALID_FINAL_ACCEPTANCE_REVIEW_MODES,
 )
 from orchestune.consistency.invariants.status import (
     BLOCKED_WITH_RESOLVED_DEPENDENCIES,
@@ -229,6 +230,8 @@ class DispatcherConfig:
 
     installed_review_vendors: frozenset[str] | None = None
     remote_lease_ttl_seconds: int = 14400
+    dispatch_remote_lock: str = "auto"
+    dispatch_lock_ttl_seconds: int = 900
     integrate_only: bool = False
 
     def __post_init__(self) -> None:
@@ -247,6 +250,7 @@ class DispatcherConfig:
             or self.remote_lease_ttl_seconds < 60
         ):
             raise ValueError("remote_lease_ttl_seconds must be an integer >= 60")
+        self._validate_dispatch_lock_settings()
         if not isinstance(self.integrate_only, bool):
             raise ValueError("integrate_only must be a boolean")
         self._validate_semantic_review_settings()
@@ -332,6 +336,21 @@ class DispatcherConfig:
         if self.max_semantic_fix_retries < 0:
             raise ValueError("max_semantic_fix_retries must be non-negative")
         _ = self.semantic_review_limits
+
+    def _validate_dispatch_lock_settings(self) -> None:
+        if (
+            not isinstance(self.dispatch_remote_lock, str)
+            or self.dispatch_remote_lock not in VALID_DISPATCH_REMOTE_LOCK_MODES
+        ):
+            raise ValueError(
+                "dispatch_remote_lock must be 'auto', 'required', or 'off'"
+            )
+        if (
+            not isinstance(self.dispatch_lock_ttl_seconds, int)
+            or isinstance(self.dispatch_lock_ttl_seconds, bool)
+            or self.dispatch_lock_ttl_seconds < 60
+        ):
+            raise ValueError("dispatch_lock_ttl_seconds must be an integer >= 60")
 
     def _validate_stale_read_gate(self) -> None:
         if self.stale_read_gate not in VALID_STALE_READ_GATE_MODES:
