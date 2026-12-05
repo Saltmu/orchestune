@@ -113,7 +113,7 @@ orchestune dispatch --apply -p <N> --loop
 | :--- | :--- |
 | `0` | 親 Issue 完了（`parent_closed` / `already_closed`、`--stop-at-final-pr` 指定時は `final_pr_ready` でも終了） |
 | `1` | 認証エラー（`ForgeAuthError` で即停止）または連続エラー上限到達（`--max-consecutive-errors`） |
-| `2` | 設定・引数不正、親 Issue 以外の指定（子 Issue・子 0 件の単独 Issue・存在しない Issue）、または `.dispatch-loop.lock` 競合（同一リポジトリで別 `--loop` が稼働中） |
+| `2` | 設定・引数不正、親 Issue 以外の指定（子 Issue・子 0 件の単独 Issue・存在しない Issue）、リモート排他ロック（`refs/orchestune/dispatch-locks/parent-issue-{N}`）の競合・通信失敗・権限不足（`DENIED` / `FAILED`）・破損ペイロード（`CORRUPT`）・renew 時の他者奪取検知（`OWNER_MISMATCH` / `ALREADY_ABSENT`、Fail-Closed）、またはローカル `.dispatch-loop.lock` 競合（リモートロック無効／`origin` なし環境で同一リポジトリの別 `--loop` が稼働中） |
 | `3` | 人間介入待ち（`final_pr_conflict` / `unsafe_final_pr` / 子 Issue 0 件 / 進行可能・稼働中タスク 0 件で介入待ちのみ） |
 | `4` | 上限到達（`--max-cycles` または `--max-duration-seconds`、クールダウン解除時刻が期限超過する場合を含む） |
 | `130` | `SIGINT` / `SIGTERM`（Windows は `SIGBREAK`）1 回目による安全停止（2 回目で `KeyboardInterrupt` 強制停止） |
@@ -177,6 +177,8 @@ dry-run dispatchを使って各ターゲットの解決結果を確認します�
 | `usage-limit-reset-grace-seconds` | `30` | 確定したリセット時刻に加える猶予秒数。この後にタスクを再投入します。 |
 | `usage-limit-timezone` | `None` | `resets 1pm` のような壁時計表記を解釈するIANAタイムゾーン（例: `Asia/Tokyo`）。未指定の場合、この表記はUTCとは解釈せず「リセット不明」としてバックオフを適用します。オフセット付き時刻があれば常にそれを優先します。上限が有効な間は、同じ台帳の `claude-cli` タスクを新規に起動せず、他のtargetには影響しません。 |
 | `zombie-gc` | `true` | ゾンビプロセスの検出・回収を有効にするフラグ。 |
+| `dispatch-remote-lock` | `"auto"` | Git ref CAS（`refs/orchestune/dispatch-locks/parent-issue-{N}`）による Dispatcher リモート排他ロックのモード（`"auto"` \| `"required"` \| `"off"`）。`"auto"` は `origin` がある場合にリモートロックを使用し、`origin` なしの環境のみローカル `.dispatch-loop.lock` へフォールバックします。`"required"` はリモートロックを必須化し（Cloud Run Jobs / GitHub Actions 推奨）、`origin` 欠落やリモート障害時は終了コード `2` で Fail-Closed 停止します。`"off"` はリモートロックを無効化し `.dispatch-loop.lock` のみを使用します。dry-run（`--apply` なし）時は取得しません。 |
+| `dispatch-lock-ttl-seconds` | `900` | Dispatcher リモート排他ロックの TTL（60 以上の整数、秒）。残り TTL が `ttl_seconds / 2` を下回るとフェーズ境界・サイクル開始時（および長時間フェーズ中のバックグラウンド heartbeat）で自動 renew し、renew 失敗や他者奪取検知時は終了コード `2` で Fail-Closed 停止します。dry-run 時は取得・延長しません。 |
 | `skip-readiness-check` | `false` | `orchestune-readiness` による規律文書・CI設定の事前診断を省略するかどうか。単独の `orchestune doctor` やディスパッチ事前チェックには影響しません。 |
 | `max-tokens-per-window` | `None` | 指定した時間窓内で消費できるトークン数の総上限。累計消費量が上限に達した場合、新規タスクの起動を一時停止します。 |
 | `max-tokens-per-task` | `None` | 単一サブタスクが消費できるトークン数の上限。完了時にこの上限を超過していた場合、自動完了を見送りエスカレーションします。 |
