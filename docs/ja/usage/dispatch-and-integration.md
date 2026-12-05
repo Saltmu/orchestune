@@ -93,11 +93,12 @@ orchestune dispatch --apply -p <N> --loop
 | `--max-duration-seconds <int>` | - | 最大実行時間（秒、1以上の整数。既定値 `28800` = 8時間）。 |
 | `--max-consecutive-errors <int>` | - | 連続エラー許容回数（1以上の整数。既定値 `3`）。 |
 | `--bell` | `False` | 終了時にターミナルベル（`\a`）を鳴らします。 |
+| `--stop-at-final-pr` | `False` | 親 Issue のクローズ（`parent_closed` / `already_closed`）を待たず、統合 PR 作成済み（`final_pr_ready`）の時点でループを終了します。 |
 
 #### Fail-Closed 制約
 
 - `--loop` は `--apply` 必須です（dry-run 不可）。読み取り専用で監視したい場合は `orchestune status -p <N> --watch` または `orchestune status -p <N> --dispatch-report <path>` を使用してください。
-- `--interval` / `--max-cycles` / `--max-duration-seconds` / `--max-consecutive-errors` / `--bell` は `--loop` なしでは指定できません。
+- `--interval` / `--max-cycles` / `--max-duration-seconds` / `--max-consecutive-errors` / `--bell` / `--stop-at-final-pr` は `--loop` なしでは指定できません。
 - 環境変数 `ORCHESTUNE_DISPATCH_REPORT_PATH` は `--loop` と併用できません。
 
 #### 監視・状態確認コマンドとの使い分け
@@ -110,7 +111,7 @@ orchestune dispatch --apply -p <N> --loop
 
 | 終了コード | 意味 |
 | :--- | :--- |
-| `0` | 親 Issue 完了（`final_pr_ready` / `parent_closed` / `already_closed`） |
+| `0` | 親 Issue 完了（`parent_closed` / `already_closed`、`--stop-at-final-pr` 指定時は `final_pr_ready` でも終了） |
 | `1` | 認証エラー（`ForgeAuthError` で即停止）または連続エラー上限到達（`--max-consecutive-errors`） |
 | `2` | 設定・引数不正、親 Issue 以外の指定（子 Issue・子 0 件の単独 Issue・存在しない Issue）、または `.dispatch-loop.lock` 競合（同一リポジトリで別 `--loop` が稼働中） |
 | `3` | 人間介入待ち（`final_pr_conflict` / `unsafe_final_pr` / 子 Issue 0 件 / 進行可能・稼働中タスク 0 件で介入待ちのみ） |

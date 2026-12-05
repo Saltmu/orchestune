@@ -93,11 +93,12 @@ orchestune dispatch --apply -p <N> --loop
 | `--max-duration-seconds <int>` | - | Maximum runtime in seconds (integer >= 1; default `28800` = 8 hours). |
 | `--max-consecutive-errors <int>` | - | Maximum consecutive cycle errors allowed (integer >= 1; default `3`). |
 | `--bell` | `False` | Ring the terminal bell (`\a`) on exit. |
+| `--stop-at-final-pr` | `False` | Stop as soon as the final integration PR is ready (`final_pr_ready`) instead of waiting for parent close (`parent_closed` / `already_closed`). |
 
 #### Fail-Closed Constraints
 
 - `--loop` requires `--apply` (dry-run is not allowed). For read-only monitoring, use `orchestune status -p <N> --watch` or `orchestune status -p <N> --dispatch-report <path>`.
-- `--interval`, `--max-cycles`, `--max-duration-seconds`, `--max-consecutive-errors`, and `--bell` cannot be used without `--loop`.
+- `--interval`, `--max-cycles`, `--max-duration-seconds`, `--max-consecutive-errors`, `--bell`, and `--stop-at-final-pr` cannot be used without `--loop`.
 - The `ORCHESTUNE_DISPATCH_REPORT_PATH` environment variable cannot be used with `--loop`.
 
 #### Monitoring & Status Commands
@@ -110,7 +111,7 @@ orchestune dispatch --apply -p <N> --loop
 
 | Exit Code | Meaning |
 | :--- | :--- |
-| `0` | Parent Issue completed (`final_pr_ready` / `parent_closed` / `already_closed`) |
+| `0` | Parent Issue completed (`parent_closed` / `already_closed`, or `final_pr_ready` when `--stop-at-final-pr` is specified) |
 | `1` | Authentication error (stops immediately on `ForgeAuthError`) or consecutive error limit reached (`--max-consecutive-errors`) |
 | `2` | Invalid configuration/arguments, non-parent Issue target (child Issue, standalone Issue with 0 children, or nonexistent Issue), or `.dispatch-loop.lock` contention (another `--loop` is running in the same repository) |
 | `3` | Human intervention required (`final_pr_conflict` / `unsafe_final_pr` / 0 child Issues / 0 runnable or active tasks with only blocked/human-intervention tasks remaining) |
