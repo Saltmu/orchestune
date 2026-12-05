@@ -366,6 +366,7 @@ def fake_forge(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     install_event_comment_store(forge)  # #820: bounded + retry-budget comments
     # RepoAdminForge
     forge.check_auth.return_value = None
+    forge.list_existing_label_names.return_value = set()
     forge.ensure_labels.return_value = BootstrapResult((), ())
     # IssueForge
     forge.list_issues_by_label.return_value = []

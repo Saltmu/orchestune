@@ -33,14 +33,14 @@ As an exception, a human may load this skill directly if they only want to manua
 
 ## Prerequisites
 
-* The `orchestune` CLI tool (`orchestune provision`, `orchestune bootstrap`) must be installed on the system.
-* Run `orchestune bootstrap` before provisioning starts to confirm `gh` authentication and the required labels exist (see step 1).
+* The `orchestune` CLI tool (`orchestune provision`, `orchestune doctor`) must be installed on the system.
+* Run `orchestune doctor --fix` before provisioning starts to confirm `gh` authentication and the required labels exist (see step 1).
 
 ## Workflow: Issue provisioning
 
 Filing Issues from `<plan-path>` is fully codified into the `orchestune provision` command (#306). Given an approved plan, provisioning is a deterministic transformation — no agent needs to interpret the procedure.
 
-1. **Pre-flight**: Run `orchestune bootstrap` to confirm `gh` authentication and the presence of the required labels (`status:*`, `priority:*`, `risk:flagged`, `progress:partial`, `not-needed-review:*`), filing any that are missing. If it fails (exit 1), stop here and follow its guidance (e.g. set up authentication) before retrying.
+1. **Pre-flight**: Run `orchestune doctor --fix` to confirm `gh` authentication and the presence of the required labels (`status:*`, `priority:*`, `risk:flagged`, `progress:partial`, `not-needed-review:*`), filing any that are missing. If it fails (exit 1), stop here and follow its guidance (e.g. set up authentication) before retrying.
 2. **Preview**: Check the content before writing anything.
    ```bash
    orchestune provision --plan <plan-path>

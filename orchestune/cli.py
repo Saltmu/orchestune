@@ -1,4 +1,3 @@
-import argparse
 import importlib
 import sys
 from collections.abc import Callable
@@ -9,27 +8,6 @@ from rich.text import Text
 
 from orchestune.infra.cli_output import Block, make_output
 from orchestune.version import get_version
-
-
-def _run_setup(argv: list[str]) -> None:
-    parser = argparse.ArgumentParser(
-        prog="orchestune setup",
-        description=(
-            "Link project skills into assistant skill directories. "
-            "Deprecated: use 'orchestune skills install' instead."
-        ),
-    )
-    parser.add_argument(
-        "--with-workflow-skill",
-        action="store_true",
-        help=(
-            "Copy the workflow template skill into the current project "
-            "(not the user skill directory)."
-        ),
-    )
-    args = parser.parse_args(argv)
-    setup_skills = importlib.import_module("orchestune.setup_skills").setup_skills
-    sys.exit(setup_skills(with_workflow_skill=args.with_workflow_skill))
 
 
 def _dispatch_command(cmd: str) -> None:
@@ -78,7 +56,6 @@ _GROUP_ORDER = (
     "Run and monitor",
     "Recovery and maintenance",
     "Agent and advanced commands",
-    "Deprecated",
 )
 
 _COMMAND_SPECS: tuple[_Command, ...] = (
@@ -102,12 +79,6 @@ _COMMAND_SPECS: tuple[_Command, ...] = (
         "Getting started",
         "orchestune.installer.cli",
         exit_with_return=True,
-    ),
-    _Command(
-        "bootstrap",
-        "Verify gh auth and ensure required GitHub labels exist",
-        "Getting started",
-        "orchestune.bootstrap",
     ),
     _Command(
         "doctor",
@@ -218,12 +189,6 @@ _COMMAND_SPECS: tuple[_Command, ...] = (
         "Agent and advanced commands",
         "orchestune.context.cli",
         exit_with_return=True,
-    ),
-    _Command(
-        "setup",
-        "Deprecated: use 'orchestune skills install' instead.",
-        "Deprecated",
-        handler=lambda: _run_setup(sys.argv[1:]),
     ),
 )
 

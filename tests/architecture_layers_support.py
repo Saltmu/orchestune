@@ -3,7 +3,6 @@
 EXPECTED_LAYERS: dict[int, frozenset[str]] = {
     4: frozenset(
         {
-            "bootstrap",
             "claim.cli",
             "recovery.cli",
             "complete.cli",
@@ -181,6 +180,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "dispatch.doctor.check",
             "dispatch.doctor.actions",
             "dispatch.doctor.entrypoints",
+            "dispatch.doctor.fix",
             "dispatch.doctor.readiness",
             "dispatch.doctor.repository",
             "dependencies",
@@ -329,7 +329,6 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "worktree_ops.preparation",
             "worktree_ops.temp_branches",
             "session_dirs",
-            "setup_skills",
             "installer.payload",
             "installer.state",
             "installer.targets",

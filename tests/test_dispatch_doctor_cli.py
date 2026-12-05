@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from orchestune.dispatch.doctor import cli as doctor_cli
-from orchestune.dispatch.doctor.check import DoctorInputError
+from orchestune.dispatch.doctor.check import DoctorInputError, DoctorRequest
 from orchestune.dispatch.doctor.models import (
     OWNERSHIP_NOTICE,
     Diagnostic,
@@ -368,3 +368,72 @@ class TestJsonIsNotDecorated:
         captured = capsys.readouterr()
         assert json.loads(captured.out)["mode"] == "local"
         assert captured.err == ""
+
+
+class TestDoctorFixFlag:
+    def test_help_documents_fix_flag(self, capsys: pytest.CaptureFixture[str]) -> None:
+        with pytest.raises(SystemExit) as exc:
+            doctor_cli.main(["--help"])
+        assert exc.value.code == 0
+        output = capsys.readouterr().out
+        assert "--fix" in output
+
+    def test_fix_runs_bootstrap_and_implies_online(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fix_calls: list[tuple[Path, bool]] = []
+        doctor_requests: list[DoctorRequest] = []
+
+        def fake_bootstrap(*, cwd: Path, summary_to_stderr: bool = False) -> int:
+            fix_calls.append((cwd, summary_to_stderr))
+            return 0
+
+        def fake_run_doctor(req: DoctorRequest) -> DoctorReport:
+            doctor_requests.append(req)
+            return DoctorReport("local", (_OK,))
+
+        monkeypatch.setattr(doctor_cli, "run_bootstrap", fake_bootstrap)
+        monkeypatch.setattr(doctor_cli, "run_doctor", fake_run_doctor)
+
+        assert doctor_cli.main(["--execution-mode", "local", "--fix"]) == 0
+        assert fix_calls == [(repo, False)]
+        assert len(doctor_requests) == 1
+        assert doctor_requests[0].online is True
+
+    def test_fix_failure_returns_nonzero_without_running_doctor(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(doctor_cli, "run_bootstrap", lambda **_: 1)
+        called = False
+
+        def fail_if_called(_req: object) -> DoctorReport:
+            nonlocal called
+            called = True
+            return DoctorReport("local", (_OK,))
+
+        monkeypatch.setattr(doctor_cli, "run_doctor", fail_if_called)
+
+        assert doctor_cli.main(["--execution-mode", "local", "--fix"]) == 1
+        assert not called
+
+    def test_fix_with_json_routes_fix_summary_to_stderr(
+        self,
+        repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        fix_calls: list[bool] = []
+
+        def fake_bootstrap(*, cwd: Path, summary_to_stderr: bool = False) -> int:
+            fix_calls.append(summary_to_stderr)
+            return 0
+
+        monkeypatch.setattr(doctor_cli, "run_bootstrap", fake_bootstrap)
+        monkeypatch.setattr(
+            doctor_cli, "run_doctor", lambda _req: DoctorReport("local", (_OK,))
+        )
+
+        assert doctor_cli.main(["--execution-mode", "local", "--fix", "--json"]) == 0
+        assert fix_calls == [True]
+        captured = capsys.readouterr()
+        assert json.loads(captured.out)["mode"] == "local"
