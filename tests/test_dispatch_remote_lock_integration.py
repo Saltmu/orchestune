@@ -650,3 +650,70 @@ def test_remote_lock_uses_checkout_even_when_run_state_path_is_outside_and_missi
     )
     assert ref in seen_loop
     assert list_remote_refs(repo_a, ref, remote="origin") == {}
+
+
+def test_long_integration_boundary_renews_via_background_heartbeat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    _, repo_a, _ = _init_bare_and_two_clones(tmp_path)
+    ref = lock_ref_for_parent(2123)
+    now = [datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)]
+
+    session = DispatchLockSession(
+        repository_root=repo_a,
+        parent_issue_number=2123,
+        mode="single",
+        policy="required",
+        ttl_seconds=120,
+        now_fn=lambda: now[0],
+    )
+    assert session.acquire() is True
+    initial_sha = session.held_sha
+    assert initial_sha is not None
+
+    orig_heartbeat = DispatchLockSession.heartbeat
+    monkeypatch.setattr(
+        session,
+        "heartbeat",
+        lambda: orig_heartbeat(session, interval_seconds=0.05),
+    )
+
+    config = _make_config(repo_a, dispatch_remote_lock="required")
+    observed_mid_boundary_sha: list[str | None] = []
+
+    def fake_pre_integration(_cfg: DispatcherConfig) -> CycleReport:
+        return _empty_report(applied=True)
+
+    def fake_integration_boundary(_cfg: DispatcherConfig, _decide: Any) -> Any:
+        # Advance clock past half TTL while integration is still running.
+        now[0] = now[0] + timedelta(seconds=65)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            remote_refs = list_remote_refs(repo_a, ref, remote="origin")
+            if remote_refs.get(ref) != initial_sha:
+                break
+            time.sleep(0.05)
+        observed_mid_boundary_sha.append(
+            list_remote_refs(repo_a, ref, remote="origin").get(ref)
+        )
+        return ([], None, False, None, False, False)
+
+    monkeypatch.setattr(dispatcher, "run_pre_integration_cycle", fake_pre_integration)
+    monkeypatch.setattr(
+        dispatcher, "_run_integration_boundary", fake_integration_boundary
+    )
+    monkeypatch.setattr(
+        dispatcher,
+        "_run_scheduling_cycle_stage",
+        lambda *_a, **_kw: (_empty_report(applied=True), None, False),
+    )
+    monkeypatch.setattr(
+        dispatcher, "_run_post_cycle_phases", lambda *_a, **_kw: ([], False)
+    )
+
+    dispatcher._run_dispatcher(config, lock_session=session)
+    assert observed_mid_boundary_sha[0] is not None
+    assert observed_mid_boundary_sha[0] != initial_sha
+    session.release()

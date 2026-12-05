@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import os
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -379,6 +379,11 @@ def _run_post_cycle_phases(
     return post_results, phase_auth_error
 
 
+def _renew_lock(lock_session: DispatchLockSession | None) -> None:
+    if lock_session is not None:
+        lock_session.renew_if_needed()
+
+
 def _run_dry_run_dispatcher(config: DispatcherConfig) -> _DispatcherRunResult:
     report = run_dispatch_cycle(config)
     preview = local_cli_preview_from_target(config.dispatch_target)
@@ -400,18 +405,17 @@ def _run_dispatcher(
         return _run_dry_run_dispatcher(config)
 
     pre_integration_report = run_pre_integration_cycle(config)
-    if lock_session is not None:
-        lock_session.renew_if_needed()
-    (
-        integration_results,
-        integrator_report,
-        semantic_review_enabled,
-        auth_error,
-        stopped,
-        integration_auth_error,
-    ) = _run_integration_boundary(config, _decide_semantic_review_enabled)
-    if lock_session is not None:
-        lock_session.renew_if_needed()
+    _renew_lock(lock_session)
+    with lock_session.heartbeat() if lock_session is not None else nullcontext():
+        (
+            integration_results,
+            integrator_report,
+            semantic_review_enabled,
+            auth_error,
+            stopped,
+            integration_auth_error,
+        ) = _run_integration_boundary(config, _decide_semantic_review_enabled)
+    _renew_lock(lock_session)
 
     scheduling_report, deferred_reason, lock_contended = _run_scheduling_cycle_stage(
         config,
@@ -422,8 +426,7 @@ def _run_dispatcher(
         integration_results=integration_results,
         integrator_report=integrator_report,
     )
-    if lock_session is not None:
-        lock_session.renew_if_needed()
+    _renew_lock(lock_session)
 
     post_results, post_auth_error = _run_post_cycle_phases(
         config,

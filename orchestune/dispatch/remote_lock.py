@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import socket
 import subprocess
+import threading
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -496,6 +497,9 @@ class DispatchLockSession:
         self.now_fn = now_fn
         self.held_record: DispatchLockRecord | None = None
         self.held_sha: str | None = None
+        self.heartbeat_error: DispatchLockError | None = None
+        self._op_lock = threading.Lock()
+        self._heartbeat_active = False
 
     def use_remote_lock(self) -> bool:
         """Return True if remote locking should be used, or raise on required failure."""
@@ -518,79 +522,121 @@ class DispatchLockSession:
         if not self.use_remote_lock():
             return False
         assert self.repository_root is not None
-        result = acquire_dispatch_lock(
-            self.repository_root,
-            parent_issue_number=self.parent_issue_number,
-            mode=self.mode,
-            ttl_seconds=self.ttl_seconds,
-            now=self.now_fn(),
-            remote=self.remote,
-        )
-        if (
-            result.status == DispatchLockStatus.ACQUIRED
-            and result.record is not None
-            and result.commit_sha is not None
-        ):
-            self.held_record = result.record
-            self.held_sha = result.commit_sha
-            return True
-        raise DispatchLockError(result.status, format_lock_error_detail(result))
+        with self._op_lock:
+            self.heartbeat_error = None
+            result = acquire_dispatch_lock(
+                self.repository_root,
+                parent_issue_number=self.parent_issue_number,
+                mode=self.mode,
+                ttl_seconds=self.ttl_seconds,
+                now=self.now_fn(),
+                remote=self.remote,
+            )
+            if (
+                result.status == DispatchLockStatus.ACQUIRED
+                and result.record is not None
+                and result.commit_sha is not None
+            ):
+                self.held_record = result.record
+                self.held_sha = result.commit_sha
+                return True
+            raise DispatchLockError(result.status, format_lock_error_detail(result))
 
     def renew_if_needed(self) -> None:
         """Renew the held lock when remaining TTL drops below half of `ttl_seconds`."""
-        if self.held_record is None or self.held_sha is None:
+        with self._op_lock:
+            if self.heartbeat_error is not None:
+                raise self.heartbeat_error
+            if self.held_record is None or self.held_sha is None:
+                return
+            now = self.now_fn()
+            if not self.held_record.needs_renewal(now=now):
+                return
+            assert self.repository_root is not None
+            result = renew_dispatch_lock(
+                self.repository_root,
+                held_record=self.held_record,
+                held_sha=self.held_sha,
+                now=now,
+                remote=self.remote,
+            )
+            if (
+                result.status == DispatchLockStatus.RENEWED
+                and result.record is not None
+                and result.commit_sha is not None
+            ):
+                self.held_record = result.record
+                self.held_sha = result.commit_sha
+                return
+            raise DispatchLockError(result.status, format_lock_error_detail(result))
+
+    @contextmanager
+    def heartbeat(self, *, interval_seconds: float | None = None) -> Iterator[None]:
+        """Periodically renew the held lock in a background thread during long phases."""
+        if self.held_record is None or self._heartbeat_active:
+            yield
             return
-        now = self.now_fn()
-        if not self.held_record.needs_renewal(now=now):
-            return
-        assert self.repository_root is not None
-        result = renew_dispatch_lock(
-            self.repository_root,
-            held_record=self.held_record,
-            held_sha=self.held_sha,
-            now=now,
-            remote=self.remote,
+        poll = (
+            interval_seconds
+            if interval_seconds is not None
+            else min(30.0, max(1.0, self.ttl_seconds / 4.0))
         )
-        if (
-            result.status == DispatchLockStatus.RENEWED
-            and result.record is not None
-            and result.commit_sha is not None
-        ):
-            self.held_record = result.record
-            self.held_sha = result.commit_sha
-            return
-        raise DispatchLockError(result.status, format_lock_error_detail(result))
+        stop = threading.Event()
+        self._heartbeat_active = True
+
+        def _worker() -> None:
+            while not stop.wait(poll):
+                try:
+                    self.renew_if_needed()
+                except DispatchLockError as exc:
+                    self.heartbeat_error = exc
+                    stop.set()
+                    return
+
+        thread = threading.Thread(
+            target=_worker, name="orchestune-lock-heartbeat", daemon=True
+        )
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join(timeout=5.0)
+            self._heartbeat_active = False
+        if self.heartbeat_error is not None:
+            raise self.heartbeat_error
 
     def release(self, warn_fn: Callable[[str], None] | None = None) -> None:
         """Release the held lock best-effort without raising."""
-        if (
-            self.held_record is None
-            or self.held_sha is None
-            or self.repository_root is None
-        ):
-            self.held_record = None
-            self.held_sha = None
-            return
-        try:
-            result = release_dispatch_lock(
-                self.repository_root,
-                parent_issue_number=self.parent_issue_number,
-                lock_id=self.held_record.lock_id,
-                held_sha=self.held_sha,
-                remote=self.remote,
-            )
-            if result.status not in (
-                DispatchLockStatus.RELEASED,
-                DispatchLockStatus.ALREADY_ABSENT,
+        with self._op_lock:
+            if (
+                self.held_record is None
+                or self.held_sha is None
+                or self.repository_root is None
             ):
+                self.held_record = None
+                self.held_sha = None
+                return
+            try:
+                result = release_dispatch_lock(
+                    self.repository_root,
+                    parent_issue_number=self.parent_issue_number,
+                    lock_id=self.held_record.lock_id,
+                    held_sha=self.held_sha,
+                    remote=self.remote,
+                )
+                if result.status not in (
+                    DispatchLockStatus.RELEASED,
+                    DispatchLockStatus.ALREADY_ABSENT,
+                ):
+                    if warn_fn is not None:
+                        warn_fn(f"Warning: {format_lock_error_detail(result)}")
+            except Exception as exc:  # noqa: BLE001 - release must not mask primary exit code
                 if warn_fn is not None:
-                    warn_fn(f"Warning: {format_lock_error_detail(result)}")
-        except Exception as exc:  # noqa: BLE001 - release must not mask primary exit code
-            if warn_fn is not None:
-                warn_fn(f"Warning: failed to release dispatch remote lock: {exc}")
-        finally:
-            self.held_record = None
-            self.held_sha = None
+                    warn_fn(f"Warning: failed to release dispatch remote lock: {exc}")
+            finally:
+                self.held_record = None
+                self.held_sha = None
 
 
 _ACTIVE_LOCK_SESSION: ContextVar[DispatchLockSession | None] = ContextVar(
