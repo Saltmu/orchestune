@@ -11,7 +11,12 @@ from typing import Any
 import yaml
 
 from orchestune.config_contracts import retired_model_tier_message
-from orchestune.dag.models import SubTask
+from orchestune.dag.models import (
+    ISSUE_SOURCE_ADOPTED,
+    ISSUE_SOURCE_DERIVED,
+    IssueSource,
+    SubTask,
+)
 from orchestune.footprint_paths import (
     FootprintValidationError,
     normalize_footprint_path,
@@ -178,35 +183,76 @@ def reject_retired_model_tier(value: object) -> None:
         raise ValueError(retired_model_tier_message())
 
 
+def _parse_issue_source_and_number(
+    raw: dict[str, Any], subtask_id: str
+) -> tuple[IssueSource, int | None]:
+    raw_source = raw.get("issue_source")
+    if raw_source is None or raw_source == ISSUE_SOURCE_DERIVED:
+        issue_source: IssueSource = ISSUE_SOURCE_DERIVED
+    elif raw_source == ISSUE_SOURCE_ADOPTED:
+        issue_source = ISSUE_SOURCE_ADOPTED
+    else:
+        raise ValueError(
+            f"サブタスク '{subtask_id}' の 'issue_source' は "
+            f"'derived' または 'adopted' である必要があります: {raw_source!r}"
+        )
+
+    raw_number = raw.get("issue_number")
+    if raw_number == "":
+        raw_number = None
+    if raw_number is not None and (
+        isinstance(raw_number, bool)
+        or not isinstance(raw_number, int)
+        or raw_number <= 0
+    ):
+        raise ValueError(
+            f"サブタスク '{subtask_id}' の 'issue_number' は正の整数である必要があります: {raw_number!r}"
+        )
+    if issue_source == ISSUE_SOURCE_ADOPTED and raw_number is None:
+        raise ValueError(
+            f"サブタスク '{subtask_id}' は 'issue_source: adopted' ですが "
+            "'issue_number' が指定されていません"
+        )
+    return issue_source, raw_number
+
+
+def _validate_adopted_issue_numbers(
+    subtasks: list[SubTask], parent_issue_number: object
+) -> None:
+    seen_numbers: dict[int, str] = {}
+    valid_parent = (
+        not isinstance(parent_issue_number, bool)
+        and isinstance(parent_issue_number, int)
+        and parent_issue_number > 0
+    )
+    for subtask in subtasks:
+        if subtask.issue_source != ISSUE_SOURCE_ADOPTED or subtask.issue_number is None:
+            continue
+        if valid_parent and subtask.issue_number == parent_issue_number:
+            raise ValueError(
+                f"サブタスク '{subtask.id}' の issue_number={subtask.issue_number} が "
+                "parent_issue_number と衝突しています"
+            )
+        if subtask.issue_number in seen_numbers:
+            other_id = seen_numbers[subtask.issue_number]
+            raise ValueError(
+                f"adopted サブタスク間で issue_number={subtask.issue_number} が重複しています: "
+                f"{other_id!r}, {subtask.id!r}"
+            )
+        seen_numbers[subtask.issue_number] = subtask.id
+
+
 def parse_subtask(raw: dict[str, Any]) -> SubTask:
     subtask_id = _parse_subtask_id(raw)
     footprint = _parse_footprint(raw.get("footprint"), subtask_id)
     symbols = _parse_sequence_field(raw.get("symbols"), "symbols", subtask_id)
-    depends_on = _parse_sequence_field(raw.get("depends_on"), "depends_on", subtask_id)
     description = str(raw.get("description", ""))
     raw_p = str(raw.get("priority", "medium")).lower()
-    priority = raw_p if raw_p in _VALID_PRIORITIES else "medium"
-    overview = str(raw.get("overview", ""))
-    acceptance_criteria = _parse_sequence_field(
-        raw.get("acceptance_criteria"), "acceptance_criteria", subtask_id
-    )
-    proposed_changes = _parse_sequence_field(
-        raw.get("proposed_changes"), "proposed_changes", subtask_id
-    )
-    verification_plan = _parse_sequence_field(
-        raw.get("verification_plan"), "verification_plan", subtask_id
-    )
-    shared_contract = (
-        str(raw["shared_contract"]) if raw.get("shared_contract") else None
-    )
     writes_shared_contract, writes_shared_contract_explicit = (
         _parse_writes_shared_contract(raw.get("writes_shared_contract"), subtask_id)
     )
-    execution_profile = _parse_execution_profile(
-        raw.get("execution_profile"), subtask_id
-    )
+    issue_source, issue_number = _parse_issue_source_and_number(raw, subtask_id)
     reject_retired_model_tier(raw.get("model_tier"))
-
     _warn_on_degraded_fields(subtask_id, description, footprint)
     risk, risk_reasons = detect_risk_from_values(
         footprint, symbols, description, explicit=bool(raw.get("risk", False))
@@ -216,18 +262,32 @@ def parse_subtask(raw: dict[str, Any]) -> SubTask:
         description=description,
         footprint=footprint,
         symbols=symbols,
-        depends_on=depends_on,
+        depends_on=_parse_sequence_field(
+            raw.get("depends_on"), "depends_on", subtask_id
+        ),
         risk=risk,
         risk_reasons=risk_reasons,
-        priority=priority,
-        overview=overview,
-        acceptance_criteria=acceptance_criteria,
-        proposed_changes=proposed_changes,
-        verification_plan=verification_plan,
-        shared_contract=shared_contract,
+        priority=raw_p if raw_p in _VALID_PRIORITIES else "medium",
+        overview=str(raw.get("overview", "")),
+        acceptance_criteria=_parse_sequence_field(
+            raw.get("acceptance_criteria"), "acceptance_criteria", subtask_id
+        ),
+        proposed_changes=_parse_sequence_field(
+            raw.get("proposed_changes"), "proposed_changes", subtask_id
+        ),
+        verification_plan=_parse_sequence_field(
+            raw.get("verification_plan"), "verification_plan", subtask_id
+        ),
+        shared_contract=str(raw["shared_contract"])
+        if raw.get("shared_contract")
+        else None,
         writes_shared_contract=writes_shared_contract,
         writes_shared_contract_explicit=writes_shared_contract_explicit,
-        execution_profile=execution_profile,
+        issue_number=issue_number,
+        execution_profile=_parse_execution_profile(
+            raw.get("execution_profile"), subtask_id
+        ),
+        issue_source=issue_source,
     )
 
 
@@ -246,6 +306,8 @@ def parse_decomposition_plan(path: str | Path) -> list[SubTask]:
             raise ValueError(f"サブタスクIDが重複しています: {subtask.id}")
         seen_ids.add(subtask.id)
         subtasks.append(subtask)
+
+    _validate_adopted_issue_numbers(subtasks, data.get("parent_issue_number"))
 
     for subtask in subtasks:
         unknown = [item for item in subtask.depends_on if item not in seen_ids]

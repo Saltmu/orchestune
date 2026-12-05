@@ -16,12 +16,14 @@ from orchestune.infra.apply_mode import add_apply_switch
 from orchestune.infra.cli_output import Block, CliOutput, Level, make_output
 from orchestune.infra.cli_progress import ProgressHandle, progress
 from orchestune.infra.repository_config import resolve_repo_root
+from orchestune.provisioning.adoption_preview import AdoptionPreviewResult
 from orchestune.provisioning.flow import (
     IssuePreview,
     ProvisionProgress,
     ProvisionProgressHook,
     ProvisionResult,
     _build_provisioning_dag,
+    init_plan_from_issues,
 )
 from orchestune.provisioning.flow import provision_issues as _provision_issues
 from orchestune.provisioning.parent import _resolve_parent_issue
@@ -192,11 +194,47 @@ def _print_result(result: ProvisionResult, output: CliOutput | None = None) -> N
         _print_result_plain(result, output)
 
 
+def _print_adoption_preview_plain(
+    adoption: AdoptionPreviewResult, output: CliOutput
+) -> None:
+    for target in adoption.targets:
+        status = "already_adopted" if target.already_adopted else "would adopt"
+        _say(output)
+        _say(output, f"=== {target.subtask_id} (#{target.issue_number}: {status}) ===")
+        _say(output, f"Title: {target.title}")
+        _say(output, f"Labels to add: {', '.join(target.labels_to_add)}")
+        if target.appended_preview:
+            _say(output, target.appended_preview, multiline=True)
+        for problem in target.problems:
+            _say(output, f"Problem [{problem.code}]: {problem.message}")
+    if not adoption.ok:
+        _say(output)
+        _say(output, "Blocking problems:")
+        for problem in adoption.problems:
+            _say(output, f"  - {problem.message}")
+    elif adoption.token is not None:
+        _say(output)
+        _say(output, f"Confirm token: {adoption.token}")
+        _say(
+            output,
+            f"Apply with: orchestune provision --apply --confirm-preview {adoption.token}",
+        )
+
+
 def _print_preview_plain(result: ProvisionResult, output: CliOutput) -> None:
     _say(output, "Dry run: no Issues were created.")
     if result.parent_issue_number is not None:
         _say(output, f"Target parent issue: #{result.parent_issue_number}")
+    if result.adoption_preview is not None:
+        _print_adoption_preview_plain(result.adoption_preview, output)
+    adopted_ids = (
+        {t.subtask_id for t in result.adoption_preview.targets}
+        if result.adoption_preview is not None
+        else set()
+    )
     for preview in result.previews:
+        if preview.subtask_id in adopted_ids:
+            continue
         status = "reuse expected" if preview.already_has_issue else "would create"
         _say(output)
         _say(output, f"=== {preview.subtask_id} ({status}) ===")
@@ -265,12 +303,53 @@ def _print_result_plain(result: ProvisionResult, output: CliOutput) -> None:
         )
 
 
+def _print_adoption_preview_rich(
+    adoption: AdoptionPreviewResult, output: CliOutput
+) -> None:
+    for target in adoption.targets:
+        status = "already_adopted" if target.already_adopted else "would adopt"
+        output.summary(
+            Level.DRY_RUN,
+            f"{target.subtask_id} (#{target.issue_number}: {status})",
+            [
+                ("Title", target.title),
+                ("Labels to add", ", ".join(target.labels_to_add)),
+            ],
+        )
+        if target.appended_preview:
+            output.emit(output.text_block(target.appended_preview))
+    if not adoption.ok:
+        detail = "\n".join(problem.message for problem in adoption.problems)
+        output.message(Level.FAILURE, "Blocking adoption problems", detail=detail)
+    elif adoption.token is not None:
+        output.summary(
+            Level.DRY_RUN,
+            "Adoption confirmation",
+            [
+                ("Confirm token", adoption.token),
+                (
+                    "Apply command",
+                    f"orchestune provision --apply --confirm-preview {adoption.token}",
+                ),
+            ],
+        )
+
+
 def _print_preview_rich(result: ProvisionResult, output: CliOutput) -> None:
     items = []
     if result.parent_issue_number is not None:
         items.append(("Target parent issue", f"#{result.parent_issue_number}"))
     output.summary(Level.DRY_RUN, "Dry run: no Issues were created", items)
+    if result.adoption_preview is not None:
+        _print_adoption_preview_rich(result.adoption_preview, output)
+    adopted_ids = (
+        {t.subtask_id for t in result.adoption_preview.targets}
+        if result.adoption_preview is not None
+        else set()
+    )
     for preview in result.previews:
+        if preview.subtask_id in adopted_ids:
+            continue
         status = "reuse expected" if preview.already_has_issue else "would create"
         output.summary(
             Level.DRY_RUN,
@@ -347,7 +426,57 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--restore-plan", type=int, metavar="PARENT_ISSUE", default=None
     )
+    parser.add_argument(
+        "--confirm-preview",
+        type=str,
+        default=None,
+        help="confirmation token required when applying plans containing issue_source: adopted subtasks",
+    )
+    parser.add_argument(
+        "--init-from-issues",
+        type=str,
+        default=None,
+        metavar="N1,N2,...",
+        help="generate a read-only draft plan from existing open Issue numbers",
+    )
     return parser
+
+
+def _parse_init_issue_numbers(raw: str) -> list[int]:
+    tokens = [part.strip() for part in raw.split(",")]
+    if not raw.strip() or any(not tok for tok in tokens):
+        raise ConfigError(
+            f"--init-from-issues must be a comma-separated list of positive integers: {raw!r}"
+        )
+    numbers: list[int] = []
+    for tok in tokens:
+        try:
+            num = int(tok)
+        except ValueError as exc:
+            raise ConfigError(
+                f"invalid issue number in --init-from-issues: {tok!r}"
+            ) from exc
+        if num <= 0:
+            raise ConfigError(
+                f"--init-from-issues requires positive issue numbers, got {num}"
+            )
+        numbers.append(num)
+    return numbers
+
+
+def _init_from_issues(args: argparse.Namespace, output: CliOutput) -> None:
+    if args.restore_plan is not None or args.apply:
+        raise ConfigError(
+            "--init-from-issues cannot be combined with --restore-plan or --apply"
+        )
+    numbers = _parse_init_issue_numbers(args.init_from_issues)
+    out = init_plan_from_issues(
+        GitHubForge(), numbers, args.plan, parent_issue=args.parent_issue
+    )
+    _say(
+        output,
+        f"Initialized draft decomposition plan at {out} from {len(numbers)} issue(s)",
+    )
 
 
 def _restore_plan(args: argparse.Namespace, output: CliOutput) -> None:
@@ -372,6 +501,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = _build_arg_parser().parse_args(argv)
     output = make_output()
     try:
+        if args.init_from_issues is not None:
+            _init_from_issues(args, output)
+            raise SystemExit(0)
         if args.restore_plan is not None:
             _restore_plan(args, output)
             raise SystemExit(0)
@@ -383,6 +515,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 template_path=args.template,
                 repo_root=resolve_repo_root(args.plan),
                 parent_issue=args.parent_issue,
+                confirm_preview=args.confirm_preview,
                 on_progress=hook,
             )
     except ConfigError as error:
@@ -390,9 +523,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(2) from error
     except Exception as error:  # noqa: BLE001 - boundary: report unexpected provisioning failures and preserve the resume hint
         _print_error(error)
-        _print_resume_hint(args.plan)
+        if args.init_from_issues is None:
+            _print_resume_hint(args.plan)
         raise SystemExit(1) from error
     _print_result(result, output)
+    if (
+        not result.applied
+        and result.adoption_preview is not None
+        and not result.adoption_preview.ok
+    ):
+        raise SystemExit(1)
     # #664: 同期に失敗した実行を成功終了させると、「provisionは通ったのに親Issue
     # だけ古い」状態が検知されないまま残る（本文サイズ超過や書き込み拒否など）。
     raise SystemExit(3 if result.applied and not result.plan_synced else 0)

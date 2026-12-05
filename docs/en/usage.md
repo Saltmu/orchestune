@@ -45,6 +45,35 @@ The behavior of a command run with no extra option, and the option that switches
 
 Add `--apply` to mutating calls in existing Actions workflows and scripts. Remove the former `--no-apply` flag from preview calls. You can remove the legacy TOML `apply` key. The CLI flag determines whether to apply.
 
+## Bundling existing Issues under an EPIC
+
+Use an initial provisioning plan to adopt existing open Issues as child tasks. Each adopted subtask has `issue_source: adopted` and a positive `issue_number`. A plan can also include new tasks with `issue_source: derived`, the default.
+
+```bash
+session_dir=$(orchestune agent scratch create decomposition backlog-bundle)
+plan="$session_dir/decomposition-plan.md"
+orchestune provision --init-from-issues 101,102 --plan "$plan"
+# Edit the title, Footprint metadata and dependencies in "$plan".
+uv run orchestune-dag --plan "$plan"
+orchestune provision --plan "$plan"
+# After reviewing the proposed changes, replace <token> with the Confirm token value.
+orchestune provision --apply --plan "$plan" --confirm-preview '<token>'
+```
+
+The draft command reads GitHub and writes a local file at an unused path. It fills in the Issue numbers and titles and leaves `footprint`, `symbols`, and `depends_on` empty for you to complete. To use an existing ordinary Issue as the parent, add `--parent-issue 100` to draft generation, preview, and apply.
+
+The live preview shows the target Issues, the proposed Footprint YAML and adoption marker, and the labels to add. Proceed when the preview reports no blocking problems and provides a `provision-adopt-preview-v1:sha256:<hash>` token. Plans containing only `derived` children use the usual preview without a token. On apply, adoption preserves the title, original body content, comments, and existing labels of each child. It appends the Footprint YAML and `<!-- orchestune:adopted-subtask-v1 {...} -->` marker, adds planned labels, and sets parent and dependency links.
+
+Provisioning rejects missing or closed Issues, duplicate targets, an EPIC used as a child, and Issues attached to a different parent. It also rejects an active claim or remote lease, conflicting lifecycle labels, or any of `status:in-progress`, `status:done`, `status:not-needed`, and `status:blocked-human-review`. Footprint or marker conflicts, unresolved external `blocked_by` relationships, and parent or child bodies that would exceed 65,536 characters also block apply. If the confirmation token no longer matches the plan and live state, repeat the preview and review the changes before applying.
+
+To recover the plan, create a fresh scratch directory and run `orchestune provision --restore-plan 100 --apply --plan "$plan"` with the actual parent number and fresh destination. Restoration validates the adopted child's marker and Footprint and restores its `issue_source: adopted` entry.
+
+| Command | When to use it |
+| :--- | :--- |
+| `orchestune provision` | Create the initial plan's Issues, adopt existing ordinary Issues, or mix both in one plan. |
+| `orchestune remediate` | Add review follow-ups or integration bug fixes to an EPIC with a provisioned plan. |
+| `orchestune replan` | Replace a provisioned generation whose work has yet to start. |
+
 ## Daily development flow
 
 The flow for one Issue. For command details see [Claim, Workflow Gates, Completion & GC](usage/claim-and-complete.md) (`claim`, `complete`, `gc`).
