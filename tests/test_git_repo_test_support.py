@@ -96,7 +96,7 @@ def test_create_template_git_repo_uses_isolated_gitconfig_over_broken_signing(
         "[user]\n\tname = Dev\n\temail = dev@example.invalid\n"
         "[commit]\n\tgpgsign = true\n"
         "[gpg]\n\tformat = ssh\n"
-        f'[gpg "ssh"]\n\tprogram = {tmp_path / "missing-signer"}\n',
+        f'[gpg "ssh"]\n\tprogram = {(tmp_path / "missing-signer").as_posix()}\n',
         encoding="utf-8",
     )
     monkeypatch.setenv("HOME", str(home))
