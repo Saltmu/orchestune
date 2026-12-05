@@ -23,8 +23,13 @@ from orchestune.complete.local_review_runner import (
     record_subagent_review,
     run_local_cli_review,
 )
+from orchestune.config_contracts import ConfigError
 from orchestune.dispatch.config.loader import load_and_resolve_config
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.reviewer import (
+    REVIEWER_OVERRIDES,
+    resolve_interactive_reviewer,
+)
 from orchestune.dispatch.semantic_review.postcycle import SemanticReviewCycleRunner
 from orchestune.forge import Forge, GitHubForge
 from orchestune.infra.cli_output import CliOutput, make_output
@@ -57,26 +62,9 @@ class _Plan:
     already_posted: bool
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="orchestune review",
-        description="Inspect and resume a Layer-2 semantic review attempt.",
-    )
-    commands = parser.add_subparsers(dest="command", required=True)
-    for name, text in (
-        ("status", "show why an integration PR waits or stopped (read-only)"),
-        ("retry", "resume an escalated attempt (preview unless --apply)"),
-        ("override", "skip the gate for this head (preview unless --apply)"),
-    ):
-        command = commands.add_parser(name, help=text, description=text)
-        command.add_argument("--pr", type=int, required=True, help="integration PR")
-        if name == "status":
-            command.add_argument("--json", action="store_true")
-            continue
-        command.add_argument("--reason", required=True, help="why (recorded)")
-        command.add_argument(
-            "--apply", action="store_true", help="post the marker (default: preview)"
-        )
+def _add_local_review_parsers(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
     local = commands.add_parser("local", help="run a local CLI review")
     local.add_argument("--pr", type=int, required=True)
     local.add_argument("--base", default="origin/main")
@@ -102,6 +90,54 @@ def _parser() -> argparse.ArgumentParser:
     recorded.add_argument("--expected-head")
     recorded.add_argument("--repo")
     recorded.add_argument("--json", action="store_true")
+
+
+def _add_resolve_bot_parser(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    resolve_bot = commands.add_parser(
+        "resolve-bot",
+        help="print claude, codex, or skip for one target (read-only)",
+        description=(
+            "Read checkout config and print one reviewer. "
+            "Does not post to GitHub or change files."
+        ),
+    )
+    resolve_bot.add_argument(
+        "--target",
+        required=True,
+        help="concrete execution target, for example codex-cli",
+    )
+    resolve_bot.add_argument(
+        "--override",
+        choices=REVIEWER_OVERRIDES,
+        help="explicit claude, codex, or skip; wins over config",
+    )
+    resolve_bot.add_argument("--json", action="store_true", help="print a JSON object")
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="orchestune review",
+        description="Inspect and resume a Layer-2 semantic review attempt.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, text in (
+        ("status", "show why an integration PR waits or stopped (read-only)"),
+        ("retry", "resume an escalated attempt (preview unless --apply)"),
+        ("override", "skip the gate for this head (preview unless --apply)"),
+    ):
+        command = commands.add_parser(name, help=text, description=text)
+        command.add_argument("--pr", type=int, required=True, help="integration PR")
+        if name == "status":
+            command.add_argument("--json", action="store_true")
+            continue
+        command.add_argument("--reason", required=True, help="why (recorded)")
+        command.add_argument(
+            "--apply", action="store_true", help="post the marker (default: preview)"
+        )
+    _add_local_review_parsers(commands)
+    _add_resolve_bot_parser(commands)
     return parser
 
 
@@ -325,6 +361,30 @@ def _run_local_review(
     return 0
 
 
+def _run_resolve_bot(args: argparse.Namespace, checkout_root: Path | None) -> int:
+    try:
+        payload = resolve_interactive_reviewer(
+            args.target,
+            override=args.override,
+            checkout_root=checkout_root,
+        )
+    except ConfigError as error:
+        print(f"orchestune review resolve-bot: {error}", file=sys.stderr)
+        return 1
+    except ValueError:
+        print(
+            "orchestune review resolve-bot: cannot resolve a reviewer for target "
+            f"{args.target!r}",
+            file=sys.stderr,
+        )
+        return 1
+    if args.json:
+        print(json.dumps(payload, sort_keys=True))
+    else:
+        print(payload["reviewer"])
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -332,9 +392,12 @@ def main(
     config: DispatcherConfig | None = None,
     now: datetime | None = None,
     repository_root: Path | None = None,
+    checkout_root: Path | None = None,
     output: CliOutput | None = None,
 ) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "resolve-bot":
+        return _run_resolve_bot(args, checkout_root)
     out = output or make_output(machine=getattr(args, "json", False))
     try:
         if args.command in {"local", "record-subagent"}:
