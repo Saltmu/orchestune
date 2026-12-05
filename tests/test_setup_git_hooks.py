@@ -61,52 +61,12 @@ def test_scripts_contain_all_dangerous_git_env_vars():
             ), f"Variable {var!r} from DANGEROUS_GIT_ENV_VARS is missing in scripts/{script_name}"
 
 
-def test_git_rev_parse_hooks_in_worktree(tmp_path: Path):
+def test_git_rev_parse_hooks_in_worktree(tmp_path: Path, git_repo_factory):
     """Verify git rev-parse --git-path hooks resolves to the common repository hooks directory inside a worktree."""
     from tests.conftest import get_clean_git_env
 
     clean_env = get_clean_git_env()
-    main_repo = tmp_path / "main_repo"
-    main_repo.mkdir()
-
-    # Initialize main repo
-    subprocess.run(
-        ["git", "init"],
-        cwd=str(main_repo),
-        check=True,
-        capture_output=True,
-        env=clean_env,
-    )
-    subprocess.run(
-        ["git", "config", "user.name", "Test User"],
-        cwd=str(main_repo),
-        check=True,
-        env=clean_env,
-    )
-    subprocess.run(
-        ["git", "config", "user.email", "test@example.com"],
-        cwd=str(main_repo),
-        check=True,
-        env=clean_env,
-    )
-
-    # Initial commit so HEAD is valid for worktree creation
-    readme = main_repo / "README.md"
-    readme.write_text("Hello", encoding="utf-8")
-    subprocess.run(
-        ["git", "add", "README.md"],
-        cwd=str(main_repo),
-        check=True,
-        capture_output=True,
-        env=clean_env,
-    )
-    subprocess.run(
-        ["git", "commit", "-m", "init"],
-        cwd=str(main_repo),
-        check=True,
-        capture_output=True,
-        env=clean_env,
-    )
+    main_repo = git_repo_factory("main_repo")
 
     # Create worktree
     worktree_path = tmp_path / "wt"
@@ -157,7 +117,7 @@ def test_git_rev_parse_hooks_in_worktree(tmp_path: Path):
     ), f"Worktree hooks path ({p_wt}) must resolve to common hooks path ({p_main})"
 
 
-def test_setup_git_hooks_ps1_execution_in_worktree(tmp_path: Path):
+def test_setup_git_hooks_ps1_execution_in_worktree(tmp_path: Path, git_repo_factory):
     """Verify setup-git-hooks.ps1 executes successfully inside a worktree, creates pre-commit hook, and does not create pre-push hook."""
     import shutil
     import sys
@@ -165,47 +125,7 @@ def test_setup_git_hooks_ps1_execution_in_worktree(tmp_path: Path):
     from tests.conftest import get_clean_git_env
 
     clean_env = get_clean_git_env()
-    main_repo = tmp_path / "repo_ps1"
-    main_repo.mkdir()
-
-    # Initialize main repo
-    subprocess.run(
-        ["git", "init"],
-        cwd=str(main_repo),
-        check=True,
-        capture_output=True,
-        env=clean_env,
-    )
-    subprocess.run(
-        ["git", "config", "user.name", "Test User"],
-        cwd=str(main_repo),
-        check=True,
-        env=clean_env,
-    )
-    subprocess.run(
-        ["git", "config", "user.email", "test@example.com"],
-        cwd=str(main_repo),
-        check=True,
-        env=clean_env,
-    )
-
-    # Initial commit
-    readme = main_repo / "README.md"
-    readme.write_text("Hello", encoding="utf-8")
-    subprocess.run(
-        ["git", "add", "README.md"],
-        cwd=str(main_repo),
-        check=True,
-        capture_output=True,
-        env=clean_env,
-    )
-    subprocess.run(
-        ["git", "commit", "-m", "init"],
-        cwd=str(main_repo),
-        check=True,
-        capture_output=True,
-        env=clean_env,
-    )
+    main_repo = git_repo_factory("repo_ps1")
 
     # Create worktree
     worktree_path = tmp_path / "wt_ps1"
@@ -254,7 +174,7 @@ def test_setup_git_hooks_ps1_execution_in_worktree(tmp_path: Path):
     ).exists(), "pre-push hook should not be created in common hooks dir"
 
 
-def test_setup_git_hooks_ps1_cleans_up_existing_pre_push_hook(tmp_path: Path):
+def test_setup_git_hooks_ps1_cleans_up_existing_pre_push_hook(git_repo_factory):
     """Verify setup-git-hooks.ps1 removes any pre-existing pre-push hook."""
     import shutil
     import sys
@@ -262,10 +182,7 @@ def test_setup_git_hooks_ps1_cleans_up_existing_pre_push_hook(tmp_path: Path):
     from tests.conftest import get_clean_git_env
 
     clean_env = get_clean_git_env()
-    main_repo = tmp_path / "repo_ps1_cleanup"
-    main_repo.mkdir()
-
-    subprocess.run(["git", "init"], cwd=str(main_repo), check=True, env=clean_env)
+    main_repo = git_repo_factory("repo_ps1_cleanup", with_initial_commit=False)
     common_hooks_dir = main_repo / ".git" / "hooks"
     common_hooks_dir.mkdir(parents=True, exist_ok=True)
 
@@ -301,7 +218,7 @@ def test_setup_git_hooks_ps1_cleans_up_existing_pre_push_hook(tmp_path: Path):
     assert not legacy_pre_push.exists(), "legacy pre-push hook was not removed"
 
 
-def test_setup_git_hooks_sh_execution_in_worktree(tmp_path: Path):
+def test_setup_git_hooks_sh_execution_in_worktree(tmp_path: Path, git_repo_factory):
     """Verify setup-git-hooks.sh executes successfully inside a worktree, creates pre-commit hook, and does not create pre-push hook."""
     import shutil
     import sys
@@ -321,47 +238,7 @@ def test_setup_git_hooks_sh_execution_in_worktree(tmp_path: Path):
     require_git_hooks_path()
 
     clean_env = get_clean_git_env()
-    main_repo = tmp_path / "repo_sh"
-    main_repo.mkdir()
-
-    # Initialize main repo
-    subprocess.run(
-        ["git", "init"],
-        cwd=str(main_repo),
-        check=True,
-        capture_output=True,
-        env=clean_env,
-    )
-    subprocess.run(
-        ["git", "config", "user.name", "Test User"],
-        cwd=str(main_repo),
-        check=True,
-        env=clean_env,
-    )
-    subprocess.run(
-        ["git", "config", "user.email", "test@example.com"],
-        cwd=str(main_repo),
-        check=True,
-        env=clean_env,
-    )
-
-    # Initial commit
-    readme = main_repo / "README.md"
-    readme.write_text("Hello", encoding="utf-8")
-    subprocess.run(
-        ["git", "add", "README.md"],
-        cwd=str(main_repo),
-        check=True,
-        capture_output=True,
-        env=clean_env,
-    )
-    subprocess.run(
-        ["git", "commit", "-m", "init"],
-        cwd=str(main_repo),
-        check=True,
-        capture_output=True,
-        env=clean_env,
-    )
+    main_repo = git_repo_factory("repo_sh")
 
     # Create worktree
     worktree_path = tmp_path / "wt_sh"
@@ -398,7 +275,7 @@ def test_setup_git_hooks_sh_execution_in_worktree(tmp_path: Path):
     ).exists(), "pre-push hook should not be created in common hooks dir"
 
 
-def test_setup_git_hooks_sh_cleans_up_existing_pre_push_hook(tmp_path: Path):
+def test_setup_git_hooks_sh_cleans_up_existing_pre_push_hook(git_repo_factory):
     """Verify setup-git-hooks.sh removes any pre-existing pre-push hook."""
     import shutil
     import sys
@@ -417,10 +294,7 @@ def test_setup_git_hooks_sh_cleans_up_existing_pre_push_hook(tmp_path: Path):
     require_git_hooks_path()
 
     clean_env = get_clean_git_env()
-    main_repo = tmp_path / "repo_sh_cleanup"
-    main_repo.mkdir()
-
-    subprocess.run(["git", "init"], cwd=str(main_repo), check=True, env=clean_env)
+    main_repo = git_repo_factory("repo_sh_cleanup", with_initial_commit=False)
     common_hooks_dir = main_repo / ".git" / "hooks"
     common_hooks_dir.mkdir(parents=True, exist_ok=True)
 
