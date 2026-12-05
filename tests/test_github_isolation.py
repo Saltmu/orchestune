@@ -504,3 +504,96 @@ def test_configure_test_isolation_with_shared_workspace(tmp_path: Path) -> None:
             assert not log2.exists()
     finally:
         workspace.destroy()
+
+
+def test_blocks_git_push_to_github_remote_url(
+    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+) -> None:
+    github_access_isolation.expect("git_push")
+    with pytest.raises(GitHubAccessBlocked):
+        subprocess.run(
+            [
+                "git",
+                "push",
+                "https://github.com/Saltmu/orchestune.git",
+                "HEAD:refs/heads/blocked",
+            ],
+            cwd=tmp_path,
+            check=False,
+        )
+
+
+def test_blocks_git_push_to_named_github_remote(
+    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+) -> None:
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/Saltmu/orchestune.git",
+        ],
+        cwd=repo,
+        check=True,
+    )
+    github_access_isolation.expect("git_push")
+    with pytest.raises(GitHubAccessBlocked):
+        subprocess.run(["git", "push", "origin", "main"], cwd=repo, check=False)
+
+
+def test_allows_git_push_to_local_bare_remote(tmp_path: Path) -> None:
+    bare = tmp_path / "origin.git"
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "init", "--bare", str(bare)], check=True)
+    subprocess.run(["git", "init", "-b", "main", str(clone)], check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=clone, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"], cwd=clone, check=True
+    )
+    subprocess.run(["git", "remote", "add", "origin", str(bare)], cwd=clone, check=True)
+    (clone / "file.txt").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "add", "file.txt"], cwd=clone, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=clone, check=True)
+
+    result = subprocess.run(
+        ["git", "push", "-u", "origin", "main"],
+        cwd=clone,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_blocks_git_push_scp_style_and_dash_c(
+    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+) -> None:
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:Saltmu/orchestune.git",
+        ],
+        cwd=repo,
+        check=True,
+    )
+    github_access_isolation.expect("git_push", 2)
+    with pytest.raises(GitHubAccessBlocked):
+        subprocess.run(
+            ["git", "-C", str(repo), "push", "origin", "main"],
+            cwd=tmp_path,
+            check=False,
+        )
+    with pytest.raises(GitHubAccessBlocked):
+        subprocess.run(
+            ["git", "push", "git@github.com:Saltmu/orchestune.git", "main"],
+            cwd=tmp_path,
+            check=False,
+        )

@@ -427,6 +427,15 @@ def has_origin_remote(repo_root: Path) -> bool:
         return False
 
 
+def _is_scratch_state_path(rel_path: Path) -> bool:
+    parts = rel_path.parts
+    if len(parts) >= 2 and parts[:2] == (".orchestune", "tmp"):
+        return True
+    return any(
+        part == ".pytest_tmp" or part.startswith("pytest-") for part in parts[:-1]
+    )
+
+
 def resolve_dispatch_repo_root(run_state_path: Path) -> Path:
     """Resolve the git repository root when run_state_path belongs to it or its claim workspace."""
     try:
@@ -435,9 +444,11 @@ def resolve_dispatch_repo_root(run_state_path: Path) -> Path:
             return ws.repository_root
         default_ws = resolve_claim_workspace()
         resolved_state = run_state_path.resolve()
-        if (
-            resolved_state == default_ws.run_state_path.resolve()
-            or resolved_state.is_relative_to(ws.repository_root.resolve())
+        repo_root = ws.repository_root.resolve()
+        if resolved_state == default_ws.run_state_path.resolve():
+            return ws.repository_root
+        if resolved_state.is_relative_to(repo_root) and not _is_scratch_state_path(
+            resolved_state.relative_to(repo_root)
         ):
             return ws.repository_root
     except Exception:  # noqa: BLE001 - isolated tmp_path tests without a git repo

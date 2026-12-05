@@ -45,6 +45,7 @@ _SENSITIVE_GH_ENV = frozenset(
     }
 )
 _GH_EXECUTABLES = frozenset({"gh", "gh.exe", "gh.cmd", "gh.bat"})
+_GIT_EXECUTABLES = frozenset({"git", "git.exe", "git.cmd", "git.bat"})
 _SHELL_EXECUTABLES = frozenset(
     {
         "bash",
@@ -211,6 +212,171 @@ def _would_launch_github_cli(
     )
 
 
+def _is_git_executable(value: Any) -> bool:
+    token = _as_text(value).strip().strip("\"'")
+    basename = ntpath.basename(token.replace("/", "\\")).lower()
+    return basename in _GIT_EXECUTABLES
+
+
+def _is_local_git_remote_target(target: str) -> bool:
+    stripped = target.strip()
+    if not stripped:
+        return True
+    if _is_github_target(stripped) or "github.com" in stripped.lower():
+        return False
+    lowered = stripped.lower()
+    if lowered.startswith("file://"):
+        return True
+    if "://" in stripped:
+        return False
+    # scp-style syntax like git@host:owner/repo.git (excluding Windows drive letters C:\...)
+    if ":" in stripped and not (
+        len(stripped) >= 2 and stripped[1] == ":" and stripped[0].isalpha()
+    ):
+        return False
+    return True
+
+
+def _extract_git_push_target(
+    tokens: Sequence[str], initial_cwd: Any
+) -> tuple[str | None, Path | None]:
+    cwd_path = Path(_as_text(initial_cwd)) if initial_cwd is not None else None
+    git_dir_override: Path | None = None
+    global_value_flags = {
+        "-C",
+        "-c",
+        "--git-dir",
+        "--work-tree",
+        "--namespace",
+        "--super-prefix",
+        "--config-env",
+    }
+    index = 1
+    while index < len(tokens):
+        tok = tokens[index]
+        if tok == "-C" and index + 1 < len(tokens):
+            next_dir = Path(tokens[index + 1])
+            cwd_path = (
+                next_dir
+                if next_dir.is_absolute() or cwd_path is None
+                else cwd_path / next_dir
+            )
+            index += 2
+            continue
+        if tok.startswith("--git-dir="):
+            git_dir_override = Path(tok.split("=", 1)[1])
+            index += 1
+            continue
+        if tok == "--git-dir" and index + 1 < len(tokens):
+            git_dir_override = Path(tokens[index + 1])
+            index += 2
+            continue
+        if tok in global_value_flags:
+            index += 2
+            continue
+        if tok.startswith("-"):
+            index += 1
+            continue
+        break
+
+    if index >= len(tokens) or tokens[index] != "push":
+        return None, None
+
+    push_value_flags = {
+        "-o",
+        "--push-option",
+        "--receive-pack",
+        "--exec",
+        "--repo",
+        "--force-with-lease",
+        "--signed",
+    }
+    repo_override: str | None = None
+    positional: list[str] = []
+    pos = index + 1
+    while pos < len(tokens):
+        tok = tokens[pos]
+        if tok == "--":
+            positional.extend(tokens[pos + 1 :])
+            break
+        if tok.startswith("--repo="):
+            repo_override = tok.split("=", 1)[1]
+            pos += 1
+            continue
+        if tok == "--repo" and pos + 1 < len(tokens):
+            repo_override = tokens[pos + 1]
+            pos += 2
+            continue
+        if tok in push_value_flags:
+            pos += 2
+            continue
+        if tok.startswith("-"):
+            pos += 1
+            continue
+        positional.append(tok)
+        pos += 1
+
+    target = repo_override or (positional[0] if positional else "origin")
+    effective_dir = git_dir_override or cwd_path
+    return target, effective_dir
+
+
+def _resolve_git_remote_url(
+    popen_cls: type[subprocess.Popen[Any]],
+    remote_name: str,
+    cwd: Path | None,
+) -> str | None:
+    cmd = ["git"]
+    if cwd is not None:
+        cmd.extend(["-C", str(cwd)])
+    cmd.extend(["remote", "get-url", remote_name])
+    try:
+        proc = popen_cls(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        stdout, _ = proc.communicate(timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return stdout.strip() or None
+
+
+def _would_push_non_local_git_remote(
+    args: Any,
+    executable: Any = None,
+    *,
+    cwd: Any = None,
+    shell: bool = False,
+    popen_cls: type[subprocess.Popen[Any]] | None = None,
+) -> bool:
+    if shell:
+        return False
+    parts = _command_parts(args)
+    if not parts:
+        return False
+    exe = executable if executable is not None else parts[0]
+    if not _is_git_executable(exe):
+        return False
+    target, effective_cwd = _extract_git_push_target(parts, cwd)
+    if target is None:
+        return False
+    if not _is_local_git_remote_target(target):
+        return True
+    # If target looks like a local filesystem path, allow it without remote lookup.
+    if "/" in target or "\\" in target:
+        return False
+    if popen_cls is None:
+        return False
+    resolved_url = _resolve_git_remote_url(popen_cls, target, effective_cwd)
+    if resolved_url is None:
+        return False
+    return not _is_local_git_remote_target(resolved_url)
+
+
 def _set_env_value(env: dict[str, str], name: str, value: str) -> None:
     for existing in tuple(env):
         if existing.lower() == name.lower():
@@ -280,6 +446,14 @@ def _make_popen_guard(
             shell=values.get("shell", False),
         ):
             _blocked("cli", "CLI process")
+        if _would_push_non_local_git_remote(
+            values.get("args"),
+            values.get("executable"),
+            cwd=values.get("cwd"),
+            shell=values.get("shell", False),
+            popen_cls=original,
+        ):
+            _blocked("git_push", "git push to non-local remote")
         values["env"] = _child_environment(values.get("env"))
         original.__init__(*bound.args, **bound.kwargs)
 
