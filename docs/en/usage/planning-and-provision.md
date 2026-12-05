@@ -161,7 +161,7 @@ Running with `--parent-issue` automatically persists `parent_issue_source: adopt
 
 ---
 
-## 3. DAG Validation (orchestune-dag)
+## 3. DAG Validation (`orchestune dag`)
 
 Builds a Precedence DAG from explicit `depends_on` declarations, validates that it is acyclic, and separately displays the symmetric Conflict Graph inferred from `footprint`, `symbols`, and shared-contract metadata.
 While AI agents normally run this check automatically, you can also run it manually:

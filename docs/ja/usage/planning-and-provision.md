@@ -161,7 +161,7 @@ orchestune provision --apply --plan decomposition_plan.md --parent-issue 123
 
 ---
 
-## 3. DAG検証（orchestune-dag）
+## 3. DAG検証（`orchestune dag`）
 
 `decomposition_plan.md` から、明示的な`depends_on`だけを含むPrecedence DAGが非巡回であることを検証し、`footprint`・`symbols`・shared-contractから得た対称なConflict Graphを別に表示します。
 通常、AIエージェントが自動でこのコマンドを実行して計画を修正しますが、手動で検証を行うこともできます。

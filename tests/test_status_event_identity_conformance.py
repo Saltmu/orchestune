@@ -354,9 +354,9 @@ def test_status_label_docs_match_protection_inventory() -> None:
     root = Path(__file__).parents[1]
     expected = render_protection_table()
     for language in ("ja", "en"):
-        document = (root / "docs" / language / "status-labels.md").read_text(
-            encoding="utf-8"
-        )
+        document = (
+            root / "docs" / language / "architecture" / "status-label-model.md"
+        ).read_text(encoding="utf-8")
         marker = "<!-- launch-identity-protection -->"
         section = document.partition(marker)[2]
         require(

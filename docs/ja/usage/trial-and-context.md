@@ -150,3 +150,38 @@ Tier 2 は対象 Issue 自身を検索前に除く。残ったヒットは絶対
 - 予算に収めるための末尾削減は、`tier2_status` が `reduced`、`reduction_reason` が `tier2_tail_dropped`、`context_status` が `ready` です。
 
 対話実行では、実装の前に `orchestune context export --issue <issue_number>` の JSON を読みます。dispatch が書く `context.json` の代わりにはしません。`orchestune claim`、依存の完了、stale-read ゲートはこれまでどおり使います。
+
+---
+
+## 3. 対話的な設定管理（`orchestune config`）
+
+TOML キーを手書きせずに、リポジトリの `orchestune.toml` を対話形式で作成・編集できます。
+
+```bash
+# 新しい orchestune.toml を対話形式で作成
+orchestune config init
+
+# 既存の orchestune.toml を対話形式で編集
+orchestune config edit
+```
+
+`init`・`edit` 共通で以下のオプションを指定できます。
+
+- `--project-dir <path>`: 対象リポジトリのディレクトリ（省略時は最寄りの Git ルート、見つからない場合はカレントディレクトリ）。
+- `--tui` / `--no-tui`: Textual TUI を起動する（`orchestune[tui]` が必要）、または標準の行単位プロンプトを強制する。
+- `--lang {ja,en}`: TUI モードの表示言語（`ja` または `en`）。
+
+---
+
+## 4. 一時セッションディレクトリの作成（`orchestune scratch`）
+
+実装計画・PR 本文・レビュー返信・検証ログなどの一時成果物を格納するため、`.gitignore` 対象の一意なディレクトリ（`.orchestune/tmp/<artifact>-<issue_or_task>-<UTC timestamp>-<random>/`）を作成します。
+
+```bash
+orchestune scratch create planning my-task
+orchestune scratch create task 123 --project-dir /path/to/worktree
+```
+
+- `artifact`: 成果物カテゴリ（例: `planning`, `task`, `pr`）。
+- `issue_or_task`: Issue 番号または短いタスクスラッグ。
+- `--project-dir <path>`: 対象プロジェクトまたは worktree のディレクトリ（省略時はカレントディレクトリの Git ルート）。

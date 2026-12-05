@@ -6,7 +6,7 @@ Detailed reference for `orchestune-dispatch`, integration & auto-rebase gates, l
 
 ---
 
-## 1. Running the Dispatcher (orchestune-dispatch)
+## 1. Running the Dispatcher (`orchestune dispatch`)
 
 Once the plan is finalized and approved, start the dispatcher to allocate subtasks to agents and begin development:
 

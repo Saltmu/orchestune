@@ -150,3 +150,38 @@ Tier 2 drops the target issue before search. Remaining hits below an absolute sc
 - Tail trimming that stays inside the budget uses `tier2_status` `reduced`, `reduction_reason` `tier2_tail_dropped`, and `context_status` `ready`.
 
 In an interactive session, read the JSON from `orchestune context export --issue <issue_number>` before implementation. Do not use it as a substitute for the `context.json` dispatch writes. Keep using `orchestune claim`, completed dependencies, and the stale-read gate.
+
+---
+
+## 3. Interactive Configuration (`orchestune config`)
+
+Create or edit a repository's `orchestune.toml` interactively without hand-editing TOML keys:
+
+```bash
+# Create a new orchestune.toml interactively
+orchestune config init
+
+# Edit an existing orchestune.toml interactively
+orchestune config edit
+```
+
+Both `init` and `edit` accept:
+
+- `--project-dir <path>`: target repository directory (defaults to the nearest Git root, or the current directory when omitted).
+- `--tui` / `--no-tui`: launch the Textual TUI (requires `orchestune[tui]`) or force the line-by-line interactive prompt.
+- `--lang {ja,en}`: select the UI language in TUI mode.
+
+---
+
+## 4. Scratch Session Directories (`orchestune scratch`)
+
+Create a unique, gitignored session directory under `.orchestune/tmp/<artifact>-<issue_or_task>-<UTC timestamp>-<random>/` for transient plans, PR bodies, review replies, and verification artifacts:
+
+```bash
+orchestune scratch create planning my-task
+orchestune scratch create task 123 --project-dir /path/to/worktree
+```
+
+- `artifact`: artifact category such as `planning`, `task`, or `pr`.
+- `issue_or_task`: issue number or short task slug.
+- `--project-dir <path>`: target project or worktree directory (defaults to the Git root of `cwd`).
