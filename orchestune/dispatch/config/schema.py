@@ -19,6 +19,9 @@ from orchestune.config_schema import (
     STRING_KEYS as STRING_KEYS,
 )
 from orchestune.config_schema import (
+    VALID_DISPATCH_REMOTE_LOCK_MODES as VALID_DISPATCH_REMOTE_LOCK_MODES,
+)
+from orchestune.config_schema import (
     VALID_FINAL_ACCEPTANCE_REVIEW_MODES as VALID_FINAL_ACCEPTANCE_REVIEW_MODES,
 )
 from orchestune.config_schema import (
