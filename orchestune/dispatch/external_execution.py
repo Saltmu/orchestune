@@ -184,6 +184,17 @@ def _hold_notice(hold: ExternalExecutionHold) -> str:
     )
 
 
+def _live_status_labels(
+    issue_number: int,
+    fallback: tuple[str, ...],
+    config: DispatcherConfig,
+) -> tuple[str, ...]:
+    """GitHub上の最新status:*ラベルを取得する。status:*が空ならfallbackを返す。"""
+    live_labels = tuple(config.resolved_forge.get_issue_labels(issue_number))
+    live_status = tuple(label for label in live_labels if label.startswith("status:"))
+    return live_status if live_status else fallback
+
+
 def send_hold_to_human_review(
     hold: ExternalExecutionHold,
     status_labels: tuple[str, ...],
@@ -194,6 +205,8 @@ def send_hold_to_human_review(
     すでに人間確認ラベルが付いている場合は通知を重複させない。
     すでに`status:done`が付いている場合は完了結果を優先し、
     `status:blocked-human-review`を追加せず完了保持通知のみ行う。
+    呼び出し元の`status_labels`が古い場合に備え、エスカレーション直前に
+    GitHub上の最新ラベルも再確認する（取得失敗時はfail-closedで何もしない）。
     API失敗でも台帳は保持される（呼び出し側は解放しない）。
     """
     if StatusLabel.BLOCKED_HUMAN_REVIEW in status_labels:
@@ -202,9 +215,15 @@ def send_hold_to_human_review(
         if StatusLabel.DONE in status_labels:
             notify_completed_hold(hold, config)
             return False
+        effective_labels = _live_status_labels(hold.issue_number, status_labels, config)
+        if StatusLabel.BLOCKED_HUMAN_REVIEW in effective_labels:
+            return False
+        if StatusLabel.DONE in effective_labels:
+            notify_completed_hold(hold, config)
+            return False
         apply_human_review_escalation(
             hold.issue_number,
-            status_labels,
+            effective_labels,
             _hold_notice(hold),
             forge=config.resolved_forge,
         )
