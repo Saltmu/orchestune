@@ -206,9 +206,9 @@ def _instruction_for_reason(reason: str) -> str:
             "（その実行のすべての子のレビュー検証が無効になります）。"
             "handoff前で `complete` が拒否され、何も投稿されていない場合は、"
             "現在のheadの再レビュー・判断表の補完などで原因を解消して `orchestune complete --apply` を再実行してください。"
-            "詳しい再開手順は usage §4.5（"
-            "[日本語](https://github.com/Saltmu/orchestune/blob/main/docs/ja/usage.md#45-子レビュー証跡ゲート) / "
-            "[English](https://github.com/Saltmu/orchestune/blob/main/docs/en/usage.md#45-child-review-evidence-gate)"
+            "詳しい再開手順は usage/dispatch-and-integration.md §2.5（"
+            "[日本語](https://github.com/Saltmu/orchestune/blob/main/docs/ja/usage/dispatch-and-integration.md#25-子レビュー証跡ゲートと第2層セマンティックレビューゲート) / "
+            "[English](https://github.com/Saltmu/orchestune/blob/main/docs/en/usage/dispatch-and-integration.md#25-child-review-evidence-gate-and-layer-2-semantic-review-gate)"
             "）を参照してください。"
         )
     if reason == REASON_ABSENT:

@@ -50,7 +50,7 @@ orchestune trial result <TRIAL_ID> --decision adopted
 # orchestune trial result <TRIAL_ID> --decision keep
 ```
 
-サンプルリポジトリの作成手順は [セットアップガイド: ローカル初回体験のセットアップ](setup.md#ローカル初回体験のセットアップ)、終了コードや中断復旧の詳細は [利用手引き §10 ローカル自律試行](usage.md#10-ローカル自律試行-orchestune-trial) を参照してください。
+サンプルリポジトリの作成手順は [セットアップガイド: ローカル初回体験のセットアップ](setup.md#ローカル初回体験のセットアップ)、終了コードや中断復旧の詳細は [ローカル自律試行と起動コンテキスト §1 ローカル自律試行](usage/trial-and-context.md#1-ローカル自律試行-orchestune-trial) を参照してください。
 
 ---
 
@@ -132,7 +132,7 @@ orchestune complete --apply --issue <ISSUE_NUMBER> --pr <PR_NUMBER> --result don
   --reviewer <claude|codex|skip> --review-reply <SESSION_DIR>/review-reply.md
 ```
 
-各コマンドの全オプションと完了条件の詳細は [利用手引き: 日常の開発フロー](usage.md#日常の開発フロー)、[§7 `orchestune claim`](usage.md#7-タスクの着手とワークツリー準備orchestune-claim)、[§8 `orchestune complete`](usage.md#8-ローカルci証跡の保存と完了処理-orchestune-complete) を参照してください。
+各コマンドの全オプションと完了条件の詳細は [利用手引き: 日常の開発フロー](usage.md#日常の開発フロー)、[`orchestune claim`](usage/claim-and-complete.md#1-タスクの着手とワークツリー準備orchestune-claim)、[`orchestune complete`](usage/claim-and-complete.md#2-ローカルci証跡の保存と完了処理-orchestune-complete) を参照してください。
 
 ---
 

@@ -50,7 +50,7 @@ orchestune trial result <TRIAL_ID> --decision adopted
 # orchestune trial result <TRIAL_ID> --decision keep
 ```
 
-For sample repository creation steps, see [Setup Guide: Local Trial Setup](setup.md#local-trial-setup). For exit codes and interruption recovery, see [Usage Reference §10 Local autonomous trial](usage.md#10-local-autonomous-trial-orchestune-trial).
+For sample repository creation steps, see [Setup Guide: Local Trial Setup](setup.md#local-trial-setup). For exit codes and interruption recovery, see [Local Trial & Launch Context §1 Local autonomous trial](usage/trial-and-context.md#1-local-autonomous-trial-orchestune-trial).
 
 ---
 
@@ -132,7 +132,7 @@ orchestune complete --apply --issue <ISSUE_NUMBER> --pr <PR_NUMBER> --result don
   --reviewer <claude|codex|skip> --review-reply <SESSION_DIR>/review-reply.md
 ```
 
-For full command options and completion preconditions, see [Usage Reference: Daily development flow](usage.md#daily-development-flow), [§7 `orchestune claim`](usage.md#7-claiming-a-task-and-preparing-a-worktree-orchestune-claim), and [§8 `orchestune complete`](usage.md#8-local-ci-evidence-storage-and-task-completion-orchestune-complete).
+For full command options and completion preconditions, see [Usage Reference: Daily development flow](usage.md#daily-development-flow), [`orchestune claim`](usage/claim-and-complete.md#1-claiming-a-task-and-preparing-a-worktree-orchestune-claim), and [`orchestune complete`](usage/claim-and-complete.md#2-local-ci-evidence-storage-and-task-completion-orchestune-complete).
 
 ---
 

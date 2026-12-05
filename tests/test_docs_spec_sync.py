@@ -37,6 +37,10 @@ def _read_usage(lang: str) -> str:
     return USAGE_DOCS[lang].read_text(encoding="utf-8")
 
 
+def _read_usage_spoke(lang: str, spoke: str) -> str:
+    return (REPO_ROOT / "docs" / lang / "usage" / spoke).read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("lang", ["ja", "en"])
 def test_documented_read_evidence_json_round_trips(lang):
     from orchestune.read_dependencies.codec import (
@@ -44,7 +48,7 @@ def test_documented_read_evidence_json_round_trips(lang):
         read_evidence_to_dict,
     )
 
-    usage = (REPO_ROOT / "docs" / lang / "usage.md").read_text(encoding="utf-8")
+    usage = _read_usage_spoke(lang, "dispatch-and-integration.md")
     example = re.search(r"```json\n(.*?)\n```", usage, re.DOTALL)
     assert example is not None
     evidence = parse_read_evidence(json.loads(example.group(1)))
@@ -52,13 +56,27 @@ def test_documented_read_evidence_json_round_trips(lang):
     assert round_tripped == evidence
 
 
-def _section(lang: str, heading_number: int) -> str:
-    """Usageの`## <heading_number>.`見出し節（次の`## `見出しの直前まで）を切り出す。"""
-    text = _read_usage(lang)
+def _section_in(text: str, heading_number: int, label: str) -> str:
+    """`## <heading_number>.`見出し節（次の`## `見出しの直前まで）を切り出す。"""
     pattern = rf"^## {heading_number}\..*?(?=^## |\Z)"
     match = re.search(pattern, text, re.MULTILINE | re.DOTALL)
-    assert match, f"{lang}のUsageに見出し（## {heading_number}.）が見つかりません"
+    assert match, f"{label}に見出し（## {heading_number}.）が見つかりません"
     return match.group(0)
+
+
+def _section(lang: str, heading_number: int) -> str:
+    """旧Usage節番号（2=provision, 3=dag, 4=dispatch）に対応する分割ドキュメント節を切り出す。"""
+    spoke_map = {
+        2: ("planning-and-provision.md", 2),
+        3: ("planning-and-provision.md", 3),
+        4: ("dispatch-and-integration.md", 1),
+    }
+    spoke, spoke_heading = spoke_map[heading_number]
+    return _section_in(
+        _read_usage_spoke(lang, spoke),
+        spoke_heading,
+        f"{lang}のusage/{spoke}",
+    )
 
 
 def _documented_options_in(section_text: str) -> dict[str, str | None]:
@@ -82,24 +100,24 @@ def _documented_options_in(section_text: str) -> dict[str, str | None]:
 
 
 def _documented_options(lang: str) -> dict[str, str | None]:
-    """`orchestune-dispatch`（## 4.）節のオプション表を抽出する。"""
+    """`orchestune-dispatch`（dispatch-and-integration.md `## 1.`）節のオプション表を抽出する。"""
     return _documented_options_in(_section(lang, 4))
 
 
 def _documented_provision_options(lang: str) -> dict[str, str | None]:
-    """`orchestune provision`（## 2.）節のオプション表を抽出する。"""
+    """`orchestune provision`（planning-and-provision.md `## 2.`）節のオプション表を抽出する。"""
     return _documented_options_in(_section(lang, 2))
 
 
 def _documented_dag_options(lang: str) -> dict[str, str | None]:
-    """`orchestune-dag`（## 3.）節のオプション表を抽出する。"""
+    """`orchestune-dag`（planning-and-provision.md `## 3.`）節のオプション表を抽出する。"""
     return _documented_options_in(_section(lang, 3))
 
 
 def _documented_schema_fields(lang: str) -> dict[str, str]:
     """Usageのスキーマ節から {フィールド名: 必須/任意の記載} を抽出する。"""
     fields: dict[str, str] = {}
-    for line in _read_usage(lang).splitlines():
+    for line in _read_usage_spoke(lang, "planning-and-provision.md").splitlines():
         match = _SCHEMA_BULLET_PATTERN.match(line.strip())
         if not match:
             continue
@@ -661,3 +679,56 @@ class TestPreviewApplyQuickReference:
             help_text = _command_help([name], monkeypatch, capsys)
             if any(flag in help_text for flag in _PREVIEW_APPLY_FLAGS):
                 assert name in documented, f"{lang}: `{name}` is not in the table"
+
+
+# --- #2155: hub-and-spoke usage guides and sequential H2 numbering ---
+
+_NUMBERED_H2_RE = re.compile(r"^## (\d+)\.\s+")
+
+
+def _spoke_h2_numbers(path: pathlib.Path) -> list[int]:
+    numbers: list[int] = []
+    in_fence = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence or not line.startswith("## "):
+            continue
+        match = _NUMBERED_H2_RE.match(line)
+        assert match, f"{path.as_posix()}: unnumbered H2 heading: {line!r}"
+        numbers.append(int(match.group(1)))
+    return numbers
+
+
+class TestUsageHubAndSpokeStructure:
+    """#2155: usage.mdハブとコマンド群別スポークの対称性およびH2連番を検証する。"""
+
+    @pytest.mark.parametrize("lang", ["ja", "en"])
+    def test_hub_links_every_usage_spoke(self, lang: str) -> None:
+        hub_text = _read_usage(lang)
+        spoke_dir = REPO_ROOT / "docs" / lang / "usage"
+        spokes = sorted(p.name for p in spoke_dir.glob("*.md"))
+        assert spokes, f"{lang}: docs/{lang}/usage/ に分割ファイルがありません"
+        for name in spokes:
+            assert (
+                f"(usage/{name})" in hub_text
+            ), f"{lang}: usage.md に usage/{name} へのリンクがありません"
+
+    def test_spokes_have_sequential_h2_numbers_and_ja_en_symmetry(self) -> None:
+        ja_dir = REPO_ROOT / "docs" / "ja" / "usage"
+        en_dir = REPO_ROOT / "docs" / "en" / "usage"
+        ja_files = sorted(p.name for p in ja_dir.glob("*.md"))
+        en_files = sorted(p.name for p in en_dir.glob("*.md"))
+        assert ja_files == en_files
+
+        for name in en_files:
+            en_nums = _spoke_h2_numbers(en_dir / name)
+            ja_nums = _spoke_h2_numbers(ja_dir / name)
+            assert en_nums == list(
+                range(1, len(en_nums) + 1)
+            ), f"docs/en/usage/{name}: non-sequential H2 numbers {en_nums}"
+            assert ja_nums == list(
+                range(1, len(ja_nums) + 1)
+            ), f"docs/ja/usage/{name}: non-sequential H2 numbers {ja_nums}"
+            assert en_nums == ja_nums, f"JA/EN H2 count mismatch in usage/{name}"

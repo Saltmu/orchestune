@@ -15,7 +15,7 @@ Orchestuneは「エージェントが標準開発ワークフローに従って�
 1. **(a) エージェント規律を定義したファイルまたは開発ワークフロースキルが存在すること**
    `AGENTS.md` / `CLAUDE.md` やカスタム開発スキルなど、対象リポジトリでエージェントに遵守させたい開発ワークフロー（TDD、Issue起票、`orchestune claim`、`orchestune complete`、PR作成規約等）を明文化したファイルを用意してください。Orchestuneディスパッチャーが送るエージェントへの指示は「標準開発ワークフローに従って実装してください」という一文のみで、その実体の定義は導入先リポジトリ側の責務です。未導入の場合は、`orchestune skills install --target all --scope project` 実行時に汎用テンプレート `workflow-template` が自動で同時導入されます。既存の規律ファイル・開発スキルがある場合は上書きせず、不足している `orchestune complete` 等の手順マージが提案されます。
 2. **(b) 自動マージを任せられる厚さの品質ゲート（CI）が存在すること**
-   Orchestuneの子タスクレベルには人間によるレビューゲートが存在しません。CIに加え、子レビュー証跡ゲートが既定の `required` モードで自動ゲートとして働き、親ブランチ更新前に各子のレビュー合格証跡（`verdict=pass`、マージ対象SHAとの一致）を検証します（詳細は[使い方 §4.5](usage.md#45-子レビュー証跡ゲート)および[Architecture & Design](architecture.md)を参照）。ただし、`child-review-gate = "off"` を明示すると証跡検証は省略され、ゲートが有効でもレビュー判断はLLMによるものです。機械的な正しさの担保はCIに依存するため、スモークテスト程度のCIだけでは、自動で統合されるコードの品質を十分に担保できません。
+   Orchestuneの子タスクレベルには人間によるレビューゲートが存在しません。CIに加え、子レビュー証跡ゲートが既定の `required` モードで自動ゲートとして働き、親ブランチ更新前に各子のレビュー合格証跡（`verdict=pass`、マージ対象SHAとの一致）を検証します（詳細は[ディスパッチ・統合・監視 §2.5](usage/dispatch-and-integration.md#25-子レビュー証跡ゲートと第2層セマンティックレビューゲート)および[Architecture & Design](architecture.md)を参照）。ただし、`child-review-gate = "off"` を明示すると証跡検証は省略され、ゲートが有効でもレビュー判断はLLMによるものです。機械的な正しさの担保はCIに依存するため、スモークテスト程度のCIだけでは、自動で統合されるコードの品質を十分に担保できません。
 3. **(c) `ci_command` を自リポジトリのCIエントリーポイントに設定すること**
    `orchestune.toml` のトップレベル、または `pyproject.toml` の `[tool.orchestune]` に、例えば `ci-command = "make ci"` や `"npm run ci"` を設定してください。CLI の `--ci-command` はありません。未設定の場合、POSIX は `scripts/local-ci.sh`、Windows は `scripts/local-ci.ps1` があるときだけ既定値を使います。無い場合、apply の dispatch はレポート予約やタスク状態変更より前に終了コード 2 で停止します。プレビューは利用できます。`orchestune complete` は primary checkout の設定を読み、タスク worktree で実行し、成功して HEAD・tree が変わらず worktree が clean な場合に証跡を記録します。`config init` はローカルスクリプト、Makefile、package.json、pytest 設定から候補を提示し、候補コマンドは実行しません。Windows 環境のパスを指定する場合は、スラッシュ区切り（例: `"./scripts/local-ci.ps1"`）または配列形式（例: `["powershell", "-File", ".\\scripts\\local-ci.ps1"]`）を使用してください。文字列指定でのバックスラッシュ記法は POSIX エスケープによるパス破損を防ぐため早期検知・拒否されます。
 
@@ -68,7 +68,7 @@ ci-command = "make ci"
 stale-read-gate = "advisory" # advisory / required / off
 ```
 
-新しい親ではclaim checkpointとreader snapshotを作成します。既存の親でrequiredへ移行する前に、過去に統合した子のreceiptとOutcomeからreader snapshotを復元できることを確認してください。復元できない履歴は空のread集合とみなさず `unknown` になります。運用手順と `complete --read-evidence` のJSON形式は[使い方 §4.5](usage.md#45-子レビュー証跡ゲートと第2層セマンティックレビューゲート)を参照してください。read証跡はCIや子PRレビュー、第2層レビューの代替ではありません。
+新しい親ではclaim checkpointとreader snapshotを作成します。既存の親でrequiredへ移行する前に、過去に統合した子のreceiptとOutcomeからreader snapshotを復元できることを確認してください。復元できない履歴は空のread集合とみなさず `unknown` になります。運用手順と `complete --read-evidence` のJSON形式は[ディスパッチ・統合・監視 §2.5](usage/dispatch-and-integration.md#25-子レビュー証跡ゲートと第2層セマンティックレビューゲート)を参照してください。read証跡はCIや子PRレビュー、第2層レビューの代替ではありません。
 
 ---
 
@@ -543,7 +543,7 @@ orchestune.toml
 - モデル通信はオンラインです。モデル通信のオフライン実行には対応していません
 - 試用元はブランチ上の clean な checkout です。開始前に `git status --porcelain` と `git remote -v` の出力が空で、初期 CI が通ることを確認します
 
-レビューは同一製品の別セッション・別 worktree で行います。コマンドの詳細は[利用手引き § 10](usage.md#10-ローカル自律試行-orchestune-trial)にあります。
+レビューは同一製品の別セッション・別 worktree で行います。コマンドの詳細は[ローカル自律試行と起動コンテキスト §1](usage/trial-and-context.md#1-ローカル自律試行-orchestune-trial)にあります。
 
 ### サンプルを作る
 

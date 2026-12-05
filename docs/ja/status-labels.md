@@ -386,7 +386,7 @@ queued保持とpromotion hold不在を確認してdoneだけを除去します�
 - 対象: 子Issueではなく**親Issue**（`--parent-issue`）。
 - 条件: `child-review-gate`が`required`（既定）で、統合対象の子のうち1件以上が、マージ対象のコミットに対する合格したレビュー証跡を持たない場合（理由は`legacy`・`skipped`・`not_pass`・`sha_mismatch`・`absent`・`lookup_unknown`・`integration_evidence_missing`）。親ブランチは更新されず、子Issueもクローズされない。
 - 仕組み: `apply_human_review_escalation`へ委譲する（`status:blocked-human-review`を先に付与し（途中で失敗してもIssueがstatusを持たない状態にならないため）→現在の`status:*`ラベルを除去→マーカー`<!-- orchestune:child-review-gate digest=… -->`付きのコメント投稿）。冪等で、同じdigestのコメントは再投稿せず、ラベルだけが欠けている場合は復元する。
-- ゲートは解除しない: 証跡が整い、後続のサイクルで子が統合された後も、この処理自身がラベルを外すことはない。再開・移行の手順は[使い方 §4.5](./usage.md#45-子レビュー証跡ゲート)を参照。
+- ゲートは解除しない: 証跡が整い、後続のサイクルで子が統合された後も、この処理自身がラベルを外すことはない。再開・移行の手順は[ディスパッチ・統合・監視 §2.5](./usage/dispatch-and-integration.md#25-子レビュー証跡ゲートと第2層セマンティックレビューゲート)を参照。
 
 ### 15. `status:in-progress` → `status:blocked-human-review`（残存interactive claimの操作者復旧）（#1643）
 - 発生元: `orchestune/recovery/release_review.py` の `apply_release_review_label`（`orchestune recover --release-to-review` 経由）
@@ -515,7 +515,7 @@ merged成果物ありのIssueは置換せず、manual reviewとしてpreviewに�
   `--apply` を追加します。このコマンドは実行停止やラベル変更を行いません。fresh な running は拒否し、
   stopped は provider、unknown は同じ世代の操作者停止確認を根拠にします。pending／handed_off は active を
   保持して completion 再開／GC へ委譲し、invalid は拒否します。再送は初回記録を保持し、解放済み・保持・
-  active 消失を区別します（[usage](./usage.md#操作者が停止を確認した外部実行の復旧)参照）。
+  active 消失を区別します（[復旧とランタイムメンテナンス](./usage/recovery-and-maintenance.md#操作者が停止を確認した外部実行の復旧)参照）。
 - 終了したが停止未確認の外部実行: PR/Outcomeで成果物の完了を検出しても停止を確認できない場合
   （Cloud Routine等）は、枠を占有したままラベルは変更せず、理由をIssueへ1度コメントします。
   `max-concurrent`が埋まって新規起動が止まったときは、まずこのコメントを確認してください。

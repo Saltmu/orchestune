@@ -50,7 +50,7 @@ A local trial needs Orchestune, Git, a supported Python available as `python`, a
 
 The trial confirms that you can approve a sample plan, read the diff after CI and a separate review session pass on the same head, and choose whether to keep or adopt it.
 
-Use the same-language quickstart in the [Setup Guide](docs/en/setup.md#local-trial-setup). Command details are also in the [Usage Reference](docs/en/usage.md#10-local-autonomous-trial-orchestune-trial).
+Use the same-language quickstart in the [Setup Guide](docs/en/setup.md#local-trial-setup). Command details are also in the [Usage Reference](docs/en/usage/trial-and-context.md#1-local-autonomous-trial-orchestune-trial).
 
 For an existing project, check the GitHub onboarding prerequisites in the [Setup Guide](docs/en/setup.md) before the commands above. See [Installation](#installation) below for other installation options and agent configuration.
 
