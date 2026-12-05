@@ -14,7 +14,9 @@ import pytest
 from orchestune.dag.models import compile_extra_ignore_patterns
 from orchestune.dispatch.cycle.events import (
     AlreadyForcedSerialDeviation,
+    ExternalExecutionHeldCompletion,
     ForcedSerialDeviation,
+    PriorMergeEvidenceCompletion,
     PromotionEvent,
     RecomputedDeviation,
     UnknownSubtaskDeviation,
@@ -22,6 +24,7 @@ from orchestune.dispatch.cycle.events import (
 )
 from orchestune.dispatch.cycle.run import CycleReport
 from orchestune.dispatch.postcycle import (
+    _format_event_log_comment,
     _post_event_log_comment,
     _process_parent_completion,
     _run_best_effort_phase,
@@ -31,14 +34,20 @@ from orchestune.dispatch.pre_scheduling_integration import (
     _poll_pending_not_needed_reviews,
     _run_semantic_integrator,
 )
-from orchestune.dispatch.reporting.summary import REASON_EXTERNAL_LOCK, SkipRecord
+from orchestune.dispatch.reporting.summary import (
+    REASON_EXTERNAL_LOCK,
+    SkipRecord,
+    render_completions_markdown,
+    render_in_progress_markdown,
+)
 from orchestune.dispatch.result import PhaseResult, PhaseStatus
 from orchestune.dispatch.targets import (
     ClaudeCodeCloudRoutineDispatchTarget,
     LocalProcessDispatchTarget,
 )
 from orchestune.forge import ForgeAuthError
-from orchestune.models import Task
+from orchestune.labels import StatusLabel
+from orchestune.models import IssueRecord, Task, Usage
 from tests.dispatch_test_factories import make_dispatcher_config
 
 
@@ -933,6 +942,228 @@ class TestPostEventLogComment:
         assert result.status == PhaseStatus.SUCCESS
         posted_body = config.forge.add_comment.call_args.args[1]
         assert "Child Review Gate is OFF" in posted_body
+
+
+class TestCycleReportImprovements:
+    """#2185: 差分なし時スキップ・完了イベント表形式・進行中タスク表示。"""
+
+    @staticmethod
+    def _issue(
+        number: int, subtask_id: str | None, labels: tuple[str, ...]
+    ) -> IssueRecord:
+        body = (
+            f"## Footprint\n```yaml\nsubtask_id: {subtask_id}\nfootprint:\n  - a.py\n```\n"
+            if subtask_id
+            else ""
+        )
+        return IssueRecord(
+            number=number,
+            title=f"Task {number}",
+            body=body,
+            labels=labels,
+            created_at="2026-12-05T00:00:00Z",
+        )
+
+    @staticmethod
+    def _report(
+        *, selected=(), completion_events=(), discovered_children=()
+    ) -> CycleReport:
+        return CycleReport(
+            selected=list(selected),
+            quota_slots_available=1,
+            lock_changes={"to_lock": [], "to_unlock": []},
+            deviation_events=[],
+            completion_events=list(completion_events),
+            promotion_events=[],
+            applied=True,
+            discovered_children=tuple(discovered_children),
+        )
+
+    def test_skips_duplicate_cycle_report_with_completions_and_in_progress(
+        self, tmp_path
+    ):
+        forge = MagicMock()
+        forge.list_comments.return_value = []
+        config = make_dispatcher_config(tmp_path, apply=True, forge=forge)
+        report = self._report(
+            completion_events=[
+                PriorMergeEvidenceCompletion(
+                    issue_number=2075,
+                    pr_number=2132,
+                    base_ref="parent/issue-1899",
+                    merged_at="2026-12-05T00:00:00Z",
+                    reason="already_merged",
+                    action="already_merged",
+                )
+            ],
+            discovered_children=(
+                self._issue(
+                    2078, "adopt-flow-and-cli", (StatusLabel.IN_PROGRESS.value,)
+                ),
+            ),
+        )
+
+        first = _post_event_log_comment(config, report)
+        assert first.status == PhaseStatus.SUCCESS
+        assert first.report == {"posted": True, "issue_number": 100}
+        posted_body = forge.add_comment.call_args.args[1]
+
+        forge.add_comment.reset_mock()
+        forge.list_comments.return_value = [{"body": posted_body}]
+        second = _post_event_log_comment(config, report)
+
+        assert second.status == PhaseStatus.SUCCESS
+        assert second.report == {"posted": False, "reason": "duplicate cycle report"}
+        forge.add_comment.assert_not_called()
+
+    def test_posts_new_comment_when_in_progress_or_completion_changes(self, tmp_path):
+        forge = MagicMock()
+        forge.list_comments.return_value = []
+        config = make_dispatcher_config(tmp_path, apply=True, forge=forge)
+        report1 = self._report(
+            discovered_children=(
+                self._issue(
+                    2078, "adopt-flow-and-cli", (StatusLabel.IN_PROGRESS.value,)
+                ),
+            )
+        )
+        _post_event_log_comment(config, report1)
+        posted_body = forge.add_comment.call_args.args[1]
+
+        forge.add_comment.reset_mock()
+        forge.list_comments.return_value = [{"body": posted_body}]
+        report2 = self._report(
+            discovered_children=(
+                self._issue(
+                    2078, "adopt-flow-and-cli", (StatusLabel.IN_PROGRESS.value,)
+                ),
+                self._issue(2079, "next-task", (StatusLabel.IN_PROGRESS.value,)),
+            )
+        )
+        second = _post_event_log_comment(config, report2)
+
+        assert second.status == PhaseStatus.SUCCESS
+        assert second.report == {"posted": True, "issue_number": 100}
+        forge.add_comment.assert_called_once()
+
+    def test_render_completions_markdown_table_and_escaping(self):
+        events = [
+            PriorMergeEvidenceCompletion(
+                issue_number=2075,
+                pr_number=2132,
+                base_ref="parent/issue-1899",
+                merged_at="2026-12-05T00:00:00Z",
+                reason="already_merged",
+                action="already_merged",
+            ),
+            ExternalExecutionHeldCompletion(
+                issue_number=2080,
+                subtask_id="held-task",
+                reason="pipe | and\nnewline",
+                claim_id="c-2080",
+                launch_attempt_id="la-1",
+                external_id=None,
+                runtime_state="running",
+            ),
+            WorktreeCompletion(
+                issue_number=2081,
+                worktree_path="wt",
+                action="completed",
+                subtask_id="wt-task",
+                usage=Usage(
+                    model="claude-sonnet",
+                    input_tokens=1000,
+                    output_tokens=234,
+                    total_tokens=1234,
+                ),
+            ),
+        ]
+        rendered = "\n".join(render_completions_markdown(events))
+        assert "| Issue | サブタスクID | アクション | 詳細 |" in rendered
+        assert (
+            "| #2075 | `-` | `already_merged` | PR #2132 (base: `parent/issue-1899`) |"
+            in rendered
+        )
+        assert (
+            "| #2080 | `held-task` | `external_execution_held` | pipe \\| and newline |"
+            in rendered
+        )
+        assert "`wt-task`" in rendered
+        assert "claude-sonnet" in rendered
+        assert "1,234 tokens" in rendered
+        assert "{" not in rendered  # no raw dict dump
+
+    def test_in_progress_section_deduplicates_selected_and_avoids_volatile_fields(
+        self, tmp_path
+    ):
+        report = self._report(
+            selected=[
+                Task(
+                    issue_number=2078,
+                    subtask_id="adopt-flow-and-cli",
+                    footprint=(),
+                    symbols=(),
+                    risk=False,
+                    priority="medium",
+                    progress_partial=False,
+                    status_labels=(),
+                    created_at="2026-01-01T00:00:00+00:00",
+                )
+            ],
+            discovered_children=(
+                self._issue(
+                    2078, "adopt-flow-and-cli", (StatusLabel.IN_PROGRESS.value,)
+                ),
+                self._issue(2079, "other-active", (StatusLabel.IN_PROGRESS.value,)),
+            ),
+        )
+        rendered = _format_event_log_comment(report, [])
+        assert "### 🔄 進行中タスク（In-Progress）" in rendered
+        assert "| Issue | サブタスクID | 状態 / 詳細 |" in rendered
+        assert rendered.count("| #2078 |") == 1
+        assert "| #2079 | `other-active` |" in rendered
+        assert render_in_progress_markdown([]) == []
+
+    def test_in_progress_enriches_owner_kind_and_branch_from_run_state(
+        self, tmp_path, monkeypatch
+    ):
+        from types import SimpleNamespace
+
+        from orchestune.dispatch import postcycle
+
+        forge = MagicMock()
+        forge.list_comments.return_value = []
+        config = make_dispatcher_config(tmp_path, apply=True, forge=forge)
+        config.run_state_path.write_text("{}", encoding="utf-8")
+        fake_state = SimpleNamespace(
+            active_worktrees={
+                "2078": SimpleNamespace(
+                    core=SimpleNamespace(
+                        issue_number=2078,
+                        owner_kind="interactive",
+                        branch="task/issue-2078-adopt-flow-and-cli",
+                        pid=99999,
+                    )
+                )
+            }
+        )
+        report = self._report(
+            discovered_children=(
+                self._issue(
+                    2078, "adopt-flow-and-cli", (StatusLabel.IN_PROGRESS.value,)
+                ),
+            )
+        )
+        monkeypatch.setattr(postcycle, "load_run_state_readonly", lambda _: fake_state)
+        result = _post_event_log_comment(config, report)
+
+        assert result.status == PhaseStatus.SUCCESS
+        posted_body = forge.add_comment.call_args.args[1]
+        assert (
+            "| #2078 | `adopt-flow-and-cli` | `interactive` (`task/issue-2078-adopt-flow-and-cli`) |"
+            in posted_body
+        )
+        assert "99999" not in posted_body
 
 
 @pytest.mark.parametrize(
