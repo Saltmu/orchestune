@@ -19,6 +19,7 @@ from orchestune.labels import StatusLabel
 from orchestune.ledger.active_codec import decode_active_worktree
 from orchestune.ledger.recovery_receipts import (
     RELEASE_OPERATION,
+    RestartBlockedReceipt,
     record_recovery_in_raw,
 )
 from orchestune.ledger.run_state import (
@@ -340,15 +341,16 @@ def _needs_forge_for_local_state(
             return True
         if active.claim.owner_kind == "interactive" and active.launch.pid is None:
             return True
-        return False
+        return any(
+            isinstance(value, RestartBlockedReceipt)
+            and value.repository_id == workspace.repository_identity
+            and value.issue_number == issue_number
+            and value.new_claim_id == active.claim.claim_id
+            for value in state.recovery_receipts.values()
+        )
     if len(matches) > 1:
         return False
-    prefix = f"{workspace.repository_identity}::{issue_number}::"
-    has_receipt = any(
-        key.startswith(prefix) and key.endswith(f"::{RELEASE_OPERATION}")
-        for key in state.recovery_receipts
-    )
-    return not has_receipt
+    return True
 
 
 def recover_claim(

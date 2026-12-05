@@ -23,7 +23,11 @@ from orchestune.ledger.completion_reservations import (
     completion_handoff_matches_active,
     completion_mutation_blocked,
 )
-from orchestune.ledger.recovery_receipts import RELEASE_OPERATION, ReleaseReceipt
+from orchestune.ledger.recovery_receipts import (
+    RELEASE_OPERATION,
+    ReleaseReceipt,
+    RestartBlockedReceipt,
+)
 from orchestune.ledger.run_state import ActiveWorktree, RunState
 from orchestune.ownership_contracts import CompleteStage
 from orchestune.pr_link_notice import pr_matches_issue
@@ -74,6 +78,7 @@ class RecoveryObservation:
     forge_error: str | None = None
     remote_check_error: str | None = None
     active_key: str | None = None
+    has_restart_receipt: bool = False
     active: ActiveWorktree | None = field(default=None, repr=False, compare=False)
 
     def to_diagnostics(self) -> dict[str, Any]:
@@ -104,7 +109,7 @@ class RecoveryObservation:
         }
 
 
-def _has_pending_journal_entry(state: RunState, issue_number: int) -> bool:
+def has_pending_journal_entry(state: RunState, issue_number: int) -> bool:
     for value in state.completion_journal.values():
         if isinstance(value, InvalidLedgerRecord):
             raw_issue = value.raw_json.get("issue_number")
@@ -258,7 +263,7 @@ def observe_recovery(
     blocked_handoff_ready = False
     completion_pending = bool(
         completion_mutation_blocked(state, issue_number)
-        or _has_pending_journal_entry(state, issue_number)
+        or has_pending_journal_entry(state, issue_number)
     )
     existing_release_receipt_key: str | None = None
     worktree_path: str | None = None
@@ -335,6 +340,19 @@ def observe_recovery(
         forge_error,
     ) = _observe_forge(forge, issue_number, active is not None)
 
+    has_restart_receipt = bool(
+        active is not None
+        and claim_id is not None
+        and any(
+            isinstance(value, RestartBlockedReceipt)
+            and value.repository_id == workspace.repository_identity
+            and value.issue_number == issue_number
+            and value.new_claim_id == claim_id
+            and value.phase == "restarted"
+            for value in state.recovery_receipts.values()
+        )
+    )
+
     return RecoveryObservation(
         issue_number=issue_number,
         has_active_claim=active is not None,
@@ -369,6 +387,7 @@ def observe_recovery(
         forge_error=forge_error,
         remote_check_error=remote_check_error,
         active_key=active_key,
+        has_restart_receipt=has_restart_receipt,
         active=active,
     )
 
@@ -422,6 +441,34 @@ def plan_recovery(obs: RecoveryObservation, request: RecoveryRequest) -> Recover
             action="recover_external",
             reason=request.reason or "external execution confirmed stopped by operator",
             summary="Check saved external stop confirmation.",
+            diagnostics=diag,
+        )
+
+    # Allow marker restoration for stopped claims even if completion is pending
+    if (
+        obs.has_active_claim
+        and obs.worktree_exists
+        and not obs.marker_present
+        and obs.repo_matches
+        and request.to in {"auto", "restore-marker"}
+    ):
+        return RecoveryPlan(
+            action="restore_marker",
+            reason=request.reason
+            or "restore missing ownership marker in existing worktree",
+            summary="Worktree exists without ownership marker; restore marker to protect work.",
+            next_command=f"orchestune recover --issue {issue} --apply",
+            claim_id=obs.claim_id,
+            diagnostics=diag,
+        )
+
+    if obs.has_active_claim and request.to == "restore-marker":
+        return RecoveryPlan(
+            action="restore_marker",
+            reason=request.reason or "restore ownership marker",
+            summary="Restore claim ownership marker in worktree.",
+            next_command=f"orchestune recover --issue {issue} --to restore-marker --apply",
+            claim_id=obs.claim_id,
             diagnostics=diag,
         )
 
@@ -509,6 +556,17 @@ def _plan_active_claim(
     issue = obs.issue_number
     if obs.blocked_handoff_ready:
         return _plan_blocked_handoff(obs, request, diag)
+
+    if obs.has_restart_receipt and request.to in {"auto", "restart"}:
+        return RecoveryPlan(
+            action="restart_blocked",
+            reason=request.reason
+            or "restart handed-off blocked claim in new generation",
+            summary="Reconcile existing restarted blocked claim.",
+            next_command=f"orchestune recover --issue {issue} --apply",
+            claim_id=obs.claim_id,
+            diagnostics=diag,
+        )
 
     # Priority 5: Stopped local claim with worktree present and missing marker
     if (

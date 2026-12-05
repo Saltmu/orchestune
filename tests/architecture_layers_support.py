@@ -116,6 +116,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "claim.distributed_footprint",
             "claim.next_selector",
             "recovery",
+            "recovery.diagnose",
             "recovery.external_execution",
             "recovery.external_completion",
             "recovery.release_review",

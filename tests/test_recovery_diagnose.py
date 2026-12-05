@@ -325,3 +325,86 @@ def test_toctou_aborts_when_state_changes_before_lock(local_claim, monkeypatch):
     assert not res.success
     assert res.action == "held"
     assert "TOCTOU" in res.reason
+
+
+def test_restart_receipt_routes_retry_to_restart_blocked():
+    obs = _obs(
+        has_active_claim=True,
+        claim_id="claim-new",
+        owner_kind="interactive",
+        pid=None,
+        worktree_exists=True,
+        marker_present=True,
+        has_restart_receipt=True,
+    )
+    plan = plan_recovery(obs, RecoveryRequest(issue_number=7))
+    assert plan.action == "restart_blocked"
+
+
+def test_marker_restore_allowed_when_completion_pending():
+    obs = _obs(
+        has_active_claim=True,
+        claim_id="claim-1",
+        owner_kind="interactive",
+        completion_pending=True,
+        completion_stage="outcome_posted",
+        worktree_exists=True,
+        marker_present=False,
+        repo_matches=True,
+    )
+    assert (
+        plan_recovery(obs, RecoveryRequest(issue_number=7)).action == "restore_marker"
+    )
+    assert (
+        plan_recovery(obs, RecoveryRequest(issue_number=7, to="restore-marker")).action
+        == "restore_marker"
+    )
+    assert (
+        plan_recovery(obs, RecoveryRequest(issue_number=7, to="queued")).action
+        == "refuse_active"
+    )
+
+
+def test_clear_human_review_runs_with_release_receipt_via_forge_factory(
+    local_claim, monkeypatch
+):
+    from orchestune.ledger.recovery_receipts import (
+        RELEASE_OPERATION,
+        build_recovery_receipt,
+    )
+    from orchestune.ledger.run_state import RunState, save_run_state
+
+    workspace, active, _worktree = local_claim
+    key, receipt = build_recovery_receipt(
+        active=active,
+        repository_id=workspace.repository_identity,
+        issue_number=7,
+        operation=RELEASE_OPERATION,
+        reason="earlier release",
+    )
+    save_run_state(
+        RunState(active_worktrees={}, recovery_receipts={key: receipt}),
+        workspace.run_state_path,
+    )
+    forge = _FakeForge(
+        state="OPEN",
+        labels=(StatusLabel.DONE.value, StatusLabel.BLOCKED_HUMAN_REVIEW.value),
+        all_prs=[
+            PrRecord(
+                number=99,
+                head_ref="task/issue-7-test",
+                changed_files=(),
+                closes_issue_numbers=(7,),
+                state="MERGED",
+                merged_at="2026-12-01T00:00:00Z",
+            )
+        ],
+    )
+    res = recover_claim(
+        RecoveryRequest(issue_number=7, apply=True),
+        cwd=workspace.repository_root,
+        forge_factory=lambda: forge,
+    )
+    assert res.success
+    assert res.action == "cleared_human_review"
+    assert StatusLabel.BLOCKED_HUMAN_REVIEW.value not in forge.labels
