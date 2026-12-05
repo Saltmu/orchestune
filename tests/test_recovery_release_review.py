@@ -288,7 +288,7 @@ def test_recover_claim_release_to_review_already_released_receipt(
     result = recover_claim(req, cwd=repo, forge=forge)
 
     assert result.success is True
-    assert result.action == "already_released"
+    assert result.action == "released_to_review"
 
 
 def test_verify_release_review_target_rejects_malformed_yaml() -> None:

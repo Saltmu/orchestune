@@ -290,13 +290,14 @@ def test_clear_human_review_preview_and_apply(local_claim, monkeypatch, capsys):
 def test_cli_human_summary_default_and_json_flag(local_claim, monkeypatch, capsys):
     workspace, active, _worktree = local_claim
     monkeypatch.chdir(workspace.repository_root)
+    forge = _FakeForge()
 
-    assert main(["--issue", "7"]) == 0
+    assert main(["--issue", "7"], forge=forge) == 0
     human_out = capsys.readouterr().out
     assert not human_out.lstrip().startswith("{")
     assert "orchestune recover --issue 7 --apply" in human_out
 
-    assert main(["--issue", "7", "--json"]) == 0
+    assert main(["--issue", "7", "--json"], forge=forge) == 0
     json_out = json.loads(capsys.readouterr().out)
     assert json_out["issue_number"] == 7
     assert json_out["diagnostics"]["claim_id"] == active.claim.claim_id
@@ -408,3 +409,131 @@ def test_clear_human_review_runs_with_release_receipt_via_forge_factory(
     assert res.success
     assert res.action == "cleared_human_review"
     assert StatusLabel.BLOCKED_HUMAN_REVIEW.value not in forge.labels
+
+
+def test_second_blocked_completion_after_restart_is_not_treated_as_replay(
+    local_claim,
+):
+    from orchestune.ledger.recovery_receipts import (
+        RESTART_BLOCKED_OPERATION,
+        RecoveryActiveSnapshot,
+        RestartBlockedReceipt,
+    )
+    from orchestune.ledger.run_state import RunState, save_run_state
+    from orchestune.recovery.blocked_restart import _find_restart_receipt
+
+    workspace, active, _worktree = local_claim
+    snap = RecoveryActiveSnapshot.from_json(
+        json.loads(workspace.run_state_path.read_text(encoding="utf-8"))[
+            "active_worktrees"
+        ]["7"]
+    )
+    receipt = RestartBlockedReceipt(
+        schema_version=1,
+        repository_id=workspace.repository_identity,
+        issue_number=7,
+        claim_id="claim-prev",
+        operation=RESTART_BLOCKED_OPERATION,
+        phase="restarted",
+        reason="first restart",
+        new_claim_id=active.claim.claim_id or "claim-original",
+        recorded_at="2026-12-01T00:00:00Z",
+        worktree_action="retain",
+        active=snap,
+        replacement=snap,
+    )
+    reblocked = replace(
+        active,
+        completion=replace(
+            active.completion,
+            completion_id="comp-2",
+            completion_result="blocked",
+        ),
+    )
+    state = RunState(
+        active_worktrees={"7": reblocked},
+        recovery_receipts={
+            f"{workspace.repository_identity}::7::claim-prev::restart-blocked": receipt
+        },
+    )
+    save_run_state(state, workspace.run_state_path)
+    assert (
+        _find_restart_receipt(7, active.claim.claim_id or "", state, workspace) is None
+    )
+
+
+def test_clear_human_review_runs_for_stopped_dispatch_claim_via_forge_factory(
+    local_claim,
+):
+    from orchestune.ledger.run_state import RunState, save_run_state
+    from tests.dispatch_test_support import replace_flat
+
+    workspace, active, _worktree = local_claim
+    dispatch_active = replace_flat(active, owner_kind="dispatch")
+    save_run_state(
+        RunState(active_worktrees={"7": dispatch_active}), workspace.run_state_path
+    )
+    forge = _FakeForge(
+        state="OPEN",
+        labels=(StatusLabel.DONE.value, StatusLabel.BLOCKED_HUMAN_REVIEW.value),
+        all_prs=[
+            PrRecord(
+                number=99,
+                head_ref="task/issue-7-test",
+                changed_files=(),
+                closes_issue_numbers=(7,),
+                state="MERGED",
+                merged_at="2026-12-01T00:00:00Z",
+            )
+        ],
+    )
+    res = recover_claim(
+        RecoveryRequest(issue_number=7, apply=True),
+        cwd=workspace.repository_root,
+        forge_factory=lambda: forge,
+    )
+    assert res.success
+    assert res.action == "cleared_human_review"
+    assert StatusLabel.BLOCKED_HUMAN_REVIEW.value not in forge.labels
+
+
+def test_reconcile_release_to_review_with_existing_release_receipt(local_claim):
+    from orchestune.ledger.recovery_receipts import (
+        RELEASE_OPERATION,
+        build_recovery_receipt,
+    )
+    from orchestune.ledger.run_state import RunState, save_run_state
+
+    workspace, active, _worktree = local_claim
+    key, receipt = build_recovery_receipt(
+        active=active,
+        repository_id=workspace.repository_identity,
+        issue_number=7,
+        operation=RELEASE_OPERATION,
+        reason="earlier release",
+    )
+    save_run_state(
+        RunState(active_worktrees={}, recovery_receipts={key: receipt}),
+        workspace.run_state_path,
+    )
+    forge = _FakeForge(
+        state="OPEN",
+        labels=(StatusLabel.IN_PROGRESS.value,),
+        open_prs=[
+            PrRecord(
+                number=42,
+                head_ref="task/issue-7-test",
+                changed_files=(),
+                closes_issue_numbers=(7,),
+                state="OPEN",
+            )
+        ],
+    )
+    res = recover_claim(
+        RecoveryRequest(issue_number=7, to="blocked-human-review", apply=True),
+        cwd=workspace.repository_root,
+        forge=forge,
+    )
+    assert res.success
+    assert res.action == "released_to_review"
+    assert StatusLabel.BLOCKED_HUMAN_REVIEW.value in forge.labels

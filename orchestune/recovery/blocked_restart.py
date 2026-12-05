@@ -147,6 +147,9 @@ def _find_restart_receipt(
         if not isinstance(direct, RestartBlockedReceipt):
             raise ValueError("Invalid restart receipt phase")
         return direct
+    active = state.active_worktrees.get(str(issue_number))
+    if active is not None and active.completion.completion_id is not None:
+        return None
     for value in reversed(list(state.recovery_receipts.values())):
         if (
             isinstance(value, RestartBlockedReceipt)
@@ -157,6 +160,24 @@ def _find_restart_receipt(
         ):
             return value
     return None
+
+
+def _validate_restart_receipt(
+    receipt: RestartBlockedReceipt,
+    issue_number: int,
+    claim_id: str,
+    workspace: ClaimWorkspace,
+) -> None:
+    if receipt.phase not in {"prepared", "restarted"}:
+        raise ValueError("Invalid restart receipt phase")
+    if (
+        receipt.schema_version != 1
+        or receipt.repository_id != workspace.repository_identity
+        or receipt.issue_number != issue_number
+        or (receipt.claim_id != claim_id and receipt.new_claim_id != claim_id)
+        or receipt.operation != RESTART_BLOCKED_OPERATION
+    ):
+        raise ValueError("Invalid restart receipt identity")
 
 
 def _replayed(
@@ -172,28 +193,11 @@ def _replayed(
     receipt = _find_restart_receipt(issue_number, claim_id, state, workspace)
     if receipt is None:
         return None
-    if receipt.phase not in {"prepared", "restarted"}:
-        raise ValueError("Invalid restart receipt phase")
-    if (
-        receipt.schema_version != 1
-        or receipt.repository_id != workspace.repository_identity
-        or receipt.issue_number != issue_number
-        or (receipt.claim_id != claim_id and receipt.new_claim_id != claim_id)
-        or receipt.operation != RESTART_BLOCKED_OPERATION
-    ):
-        raise ValueError("Invalid restart receipt identity")
+    _validate_restart_receipt(receipt, issue_number, claim_id, workspace)
     active = state.active_worktrees.get(str(issue_number))
     if receipt.phase == "prepared" and active is not None:
         return _resume_prepared(
-            request,
-            claim_id,
-            reason,
-            receipt,
-            active,
-            state,
-            workspace,
-            cwd,
-            forge,
+            request, claim_id, reason, receipt, active, state, workspace, cwd, forge
         )
     if (
         receipt.reason != reason
@@ -213,8 +217,7 @@ def _replayed(
     )
 
 
-def _resume_prepared(
-    request: RecoveryRequest,
+def _validate_prepared_resume(
     claim_id: str,
     reason: str,
     receipt: RestartBlockedReceipt,
@@ -222,9 +225,7 @@ def _resume_prepared(
     state: RunState,
     workspace: ClaimWorkspace,
     cwd: Path,
-    forge: Any,
-) -> RecoveryResult | None:
-    issue_number = request.issue_number
+) -> tuple[Path, dict[str, Any]]:
     try:
         _assert_restartable_owner(active)
     except ValueError as error:
@@ -250,6 +251,24 @@ def _resume_prepared(
     _, problem = inspect_claim(active, state, workspace, cwd, restore_marker=False)
     if problem not in {None, "claim marker belongs to another generation"}:
         raise ValueError(problem)
+    return target, marker
+
+
+def _resume_prepared(
+    request: RecoveryRequest,
+    claim_id: str,
+    reason: str,
+    receipt: RestartBlockedReceipt,
+    active: ActiveWorktree,
+    state: RunState,
+    workspace: ClaimWorkspace,
+    cwd: Path,
+    forge: Any,
+) -> RecoveryResult | None:
+    issue_number = request.issue_number
+    target, marker = _validate_prepared_resume(
+        claim_id, reason, receipt, active, state, workspace, cwd
+    )
     raw = json.loads(workspace.run_state_path.read_text(encoding="utf-8"))
     if raw["active_worktrees"][str(issue_number)] != receipt.active.to_json():
         raise ValueError("Prepared restart active snapshot differs")
@@ -422,6 +441,49 @@ def _planned_replacement(
     return replacement
 
 
+def _resolve_restart_claim_id(
+    state: RunState, issue_number: int, claim_id: str | None
+) -> str:
+    if claim_id is not None:
+        return claim_id
+    active_entry = state.active_worktrees.get(str(issue_number))
+    if active_entry is None or not active_entry.claim.claim_id:
+        raise ValueError(
+            f"Claim generation changed or active claim is absent; for an eligible orphan PR, preview orchestune claim {issue_number} --adopt-pr <PR>"
+        )
+    return active_entry.claim.claim_id
+
+
+def _apply_restart_under_lock(
+    request: RecoveryRequest,
+    workspace: ClaimWorkspace,
+    cwd: Path,
+    forge: Any,
+    active: ActiveWorktree,
+    claim_id: str,
+    reason: str,
+    diagnostics: dict[str, Any],
+) -> RecoveryResult:
+    with FileLock(
+        claim_lock_path(registered_claim_path(active, workspace.run_state_path)),
+        timeout=request.timeout_seconds,
+    ):
+        state = load_run_state_readonly(workspace.run_state_path)
+        fresh = _selected(request.issue_number, claim_id, state, workspace, cwd)
+        _approved_issue(forge, request.issue_number)
+        replacement = _save_restart(
+            request.issue_number, claim_id, reason, workspace, fresh
+        )
+        _publish_metadata(forge, replacement)
+    return RecoveryResult(
+        True,
+        request.issue_number,
+        "restarted_blocked",
+        "Old Outcome retained; continue in the same worktree with the new claim generation",
+        {**diagnostics, "new_claim_id": replacement.claim.claim_id},
+    )
+
+
 def restart_blocked(
     request: RecoveryRequest,
     workspace: ClaimWorkspace,
@@ -433,26 +495,12 @@ def restart_blocked(
 ) -> RecoveryResult:
     forge = forge or GitHubForge(timeout_seconds=30)
     state = load_run_state_readonly(workspace.run_state_path)
-    resolved_claim_id = claim_id
-    if resolved_claim_id is None:
-        active_entry = state.active_worktrees.get(str(request.issue_number))
-        if active_entry is None or not active_entry.claim.claim_id:
-            raise ValueError(
-                f"Claim generation changed or active claim is absent; for an eligible orphan PR, preview orchestune claim {request.issue_number} --adopt-pr <PR>"
-            )
-        resolved_claim_id = active_entry.claim.claim_id
+    resolved_claim_id = _resolve_restart_claim_id(state, request.issue_number, claim_id)
     resolved_reason = (
         reason or request.reason or "restart handed-off blocked claim in new generation"
     ).strip()
-
     replay = _replayed(
-        request,
-        resolved_claim_id,
-        resolved_reason,
-        state,
-        workspace,
-        cwd,
-        forge,
+        request, resolved_claim_id, resolved_reason, state, workspace, cwd, forge
     )
     if replay is not None:
         return replay
@@ -471,23 +519,13 @@ def restart_blocked(
             "Old Outcome and worktree retained; new claim generation will be created",
             diagnostics,
         )
-    with FileLock(
-        claim_lock_path(registered_claim_path(active, workspace.run_state_path)),
-        timeout=request.timeout_seconds,
-    ):
-        state = load_run_state_readonly(workspace.run_state_path)
-        active = _selected(
-            request.issue_number, resolved_claim_id, state, workspace, cwd
-        )
-        _approved_issue(forge, request.issue_number)
-        replacement = _save_restart(
-            request.issue_number, resolved_claim_id, resolved_reason, workspace, active
-        )
-        _publish_metadata(forge, replacement)
-    return RecoveryResult(
-        True,
-        request.issue_number,
-        "restarted_blocked",
-        "Old Outcome retained; continue in the same worktree with the new claim generation",
-        {**diagnostics, "new_claim_id": replacement.claim.claim_id},
+    return _apply_restart_under_lock(
+        request,
+        workspace,
+        cwd,
+        forge,
+        active,
+        resolved_claim_id,
+        resolved_reason,
+        diagnostics,
     )

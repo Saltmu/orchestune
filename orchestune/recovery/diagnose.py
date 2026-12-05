@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -235,114 +235,67 @@ def _observe_forge(
         return None, (), (), False, False, str(error)
 
 
-def observe_recovery(
-    issue_number: int,
-    state: RunState,
-    workspace: ClaimWorkspace,
-    cwd: Path,
-    forge: Forge | None = None,
-) -> RecoveryObservation:
-    matches = [
-        (key, active)
-        for key, active in state.active_worktrees.items()
-        if active.core.issue_number == issue_number
-    ]
-    ambiguous_active = len(matches) > 1
-    active_key, active = matches[0] if len(matches) == 1 else (None, None)
-
+@dataclass(frozen=True)
+class _ActiveSnapshot:
     claim_id: str | None = None
     owner_kind: str | None = None
     pid: int | None = None
-    process_alive = False
+    process_alive: bool = False
     external_id: str | None = None
     launch_attempt_id: str | None = None
     launch_phase: str | None = None
     completion_stage: str | None = None
     completion_id: str | None = None
-    completion_handoff_ready = False
-    blocked_handoff_ready = False
-    completion_pending = bool(
-        completion_mutation_blocked(state, issue_number)
-        or has_pending_journal_entry(state, issue_number)
-    )
-    existing_release_receipt_key: str | None = None
+    completion_handoff_ready: bool = False
+    blocked_handoff_ready: bool = False
+    completion_pending: bool = False
     worktree_path: str | None = None
-    worktree_exists = False
-    repo_matches = True
-    marker_present = False
-    marker_matches_generation = True
-    worktree_status = "absent"
-    inside_target_worktree = False
+    worktree_exists: bool = False
+    repo_matches: bool = True
+    marker_present: bool = False
+    marker_matches_generation: bool = True
+    worktree_status: str = "absent"
+    inside_target_worktree: bool = False
+    has_restart_receipt: bool = False
 
-    if active is not None:
-        claim_id = active.claim.claim_id
-        owner_kind = active.claim.owner_kind
-        pid = active.launch.pid
-        process_alive = bool(pid and is_process_alive(pid))
-        external_id = active.launch.external_id
-        launch_attempt_id = active.launch.launch_attempt_id
-        launch_phase = active.launch.launch_phase
-        completion_stage = active.completion.completion_stage
-        completion_id = active.completion.completion_id
-        completion_handoff_ready = bool(active.completion.completion_handoff_ready)
-        blocked_handoff_ready = bool(
-            active.completion.completion_result == "blocked"
-            and completion_handoff_matches_active(state, active)
-        )
-        if blocked_handoff_ready:
-            completion_pending = False
-        elif has_completion_reservation(active) or (
-            active.completion.completion_id
-            and not active.completion.completion_handoff_ready
-        ):
-            completion_pending = True
-        worktree_path = active.core.worktree_path
-        repo_matches = repository_identities_equal(
-            workspace.repository_identity, active.claim.repository_id
-        )
-        if worktree_path:
-            target = registered_claim_path(active, workspace.run_state_path)
-            worktree_exists = target.exists()
-            if worktree_exists:
-                inside_target_worktree = target.resolve() in (cwd, *cwd.parents)
-                marker = read_claim_marker(target)
-                marker_present = marker is not None
-                if marker is not None:
-                    marker_matches_generation = (
-                        marker.get("claim_id") == active.claim.claim_id
-                        and marker.get("branch") == active.core.branch
-                    )
-                worktree_status = (
-                    "unknown"
-                    if not repo_matches
-                    else inspect_worktree_status(target).value
-                )
-    else:
-        existing_release_receipt_key = _find_release_receipt_key(
-            state, workspace, issue_number
-        )
 
-    local_task_branches: tuple[str, ...] = ()
-    remote_task_branches: tuple[str, ...] = ()
-    remote_check_error: str | None = None
-    if active is None and not ambiguous_active:
-        local_task_branches = _list_local_task_branches(workspace, issue_number)
-        remote_task_branches, remote_check_error = _list_remote_task_branches(
-            workspace, issue_number
+def _observe_worktree_state(
+    active: ActiveWorktree,
+    workspace: ClaimWorkspace,
+    cwd: Path,
+    repo_matches: bool,
+) -> tuple[bool, bool, bool, bool, str]:
+    worktree_path = active.core.worktree_path
+    if not worktree_path:
+        return False, False, False, True, "absent"
+    target = registered_claim_path(active, workspace.run_state_path)
+    if not target.exists():
+        return False, False, False, True, "absent"
+    inside_target = target.resolve() in (cwd, *cwd.parents)
+    marker = read_claim_marker(target)
+    marker_present = marker is not None
+    marker_matches = (
+        True
+        if marker is None
+        else (
+            marker.get("claim_id") == active.claim.claim_id
+            and marker.get("branch") == active.core.branch
         )
+    )
+    status = "unknown" if not repo_matches else inspect_worktree_status(target).value
+    return True, inside_target, marker_present, marker_matches, status
 
-    (
-        issue_state,
-        issue_labels,
-        open_prs,
-        has_passed_pr,
-        forge_available,
-        forge_error,
-    ) = _observe_forge(forge, issue_number, active is not None)
 
-    has_restart_receipt = bool(
-        active is not None
-        and claim_id is not None
+def _has_restart_receipt(
+    state: RunState,
+    workspace: ClaimWorkspace,
+    issue_number: int,
+    claim_id: str | None,
+    active: ActiveWorktree,
+) -> bool:
+    return bool(
+        claim_id is not None
+        and active.completion.completion_id is None
         and any(
             isinstance(value, RestartBlockedReceipt)
             and value.repository_id == workspace.repository_identity
@@ -353,68 +306,128 @@ def observe_recovery(
         )
     )
 
-    return RecoveryObservation(
-        issue_number=issue_number,
-        has_active_claim=active is not None,
-        ambiguous_active=ambiguous_active,
+
+def _observe_active_worktree(
+    active: ActiveWorktree,
+    issue_number: int,
+    state: RunState,
+    workspace: ClaimWorkspace,
+    cwd: Path,
+    base_pending: bool,
+) -> _ActiveSnapshot:
+    claim_id, pid = active.claim.claim_id, active.launch.pid
+    blocked_ready = bool(
+        active.completion.completion_result == "blocked"
+        and completion_handoff_matches_active(state, active)
+    )
+    pending = not blocked_ready and bool(
+        base_pending
+        or has_completion_reservation(active)
+        or (
+            active.completion.completion_id
+            and not active.completion.completion_handoff_ready
+        )
+    )
+    repo_matches = repository_identities_equal(
+        workspace.repository_identity, active.claim.repository_id
+    )
+    wt_exists, inside_target, marker_present, marker_matches, wt_status = (
+        _observe_worktree_state(active, workspace, cwd, repo_matches)
+    )
+    restart_ok = _has_restart_receipt(state, workspace, issue_number, claim_id, active)
+    return _ActiveSnapshot(
         claim_id=claim_id,
-        owner_kind=owner_kind,
+        owner_kind=active.claim.owner_kind,
         pid=pid,
-        process_alive=process_alive,
-        external_id=external_id,
-        launch_attempt_id=launch_attempt_id,
-        launch_phase=launch_phase,
-        completion_stage=completion_stage,
-        completion_id=completion_id,
-        completion_handoff_ready=completion_handoff_ready,
-        blocked_handoff_ready=blocked_handoff_ready,
-        completion_pending=completion_pending,
-        existing_release_receipt_key=existing_release_receipt_key,
-        worktree_path=worktree_path,
-        worktree_exists=worktree_exists,
+        process_alive=bool(pid and is_process_alive(pid)),
+        external_id=active.launch.external_id,
+        launch_attempt_id=active.launch.launch_attempt_id,
+        launch_phase=active.launch.launch_phase,
+        completion_stage=active.completion.completion_stage,
+        completion_id=active.completion.completion_id,
+        completion_handoff_ready=bool(active.completion.completion_handoff_ready),
+        blocked_handoff_ready=blocked_ready,
+        completion_pending=pending,
+        worktree_path=active.core.worktree_path,
+        worktree_exists=wt_exists,
         repo_matches=repo_matches,
         marker_present=marker_present,
-        marker_matches_generation=marker_matches_generation,
-        worktree_status=worktree_status,
-        inside_target_worktree=inside_target_worktree,
-        local_task_branches=local_task_branches,
-        remote_task_branches=remote_task_branches,
-        issue_state=issue_state,
-        issue_labels=issue_labels,
-        open_prs=open_prs,
-        has_passed_pr=has_passed_pr,
-        forge_available=forge_available,
-        forge_error=forge_error,
-        remote_check_error=remote_check_error,
-        active_key=active_key,
-        has_restart_receipt=has_restart_receipt,
-        active=active,
+        marker_matches_generation=marker_matches,
+        worktree_status=wt_status,
+        inside_target_worktree=inside_target,
+        has_restart_receipt=restart_ok,
     )
 
 
-def plan_recovery(obs: RecoveryObservation, request: RecoveryRequest) -> RecoveryPlan:
+def _observe_inactive_branches(
+    active: ActiveWorktree | None,
+    ambiguous: bool,
+    workspace: ClaimWorkspace,
+    issue_number: int,
+) -> tuple[tuple[str, ...], tuple[str, ...], str | None]:
+    if active is not None or ambiguous:
+        return (), (), None
+    local_br = _list_local_task_branches(workspace, issue_number)
+    remote_br, remote_err = _list_remote_task_branches(workspace, issue_number)
+    return local_br, remote_br, remote_err
+
+
+def observe_recovery(
+    issue_number: int,
+    state: RunState,
+    workspace: ClaimWorkspace,
+    cwd: Path,
+    forge: Forge | None = None,
+) -> RecoveryObservation:
+    matches = [
+        (k, a)
+        for k, a in state.active_worktrees.items()
+        if a.core.issue_number == issue_number
+    ]
+    ambiguous = len(matches) > 1
+    active_key, active = matches[0] if len(matches) == 1 else (None, None)
+    base_pending = completion_mutation_blocked(
+        state, issue_number
+    ) or has_pending_journal_entry(state, issue_number)
+    snap = (
+        _observe_active_worktree(
+            active, issue_number, state, workspace, cwd, base_pending
+        )
+        if active is not None
+        else _ActiveSnapshot(completion_pending=base_pending)
+    )
+    local_br, remote_br, remote_err = _observe_inactive_branches(
+        active, ambiguous, workspace, issue_number
+    )
+    i_state, i_labels, open_prs, passed_pr, forge_ok, forge_err = _observe_forge(
+        forge, issue_number, active is not None
+    )
+    return RecoveryObservation(
+        issue_number=issue_number,
+        has_active_claim=active is not None,
+        ambiguous_active=ambiguous,
+        existing_release_receipt_key=None
+        if active is not None
+        else _find_release_receipt_key(state, workspace, issue_number),
+        local_task_branches=local_br,
+        remote_task_branches=remote_br,
+        issue_state=i_state,
+        issue_labels=i_labels,
+        open_prs=open_prs,
+        has_passed_pr=passed_pr,
+        forge_available=forge_ok,
+        forge_error=forge_err,
+        remote_check_error=remote_err,
+        active_key=active_key,
+        active=active,
+        **asdict(snap),
+    )
+
+
+def _plan_external(
+    obs: RecoveryObservation, request: RecoveryRequest, diag: dict[str, Any]
+) -> RecoveryPlan | None:
     issue = obs.issue_number
-    diag = obs.to_diagnostics()
-
-    if obs.ambiguous_active:
-        return RecoveryPlan(
-            action="refuse_active",
-            reason="ambiguous active claims",
-            summary="Multiple active claims found for this issue.",
-            diagnostics=diag,
-        )
-
-    # Priority 1a: Live local process
-    if obs.process_alive:
-        detail = f"process {obs.pid} is still running"
-        return RecoveryPlan(
-            action="refuse_active",
-            reason=f"active execution detected ({detail}); wait for it to finish or stop",
-            summary=f"Refusing recovery: {detail}.",
-            diagnostics=diag,
-        )
-
-    # Priority 2: External execution (handles completion retention internally)
     if obs.has_active_claim and obs.external_id:
         if not request.confirm_external_stopped:
             return RecoveryPlan(
@@ -434,8 +447,6 @@ def plan_recovery(obs: RecoveryObservation, request: RecoveryRequest) -> Recover
             claim_id=obs.claim_id,
             diagnostics=diag,
         )
-
-    # External confirmation replay when active claim is already absent
     if not obs.has_active_claim and request.confirm_external_stopped:
         return RecoveryPlan(
             action="recover_external",
@@ -443,8 +454,16 @@ def plan_recovery(obs: RecoveryObservation, request: RecoveryRequest) -> Recover
             summary="Check saved external stop confirmation.",
             diagnostics=diag,
         )
+    return None
 
-    # Allow marker restoration for stopped claims even if completion is pending
+
+def _plan_external_or_pending(
+    obs: RecoveryObservation, request: RecoveryRequest, diag: dict[str, Any]
+) -> RecoveryPlan | None:
+    ext = _plan_external(obs, request, diag)
+    if ext is not None:
+        return ext
+    issue = obs.issue_number
     if (
         obs.has_active_claim
         and obs.worktree_exists
@@ -461,7 +480,6 @@ def plan_recovery(obs: RecoveryObservation, request: RecoveryRequest) -> Recover
             claim_id=obs.claim_id,
             diagnostics=diag,
         )
-
     if obs.has_active_claim and request.to == "restore-marker":
         return RecoveryPlan(
             action="restore_marker",
@@ -471,8 +489,6 @@ def plan_recovery(obs: RecoveryObservation, request: RecoveryRequest) -> Recover
             claim_id=obs.claim_id,
             diagnostics=diag,
         )
-
-    # Priority 1b: Pending local completion
     if obs.completion_pending:
         detail = (
             f"completion stage '{obs.completion_stage or 'pending'}' is in progress"
@@ -483,8 +499,30 @@ def plan_recovery(obs: RecoveryObservation, request: RecoveryRequest) -> Recover
             summary=f"Refusing recovery: {detail}.",
             diagnostics=diag,
         )
+    return None
 
-    # Priority 3: status:done + status:blocked-human-review with passed/merged PR
+
+def plan_recovery(obs: RecoveryObservation, request: RecoveryRequest) -> RecoveryPlan:
+    issue = obs.issue_number
+    diag = obs.to_diagnostics()
+    if obs.ambiguous_active:
+        return RecoveryPlan(
+            action="refuse_active",
+            reason="ambiguous active claims",
+            summary="Multiple active claims found for this issue.",
+            diagnostics=diag,
+        )
+    if obs.process_alive:
+        detail = f"process {obs.pid} is still running"
+        return RecoveryPlan(
+            action="refuse_active",
+            reason=f"active execution detected ({detail}); wait for it to finish or stop",
+            summary=f"Refusing recovery: {detail}.",
+            diagnostics=diag,
+        )
+    early = _plan_external_or_pending(obs, request, diag)
+    if early is not None:
+        return early
     if (
         StatusLabel.DONE.value in obs.issue_labels
         and StatusLabel.BLOCKED_HUMAN_REVIEW.value in obs.issue_labels
@@ -498,12 +536,8 @@ def plan_recovery(obs: RecoveryObservation, request: RecoveryRequest) -> Recover
             next_command=f"orchestune recover --issue {issue} --apply",
             diagnostics=diag,
         )
-
-    # Priority 4-7: Active claim recovery
     if obs.has_active_claim:
         return _plan_active_claim(obs, request, diag)
-
-    # Priority 8-10: Inactive issue recovery
     return _plan_inactive_issue(obs, request, diag)
 
 
@@ -550,88 +584,21 @@ def _plan_blocked_handoff(
     )
 
 
-def _plan_active_claim(
+def _plan_mismatch_or_release(
     obs: RecoveryObservation, request: RecoveryRequest, diag: dict[str, Any]
 ) -> RecoveryPlan:
     issue = obs.issue_number
-    if obs.blocked_handoff_ready:
-        return _plan_blocked_handoff(obs, request, diag)
-
-    if obs.has_restart_receipt and request.to in {"auto", "restart"}:
-        return RecoveryPlan(
-            action="restart_blocked",
-            reason=request.reason
-            or "restart handed-off blocked claim in new generation",
-            summary="Reconcile existing restarted blocked claim.",
-            next_command=f"orchestune recover --issue {issue} --apply",
-            claim_id=obs.claim_id,
-            diagnostics=diag,
-        )
-
-    # Priority 5: Stopped local claim with worktree present and missing marker
-    if (
-        obs.worktree_exists
-        and not obs.marker_present
-        and obs.repo_matches
-        and request.to in {"auto", "restore-marker"}
-    ):
-        return RecoveryPlan(
-            action="restore_marker",
-            reason=request.reason
-            or "restore missing ownership marker in existing worktree",
-            summary="Worktree exists without ownership marker; restore marker to protect work.",
-            next_command=f"orchestune recover --issue {issue} --apply",
-            claim_id=obs.claim_id,
-            diagnostics=diag,
-        )
-
-    if request.to == "restore-marker":
-        return RecoveryPlan(
-            action="restore_marker",
-            reason=request.reason or "restore ownership marker",
-            summary="Restore claim ownership marker in worktree.",
-            next_command=f"orchestune recover --issue {issue} --to restore-marker --apply",
-            claim_id=obs.claim_id,
-            diagnostics=diag,
-        )
-
-    if request.to == "restart":
-        return RecoveryPlan(
-            action="restart_blocked",
-            reason=request.reason or "restart blocked claim",
-            summary="Restart blocked claim with a new claim generation.",
-            next_command=f"orchestune recover --issue {issue} --to restart --apply",
-            claim_id=obs.claim_id,
-            diagnostics=diag,
-        )
-
-    # Priority 6: Stopped interactive claim with unknown PID (or explicit --to blocked-human-review)
-    if request.to == "blocked-human-review" or (
-        obs.owner_kind == "interactive" and obs.pid is None and request.to == "auto"
-    ):
-        return RecoveryPlan(
-            action="release_to_review",
-            reason=request.reason
-            or "stopped interactive claim with unknown PID; release to human review",
-            summary="Release local claim and transition issue to status:blocked-human-review.",
-            next_command=f"orchestune recover --issue {issue} --apply",
-            target_status="blocked-human-review",
-            claim_id=obs.claim_id,
-            diagnostics=diag,
-        )
-
-    # Priority 7: Stopped local claim (dispatch or interactive with dead PID / --to queued)
     needs_mismatch = not obs.repo_matches or not obs.worktree_exists
     if needs_mismatch and not request.allow_repo_mismatch:
-        problem_detail = (
+        detail = (
             "repository identity mismatch"
             if not obs.repo_matches
             else "worktree is absent"
         )
         return RecoveryPlan(
             action="release_claim",
-            reason=f"{problem_detail}; pass --allow-repo-mismatch to allow ledger-only release",
-            summary=f"Stopped claim has {problem_detail}; requires --allow-repo-mismatch.",
+            reason=f"{detail}; pass --allow-repo-mismatch to allow ledger-only release",
+            summary=f"Stopped claim has {detail}; requires --allow-repo-mismatch.",
             next_command=f"orchestune recover --issue {issue} --allow-repo-mismatch --apply",
             requires_allow_repo_mismatch=True,
             target_status="queued" if request.to == "queued" else None,
@@ -649,11 +616,51 @@ def _plan_active_claim(
     )
 
 
+def _plan_active_claim(
+    obs: RecoveryObservation, request: RecoveryRequest, diag: dict[str, Any]
+) -> RecoveryPlan:
+    issue = obs.issue_number
+    if obs.blocked_handoff_ready:
+        return _plan_blocked_handoff(obs, request, diag)
+    if obs.has_restart_receipt and request.to in {"auto", "restart"}:
+        return RecoveryPlan(
+            action="restart_blocked",
+            reason=request.reason
+            or "restart handed-off blocked claim in new generation",
+            summary="Reconcile existing restarted blocked claim.",
+            next_command=f"orchestune recover --issue {issue} --apply",
+            claim_id=obs.claim_id,
+            diagnostics=diag,
+        )
+    if request.to == "restart":
+        return RecoveryPlan(
+            action="restart_blocked",
+            reason=request.reason or "restart blocked claim",
+            summary="Restart blocked claim with a new claim generation.",
+            next_command=f"orchestune recover --issue {issue} --to restart --apply",
+            claim_id=obs.claim_id,
+            diagnostics=diag,
+        )
+    if request.to == "blocked-human-review" or (
+        obs.owner_kind == "interactive" and obs.pid is None and request.to == "auto"
+    ):
+        return RecoveryPlan(
+            action="release_to_review",
+            reason=request.reason
+            or "stopped interactive claim with unknown PID; release to human review",
+            summary="Release local claim and transition issue to status:blocked-human-review.",
+            next_command=f"orchestune recover --issue {issue} --apply",
+            target_status="blocked-human-review",
+            claim_id=obs.claim_id,
+            diagnostics=diag,
+        )
+    return _plan_mismatch_or_release(obs, request, diag)
+
+
 def _plan_inactive_issue(
     obs: RecoveryObservation, request: RecoveryRequest, diag: dict[str, Any]
 ) -> RecoveryPlan:
     issue = obs.issue_number
-    # Priority 8: No local claim + status:in-progress + no worktree/branch/PR
     if (
         (obs.issue_state is None or obs.issue_state.upper() == "OPEN")
         and StatusLabel.IN_PROGRESS.value in obs.issue_labels
@@ -674,9 +681,18 @@ def _plan_inactive_issue(
             target_status=target_status,
             diagnostics=diag,
         )
-
-    # Priority 9: Existing release receipt (idempotent)
     if obs.existing_release_receipt_key is not None:
+        if request.to == "blocked-human-review":
+            return RecoveryPlan(
+                action="reconcile_release_to_review",
+                reason=request.reason
+                or "reconcile existing release receipt to status:blocked-human-review",
+                summary="Existing release receipt found; transition issue to status:blocked-human-review.",
+                next_command=f"orchestune recover --issue {issue} --to blocked-human-review --apply",
+                target_status="blocked-human-review",
+                receipt_key=obs.existing_release_receipt_key,
+                diagnostics=diag,
+            )
         return RecoveryPlan(
             action="already_released",
             reason="saved release receipt",
@@ -684,8 +700,6 @@ def _plan_inactive_issue(
             receipt_key=obs.existing_release_receipt_key,
             diagnostics=diag,
         )
-
-    # Priority 10: No action
     return RecoveryPlan(
         action="no_action",
         reason="no recoverable state detected",

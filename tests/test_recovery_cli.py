@@ -34,18 +34,23 @@ def test_legacy_mode_flags_are_removed(legacy_flag, capsys):
 def test_preview_and_apply_json_without_claim_id_or_reason(
     local_claim, monkeypatch, capsys
 ):
+    from tests.conftest import FakeForge
+
     workspace, active, worktree = local_claim
     assert active.claim.claim_id
     monkeypatch.chdir(workspace.repository_root)
     before = workspace.run_state_path.read_bytes()
+    forge = FakeForge()
 
-    assert main(["--issue", "7", "--json"]) == 0
+    assert main(["--issue", "7", "--json"], forge=forge) == 0
     preview = json.loads(capsys.readouterr().out)
     assert preview["diagnostics"]["claim_id"] == active.claim.claim_id
     assert "owner_token" not in json.dumps(preview)
     assert workspace.run_state_path.read_bytes() == before
 
-    assert main(["--issue", "7", "--to", "queued", "--apply", "--json"]) == 0
+    assert (
+        main(["--issue", "7", "--to", "queued", "--apply", "--json"], forge=forge) == 0
+    )
     applied = json.loads(capsys.readouterr().out)
     assert applied["success"] is True
     assert applied["action"] == "released"
@@ -100,13 +105,16 @@ def test_to_override_passes_through_to_service(monkeypatch, capsys):
 
 
 def test_recovery_json_output_is_identical_on_tty(local_claim, monkeypatch, capsys):
+    from tests.conftest import FakeForge
+
     workspace, _active, _worktree = local_claim
     monkeypatch.chdir(workspace.repository_root)
-    assert main(["--issue", "7", "--json"]) == 0
+    forge = FakeForge()
+    assert main(["--issue", "7", "--json"], forge=forge) == 0
     preview_plain = capsys.readouterr().out
 
     stream = patch_tty_stdout(monkeypatch)
-    assert main(["--issue", "7", "--json"]) == 0
+    assert main(["--issue", "7", "--json"], forge=forge) == 0
     assert stream.getvalue() == preview_plain
 
 
