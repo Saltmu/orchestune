@@ -45,6 +45,35 @@
 
 既存の Actions ワークフローやスクリプトで適用する呼び出しには `--apply` を追加してください。プレビューでは旧 `--no-apply` を削除してください。TOML の旧 `apply` キーは削除でき、適用は CLI の `--apply` で決まります。
 
+## 既存 Issue を親 EPIC に束ねる
+
+初回プロビジョニングの計画に、オープンな既存 Issue を子タスクとして取り込めます。採用する子タスクには `issue_source: adopted` と正の整数の `issue_number` を指定します。同じ計画に新規タスクも追加できます。新規タスクの `issue_source` は既定値の `derived` です。
+
+```bash
+session_dir=$(orchestune agent scratch create decomposition backlog-bundle)
+plan="$session_dir/decomposition-plan.md"
+orchestune provision --init-from-issues 101,102 --plan "$plan"
+# "$plan" のタイトル、Footprint メタデータ、依存関係を編集する。
+uv run orchestune-dag --plan "$plan"
+orchestune provision --plan "$plan"
+# 変更内容を確認し、<token> を Confirm token の値に置き換える。
+orchestune provision --apply --plan "$plan" --confirm-preview '<token>'
+```
+
+ドラフト生成は GitHub から Issue を読み取り、未使用のパスにローカルファイルを作成します。Issue 番号とタイトルは自動で入り、`footprint`、`symbols`、`depends_on` は空欄から補います。既存の通常 Issue を親にする場合は、ドラフト生成、プレビュー、適用に `--parent-issue 100` を追加してください。
+
+ライブプレビューには、対象 Issue、追記予定の Footprint YAML と採用マーカー、追加するラベルが表示されます。適用を妨げる問題が解消され、`provision-adopt-preview-v1:sha256:<hash>` 形式のトークンが表示されたら、変更内容を確認して適用します。子タスクがすべて `derived` の計画では、従来どおりトークンなしでプレビューと適用を行います。適用時には子 Issue のタイトル、元の本文、コメント、既存ラベルを保持し、Footprint YAML と `<!-- orchestune:adopted-subtask-v1 {...} -->` マーカーを末尾に追記します。計画に沿ってラベル、親子リンク、依存リンクも追加します。
+
+存在しない Issue、クローズ済みの Issue、重複指定、子として指定された EPIC、別の親に属する Issue は採用できません。有効な claim やリモートリース、競合する状態ラベル、`status:in-progress`、`status:done`、`status:not-needed`、`status:blocked-human-review` も拒否の対象です。Footprint やマーカーの競合、未解決の外部 `blocked_by`、更新後の親または子 Issue 本文が 65,536 文字を超える場合も適用を中止します。計画や GitHub 側の状態が変わってトークンが一致しない場合は、再度プレビューしてから適用してください。
+
+計画を復元するには、新しい作業用ディレクトリを用意し、実際の親 Issue 番号と復元先を指定して `orchestune provision --restore-plan 100 --apply --plan "$plan"` を実行します。復元時に採用した子 Issue のマーカーと Footprint を検証し、`issue_source: adopted` の項目を計画に戻します。
+
+| コマンド | 使う場面 |
+| :--- | :--- |
+| `orchestune provision` | 初回計画のために Issue を新規作成する、既存の通常 Issue を採用する、または両者を同じ計画に含める。 |
+| `orchestune remediate` | プロビジョニング済みの親 EPIC にレビュー残件や統合バグの修正を追加する。 |
+| `orchestune replan` | プロビジョニング済みで作業が始まっていない世代を置き換える。 |
+
 ## 日常の開発フロー
 
 1つのIssueを進める流れです。各コマンドの詳細は [タスク着手・ワークフローチェック・完了・GC](usage/claim-and-complete.md)（`claim`、`complete`、`gc`）を参照してください。

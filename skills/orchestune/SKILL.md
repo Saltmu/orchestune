@@ -30,6 +30,8 @@ stops for manual review when existing work must not be replaced.
 
 Load this skill **when a user presents a 'big rock' task and requests task decomposition, implementation roadmap creation, or parallel development.** This is the only skill a user needs to invoke to go from task description to running parallel dispatch — do not ask the user to separately invoke `orchestune-dag`, `orchestune-provision`, or `orchestune-dispatch`; drive them internally as described below.
 
+Also use this skill when the user asks to bundle existing Issues under an EPIC for coordinated execution. Start with the existing-Issue workflow below.
+
 **Do not load it for small tasks.** Orchestune optimizes the finished work produced per unit of AI usage quota, not wall-clock speed on a single task; decomposition, Issue provisioning, and dispatch all cost quota of their own. If the task yields fewer than roughly three genuinely independent subtasks, implementing it directly is both faster and cheaper — say so and implement it directly instead.
 
 ## Prerequisites
@@ -101,6 +103,20 @@ below, `<plan-path>` means the resulting collision-safe path.
 
    The top-level `title` is required — `orchestune-provision` uses it to create the parent tracking issue for the whole "big rock" (when `derived`). When decomposing an **existing, pre-filed Issue** (e.g. invoked via `/orchestune <Issue URL>`), set `parent_issue_number: <number>` and `parent_issue_source: adopted` in the plan frontmatter from the start. On the first run of `orchestune provision` (including preview) for an existing issue that is not yet an Orchestune EPIC, pass `--parent-issue <number>` explicitly (user approval of the plan serves as confirmation). This normalizes the parent issue by prefixing `[EPIC] ` to its title and adding the parent marker to its body, while preserving existing content. Subsequent provision runs will reuse the adopted parent automatically from the frontmatter without re-passing `--parent-issue`. For greenfield tasks without an existing issue, leave `parent_issue_number: null` and `parent_issue_source: derived` (or omitted); `orchestune-provision` creates a new parent issue and writes back the resolved numbers and `parent_issue_source: derived`. In both cases, upon completion of all subtasks, the projected manifest plan (`plan_format: manifest-v1`) is synchronized into the parent issue body (`<!-- orchestune:decomposition-plan -->`), serving as an index where child issue bodies hold the canonical prose and footprints. Older full-plan parent issues are automatically migrated to this manifest format on subsequent provision, replan, or remediation writes. `--parent-issue <number>` can still be passed to `orchestune provision` as an explicit override flag.
 
+### Stage 1 alternate path: Start from existing Issues
+
+1. Run the Stage 1 readiness check and create the scratch directory with `orchestune agent scratch create decomposition <issue-or-task>`. Use its `decomposition-plan.md` path for the draft.
+2. Generate the draft from the existing open Issues. This reads GitHub and writes a new local file. The destination must be unused.
+
+   ```bash
+   orchestune provision --init-from-issues <N1,N2,...> --plan <plan-path>
+   # To use an existing Issue as the parent:
+   # orchestune provision --init-from-issues <N1,N2,...> --parent-issue <P> --plan <plan-path>
+   ```
+
+3. Read each Issue and inspect the codebase. Refine the generated `issue-<N>` IDs as needed and fill in `footprint`, `symbols`, `depends_on`, and `shared_contract` where applicable. Keep `issue_source: adopted` and the positive `issue_number` for each existing Issue. Use `issue_source: derived` (the default) and the Stage 1 fields for any new tasks needed in the same plan.
+4. Continue to Stage 2 for DAG validation. In Stage 3, show which Issue numbers will be adopted, the Footprint metadata to append, and the dependencies. After the user approves the plan, hand it off in Stage 4 for the live adoption preview and confirmed apply.
+
 ### Stage 2: Validate DAG
 
 1. Delegate consistency validation of `<plan-path>` to the `orchestune-dag` CLI (this is the "ask orchestune-dag to decompose/validate" step — `orchestune` never re-implements DAG validation itself):
@@ -126,7 +142,7 @@ below, `<plan-path>` means the resulting collision-safe path.
 
 ### Stage 4: Hand Off to Provision and Dispatch
 
-1. Once the user approves the plan, load and follow the [orchestune-provision skill](../orchestune-provision/SKILL.md) with the approved `<plan-path>` as input. That skill creates the parent and child GitHub Issues (with Footprint metadata and status/priority/risk labels) and synchronizes the plan into the parent issue body via the `orchestune provision` CLI.
+1. Once the user approves the plan, load and follow the [orchestune-provision skill](../orchestune-provision/SKILL.md) with the approved `<plan-path>` as input. That skill creates or adopts the parent and child GitHub Issues, applies Footprint metadata and status/priority/risk labels, and synchronizes the plan into the parent issue body via the `orchestune provision` CLI.
 2. **Determine next step (default: continue to dispatch)**:
    - **Explicit provisioning-only request**: If the user explicitly instructed to stop after creating Issues (e.g., "stop after filing issues" / "plan or provision only"), report the created Issues back to the user and conclude the task.
    - **Default / execution request**: Otherwise (the default flow promised in Trigger Conditions), immediately hand off to the [orchestune-dispatch skill](../orchestune-dispatch/SKILL.md) with the provisioned parent Issue number (`--parent-issue <N>`) to configure and run the dispatcher. Note that `orchestune-dispatch` reconstructs its task graph directly from the child Issues' Footprint YAML and does not require `decomposition_plan.md` to remain present. Report the outcome (created Issues, dispatched tasks) back to the user. If dispatch reports that integration stopped at the child review-evidence gate (parent Issue moved to `status:blocked-human-review`), report the per-child reasons and the resume steps in `docs/en/usage/dispatch-and-integration.md` §2.5 instead of disabling the gate (`--child-review-gate off`) without the user's explicit approval.
