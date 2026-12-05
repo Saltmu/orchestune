@@ -949,7 +949,11 @@ class TestCycleReportImprovements:
 
     @staticmethod
     def _issue(
-        number: int, subtask_id: str | None, labels: tuple[str, ...]
+        number: int,
+        subtask_id: str | None,
+        labels: tuple[str, ...],
+        *,
+        state: str = "OPEN",
     ) -> IssueRecord:
         body = (
             f"## Footprint\n```yaml\nsubtask_id: {subtask_id}\nfootprint:\n  - a.py\n```\n"
@@ -962,6 +966,7 @@ class TestCycleReportImprovements:
             body=body,
             labels=labels,
             created_at="2026-12-05T00:00:00Z",
+            state=state,
         )
 
     @staticmethod
@@ -1115,6 +1120,12 @@ class TestCycleReportImprovements:
                     2078, "adopt-flow-and-cli", (StatusLabel.IN_PROGRESS.value,)
                 ),
                 self._issue(2079, "other-active", (StatusLabel.IN_PROGRESS.value,)),
+                self._issue(
+                    2082,
+                    "closed-task",
+                    (StatusLabel.IN_PROGRESS.value,),
+                    state="CLOSED",
+                ),
             ),
         )
         rendered = _format_event_log_comment(report, [])
@@ -1122,6 +1133,7 @@ class TestCycleReportImprovements:
         assert "| Issue | サブタスクID | 状態 / 詳細 |" in rendered
         assert rendered.count("| #2078 |") == 1
         assert "| #2079 | `other-active` |" in rendered
+        assert "#2082" not in rendered
         assert render_in_progress_markdown([]) == []
 
     def test_in_progress_enriches_owner_kind_and_branch_from_run_state(
@@ -1140,10 +1152,10 @@ class TestCycleReportImprovements:
                 "2078": SimpleNamespace(
                     core=SimpleNamespace(
                         issue_number=2078,
-                        owner_kind="interactive",
                         branch="task/issue-2078-adopt-flow-and-cli",
                         pid=99999,
-                    )
+                    ),
+                    claim=SimpleNamespace(owner_kind="interactive"),
                 )
             }
         )

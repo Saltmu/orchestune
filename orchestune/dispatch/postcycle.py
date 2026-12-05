@@ -138,7 +138,7 @@ def _format_promotion_item(event: PromotionEvent) -> str:
     return f"`{event.to_dict()}`{note}"
 
 
-def _active_cores_by_issue(run_state_path: Path | None) -> dict[int, Any]:
+def _active_worktrees_by_issue(run_state_path: Path | None) -> dict[int, Any]:
     if run_state_path is None or not run_state_path.exists():
         return {}
     try:
@@ -146,32 +146,40 @@ def _active_cores_by_issue(run_state_path: Path | None) -> dict[int, Any]:
     except Exception:  # noqa: BLE001 - best-effort enrichment
         return {}
     return {
-        active.core.issue_number: active.core
-        for active in state.active_worktrees.values()
+        active.core.issue_number: active for active in state.active_worktrees.values()
     }
+
+
+def _in_progress_summary(
+    issue_number: int, subtask_id: str | None, active: Any | None
+) -> InProgressTaskSummary:
+    claim = getattr(active, "claim", None)
+    core = getattr(active, "core", None)
+    return InProgressTaskSummary(
+        issue_number=issue_number,
+        subtask_id=subtask_id,
+        owner_kind=getattr(claim, "owner_kind", None),
+        branch=getattr(core, "branch", None),
+    )
 
 
 def _collect_in_progress_tasks(
     report: CycleReport, run_state_path: Path | None = None
 ) -> list[InProgressTaskSummary]:
     """`discovered_children` と `selected` から重複なく進行中タスクを抽出する。"""
-    active_by_issue = _active_cores_by_issue(run_state_path)
+    active_by_issue = _active_worktrees_by_issue(run_state_path)
     by_issue: dict[int, InProgressTaskSummary] = {}
 
     for issue in report.discovered_children or ():
-        if StatusLabel.IN_PROGRESS not in issue.labels:
+        if issue.state.upper() != "OPEN" or StatusLabel.IN_PROGRESS not in issue.labels:
             continue
         subtask_id: str | None = None
         try:
             subtask_id = parse_task_from_issue(issue).subtask_id or None
         except Exception:  # noqa: BLE001 - best-effort parsing
             subtask_id = None
-        active = active_by_issue.get(issue.number)
-        by_issue[issue.number] = InProgressTaskSummary(
-            issue_number=issue.number,
-            subtask_id=subtask_id,
-            owner_kind=getattr(active, "owner_kind", None),
-            branch=getattr(active, "branch", None),
+        by_issue[issue.number] = _in_progress_summary(
+            issue.number, subtask_id, active_by_issue.get(issue.number)
         )
 
     for task in report.selected:
@@ -182,12 +190,10 @@ def _collect_in_progress_tasks(
                     existing, subtask_id=task.subtask_id
                 )
             continue
-        active = active_by_issue.get(task.issue_number)
-        by_issue[task.issue_number] = InProgressTaskSummary(
-            issue_number=task.issue_number,
-            subtask_id=task.subtask_id or None,
-            owner_kind=getattr(active, "owner_kind", None),
-            branch=getattr(active, "branch", None),
+        by_issue[task.issue_number] = _in_progress_summary(
+            task.issue_number,
+            task.subtask_id or None,
+            active_by_issue.get(task.issue_number),
         )
 
     return [by_issue[num] for num in sorted(by_issue)]
