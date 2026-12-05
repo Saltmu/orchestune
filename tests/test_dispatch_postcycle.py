@@ -21,6 +21,7 @@ from orchestune.dispatch.cycle.events import (
     PromotionEvent,
     RecomputedDeviation,
     UnknownSubtaskDeviation,
+    UsageLimitCompletion,
     WorktreeCompletion,
 )
 from orchestune.dispatch.cycle.run import CycleReport
@@ -1101,42 +1102,38 @@ class TestCycleReportImprovements:
             "| #2080 | `held-task` | `external_execution_held` | pipe \\| and newline |"
             in rendered
         )
-        assert (
-            "`wt-task`" in rendered
-            and "claude-sonnet" in rendered
-            and "1,234 tokens" in rendered
-        )
+        assert "1,234 tokens" in rendered and "`wt-task`" in rendered
+        assert "claude-sonnet" in rendered
         assert "command: `orchestune recover --issue 2083`" in rendered
         assert "{" not in rendered  # no raw dict dump
 
     def test_in_progress_section_deduplicates_selected_and_avoids_volatile_fields(self):
-        selected_task = Task(
-            issue_number=2078,
-            subtask_id="adopt-flow-and-cli",
-            footprint=(),
-            symbols=(),
-            risk=False,
-            priority="medium",
-            progress_partial=False,
-            status_labels=(),
-            created_at="2026-01-01T00:00:00+00:00",
+        selected_task = TestPostEventLogComment()._task(2078, "adopt-flow-and-cli")
+        done_ev = WorktreeCompletion(
+            issue_number=2084,
+            worktree_path="wt",
+            action="completed",
+            subtask_id="done-task",
         )
-        in_prog = (StatusLabel.IN_PROGRESS.value,)
+        held_ev = UsageLimitCompletion(
+            issue_number=2085,
+            subtask_id="held-limit",
+            reason="persist failed",
+            action="usage_limit_held",
+            target="claude-cli",
+            reset_known=False,
+            retries_remaining=1,
+            retry_at=None,
+        )
         report = self._report(
             selected=[selected_task],
-            completion_events=[
-                WorktreeCompletion(
-                    issue_number=2084,
-                    worktree_path="wt",
-                    action="completed",
-                    subtask_id="done-task",
-                )
-            ],
+            completion_events=[done_ev, held_ev],
             discovered_children=(
-                self._issue(2078, "adopt-flow-and-cli", in_prog),
-                self._issue(2079, "other-active", in_prog),
-                self._issue(2082, "closed-task", in_prog, state="CLOSED"),
-                self._issue(2084, "done-task", in_prog),
+                self._issue(2078, "adopt-flow-and-cli", self.IN_PROG),
+                self._issue(2079, "other-active", self.IN_PROG),
+                self._issue(2082, "closed-task", self.IN_PROG, state="CLOSED"),
+                self._issue(2084, "done-task", self.IN_PROG),
+                self._issue(2085, "held-limit", self.IN_PROG),
             ),
         )
         rendered = _format_event_log_comment(report, [])
@@ -1145,7 +1142,10 @@ class TestCycleReportImprovements:
         )[0]
         assert "| Issue | サブタスクID | 状態 / 詳細 |" in block
         assert block.count("| #2078 |") == 1
-        assert "| #2079 | `other-active` |" in block
+        assert (
+            "| #2079 | `other-active` |" in block
+            and "| #2085 | `held-limit` |" in block
+        )
         assert "#2082" not in block and "#2084" not in block
         assert render_in_progress_markdown([]) == []
 

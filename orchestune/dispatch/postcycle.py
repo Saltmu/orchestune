@@ -29,18 +29,8 @@ from orchestune.consistency.supervisor import (
 )
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import (
-    ChangesRequestedEscalationCompletion,
     DeviationEvent,
-    EarlyDeathRequeuedCompletion,
-    InteractiveClosedTargetReleased,
-    PriorMergeEvidenceCompletion,
     PromotionEvent,
-    ReclaimedCompletion,
-    ReviewTimeoutRequeuedCompletion,
-    StaleEntryDiscardedCompletion,
-    TaskWorktreeCompletion,
-    UsageLimitCompletion,
-    WorktreeCompletion,
 )
 from orchestune.dispatch.cycle.run import CycleReport
 from orchestune.dispatch.reporting.summary import (
@@ -173,17 +163,28 @@ def _in_progress_summary(
     )
 
 
-_FINISHED_IN_CYCLE_COMPLETION_TYPES = (
-    WorktreeCompletion,
-    TaskWorktreeCompletion,
-    EarlyDeathRequeuedCompletion,
-    ReviewTimeoutRequeuedCompletion,
-    UsageLimitCompletion,
-    ReclaimedCompletion,
-    StaleEntryDiscardedCompletion,
-    ChangesRequestedEscalationCompletion,
-    PriorMergeEvidenceCompletion,
-    InteractiveClosedTargetReleased,
+_FINISHED_IN_CYCLE_ACTIONS = frozenset(
+    {
+        "completed",
+        "completed_no_commits",
+        "completed_orphaned_pr",
+        "completed_without_outcome",
+        "already_merged",
+        "blocked_base_branch_red",
+        "escalated_base_branch_red",
+        "blocked_review_timeout",
+        "not_needed",
+        "not_needed_review_dispatched",
+        "abandoned_pr_requeued",
+        "escalated_reclaim_limit_exceeded",
+        "usage_limit_requeued",
+        "usage_limit_escalated",
+        "early_death_requeued",
+        "gc_reclaimed",
+        "stale_active_entry_discarded",
+        "escalated_due_to_changes_requested",
+        "gc_released_interactive_closed_target",
+    }
 )
 
 
@@ -196,7 +197,7 @@ def _collect_in_progress_tasks(
     finished_in_cycle = {
         getattr(event, "issue_number", None)
         for event in report.completion_events
-        if isinstance(event, _FINISHED_IN_CYCLE_COMPLETION_TYPES)
+        if getattr(event, "action", None) in _FINISHED_IN_CYCLE_ACTIONS
     } - selected_ids
     by_issue: dict[int, InProgressTaskSummary] = {}
 
