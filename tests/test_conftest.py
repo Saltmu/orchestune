@@ -367,10 +367,49 @@ def test_guard_events_log_path_stat_aggregation(
 
         monkeypatch.setattr(conftest, "_events_log_state", spy_events_log_state)
 
-    gen = cast(Any, _guard_events_log_path).__wrapped__(monkeypatch)
+    gen = cast(Any, _guard_events_log_path).__wrapped__()
     next(gen)
     assert call_count == 1, "Must call state check once before test"
 
     with pytest.raises(StopIteration):
         next(gen)
     assert call_count == 2, "Must call state check once after test"
+
+
+def test_function_autouse_fixtures_do_not_request_monkeypatch() -> None:
+    """#2188: Optimized function-scoped autouse fixtures must not request monkeypatch."""
+    import inspect
+
+    from tests import conftest
+
+    for name in (
+        "_guard_events_log_path",
+        "_guard_dispatch_cycle_ensure_parent_branch",
+        "github_access_isolation",
+        "stub_claim_workspace_git_repo",
+    ):
+        fn = getattr(conftest, name)
+        sig = inspect.signature(cast(Any, fn).__wrapped__)
+        assert (
+            "monkeypatch" not in sig.parameters
+        ), f"{name} should not request monkeypatch per test"
+
+
+def test_parent_branch_guard_allows_per_test_monkeypatch_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#2188: Per-test monkeypatch.setattr overrides the session wrapper and restores it."""
+    import orchestune.dispatch.phase.rebase as phase_rebase
+
+    called_with: list[int] = []
+    monkeypatch.setattr(
+        phase_rebase,
+        "ensure_parent_branch",
+        lambda parent_issue_number, **_kwargs: called_with.append(parent_issue_number),
+    )
+    phase_rebase.ensure_parent_branch(2188)
+    assert called_with == [2188]
+
+    monkeypatch.undo()
+    with pytest.raises(pytest.fail.Exception, match="unmocked `ensure_parent_branch"):
+        phase_rebase.ensure_parent_branch(2188)
