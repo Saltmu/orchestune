@@ -20,7 +20,6 @@ from orchestune.consistency.repairs.status import (
     COMMAND_TRANSITION_LABEL,
 )
 from orchestune.consistency.supervisor import ConsistencyMode
-from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.run import (
     run_dispatch_cycle,
 )
@@ -33,6 +32,7 @@ from orchestune.ledger.run_state import (
 )
 from orchestune.models import IssueRecord, PrRecord
 from orchestune.outcome_record import OutcomeRecord
+from tests.dispatch_test_factories import make_dispatcher_config
 from tests.dispatch_test_support import (
     flat_active_worktree,
     stub_label_actor_permission,
@@ -141,14 +141,11 @@ class TestRunDispatchCycleBlockedPromotion:
             max_concurrent=2,
             max_launches_per_window=2,
             window_seconds=3600,
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
-            events_log_path=tmp_path / "events.jsonl",
             apply=True,
         )
         defaults.update(overrides)
-        return DispatcherConfig(parent_issue_number=100, **defaults)
+        return make_dispatcher_config(tmp_path, **defaults)
 
     def test_promotes_blocked_task_when_dependency_already_done(
         self, tmp_path, fake_forge
@@ -656,12 +653,7 @@ class TestRunDispatchCycleBlockedPromotion:
         ]
 
     def test_yaml_error_transitions_to_blocked(self, tmp_path, fake_forge):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            run_state_path=tmp_path / "run_state.json",
-            events_log_path=tmp_path / "events.jsonl",
-            apply=True,
-        )
+        config = make_dispatcher_config(tmp_path, apply=True)
         body = (
             "## Footprint\n"
             "```yaml\n"
@@ -706,12 +698,7 @@ class TestRunDispatchCycleBlockedPromotion:
             mock_add_comment.assert_called_once_with(9, ANY)
 
     def test_worktree_launch_failure_transitions_to_blocked(self, tmp_path, fake_forge):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            run_state_path=tmp_path / "run_state.json",
-            events_log_path=tmp_path / "events.jsonl",
-            apply=True,
-        )
+        config = make_dispatcher_config(tmp_path, apply=True)
         issue = _full_issue(1)
         fake_forge.list_issues_by_label.reset_mock(side_effect=True)
         mock_list = fake_forge.list_issues_by_label
@@ -877,12 +864,7 @@ class TestBaseBranchRedCycleReconciliation:
     def test_base_branch_red_requeued_when_base_sha_advances(
         self, tmp_path, fake_forge
     ):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            run_state_path=tmp_path / "run_state.json",
-            events_log_path=tmp_path / "events.jsonl",
-            apply=True,
-        )
+        config = make_dispatcher_config(tmp_path, apply=True)
         issue = _full_issue(
             1, labels=("status:blocked", "ci:base-branch-red"), parent_number=100
         )
@@ -935,12 +917,7 @@ class TestBaseBranchRedCycleReconciliation:
     def test_base_branch_red_escalated_when_3_attempts_reached(
         self, tmp_path, fake_forge
     ):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            run_state_path=tmp_path / "run_state.json",
-            events_log_path=tmp_path / "events.jsonl",
-            apply=True,
-        )
+        config = make_dispatcher_config(tmp_path, apply=True)
         issue = _full_issue(
             1, labels=("status:blocked", "ci:base-branch-red"), parent_number=100
         )

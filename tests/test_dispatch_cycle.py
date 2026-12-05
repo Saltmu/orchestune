@@ -18,7 +18,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.context import (
     _fetch_issues,
     _group_by_status,
@@ -37,6 +36,8 @@ from orchestune.ledger.run_state import (
     load_run_state,
 )
 from orchestune.models import IssueRecord, PrRecord
+from tests.dispatch_test_factories import make_dispatcher_config
+from tests.dispatch_test_factories import make_sub_issue as _sub_issue
 from tests.dispatch_test_support import (
     flat_active_worktree,
     make_test_cycle_context,
@@ -65,18 +66,6 @@ def _ctx(**overrides):
         resolve_dependencies=True,
         action_now=action_now,
         **overrides,
-    )
-
-
-def _sub_issue(number, labels=(), state="OPEN"):
-    return IssueRecord(
-        number=number,
-        title=f"issue-{number}",
-        body="",
-        labels=labels,
-        created_at="2026-01-01T00:00:00+00:00",
-        state=state,
-        parent={"number": 100},
     )
 
 
@@ -113,14 +102,12 @@ class TestConflictAwareSchedulingPhase:
                 )
             }
         )
-        config = DispatcherConfig(
-            parent_issue_number=100,
+        config = make_dispatcher_config(
+            tmp_path,
             apply=False,
             max_concurrent=3,
             max_launches_per_window=3,
-            events_log_path=tmp_path / "events.jsonl",
             run_state_path=tmp_path / "state.json",
-            worktree_root=tmp_path / "worktrees",
         )
         ctx = _ctx(
             run_state=run_state,
@@ -161,14 +148,12 @@ class TestConflictAwareSchedulingPhase:
                 status_labels=("status:queued",),
             ),
         ]
-        config = DispatcherConfig(
-            parent_issue_number=100,
+        config = make_dispatcher_config(
+            tmp_path,
             apply=False,
             max_concurrent=3,
             max_launches_per_window=3,
-            events_log_path=tmp_path / "events.jsonl",
             run_state_path=tmp_path / "state.json",
-            worktree_root=tmp_path / "worktrees",
         )
         ctx = _ctx(
             tasks_by_issue={task.issue_number: task for task in tasks},
@@ -213,14 +198,12 @@ class TestConflictAwareSchedulingPhase:
                 status_labels=("status:queued",),
             ),
         ]
-        config = DispatcherConfig(
-            parent_issue_number=100,
+        config = make_dispatcher_config(
+            tmp_path,
             apply=False,
             max_concurrent=2,
             max_launches_per_window=4,
-            events_log_path=tmp_path / "events.jsonl",
             run_state_path=tmp_path / "state.json",
-            worktree_root=tmp_path / "worktrees",
         )
         ctx = _ctx(
             tasks_by_issue={task.issue_number: task for task in tasks},
@@ -406,12 +389,7 @@ class TestFetchIssues:
     def test_uses_list_sub_issues_when_parent_issue_number_is_set(
         self, tmp_path, fake_forge
     ):
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=100,
-        )
+        config = make_dispatcher_config(tmp_path)
         fake_forge.list_sub_issues.reset_mock(side_effect=True)
         fake_forge.list_sub_issues.return_value = [
             _sub_issue(1, labels=("status:queued",))
@@ -438,13 +416,7 @@ class TestFetchIssuesWithFakeForge:
         fake_forge.list_sub_issues.return_value = [
             _sub_issue(1, labels=("status:queued",))
         ]
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            parent_issue_number=100,
-            forge=fake_forge,
-        )
+        config = make_dispatcher_config(tmp_path, forge=fake_forge)
 
         result = _fetch_issues(config)
 
@@ -460,14 +432,7 @@ class TestFinalizeLaunch:
     def test_forwards_window_seconds_and_open_prs_to_launch_selected_tasks(
         self, tmp_path
     ):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
-            window_seconds=172800,
-            apply=True,
-        )
+        config = make_dispatcher_config(tmp_path, window_seconds=172800, apply=True)
         pr = PrRecord(
             number=1,
             head_ref="claude/issue-1-task-a",
@@ -489,14 +454,11 @@ class TestFinalizeLaunch:
 
 class TestRunDispatchCycle:
     def test_dry_run_makes_no_write_calls(self, tmp_path, fake_forge):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
+        config = make_dispatcher_config(
+            tmp_path,
             max_concurrent=2,
             max_launches_per_window=2,
             window_seconds=3600,
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
             apply=False,
         )
@@ -534,15 +496,12 @@ class TestRunDispatchCycle:
     def test_apply_launches_selected_task_and_persists_state(
         self, tmp_path, fake_forge
     ):
-        config = DispatcherConfig(
-            parent_issue_number=100,
+        config = make_dispatcher_config(
+            tmp_path,
             max_concurrent=2,
             max_launches_per_window=2,
             window_seconds=3600,
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
-            events_log_path=tmp_path / "events.jsonl",
             apply=True,
         )
         queued_issue = _full_issue(1)
@@ -587,15 +546,12 @@ class TestRunDispatchCycle:
         assert "1" in persisted["active_worktrees"]
 
     def test_apply_updates_last_reconciled_at(self, tmp_path, fake_forge):
-        config = DispatcherConfig(
-            parent_issue_number=100,
+        config = make_dispatcher_config(
+            tmp_path,
             max_concurrent=2,
             max_launches_per_window=2,
             window_seconds=3600,
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
-            events_log_path=tmp_path / "events.jsonl",
             apply=True,
         )
         before = time.time()
@@ -618,14 +574,11 @@ class TestRunDispatchCycle:
         assert before <= loaded.last_reconciled_at <= after
 
     def test_dry_run_does_not_update_last_reconciled_at(self, tmp_path, fake_forge):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
+        config = make_dispatcher_config(
+            tmp_path,
             max_concurrent=2,
             max_launches_per_window=2,
             window_seconds=3600,
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
             apply=False,
         )
@@ -656,14 +609,12 @@ class TestRunDispatchCycle:
             ),
             run_state_path,
         )
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
+        config = make_dispatcher_config(
+            tmp_path,
             max_concurrent=2,
             max_launches_per_window=5,
             window_seconds=3600,
             run_state_path=run_state_path,
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
             apply=False,
         )
@@ -696,15 +647,12 @@ class TestRunDispatchCycle:
         『親を問わず返された候補から正しい親だけに絞る』という判定自体は、
         list_sub_issuesの実装（github.py）側の責務のためここでは検証しない。
         """
-        config = DispatcherConfig(
-            events_log_path=tmp_path / "events.jsonl",
+        config = make_dispatcher_config(
+            tmp_path,
             max_concurrent=2,
             max_launches_per_window=2,
             window_seconds=3600,
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
-            parent_issue_number=100,
             apply=False,
         )
         sub_issue_1 = _full_issue(
@@ -745,15 +693,12 @@ class TestRunDispatchCycleParentIssueValidation:
             max_concurrent=2,
             max_launches_per_window=2,
             window_seconds=3600,
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
             parent_issue_number=181,
-            events_log_path=tmp_path / "events.jsonl",
             apply=True,
         )
         defaults.update(overrides)
-        return DispatcherConfig(**defaults)
+        return make_dispatcher_config(tmp_path, **defaults)
 
     def _issue(self, *, title: str, body: str) -> IssueRecord:
         return IssueRecord(number=181, title=title, body=body, labels=(), created_at="")
@@ -883,15 +828,12 @@ class TestRunDispatchCycleActorVerification:
     run_dispatch_cycle経由でも起動をスキップしエスカレーションすることを確認する。"""
 
     def test_unauthorized_actor_skips_launch_and_escalates(self, tmp_path, fake_forge):
-        config = DispatcherConfig(
-            parent_issue_number=100,
+        config = make_dispatcher_config(
+            tmp_path,
             max_concurrent=2,
             max_launches_per_window=2,
             window_seconds=3600,
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
-            events_log_path=tmp_path / "events.jsonl",
             apply=True,
         )
         queued_issue = _full_issue(1, subtask_id="task-1")
@@ -933,14 +875,11 @@ class TestRunDispatchCycleActorVerification:
     def test_dry_run_excludes_unauthorized_actor_without_writes(
         self, tmp_path, fake_forge
     ):
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
+        config = make_dispatcher_config(
+            tmp_path,
             max_concurrent=2,
             max_launches_per_window=2,
             window_seconds=3600,
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
             apply=False,
         )
@@ -976,14 +915,11 @@ class TestRunDispatchCycleActorVerification:
     def test_closed_issue_retry_promotes_dependent_issue(self, tmp_path, fake_forge):
         """#865: クローズ済みIssueへの終端ラベル付与の最初の試行が失敗していても、
         次サイクルのfetch層で除外されずに取得・再試行され、依存元が最終的に昇格する。"""
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
+        config = make_dispatcher_config(
+            tmp_path,
             max_concurrent=2,
             max_launches_per_window=2,
             window_seconds=3600,
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
             apply=True,
         )
@@ -1045,14 +981,11 @@ class TestRunDispatchCycleActorVerification:
     ):
         """#865: 先行マージが確認できないクローズ済みIssueは、
         status:done が付与されず、依存元も昇格しない（fail-closed方針の維持）。"""
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            events_log_path=tmp_path / "events.jsonl",
+        config = make_dispatcher_config(
+            tmp_path,
             max_concurrent=2,
             max_launches_per_window=2,
             window_seconds=3600,
-            run_state_path=tmp_path / "run_state.json",
-            worktree_root=tmp_path / "worktrees",
             log_dir=tmp_path / "logs",
             apply=True,
         )
@@ -1130,12 +1063,8 @@ class TestCycleObservationsParameterObject:
         assert state.has_changes_requested(10) is True
         assert state.canonical_branch(10) == "claude/issue-10-task-10"
 
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            apply=False,
-            events_log_path=tmp_path / "events.jsonl",
-            run_state_path=tmp_path / "state.json",
-            worktree_root=tmp_path / "worktrees",
+        config = make_dispatcher_config(
+            tmp_path, apply=False, run_state_path=tmp_path / "state.json"
         )
         ctx = CycleContext(
             run_state=RunState(),
