@@ -404,15 +404,13 @@ def _record_collection_result(
             key, current, "released", plan.reason, plan.worktree_action, workspace
         )
     )
-    if plan.outcome is not None and (
-        plan.outcome.result == "not-needed"
-        or (
-            plan.outcome.result == "done"
-            and (
-                plan.reason == "already_merged"
-                or task is None
-                or task.parent_number is None
-            )
+    if (
+        plan.outcome is not None
+        and plan.outcome.result == "done"
+        and (
+            plan.reason == "already_merged"
+            or task is None
+            or task.parent_number is None
         )
     ):
         receipts.append(CompletionReceipt(issue_number=current.core.issue_number))
