@@ -30,6 +30,10 @@ from tests.fake_forge_support import FakeForge
 from tests.forge_event_support import (
     install_event_comment_store,
 )
+from tests.git_repo_test_support import (
+    clone_template_git_repo,
+    create_template_git_repo,
+)
 from tests.suite_collection_support import (
     _HEAVY_TEST_MODULE_PRIORITY as _HEAVY_TEST_MODULE_PRIORITY,
 )
@@ -1023,3 +1027,34 @@ def built_package_artifacts(
     assert len(wheels) == 1, f"Expected 1 wheel file, found {wheels}"
     assert len(sdists) == 1, f"Expected 1 sdist file, found {sdists}"
     return wheels[0], sdists[0]
+
+
+@pytest.fixture(scope="session")
+def _template_git_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Create a session-scoped template git repo with one initial commit."""
+    root = tmp_path_factory.mktemp("git-template-committed") / "repo"
+    return create_template_git_repo(root, with_initial_commit=True)
+
+
+@pytest.fixture(scope="session")
+def _empty_template_git_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Create a session-scoped template git repo without an initial commit."""
+    root = tmp_path_factory.mktemp("git-template-empty") / "repo"
+    return create_template_git_repo(root, with_initial_commit=False)
+
+
+@pytest.fixture
+def git_repo_factory(
+    tmp_path: Path,
+    _template_git_repo: Path,
+    _empty_template_git_repo: Path,
+) -> Callable[..., Path]:
+    """Return a factory creating isolated git repositories cloned from session templates."""
+
+    def _create(name: str = "repo", *, with_initial_commit: bool = True) -> Path:
+        template = (
+            _template_git_repo if with_initial_commit else _empty_template_git_repo
+        )
+        return clone_template_git_repo(template, tmp_path / name)
+
+    return _create
