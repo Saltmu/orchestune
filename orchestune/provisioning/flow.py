@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Literal, cast
 
+import yaml
+
 from orchestune.dag.graph import build_dag
 from orchestune.dag.models import (
+    ISSUE_SOURCE_ADOPTED,
     DagResult,
     SubTask,
     compile_extra_ignore_patterns,
@@ -29,6 +33,12 @@ from orchestune.models import IssueRecord
 from orchestune.plan_writer import (
     validate_subtask_issue_number_targets,
     write_issue_numbers,
+)
+from orchestune.provisioning.adoption import validate_adopted_subtask
+from orchestune.provisioning.adoption_preview import (
+    AdoptionPreviewResult,
+    build_adoption_preview,
+    verify_adoption_confirm_token,
 )
 from orchestune.provisioning.body_parsing import validate_reversible_subtask
 from orchestune.provisioning.parent import (
@@ -100,6 +110,7 @@ class ProvisionResult:
     plan_synced: bool = True
     # #814: 親計画にだけある登録済みsubtask。空でなければ子Issueを作らずに止まる。
     parent_only_subtask_ids: tuple[str, ...] = ()
+    adoption_preview: AdoptionPreviewResult | None = None
 
 
 @dataclass(frozen=True)
@@ -300,7 +311,10 @@ def _prepare_provisioning_context(
             "decomposition_plan.md に必須の 'title' フィールドがありません"
         )
     for subtask in subtasks:
-        validate_reversible_subtask(subtask)
+        if subtask.issue_source == ISSUE_SOURCE_ADOPTED:
+            validate_adopted_subtask(subtask)
+        else:
+            validate_reversible_subtask(subtask)
     validated_parent = (
         validate_issue_number(parent_issue) if parent_issue is not None else None
     )
@@ -472,6 +486,168 @@ def _apply_provisioning(
     )
 
 
+def _run_adoption_preview(
+    forge: IssueForge | None,
+    subtasks: list[SubTask],
+    metadata: PlanMetadata,
+    plan_path: str | Path,
+    validated_parent: int | None,
+    resolved_repo_root: Path,
+    on_progress: ProvisionProgressHook | None,
+) -> AdoptionPreviewResult:
+    resolved_forge = _resolve_provision_forge(forge, on_progress)
+    raw_frontmatter, _ = extract_frontmatter_and_body(
+        Path(plan_path).read_text(encoding="utf-8")
+    )
+    effective_parent = (
+        validated_parent
+        if validated_parent is not None
+        else metadata.parent_issue_number
+    )
+    parent_source = (
+        "adopted"
+        if validated_parent is not None
+        else (metadata.parent_issue_source or "derived")
+    )
+    return build_adoption_preview(
+        resolved_forge,
+        subtasks,
+        effective_parent,
+        parent_issue_source=parent_source,
+        raw_frontmatter=raw_frontmatter,
+        repo_root=resolved_repo_root,
+    )
+
+
+def _validate_adoption_before_apply(
+    forge: IssueForge | None,
+    subtasks: list[SubTask],
+    metadata: PlanMetadata,
+    plan_path: str | Path,
+    validated_parent: int | None,
+    resolved_repo_root: Path,
+    confirm_preview: str | None,
+    on_progress: ProvisionProgressHook | None,
+) -> None:
+    preview = _run_adoption_preview(
+        forge,
+        subtasks,
+        metadata,
+        plan_path,
+        validated_parent,
+        resolved_repo_root,
+        on_progress,
+    )
+    if not preview.ok:
+        details = "; ".join(p.message for p in preview.problems)
+        raise ValueError(f"adoption preview blocked: {details}")
+    verify_adoption_confirm_token(preview.token, confirm_preview)
+
+
+def _validate_init_issue_numbers(
+    issue_numbers: Sequence[int], parent_issue: int | None
+) -> tuple[list[int], int | None]:
+    if not issue_numbers:
+        raise ValueError("issue_numbers must not be empty")
+    validated: list[int] = []
+    seen: set[int] = set()
+    for raw in issue_numbers:
+        num = validate_issue_number(raw)
+        if num in seen:
+            raise ValueError(f"duplicate issue number #{num}")
+        seen.add(num)
+        validated.append(num)
+    validated_parent = (
+        validate_issue_number(parent_issue) if parent_issue is not None else None
+    )
+    if validated_parent is not None and validated_parent in seen:
+        raise ValueError(
+            f"parent_issue #{validated_parent} cannot also be in issue_numbers"
+        )
+    return validated, validated_parent
+
+
+def init_plan_from_issues(
+    forge: IssueForge,
+    issue_numbers: Sequence[int],
+    plan_path: str | Path,
+    *,
+    parent_issue: int | None = None,
+) -> Path:
+    """Generate a read-only draft decomposition plan from existing OPEN Issues."""
+    dest = Path(plan_path)
+    if dest.exists():
+        raise FileExistsError(f"plan file already exists: {dest}")
+    validated_nums, validated_parent = _validate_init_issue_numbers(
+        issue_numbers, parent_issue
+    )
+    subtask_entries: list[dict[str, object]] = []
+    for num in validated_nums:
+        issue = forge.get_issue(num)
+        if issue is None:
+            raise ValueError(f"issue #{num} was not found")
+        if issue.state.upper() != "OPEN":
+            raise ValueError(f"issue #{num} is {issue.state}, expected OPEN")
+        subtask_entries.append(
+            {
+                "id": f"issue-{num}",
+                "issue_source": ISSUE_SOURCE_ADOPTED,
+                "issue_number": num,
+                "description": issue.title,
+                "footprint": [],
+                "symbols": [],
+                "depends_on": [],
+                "priority": "medium",
+                "risk": False,
+            }
+        )
+    frontmatter = {
+        "title": f"Adopted issues ({', '.join(f'#{n}' for n in validated_nums)})",
+        "parent_issue_number": validated_parent,
+        "parent_issue_source": "adopted" if validated_parent is not None else "derived",
+        "subtasks": subtask_entries,
+    }
+    dumped = yaml.safe_dump(frontmatter, allow_unicode=True, sort_keys=False).rstrip(
+        "\n"
+    )
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(f"---\n{dumped}\n---\n\n# Decomposition Plan\n", encoding="utf-8")
+    return dest
+
+
+def _preview_provisioning(
+    forge: IssueForge | None,
+    subtasks: list[SubTask],
+    metadata: PlanMetadata,
+    plan_path: str | Path,
+    validated_parent: int | None,
+    dag: DagResult,
+    template: str,
+    resolved_repo_root: Path,
+    on_progress: ProvisionProgressHook | None,
+) -> ProvisionResult:
+    effective_parent = (
+        validated_parent
+        if validated_parent is not None
+        else metadata.parent_issue_number
+    )
+    result = _preview_only(
+        subtasks, dag.topological_order, template, resolved_repo_root, effective_parent
+    )
+    if not any(s.issue_source == ISSUE_SOURCE_ADOPTED for s in subtasks):
+        return result
+    preview = _run_adoption_preview(
+        forge,
+        subtasks,
+        metadata,
+        plan_path,
+        validated_parent,
+        resolved_repo_root,
+        on_progress,
+    )
+    return dataclasses.replace(result, adoption_preview=preview)
+
+
 def provision_issues(
     plan_path: str | Path,
     forge: IssueForge | None = None,
@@ -480,38 +656,37 @@ def provision_issues(
     repo_root: str | Path | None = None,
     parent_issue: int | None = None,
     *,
+    confirm_preview: str | None = None,
     on_progress: ProvisionProgressHook | None = None,
 ) -> ProvisionResult:
-    """Provision plan subtasks idempotently, optionally under an adopted EPIC.
-
-    ``repo_root`` resolves footprints and configuration independently of the
-    caller's working directory. ``parent_issue`` adopts and normalizes an
-    existing Issue instead of deriving a new parent from the plan title.
-    ``on_progress`` observes apply phases only and must not raise; callers own
-    display-error handling. Callback failures propagate without being swallowed.
-    """
-    (
-        resolved_repo_root,
-        subtasks,
-        metadata,
-        validated_parent,
-        dag,
-        template,
-    ) = _prepare_provisioning_context(plan_path, template_path, repo_root, parent_issue)
-
+    """Provision plan subtasks idempotently, optionally under an adopted EPIC."""
+    resolved_repo_root, subtasks, metadata, validated_parent, dag, template = (
+        _prepare_provisioning_context(plan_path, template_path, repo_root, parent_issue)
+    )
     if not apply:
-        return _preview_only(
+        return _preview_provisioning(
+            forge,
             subtasks,
-            dag.topological_order,
+            metadata,
+            plan_path,
+            validated_parent,
+            dag,
             template,
             resolved_repo_root,
-            validated_parent
-            if validated_parent is not None
-            else metadata.parent_issue_number,
+            on_progress,
         )
-    validate_subtask_issue_number_targets(
-        plan_path, (subtask.id for subtask in subtasks)
-    )
+    if any(s.issue_source == ISSUE_SOURCE_ADOPTED for s in subtasks):
+        _validate_adoption_before_apply(
+            forge,
+            subtasks,
+            metadata,
+            plan_path,
+            validated_parent,
+            resolved_repo_root,
+            confirm_preview,
+            on_progress,
+        )
+    validate_subtask_issue_number_targets(plan_path, (s.id for s in subtasks))
     return _apply_provisioning(
         forge,
         metadata,
