@@ -12,6 +12,7 @@ Zombie・Timeout回収（dispatch_gc_zombies）は`test_dispatch_gc_zombies.py`�
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -37,6 +38,52 @@ from orchestune.worktree_ops.temp_branches import (
     prune_stale_integration_temp_branches,
 )
 from tests.dispatch_test_support import flat_active_worktree
+
+
+@pytest.fixture(scope="session")
+def _git_remote_template(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    base = tmp_path_factory.mktemp("gc-git-remote-template")
+    remote = base / "remote"
+    remote.mkdir()
+    subprocess.run(["git", "init", "--bare"], cwd=str(remote), check=True)
+    subprocess.run(
+        ["git", "symbolic-ref", "HEAD", "refs/heads/main"], cwd=str(remote), check=True
+    )
+
+    local = base / "local"
+    local.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=str(local), check=True)
+    subprocess.run(
+        ["git", "config", "user.name", "Test User"], cwd=str(local), check=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"], cwd=str(local), check=True
+    )
+    (local / "file.txt").write_text("initial", encoding="utf-8")
+    subprocess.run(["git", "add", "file.txt"], cwd=str(local), check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "initial commit"], cwd=str(local), check=True
+    )
+    subprocess.run(
+        ["git", "remote", "add", "origin", str(remote)], cwd=str(local), check=True
+    )
+    subprocess.run(["git", "push", "origin", "main"], cwd=str(local), check=True)
+    return remote, local
+
+
+@pytest.fixture
+def git_repo_pair(
+    tmp_path: Path, _git_remote_template: tuple[Path, Path]
+) -> tuple[Path, Path]:
+    remote_tmpl, local_tmpl = _git_remote_template
+    remote = tmp_path / "remote"
+    local = tmp_path / "local"
+    shutil.copytree(remote_tmpl, remote)
+    shutil.copytree(local_tmpl, local)
+    subprocess.run(
+        ["git", "remote", "set-url", "origin", str(remote)], cwd=str(local), check=True
+    )
+    return remote, local
 
 
 def test_extracted_gc_symbols_remain_available_from_legacy_module():
@@ -461,48 +508,8 @@ class TestWorktreeHasNewCommitsIntegration:
     origin/parent/issue-<N> のみ存在する状況で、子ブランチへコミットが積まれている場合に
     worktree_has_new_commits が正しく True を返すことを検証する。"""
 
-    def test_worktree_has_new_commits_parent_remote_only(self, tmp_path):
-        import subprocess
-
-        # 1. リモートとローカルのリポジトリをセットアップ
-        remote_dir = tmp_path / "remote"
-        remote_dir.mkdir()
-        local_dir = tmp_path / "local"
-        local_dir.mkdir()
-
-        # リモート初期化
-        subprocess.run(["git", "init", "--bare"], cwd=str(remote_dir), check=True)
-
-        # ローカル初期化と最初のコミット
-        subprocess.run(["git", "init"], cwd=str(local_dir), check=True)
-        subprocess.run(
-            ["git", "checkout", "-b", "main"], cwd=str(local_dir), check=True
-        )
-        subprocess.run(
-            ["git", "config", "user.name", "Test User"], cwd=str(local_dir), check=True
-        )
-        subprocess.run(
-            ["git", "config", "user.email", "test@example.com"],
-            cwd=str(local_dir),
-            check=True,
-        )
-
-        # initial commit
-        (local_dir / "file.txt").write_text("initial")
-        subprocess.run(["git", "add", "file.txt"], cwd=str(local_dir), check=True)
-        subprocess.run(
-            ["git", "commit", "-m", "initial commit"], cwd=str(local_dir), check=True
-        )
-
-        # リモートを登録
-        subprocess.run(
-            ["git", "remote", "add", "origin", str(remote_dir)],
-            cwd=str(local_dir),
-            check=True,
-        )
-        subprocess.run(
-            ["git", "push", "origin", "main"], cwd=str(local_dir), check=True
-        )
+    def test_worktree_has_new_commits_parent_remote_only(self, git_repo_pair):
+        _, local_dir = git_repo_pair
 
         # 2. 親ブランチの作成とリモートへのプッシュ
         subprocess.run(
@@ -548,48 +555,8 @@ class TestWorktreeHasNewCommitsIntegration:
         # 5. 検証: worktree_has_new_commits に "parent/issue-129" を渡したときに、True が返ることを確認する。
         assert worktree_has_new_commits(local_dir, "parent/issue-129") is True
 
-    def test_prefers_local_parent_when_remote_parent_is_stale(self, tmp_path):
-        import subprocess
-
-        # 1. リモートとローカルのリポジトリをセットアップ
-        remote_dir = tmp_path / "remote"
-        remote_dir.mkdir()
-        local_dir = tmp_path / "local"
-        local_dir.mkdir()
-
-        # リモート初期化
-        subprocess.run(["git", "init", "--bare"], cwd=str(remote_dir), check=True)
-
-        # ローカル初期化と最初のコミット
-        subprocess.run(["git", "init"], cwd=str(local_dir), check=True)
-        subprocess.run(
-            ["git", "checkout", "-b", "main"], cwd=str(local_dir), check=True
-        )
-        subprocess.run(
-            ["git", "config", "user.name", "Test User"], cwd=str(local_dir), check=True
-        )
-        subprocess.run(
-            ["git", "config", "user.email", "test@example.com"],
-            cwd=str(local_dir),
-            check=True,
-        )
-
-        # initial commit
-        (local_dir / "file.txt").write_text("initial")
-        subprocess.run(["git", "add", "file.txt"], cwd=str(local_dir), check=True)
-        subprocess.run(
-            ["git", "commit", "-m", "initial commit"], cwd=str(local_dir), check=True
-        )
-
-        # リモートを登録し、main を push
-        subprocess.run(
-            ["git", "remote", "add", "origin", str(remote_dir)],
-            cwd=str(local_dir),
-            check=True,
-        )
-        subprocess.run(
-            ["git", "push", "origin", "main"], cwd=str(local_dir), check=True
-        )
+    def test_prefers_local_parent_when_remote_parent_is_stale(self, git_repo_pair):
+        _, local_dir = git_repo_pair
 
         # 2. 親ブランチ作成し、コミット A を作成
         subprocess.run(

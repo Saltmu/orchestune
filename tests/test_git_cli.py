@@ -1,5 +1,7 @@
+import shutil
 import subprocess
 from io import StringIO
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -18,6 +20,66 @@ from orchestune.infra.git_cli import (
     resolve_local_or_remote_branch,
     run_git,
 )
+
+
+@pytest.fixture(scope="session")
+def _git_repo_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    repo = tmp_path_factory.mktemp("git-template") / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True)
+    subprocess.run(
+        ["git", "config", "user.name", "Test User"], cwd=str(repo), check=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"], cwd=str(repo), check=True
+    )
+    (repo / "README.md").write_text("initial\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-m", "initial commit"], cwd=str(repo), check=True)
+    return repo
+
+
+@pytest.fixture(scope="session")
+def _git_remote_template(
+    tmp_path_factory: pytest.TempPathFactory, _git_repo_template: Path
+) -> tuple[Path, Path]:
+    base = tmp_path_factory.mktemp("git-remote-template")
+    remote = base / "remote.git"
+    subprocess.run(["git", "init", "--bare", str(remote)], check=True)
+    subprocess.run(
+        ["git", "symbolic-ref", "HEAD", "refs/heads/main"],
+        cwd=str(remote),
+        check=True,
+    )
+    work = base / "work"
+    shutil.copytree(_git_repo_template, work)
+    subprocess.run(
+        ["git", "remote", "add", "origin", str(remote)], cwd=str(work), check=True
+    )
+    subprocess.run(["git", "push", "-u", "origin", "main"], cwd=str(work), check=True)
+    return remote, work
+
+
+@pytest.fixture
+def git_repo(tmp_path: Path, _git_repo_template: Path) -> Path:
+    repo = tmp_path / "repo"
+    shutil.copytree(_git_repo_template, repo)
+    return repo
+
+
+@pytest.fixture
+def git_repo_pair(
+    tmp_path: Path, _git_remote_template: tuple[Path, Path]
+) -> tuple[Path, Path]:
+    remote_tmpl, work_tmpl = _git_remote_template
+    remote = tmp_path / "remote.git"
+    work = tmp_path / "local"
+    shutil.copytree(remote_tmpl, remote)
+    shutil.copytree(work_tmpl, work)
+    subprocess.run(
+        ["git", "remote", "set-url", "origin", str(remote)], cwd=str(work), check=True
+    )
+    return remote, work
 
 
 class TestRunGit:
@@ -131,48 +193,10 @@ class TestListRemoteBranches:
         assert branches == ["origin/main"]
 
     @pytest.mark.integration
-    def test_discovers_branch_never_fetched_locally(self, tmp_path):
+    def test_discovers_branch_never_fetched_locally(self, git_repo_pair, tmp_path):
         import os
 
-        # 1. bare originと、mainのみをtrackするローカルcloneを用意する
-        remote_dir = tmp_path / "remote.git"
-        remote_dir.mkdir()
-        subprocess.run(["git", "init", "--bare"], cwd=str(remote_dir), check=True)
-        subprocess.run(
-            ["git", "symbolic-ref", "HEAD", "refs/heads/main"],
-            cwd=str(remote_dir),
-            check=True,
-        )
-
-        local_dir = tmp_path / "local"
-        local_dir.mkdir()
-        subprocess.run(["git", "init"], cwd=str(local_dir), check=True)
-        subprocess.run(
-            ["git", "checkout", "-b", "main"], cwd=str(local_dir), check=True
-        )
-        subprocess.run(
-            ["git", "config", "user.name", "Test User"],
-            cwd=str(local_dir),
-            check=True,
-        )
-        subprocess.run(
-            ["git", "config", "user.email", "test@example.com"],
-            cwd=str(local_dir),
-            check=True,
-        )
-        subprocess.run(
-            ["git", "remote", "add", "origin", str(remote_dir)],
-            cwd=str(local_dir),
-            check=True,
-        )
-        (local_dir / "dummy.txt").write_text("commit 1")
-        subprocess.run(["git", "add", "dummy.txt"], cwd=str(local_dir), check=True)
-        subprocess.run(
-            ["git", "commit", "-m", "commit 1"], cwd=str(local_dir), check=True
-        )
-        subprocess.run(
-            ["git", "push", "-u", "origin", "main"], cwd=str(local_dir), check=True
-        )
+        remote_dir, local_dir = git_repo_pair
 
         # 2. 別クローンからfeature-xブランチをoriginへ直接pushする
         #    (local_dir側は一度もfetchしていない状態を再現する)
@@ -471,55 +495,10 @@ class TestEnsureParentBranch:
                 ensure_parent_branch(129)
 
     @pytest.mark.integration
-    def test_ensure_parent_branch_real_git_fetch_head(self, tmp_path):
+    def test_ensure_parent_branch_real_git_fetch_head(self, git_repo_pair, tmp_path):
         import os
 
-        # 1. リモートとローカルリポジトリを準備
-        remote_dir = tmp_path / "remote.git"
-        remote_dir.mkdir()
-        subprocess.run(["git", "init", "--bare"], cwd=str(remote_dir), check=True)
-        # リモートのデフォルトブランチを main に設定
-        subprocess.run(
-            ["git", "symbolic-ref", "HEAD", "refs/heads/main"],
-            cwd=str(remote_dir),
-            check=True,
-        )
-
-        local_dir = tmp_path / "local"
-        local_dir.mkdir()
-        subprocess.run(["git", "init"], cwd=str(local_dir), check=True)
-        # ローカルのデフォルトブランチを main に切り替える
-        subprocess.run(
-            ["git", "checkout", "-b", "main"], cwd=str(local_dir), check=True
-        )
-        subprocess.run(
-            ["git", "config", "user.name", "Test User"],
-            cwd=str(local_dir),
-            check=True,
-        )
-        subprocess.run(
-            ["git", "config", "user.email", "test@example.com"],
-            cwd=str(local_dir),
-            check=True,
-        )
-        subprocess.run(
-            ["git", "remote", "add", "origin", str(remote_dir)],
-            cwd=str(local_dir),
-            check=True,
-        )
-
-        # 最初のコミットを作成して push (これが古い main になる)
-        dummy_file = local_dir / "dummy.txt"
-        dummy_file.write_text("commit 1")
-        subprocess.run(["git", "add", "dummy.txt"], cwd=str(local_dir), check=True)
-        subprocess.run(
-            ["git", "commit", "-m", "commit 1"], cwd=str(local_dir), check=True
-        )
-        subprocess.run(
-            ["git", "push", "origin", "main"],
-            cwd=str(local_dir),
-            check=True,
-        )
+        remote_dir, local_dir = git_repo_pair
 
         # ローカルの refs/remotes/origin/main が commit 1 を指している状態
         old_sha = subprocess.check_output(
@@ -577,53 +556,10 @@ class TestEnsureParentBranch:
         assert parent_sha == new_sha
 
     @pytest.mark.integration
-    def test_ensure_parent_branch_fetch_existing_branch(self, tmp_path):
+    def test_ensure_parent_branch_fetch_existing_branch(self, git_repo_pair, tmp_path):
         import os
 
-        # 1. リモートとローカルリポジトリを準備
-        remote_dir = tmp_path / "remote.git"
-        remote_dir.mkdir()
-        subprocess.run(["git", "init", "--bare"], cwd=str(remote_dir), check=True)
-        subprocess.run(
-            ["git", "symbolic-ref", "HEAD", "refs/heads/main"],
-            cwd=str(remote_dir),
-            check=True,
-        )
-
-        local_dir = tmp_path / "local"
-        local_dir.mkdir()
-        subprocess.run(["git", "init"], cwd=str(local_dir), check=True)
-        subprocess.run(
-            ["git", "checkout", "-b", "main"], cwd=str(local_dir), check=True
-        )
-        subprocess.run(
-            ["git", "config", "user.name", "Test User"],
-            cwd=str(local_dir),
-            check=True,
-        )
-        subprocess.run(
-            ["git", "config", "user.email", "test@example.com"],
-            cwd=str(local_dir),
-            check=True,
-        )
-        subprocess.run(
-            ["git", "remote", "add", "origin", str(remote_dir)],
-            cwd=str(local_dir),
-            check=True,
-        )
-
-        # 最初のコミットを作成して push (これが古い SHA になる)
-        dummy_file = local_dir / "dummy.txt"
-        dummy_file.write_text("commit 1")
-        subprocess.run(["git", "add", "dummy.txt"], cwd=str(local_dir), check=True)
-        subprocess.run(
-            ["git", "commit", "-m", "commit 1"], cwd=str(local_dir), check=True
-        )
-        subprocess.run(
-            ["git", "push", "origin", "main"],
-            cwd=str(local_dir),
-            check=True,
-        )
+        remote_dir, local_dir = git_repo_pair
         sha1 = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=str(local_dir), text=True
         ).strip()
@@ -694,42 +630,8 @@ class TestEnsureParentBranch:
 
 @pytest.mark.integration
 class TestResolveLocalOrRemoteBranch:
-    def test_resolve_local_or_remote_branch(self, tmp_path):
-        # 1. ローカル・リモートリポジトリの初期化
-        remote_dir = tmp_path / "remote.git"
-        remote_dir.mkdir()
-        subprocess.run(["git", "init", "--bare"], cwd=str(remote_dir), check=True)
-
-        local_dir = tmp_path / "local"
-        local_dir.mkdir()
-        subprocess.run(["git", "init"], cwd=str(local_dir), check=True)
-        # 初期ユーザーとメールのアドレスを設定しないとコミットに失敗することがあるため設定
-        subprocess.run(
-            ["git", "config", "user.name", "Test User"], cwd=str(local_dir), check=True
-        )
-        subprocess.run(
-            ["git", "config", "user.email", "test@example.com"],
-            cwd=str(local_dir),
-            check=True,
-        )
-        subprocess.run(
-            ["git", "remote", "add", "origin", str(remote_dir)],
-            cwd=str(local_dir),
-            check=True,
-        )
-
-        # 最初のダミーコミットを作成してプッシュ
-        dummy_file = local_dir / "dummy.txt"
-        dummy_file.write_text("hello")
-        subprocess.run(["git", "add", "dummy.txt"], cwd=str(local_dir), check=True)
-        subprocess.run(
-            ["git", "commit", "-m", "initial commit"], cwd=str(local_dir), check=True
-        )
-        subprocess.run(
-            ["git", "push", "origin", "HEAD:refs/heads/main"],
-            cwd=str(local_dir),
-            check=True,
-        )
+    def test_resolve_local_or_remote_branch(self, git_repo_pair):
+        _, local_dir = git_repo_pair
 
         # 2. ローカルブランチが存在する場合の解決
         # ローカルブランチ "parent/issue-129" を作成する
@@ -770,20 +672,8 @@ class TestResolveLocalOrRemoteBranch:
             == "nonexistent-branch"
         )
 
-    def test_resolve_local_or_remote_branch_prefer_remote(self, tmp_path):
-        local_dir = tmp_path / "local"
-        local_dir.mkdir()
-        subprocess.run(["git", "init"], cwd=str(local_dir), check=True)
-        subprocess.run(
-            ["git", "config", "user.name", "Test User"],
-            cwd=str(local_dir),
-            check=True,
-        )
-        subprocess.run(
-            ["git", "config", "user.email", "test@example.com"],
-            cwd=str(local_dir),
-            check=True,
-        )
+    def test_resolve_local_or_remote_branch_prefer_remote(self, git_repo):
+        local_dir = git_repo
 
         # ダミーコミット 1
         dummy_file = local_dir / "dummy.txt"
@@ -868,18 +758,8 @@ class TestIsAncestorCommit:
             is_ancestor_commit(tmp_path, "not-a-sha")
 
     @pytest.mark.integration
-    def test_detects_real_ancestry(self, tmp_path):
-        repo = tmp_path / "repo"
-        repo.mkdir()
-        subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True)
-        subprocess.run(
-            ["git", "config", "user.name", "Test User"], cwd=str(repo), check=True
-        )
-        subprocess.run(
-            ["git", "config", "user.email", "test@example.com"],
-            cwd=str(repo),
-            check=True,
-        )
+    def test_detects_real_ancestry(self, git_repo):
+        repo = git_repo
         (repo / "a.txt").write_text("a")
         subprocess.run(["git", "add", "a.txt"], cwd=str(repo), check=True)
         subprocess.run(["git", "commit", "-m", "first"], cwd=str(repo), check=True)
@@ -925,18 +805,14 @@ class TestIsAncestorCommit:
 
 
 class TestGetGitRepositoryPaths:
-    def test_get_git_repository_paths_success(self, tmp_path):
-        repo = tmp_path / "repo"
-        repo.mkdir()
-        run_git(["init", "-b", "main"], cwd=repo)
+    def test_get_git_repository_paths_success(self, git_repo):
+        repo = git_repo
         toplevel, common_dir = get_git_repository_paths(repo)
         assert toplevel == repo.resolve()
         assert common_dir == (repo / ".git").resolve()
 
-    def test_get_git_repository_paths_from_subdirectory(self, tmp_path):
-        repo = tmp_path / "repo"
-        repo.mkdir()
-        run_git(["init", "-b", "main"], cwd=repo)
+    def test_get_git_repository_paths_from_subdirectory(self, git_repo):
+        repo = git_repo
         subdir = repo / "sub" / "dir"
         subdir.mkdir(parents=True)
 
@@ -944,14 +820,8 @@ class TestGetGitRepositoryPaths:
         assert toplevel == repo.resolve()
         assert common_dir == (repo / ".git").resolve()
 
-    def test_get_git_repository_paths_from_linked_worktree(self, tmp_path):
-        repo = tmp_path / "repo"
-        repo.mkdir()
-        run_git(["init", "-b", "main"], cwd=repo)
-        run_git(["config", "user.name", "Test"], cwd=repo)
-        run_git(["config", "user.email", "test@example.com"], cwd=repo)
-        run_git(["commit", "--allow-empty", "-m", "init"], cwd=repo)
-
+    def test_get_git_repository_paths_from_linked_worktree(self, git_repo, tmp_path):
+        repo = git_repo
         worktree = tmp_path / "worktree"
         run_git(["worktree", "add", "-b", "feat/wt", str(worktree)], cwd=repo)
 
@@ -1079,30 +949,9 @@ class TestRunGitExecutionScope:
 
 class TestProbeMergeConflicts:
     @pytest.fixture
-    def git_repo_with_remote(self, tmp_path):
-        """Create a bare remote and cloned working repo with an initial commit."""
-        remote = tmp_path / "remote.git"
-        subprocess.run(
-            ["git", "init", "--bare", str(remote)], check=True, capture_output=True
-        )
-
-        clone = tmp_path / "work"
-        subprocess.run(
-            ["git", "clone", str(remote), str(clone)], check=True, capture_output=True
-        )
-        subprocess.run(
-            ["git", "config", "user.email", "test@example.com"], cwd=clone, check=True
-        )
-        subprocess.run(["git", "config", "user.name", "Tester"], cwd=clone, check=True)
-
-        init_file = clone / "README.md"
-        init_file.write_text("initial\n", encoding="utf-8")
-        subprocess.run(["git", "add", "README.md"], cwd=clone, check=True)
-        subprocess.run(["git", "commit", "-m", "init"], cwd=clone, check=True)
-        subprocess.run(["git", "branch", "-M", "main"], cwd=clone, check=True)
-        subprocess.run(["git", "push", "-u", "origin", "main"], cwd=clone, check=True)
-
-        return clone
+    def git_repo_with_remote(self, git_repo_pair):
+        """Return a cloned working repo with a bare remote and initial commit."""
+        return git_repo_pair[1]
 
     def test_probe_clean_merge(self, git_repo_with_remote):
         clone = git_repo_with_remote

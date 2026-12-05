@@ -33,6 +33,12 @@ HEAVY_TEST_MODULES: tuple[str, ...] = (
     "tests/test_status_reconciliation_stateful.py",
     "tests/test_status_events_stateful.py",
     "tests/test_status_machine_stateful.py",
+    "tests/test_verification_contracts.py",
+    "tests/test_git_cli.py",
+    "tests/test_dispatch_gc_git_primitives.py",
+    "tests/test_dispatch_worktree_claim.py",
+    "tests/test_wheel_skills_packaging.py",
+    "tests/test_workflow_readers.py",
 )
 
 
@@ -45,6 +51,15 @@ def _normalize_rel_path(raw: str) -> str:
 
 def _is_excluded(rel: str, excluded: set[str]) -> bool:
     return rel in excluded or any(rel.startswith(f"{entry}/") for entry in excluded)
+
+
+def _file_weight(module: str, worktree_root: Path | None) -> int:
+    if worktree_root is None:
+        return 1
+    try:
+        return max(1, (worktree_root / module).stat().st_size)
+    except OSError:
+        return 1
 
 
 def collect_test_files(worktree_root: Path, excludes: Sequence[str]) -> tuple[str, ...]:
@@ -64,23 +79,32 @@ def collect_test_files(worktree_root: Path, excludes: Sequence[str]) -> tuple[st
 
 
 def assign_test_shards(
-    test_files: Sequence[str], shard_count: int
+    test_files: Sequence[str],
+    shard_count: int,
+    worktree_root: Path | None = None,
 ) -> tuple[tuple[str, ...], ...]:
-    """Assign test files to shards deterministically (see module docstring)."""
+    """Assign test files to shards deterministically using LPT by file size."""
     available = set(test_files)
     shards: list[list[str]] = [[] for _ in range(shard_count)]
+    weights: list[int] = [0] * shard_count
     ast_group = [m for m in _AST_SCAN_TEST_MODULES if m in available]
     shards[0].extend(ast_group)
+    weights[0] += sum(_file_weight(m, worktree_root) for m in ast_group)
     assigned = set(ast_group)
     heavy = [m for m in HEAVY_TEST_MODULES if m in available and m not in assigned]
     for offset, module in enumerate(heavy):
-        shards[offset % shard_count].append(module)
+        idx = offset % shard_count
+        shards[idx].append(module)
+        weights[idx] += _file_weight(module, worktree_root)
         assigned.add(module)
-    for module in test_files:
-        if module in assigned:
-            continue
-        target = min(range(shard_count), key=lambda i: (len(shards[i]), i))
+    remaining = sorted(
+        (m for m in test_files if m not in assigned),
+        key=lambda m: (-_file_weight(m, worktree_root), m),
+    )
+    for module in remaining:
+        target = min(range(shard_count), key=lambda i: (weights[i], len(shards[i]), i))
         shards[target].append(module)
+        weights[target] += _file_weight(module, worktree_root)
         assigned.add(module)
     return tuple(tuple(sorted(shard)) for shard in shards)
 
@@ -93,7 +117,9 @@ def select_test_shard(
 ) -> tuple[str, ...]:
     """Return the sorted test files for one 1-based shard."""
     test_files = collect_test_files(worktree_root, excludes)
-    return assign_test_shards(test_files, shard_count)[shard_index - 1]
+    return assign_test_shards(test_files, shard_count, worktree_root=worktree_root)[
+        shard_index - 1
+    ]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
