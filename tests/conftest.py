@@ -1030,17 +1030,27 @@ def built_package_artifacts(
 
 
 @pytest.fixture(scope="session")
-def _template_git_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def _template_git_repo(
+    tmp_path_factory: pytest.TempPathFactory,
+    _isolated_gitconfig: Path,
+) -> Path:
     """Create a session-scoped template git repo with one initial commit."""
     root = tmp_path_factory.mktemp("git-template-committed") / "repo"
-    return create_template_git_repo(root, with_initial_commit=True)
+    return create_template_git_repo(
+        root, with_initial_commit=True, gitconfig_path=_isolated_gitconfig
+    )
 
 
 @pytest.fixture(scope="session")
-def _empty_template_git_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def _empty_template_git_repo(
+    tmp_path_factory: pytest.TempPathFactory,
+    _isolated_gitconfig: Path,
+) -> Path:
     """Create a session-scoped template git repo without an initial commit."""
     root = tmp_path_factory.mktemp("git-template-empty") / "repo"
-    return create_template_git_repo(root, with_initial_commit=False)
+    return create_template_git_repo(
+        root, with_initial_commit=False, gitconfig_path=_isolated_gitconfig
+    )
 
 
 @pytest.fixture

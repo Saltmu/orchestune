@@ -25,10 +25,16 @@ def create_template_git_repo(
     root: Path,
     *,
     with_initial_commit: bool = True,
+    gitconfig_path: Path | None = None,
 ) -> Path:
     """Initialize a clean template git repository at ``root``."""
     root.mkdir(parents=True, exist_ok=True)
-    env = get_clean_git_env()
+    extra_env = (
+        {"GIT_CONFIG_GLOBAL": str(gitconfig_path)}
+        if gitconfig_path is not None
+        else None
+    )
+    env = get_clean_git_env(extra_env)
     _run_template_git(["init", "-b", "main"], root, env)
     _run_template_git(["config", "user.name", "Test User"], root, env)
     _run_template_git(["config", "user.email", "test@example.com"], root, env)

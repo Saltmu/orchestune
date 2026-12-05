@@ -83,3 +83,29 @@ def test_clone_template_git_repo_rejects_absolute_template_paths_in_git_dir(
     )
     with pytest.raises(AssertionError, match="contains template path"):
         clone_template_git_repo(template, tmp_path / "copy")
+
+
+def test_create_template_git_repo_uses_isolated_gitconfig_over_broken_signing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _isolated_gitconfig: Path,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text(
+        "[user]\n\tname = Dev\n\temail = dev@example.invalid\n"
+        "[commit]\n\tgpgsign = true\n"
+        "[gpg]\n\tformat = ssh\n"
+        f'[gpg "ssh"]\n\tprogram = {tmp_path / "missing-signer"}\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+
+    repo = create_template_git_repo(
+        tmp_path / "signed_env_tmpl",
+        with_initial_commit=True,
+        gitconfig_path=_isolated_gitconfig,
+    )
+    assert _git_stdout(repo, "log", "-1", "--format=%G?") == "N"
