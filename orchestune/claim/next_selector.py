@@ -60,7 +60,7 @@ from orchestune.infra.git_cli import (
     run_git,
 )
 from orchestune.issue_parsing import parse_task_from_issue
-from orchestune.labels import StatusLabel
+from orchestune.labels import NOT_NEEDED_REVIEW_PENDING, StatusLabel
 from orchestune.ledger.run_state import RunState, load_run_state
 from orchestune.models import Task
 from orchestune.task_metadata import CycleTask, TaskMetadata
@@ -615,11 +615,16 @@ class _LocalDependencyStateView:
         task = self._tasks.get(issue_number)
         if task is None:
             return False
-        return (
-            task.issue_state.upper() == "CLOSED"
-            or StatusLabel.DONE in task.status_labels
-            or StatusLabel.NOT_NEEDED in task.status_labels
-        )
+        if NOT_NEEDED_REVIEW_PENDING in task.status_labels:
+            return False
+        if (
+            StatusLabel.NOT_NEEDED in task.status_labels
+            or task.issue_state.upper() == "CLOSED"
+        ):
+            return True
+        if task.parent_number is not None:
+            return False
+        return StatusLabel.DONE in task.status_labels
 
     def has_changes_requested(self, issue_number: int) -> bool:
         del issue_number

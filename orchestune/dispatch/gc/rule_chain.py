@@ -300,9 +300,14 @@ def _record_completed_worktree(
     検証してからreceiptを消費する（報告イベントは完了の証明にならない）。
     """
     action = completion_event.action
+    can_confirm_terminal = may_issue_receipt and not (
+        action == "completed"
+        and active_task is not None
+        and active_task.parent_number is not None
+    )
     receipt = (
         CompletionReceipt(issue_number=completion_active.core.issue_number)
-        if may_issue_receipt
+        if can_confirm_terminal
         else None
     )
     if ctx.config.apply:

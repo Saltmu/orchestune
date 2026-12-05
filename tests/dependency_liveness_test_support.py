@@ -21,6 +21,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from orchestune.consistency.models import RepairCommand, RepairResult
@@ -267,6 +268,7 @@ class _LivenessForge(FaultBoundary):
         super().__init__(forge)
         self.frozen: dict[int, IssueRecord] | None = None
         self.fault_injected: bool = False
+        self.close_on_done: set[int] = set()
 
     def mutate(self, op: str, number: int | str, label: str) -> None:
         # Completion paths may remove the last lifecycle label (outcome-only
@@ -280,6 +282,14 @@ class _LivenessForge(FaultBoundary):
             self.fault_injected = True
             raise OSError("injected before mutation")
         getattr(self.forge, op + "_label")(number, label)
+        if op == "add" and label == StatusLabel.DONE.value:
+            num = int(number)
+            if num in self.close_on_done:
+                self.forge.issue_states[num] = "CLOSED"
+                if num in self.forge.issues:
+                    self.forge.issues[num] = replace(
+                        self.forge.issues[num], state="CLOSED"
+                    )
         self.history.append((op, int(number), label))
         if mode == "after":
             self.fault_injected = True
@@ -296,6 +306,10 @@ class _LivenessForge(FaultBoundary):
     def get_issue_labels(self, number: int | str) -> tuple[str, ...]:
         lagging = self._lagging(number)
         return lagging.labels if lagging else self.forge.get_issue_labels(number)
+
+    def get_issue_state(self, number: int | str) -> str:
+        lagging = self._lagging(number)
+        return lagging.state if lagging else self.forge.get_issue_state(number)
 
     def list_sub_issues(self, parent: int | str) -> list[IssueRecord]:
         return self._children(self.forge.list_sub_issues(parent))
@@ -397,10 +411,17 @@ class LivenessWorld:
         """Inject valid evidence for ``number``; it is usable from this cycle."""
         if path is CompletionPath.LABEL:
             self.relabel(number, (StatusLabel.DONE.value,))
+            self.forge.issue_states[number] = "CLOSED"
+            current = self.forge.issues[number]
+            self.forge.issues[number] = replace(current, state="CLOSED")
         elif path is CompletionPath.PRIOR_MERGE:
             self._seed_prior_merge(number)
         else:
             self._seed_active_completion(number, path)
+        if path is CompletionPath.RECORD_COMPLETION:
+            self.boundary.close_on_done.add(number)
+        else:
+            self.boundary.close_on_done.discard(number)
         self.evidence[number] = path
         self.evidence_cycle[number] = self.cycle_index
 
@@ -418,6 +439,7 @@ class LivenessWorld:
         """Reopen a dependency whose evidence no longer lives in the ledger."""
         if str(number) in self._ledger().active_worktrees:
             return
+        self.boundary.close_on_done.discard(number)
         self.evidence.pop(number, None)
         self.evidence_cycle.pop(number, None)
         self.forge.issue_states[number] = "OPEN"
@@ -652,8 +674,19 @@ def _pipeline_dependencies(
 
 
 @contextmanager
-def _environment_stubs() -> Iterator[None]:
+def _environment_stubs(world: LivenessWorld) -> Iterator[None]:
     """Stub only git/worktree/process effects that cannot run in a unit test."""
+    from orchestune.dispatch.cycle.events import WorktreeCompletion
+    from orchestune.dispatch.gc import rule_chain as gc_rule_chain
+
+    real_finalize = gc_rule_chain._finalize_completed_worktree
+
+    def _finalize_integrated(*args: Any, **kwargs: Any) -> Any:
+        event = real_finalize(*args, **kwargs)
+        if isinstance(event, WorktreeCompletion) and event.action == "completed":
+            return replace(event, action="already_merged")
+        return event
+
     with ExitStack() as stack:
         for target in GC_PROCESS_ALIVE_TARGETS:
             stack.enter_context(patch(target, return_value=False))
@@ -668,6 +701,11 @@ def _environment_stubs() -> Iterator[None]:
             ("orchestune.dispatch.gc.completion.worktree_has_new_commits", True),
         ):
             stack.enter_context(patch(target, return_value=value))
+        stack.enter_context(
+            patch.object(
+                gc_rule_chain, "_finalize_completed_worktree", _finalize_integrated
+            )
+        )
         yield
 
 
@@ -679,7 +717,7 @@ def run_one_cycle(world: LivenessWorld, *, apply: bool, probe: _PromotionProbe):
     lock_path = config.run_state_path.with_suffix(".lock")
     with (
         cycle_module.run_state_lock(lock_path),
-        _environment_stubs(),
+        _environment_stubs(world),
         _wiring_faults(world.faults),
     ):
         run_state = load_run_state(config.run_state_path)

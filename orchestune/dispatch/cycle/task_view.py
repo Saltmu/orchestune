@@ -7,7 +7,6 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from orchestune.consistency.desired import TaskLifecycle
 from orchestune.consistency.invariants.status import (
     primary_status_labels,
 )
@@ -19,13 +18,11 @@ from orchestune.dependencies.assessment import (
     assess_dependencies as assess_dependency_lifecycle,
 )
 from orchestune.dependencies.resolution import TaskDependencies, build_legacy_dag_inputs
-from orchestune.dispatch.status_repair_dependencies import task_lifecycle
+from orchestune.dispatch.status_repair_dependencies import is_dependency_terminal
 from orchestune.labels import StatusLabel
 from orchestune.models import IssueRecord, PrRecord, Task
 from orchestune.task_branch_resolution import TaskBranchResolution
 from orchestune.task_metadata import CycleTask
-
-_TERMINAL_LIFECYCLE = (TaskLifecycle.DONE, TaskLifecycle.NOT_NEEDED)
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,15 +234,37 @@ class CycleTaskView:
     def is_effectively_done(self, issue_number: int) -> bool:
         if self._completion_blocked(issue_number):
             return False
-        completed_override = (
-            issue_number in self._ledger.recorded_completions
-            or issue_number in self._prior_completed
+        confirmed_terminal = (
+            issue_number in self._prior_completed
+            or issue_number in self._ledger.recorded_completions
         )
-        if issue_number not in self._tasks:
-            return completed_override
-        return task_lifecycle(
-            self.labels(issue_number), completed=completed_override
-        ) in (_TERMINAL_LIFECYCLE)
+        task = self._tasks.get(issue_number)
+        if task is not None:
+            return is_dependency_terminal(
+                issue_state=task.issue_state,
+                status_labels=self.labels(issue_number),
+                parent_number=task.parent_number,
+                prior_merged=confirmed_terminal,
+                same_cycle_completed=confirmed_terminal,
+            )
+        record = next(
+            (r for r in self._issue_records if r.number == issue_number), None
+        )
+        if record is not None:
+            parent_num = (
+                record.parent.get("number")
+                if isinstance(record.parent, dict)
+                and isinstance(record.parent.get("number"), int)
+                else None
+            )
+            return is_dependency_terminal(
+                issue_state=record.state,
+                status_labels=self.labels(issue_number),
+                parent_number=parent_num,
+                prior_merged=confirmed_terminal,
+                same_cycle_completed=confirmed_terminal,
+            )
+        return confirmed_terminal
 
     def is_completion_confirmed(self, issue_number: int) -> bool:
         """Return only completion established by a verified in-cycle transition."""

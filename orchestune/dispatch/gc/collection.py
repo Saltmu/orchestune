@@ -378,7 +378,7 @@ def _apply_one(
         key, current, plan, raw, workspace, task, config=config
     )
     return _record_collection_result(
-        key, current, plan, success, reason, workspace, items, receipts
+        key, current, plan, success, reason, workspace, items, receipts, task=task
     )
 
 
@@ -391,6 +391,8 @@ def _record_collection_result(
     workspace: ClaimWorkspace,
     items: list[GcItemResult],
     receipts: list[CompletionReceipt],
+    *,
+    task: TaskMetadata | None = None,
 ) -> tuple[int | None, int]:
     if not success:
         items.append(
@@ -402,7 +404,17 @@ def _record_collection_result(
             key, current, "released", plan.reason, plan.worktree_action, workspace
         )
     )
-    if plan.outcome is not None and plan.outcome.result == "done":
+    if plan.outcome is not None and (
+        plan.outcome.result == "not-needed"
+        or (
+            plan.outcome.result == "done"
+            and (
+                plan.reason == "already_merged"
+                or task is None
+                or task.parent_number is None
+            )
+        )
+    ):
         receipts.append(CompletionReceipt(issue_number=current.core.issue_number))
     return None, 0
 
