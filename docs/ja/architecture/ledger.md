@@ -95,6 +95,6 @@ consistency status kernelはstatus-machineの役割表からlifecycleを導出�
 
 - invariant・planner・fresh executorはFINAL / ESCALATIONを保護し、正確なdone+queued差し戻し例外を維持し、初期化・競合修復でもpromotion holdを守ります。
 - executorはIntentを永続化・検証し、通常遷移表の警告は観測のみです。
-- Supervisorのpass/cycleの区別と収束の前提は [statusラベル](../status-labels.md#status-reconciliation-の安全性と収束性1218) を参照してください。
+- Supervisorのpass/cycleの区別と収束の前提は [statusラベル](./status-label-model.md#status-reconciliation-の安全性と収束性1218) を参照してください。
 
 RuleChain・GC・rebase・Integratorの方針選択は別責務です。

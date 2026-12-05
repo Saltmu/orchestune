@@ -751,7 +751,8 @@ class TestDocuments:
 
     def test_status_labels_lists_the_unbudgeted_loops(self, lang: str) -> None:
         section = _section(
-            _doc(lang, "status-labels.md"), "<!-- budget-termination -->"
+            _doc(lang, "architecture/status-label-model.md"),
+            "<!-- budget-termination -->",
         )
         rows = {(Event[e], Kind[k]) for e, k in _LOOP_ROW.findall(section)}
         assert rows == UNBUDGETED_LOOPS.keys()
@@ -760,7 +761,8 @@ class TestDocuments:
         self, lang: str
     ) -> None:
         section = _section(
-            _doc(lang, "status-labels.md"), "<!-- dependency-liveness -->"
+            _doc(lang, "architecture/status-label-model.md"),
+            "<!-- dependency-liveness -->",
         )
         rows = {
             name: delay.strip() for name, _, delay in _LIVENESS_ROW.findall(section)
