@@ -5,10 +5,15 @@ from __future__ import annotations
 import os
 import socket
 import subprocess
+import threading
 import uuid
-from datetime import datetime, timedelta
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from orchestune.claim.workspace import resolve_checkout_roots
 from orchestune.dispatch.remote_lock_contracts import (
     DEFAULT_DISPATCH_LOCK_TTL_SECONDS,
     DISPATCH_LOCK_BLOB_FILENAME,
@@ -437,3 +442,251 @@ def release_dispatch_lock(
         record=current_record,
         detail=detail,
     )
+
+
+class DispatchLockError(RuntimeError):
+    """Fail-closed error raised when a Dispatcher remote lock cannot be held."""
+
+    def __init__(self, status: DispatchLockStatus, detail: str) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+def format_lock_error_detail(result: DispatchLockResult) -> str:
+    """Format a diagnostic message for a failed or contended lock operation."""
+    if result.status == DispatchLockStatus.CONFLICT and result.record is not None:
+        rec = result.record
+        remaining = (
+            result.remaining_seconds
+            if result.remaining_seconds is not None
+            else rec.remaining_seconds()
+        )
+        return (
+            f"Dispatch remote lock held by {rec.holder_id} "
+            f"(remaining={remaining}s, expires_at={rec.expires_at}, ref={result.ref})"
+        )
+    detail = result.detail or result.status.value
+    return f"Dispatch remote lock {result.status.value} ({result.ref}): {detail}"
+
+
+def _default_utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+class DispatchLockSession:
+    """Stateful remote lock lifecycle helper for single-run and loop dispatchers."""
+
+    def __init__(
+        self,
+        *,
+        repository_root: Path | None,
+        parent_issue_number: int,
+        mode: str,
+        policy: str,
+        ttl_seconds: int = DEFAULT_DISPATCH_LOCK_TTL_SECONDS,
+        remote: str = "origin",
+        now_fn: Callable[[], datetime] = _default_utc_now,
+    ) -> None:
+        self.repository_root = repository_root
+        self.parent_issue_number = parent_issue_number
+        self.mode = mode
+        self.policy = policy
+        self.ttl_seconds = ttl_seconds
+        self.remote = remote
+        self.now_fn = now_fn
+        self.held_record: DispatchLockRecord | None = None
+        self.held_sha: str | None = None
+        self.heartbeat_error: DispatchLockError | None = None
+        self._op_lock = threading.Lock()
+        self._heartbeat_active = False
+
+    def use_remote_lock(self) -> bool:
+        """Return True if remote locking should be used, or raise on required failure."""
+        if self.policy == "off":
+            return False
+        has_remote = self.repository_root is not None and has_git_remote(
+            self.repository_root, remote=self.remote
+        )
+        if self.policy == "required":
+            if not has_remote:
+                raise DispatchLockError(
+                    DispatchLockStatus.FAILED,
+                    f"dispatch_remote_lock='required' requires git remote '{self.remote}'",
+                )
+            return True
+        return has_remote
+
+    def acquire(self) -> bool:
+        """Acquire the remote lock when enabled; return False on local fallback."""
+        if not self.use_remote_lock():
+            return False
+        assert self.repository_root is not None
+        with self._op_lock:
+            self.heartbeat_error = None
+            result = acquire_dispatch_lock(
+                self.repository_root,
+                parent_issue_number=self.parent_issue_number,
+                mode=self.mode,
+                ttl_seconds=self.ttl_seconds,
+                now=self.now_fn(),
+                remote=self.remote,
+            )
+            if (
+                result.status == DispatchLockStatus.ACQUIRED
+                and result.record is not None
+                and result.commit_sha is not None
+            ):
+                self.held_record = result.record
+                self.held_sha = result.commit_sha
+                return True
+            raise DispatchLockError(result.status, format_lock_error_detail(result))
+
+    def renew_if_needed(self) -> None:
+        """Renew the held lock when remaining TTL drops below half of `ttl_seconds`."""
+        with self._op_lock:
+            if self.heartbeat_error is not None:
+                raise self.heartbeat_error
+            if self.held_record is None or self.held_sha is None:
+                return
+            now = self.now_fn()
+            if not self.held_record.needs_renewal(now=now):
+                return
+            assert self.repository_root is not None
+            result = renew_dispatch_lock(
+                self.repository_root,
+                held_record=self.held_record,
+                held_sha=self.held_sha,
+                now=now,
+                remote=self.remote,
+            )
+            if (
+                result.status == DispatchLockStatus.RENEWED
+                and result.record is not None
+                and result.commit_sha is not None
+            ):
+                self.held_record = result.record
+                self.held_sha = result.commit_sha
+                return
+            raise DispatchLockError(result.status, format_lock_error_detail(result))
+
+    @contextmanager
+    def heartbeat(self, *, interval_seconds: float | None = None) -> Iterator[None]:
+        """Periodically renew the held lock in a background thread during long phases."""
+        if self.held_record is None or self._heartbeat_active:
+            yield
+            return
+        poll = (
+            interval_seconds
+            if interval_seconds is not None
+            else min(30.0, max(1.0, self.ttl_seconds / 4.0))
+        )
+        stop = threading.Event()
+        self._heartbeat_active = True
+
+        def _worker() -> None:
+            while not stop.wait(poll):
+                try:
+                    self.renew_if_needed()
+                except DispatchLockError as exc:
+                    self.heartbeat_error = exc
+                    stop.set()
+                    return
+
+        thread = threading.Thread(
+            target=_worker, name="orchestune-lock-heartbeat", daemon=True
+        )
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join(timeout=5.0)
+            self._heartbeat_active = False
+        if self.heartbeat_error is not None:
+            raise self.heartbeat_error
+
+    def release(self, warn_fn: Callable[[str], None] | None = None) -> None:
+        """Release the held lock best-effort without raising."""
+        with self._op_lock:
+            if (
+                self.held_record is None
+                or self.held_sha is None
+                or self.repository_root is None
+            ):
+                self.held_record = None
+                self.held_sha = None
+                return
+            try:
+                result = release_dispatch_lock(
+                    self.repository_root,
+                    parent_issue_number=self.parent_issue_number,
+                    lock_id=self.held_record.lock_id,
+                    held_sha=self.held_sha,
+                    remote=self.remote,
+                )
+                if result.status not in (
+                    DispatchLockStatus.RELEASED,
+                    DispatchLockStatus.ALREADY_ABSENT,
+                ):
+                    if warn_fn is not None:
+                        warn_fn(f"Warning: {format_lock_error_detail(result)}")
+            except Exception as exc:  # noqa: BLE001 - release must not mask primary exit code
+                if warn_fn is not None:
+                    warn_fn(f"Warning: failed to release dispatch remote lock: {exc}")
+            finally:
+                self.held_record = None
+                self.held_sha = None
+
+
+_ACTIVE_LOCK_SESSION: ContextVar[DispatchLockSession | None] = ContextVar(
+    "orchestune_active_dispatch_lock_session", default=None
+)
+
+
+def current_lock_session() -> DispatchLockSession | None:
+    """Return the active `DispatchLockSession` bound by `run_dispatch_loop`, if any."""
+    return _ACTIVE_LOCK_SESSION.get()
+
+
+@contextmanager
+def active_lock_session(session: DispatchLockSession | None) -> Iterator[None]:
+    """Bind `session` as the active lock session for the current loop cycle."""
+    token = _ACTIVE_LOCK_SESSION.set(session)
+    try:
+        yield
+    finally:
+        _ACTIVE_LOCK_SESSION.reset(token)
+
+
+_ACTIVE_LOCK_REPO_ROOT: ContextVar[Path | None] = ContextVar(
+    "orchestune_active_dispatch_lock_repo_root", default=None
+)
+
+
+def current_lock_repo_root() -> Path | None:
+    """Return the dispatch checkout root bound by `dispatcher._main_with_sink`, if any."""
+    return _ACTIVE_LOCK_REPO_ROOT.get()
+
+
+@contextmanager
+def active_lock_repo_root(repo_root: Path | None) -> Iterator[None]:
+    """Bind `repo_root` as the dispatch checkout root for `run_dispatch_loop`."""
+    token = _ACTIVE_LOCK_REPO_ROOT.set(repo_root)
+    try:
+        yield
+    finally:
+        _ACTIVE_LOCK_REPO_ROOT.reset(token)
+
+
+def resolve_lock_repo_root(target: Path) -> Path | None:
+    """Return the Git checkout root for `target` when `.git` exists at or above it."""
+    try:
+        resolved = target.resolve()
+        for candidate in (resolved, *resolved.parents):
+            if (candidate / ".git").exists():
+                _, checkout = resolve_checkout_roots(candidate)
+                return checkout
+        return None
+    except (ValueError, TypeError, OSError):
+        return None

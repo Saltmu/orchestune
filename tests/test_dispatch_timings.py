@@ -92,6 +92,7 @@ def test_metrics_failure_preserves_cli_exit_and_saved_json(
         run_state_path=tmp_path / "state.json",
         events_log_path=tmp_path / "events.jsonl",
         report_path=tmp_path / "result.json",
+        dispatch_remote_lock="off",
     )
     phase = PhaseResult("post", PhaseStatus(status))
     with (

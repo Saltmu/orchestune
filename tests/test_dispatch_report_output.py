@@ -23,6 +23,7 @@ def config(tmp_path, path=None):
         run_state_path=tmp_path / "state.json",
         events_log_path=tmp_path / "events.jsonl",
         not_needed_review_state_path=tmp_path / "review.json",
+        dispatch_remote_lock="off",
     )
 
 

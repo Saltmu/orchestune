@@ -28,6 +28,7 @@ def config(tmp_path):
         run_state_path=tmp_path / "state.json",
         events_log_path=tmp_path / "events.jsonl",
         report_dir=tmp_path / "reports",
+        dispatch_remote_lock="off",
     )
 
 
