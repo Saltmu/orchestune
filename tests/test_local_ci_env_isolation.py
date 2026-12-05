@@ -418,9 +418,50 @@ def _powershell_command() -> list[str]:
     return [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
 
 
+@pytest.fixture(scope="module")
+def _posix_default_ci_run(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[_CiRun, Path, Path, Path]:
+    if sys.platform == "win32":
+        pytest.skip("POSIX shell CI path")
+    root = tmp_path_factory.mktemp("posix_default_ci")
+    mypy_env = root / "mypy-env.json"
+    pytest_calls = root / "pytest-calls.json"
+    saved = {
+        k: os.environ.get(k)
+        for k in (
+            "MYPY_CACHE_DIR",
+            "ORCHESTUNE_SHARED_MYPY_CACHE",
+            "ORCHESTUNE_LOCAL_CI_MODE",
+        )
+    }
+    os.environ.pop("MYPY_CACHE_DIR", None)
+    os.environ.pop("ORCHESTUNE_SHARED_MYPY_CACHE", None)
+    os.environ["ORCHESTUNE_LOCAL_CI_MODE"] = "full"
+    os.environ["CI_MYPY_ENV"] = str(mypy_env)
+    os.environ["CI_PYTEST_CALLS"] = str(pytest_calls)
+    try:
+        run = _run_ci(root, "local-ci.sh", ["bash"])
+    finally:
+        os.environ.pop("CI_MYPY_ENV", None)
+        os.environ.pop("CI_PYTEST_CALLS", None)
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    return run, root, mypy_env, pytest_calls
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell CI path")
-def test_posix_ci_keeps_completion_context_out_of_pytest(tmp_path: Path) -> None:
-    _assert_ci_isolation(tmp_path, "local-ci.sh", ["bash"])
+def test_posix_ci_keeps_completion_context_out_of_pytest(
+    _posix_default_ci_run: tuple[_CiRun, Path, Path, Path],
+) -> None:
+    run, _, _, _ = _posix_default_ci_run
+    output = run.result.stdout + run.result.stderr
+    assert run.result.returncode == 0, output
+    assert "[local-ci-timing]" not in output
+    _assert_isolation(run)
 
 
 def test_powershell_ci_keeps_completion_context_out_of_pytest(tmp_path: Path) -> None:
@@ -597,18 +638,18 @@ def test_posix_local_ci_preserves_explicit_tmpdir(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell CI path")
 def test_posix_local_ci_shared_mypy_cache_default_and_opt_out(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _posix_default_ci_run: tuple[_CiRun, Path, Path, Path],
 ) -> None:
-    mypy_env = tmp_path / "mypy-env.json"
-    monkeypatch.delenv("MYPY_CACHE_DIR", raising=False)
-    monkeypatch.setenv("CI_MYPY_ENV", str(mypy_env))
-
-    monkeypatch.delenv("ORCHESTUNE_SHARED_MYPY_CACHE", raising=False)
-    run_default = _run_ci(tmp_path / "default", "local-ci.sh", ["bash"])
+    run_default, default_root, default_mypy_env, _ = _posix_default_ci_run
     assert run_default.result.returncode == 0, run_default.result.stderr
-    default_env = json.loads(mypy_env.read_text(encoding="utf-8"))
-    expected = (tmp_path / "default" / "repo" / ".git" / "mypy_cache").resolve()
+    default_env = json.loads(default_mypy_env.read_text(encoding="utf-8"))
+    expected = (default_root / "repo" / ".git" / "mypy_cache").resolve()
     assert Path(default_env["MYPY_CACHE_DIR"]).resolve() == expected
+
+    mypy_env = tmp_path / "mypy-env.json"
+    monkeypatch.setenv("CI_MYPY_ENV", str(mypy_env))
 
     monkeypatch.setenv("ORCHESTUNE_SHARED_MYPY_CACHE", "0")
     run_opt_out = _run_ci(tmp_path / "opt_out", "local-ci.sh", ["bash"])
@@ -627,11 +668,9 @@ def test_posix_local_ci_shared_mypy_cache_default_and_opt_out(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell CI path")
 def test_posix_local_ci_splits_coverage_and_heavy_tests(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    _posix_default_ci_run: tuple[_CiRun, Path, Path, Path],
 ) -> None:
-    pytest_calls = tmp_path / "pytest-calls.json"
-    monkeypatch.setenv("CI_PYTEST_CALLS", str(pytest_calls))
-    run = _run_ci(tmp_path, "local-ci.sh", ["bash"])
+    run, _, _, pytest_calls = _posix_default_ci_run
     assert run.result.returncode == 0, run.result.stderr
     calls = json.loads(pytest_calls.read_text(encoding="utf-8"))
     assert len(calls) == 2
@@ -643,15 +682,16 @@ def test_posix_local_ci_splits_coverage_and_heavy_tests(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell CI path")
 def test_posix_local_ci_drops_local_ci_mode_and_rejects_invalid_mode(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _posix_default_ci_run: tuple[_CiRun, Path, Path, Path],
 ) -> None:
     monkeypatch.setenv("ORCHESTUNE_LOCAL_CI_MODE", "invalid")
     bad = _run_ci(tmp_path / "invalid", "local-ci.sh", ["bash"])
     assert bad.result.returncode == 2
     assert "full" in bad.result.stderr and "fast" in bad.result.stderr
 
-    monkeypatch.setenv("ORCHESTUNE_LOCAL_CI_MODE", "full")
-    good = _run_ci(tmp_path / "full", "local-ci.sh", ["bash"])
+    good, _, _, _ = _posix_default_ci_run
     assert good.result.returncode == 0, good.result.stderr
     assert "ORCHESTUNE_LOCAL_CI_MODE" not in json.loads(
         good.pytest_env.read_text(encoding="utf-8")

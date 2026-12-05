@@ -19,6 +19,9 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -232,12 +235,7 @@ class TestPortProtocols:
         `CompliantActions`がエラーを出さないことも同じ実行で確認するため、
         import解決の失敗で負例が通ってしまう（偽陽性）ことがない。
         """
-        completed = subprocess.run(
-            [sys.executable, "-m", "mypy", "-c", _PROTOCOL_FIXTURE],
-            cwd=_REPO_ROOT,
-            capture_output=True,
-            text=True,
-        )
+        completed = _run_protocol_mypy(_PROTOCOL_FIXTURE)
         errors = [line for line in completed.stdout.splitlines() if ": error:" in line]
 
         assert completed.returncode != 0, completed.stdout
@@ -246,6 +244,62 @@ class TestPortProtocols:
         assert "MissingMethodActions" in errors[0]
         assert "execute_repair" in completed.stdout
         assert "WrongReturnActions" in errors[1]
+
+
+_PORT_CACHE_DIR = _REPO_ROOT / ".pytest_cache" / "typing_cache"
+
+
+def _protocol_cache_digest(source: str) -> str:
+    h = hashlib.sha256(source.encode("utf-8"))
+    h.update(sys.version.encode("utf-8"))
+    for rel in (
+        "pyproject.toml",
+        "orchestune/consistency/models.py",
+        "orchestune/dispatch/cycle/action_contracts.py",
+    ):
+        target = _REPO_ROOT / rel
+        if target.is_file():
+            h.update(target.read_bytes())
+    return h.hexdigest()
+
+
+def _run_protocol_mypy(source: str) -> subprocess.CompletedProcess[str]:
+    digest = _protocol_cache_digest(source)
+    cache_file = _PORT_CACHE_DIR / f"port_contracts_{digest}.json"
+    configured_cache = os.environ.get("MYPY_CACHE_DIR", "").strip()
+    cache_dir = (
+        Path(configured_cache) if configured_cache else _REPO_ROOT / ".mypy_cache"
+    )
+    cmd = [sys.executable, "-m", "mypy", "--cache-dir", str(cache_dir), "-c", source]
+    if cache_file.is_file():
+        try:
+            data = json.loads(cache_file.read_text(encoding="utf-8"))
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=data["returncode"],
+                stdout=data["stdout"],
+                stderr=data["stderr"],
+            )
+        except Exception:  # noqa: BLE001 - boundary: ignore invalid typing cache
+            pass
+    proc = subprocess.run(cmd, cwd=_REPO_ROOT, capture_output=True, text=True)
+    try:
+        _PORT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp_file = cache_file.with_suffix(".tmp")
+        tmp_file.write_text(
+            json.dumps(
+                {
+                    "returncode": proc.returncode,
+                    "stdout": proc.stdout,
+                    "stderr": proc.stderr,
+                }
+            ),
+            encoding="utf-8",
+        )
+        tmp_file.replace(cache_file)
+    except Exception:  # noqa: BLE001 - boundary: cache persistence is best-effort
+        pass
+    return proc
 
 
 # `mypy -c`へ渡す負例。`tests/`配下に型エラーを含むファイルを置くとCIの
