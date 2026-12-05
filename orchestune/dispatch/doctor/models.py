@@ -42,6 +42,7 @@ CODE_READINESS_EXECUTOR = "dispatch.readiness.executor"
 CODE_READINESS_REVIEWER = "dispatch.readiness.reviewer"
 CODE_READINESS_IGNORE = "dispatch.readiness.ignore"
 CODE_READINESS_AUTH = "dispatch.readiness.auth"
+CODE_READINESS_LABELS = "dispatch.readiness.labels"
 CODE_LOCAL_SERIALIZATION = "dispatch.local.serialization"
 CODE_OTHER_ENTRYPOINTS = "dispatch.repository.other_entrypoints"
 CODE_OTHER_CONTROL_ENTRYPOINTS = "dispatch.repository.other_control_entrypoints"
@@ -64,6 +65,7 @@ ALL_CODES: tuple[str, ...] = (
     CODE_READINESS_REVIEWER,
     CODE_READINESS_IGNORE,
     CODE_READINESS_AUTH,
+    CODE_READINESS_LABELS,
     CODE_LOCAL_SERIALIZATION,
     CODE_OTHER_ENTRYPOINTS,
     CODE_OTHER_CONTROL_ENTRYPOINTS,

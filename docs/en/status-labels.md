@@ -14,7 +14,7 @@ document lists, for each of the ten `status:*` labels, when it is applied,
 removed, or transitioned, by which code, and under what condition.
 
 The canonical list of labels is `StatusLabel` in `orchestune/labels.py`
-(and `REQUIRED_LABELS` in `orchestune/forge/admin.py`, automatically created on GitHub when `orchestune bootstrap` runs).
+(and `REQUIRED_LABELS` in `orchestune/forge/admin.py`, automatically created on GitHub when `orchestune doctor --fix` runs).
 
 ## Label overview
 

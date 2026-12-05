@@ -1,6 +1,7 @@
+"""Repository initialization and label-creation fixes for ``orchestune doctor --fix``."""
+
 from __future__ import annotations
 
-import argparse
 import subprocess
 import sys
 from pathlib import Path
@@ -20,16 +21,7 @@ def _is_git_repo_empty(cwd: Path) -> bool:
     return res.returncode != 0
 
 
-def _initialize_empty_repo(cwd: Path) -> None:
-    res_staged = run_git(["ls-files", "--stage"], cwd=cwd, check=True)
-    if res_staged.stdout.strip():
-        raise RuntimeError("Staged files already exist in index before initial commit.")
-
-    make_output(sys.stderr).message(
-        Level.INFO,
-        "Detected an empty Git repository. Initializing with initial commit...",
-    )
-
+def _ensure_git_identity(cwd: Path) -> None:
     try:
         run_git(["config", "user.name"], cwd=cwd, check=True)
     except subprocess.CalledProcessError:
@@ -44,13 +36,24 @@ def _initialize_empty_repo(cwd: Path) -> None:
             check=True,
         )
 
+
+def _initialize_empty_repo(cwd: Path) -> None:
+    res_staged = run_git(["ls-files", "--stage"], cwd=cwd, check=True)
+    if res_staged.stdout.strip():
+        raise RuntimeError("Staged files already exist in index before initial commit.")
+
+    make_output(sys.stderr).message(
+        Level.INFO,
+        "Detected an empty Git repository. Initializing with initial commit...",
+    )
+    _ensure_git_identity(cwd)
+
     readme_path = cwd / "README.md"
     if not readme_path.exists():
         readme_path.write_text("# Initialized by Orchestune\n", encoding="utf-8")
 
     run_git(["add", "README.md"], cwd=cwd, check=True)
     run_git(["commit", "-m", "Initial commit"], cwd=cwd, check=True)
-
     run_git(["branch", "-M", "main"], cwd=cwd, check=True)
 
     res_remote = run_git(["remote"], cwd=cwd, check=True)
@@ -61,17 +64,18 @@ def _initialize_empty_repo(cwd: Path) -> None:
         run_git(["push", "-u", "origin", "main"], cwd=cwd, check=True)
 
 
-def run_bootstrap(forge: RepoAdminForge | None = None, cwd: Path = Path(".")) -> int:
+def run_bootstrap(
+    forge: RepoAdminForge | None = None,
+    cwd: Path = Path("."),
+    *,
+    summary_to_stderr: bool = False,
+) -> int:
     forge = forge or GitHubForge()
 
     if _is_git_repo_empty(cwd):
         try:
             _initialize_empty_repo(cwd)
         except subprocess.CalledProcessError as e:
-            # #294レビュー対応: run_gitはcapture_output=Trueで実行するため、
-            # 失敗したgitコマンドのstderrは端末に継承されず`e.stderr`に
-            # 格納される。str(e)だけでは終了コードしか分からず、認証・権限
-            # エラー等の実際の原因が失われるため、明示的に含める。
             detail = e.stderr.strip() if e.stderr else str(e)
             make_output(sys.stderr).message(
                 Level.FAILURE, f"Error initializing empty repository: {detail}"
@@ -83,7 +87,7 @@ def run_bootstrap(forge: RepoAdminForge | None = None, cwd: Path = Path(".")) ->
             )
             return 1
 
-    stdout = make_output(sys.stdout)
+    summary_out = make_output(sys.stderr if summary_to_stderr else sys.stdout)
     try:
         forge.check_auth()
         result = forge.ensure_labels(REQUIRED_LABELS)
@@ -91,20 +95,13 @@ def run_bootstrap(forge: RepoAdminForge | None = None, cwd: Path = Path(".")) ->
         make_output(sys.stderr).message(Level.FAILURE, f"Error: {e}")
         return 1
     created = result.created_labels
-    stdout.message(
+    summary_out.message(
         Level.SUCCESS if created else Level.INFO,
         f"Labels created: {len(created)}",
     )
     for name in created:
-        stdout.message(Level.SUCCESS, f"created label {name}")
-    stdout.message(Level.INFO, f"Labels already present: {len(result.existing_labels)}")
-    return 0
-
-
-def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(
-        prog="orchestune bootstrap",
-        description=("Check gh authentication and create the required GitHub labels."),
+        summary_out.message(Level.SUCCESS, f"created label {name}")
+    summary_out.message(
+        Level.INFO, f"Labels already present: {len(result.existing_labels)}"
     )
-    parser.parse_args(argv)
-    sys.exit(run_bootstrap())
+    return 0

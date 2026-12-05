@@ -142,7 +142,7 @@ AIエージェントに `orchestune` / `orchestune-provision` / `orchestune-disp
 > [!NOTE]
 > Codex、Antigravity IDE、Antigravity CLI はプロジェクトスコープにおいて `.agents/skills/` ディレクトリを共有します。Orchestune は同一物理ディレクトリへの重複配置を自動で集約します。
 >
-> Grok CLI は `~/.agents/skills/`（Codex のユーザー配置先）や Claude Code のスキルも読み込むため、Codex／Claude 向けに入れたスキルが Grok からも見えることがあります。同名スキルがある場合にどちらが優先されるかは公式ドキュメントに記載がなく、Orchestune は配置を自動的に省略しません。Grok だけに入れたい場合は `--target grok` を指定してください。`--target all` には Grok も含まれます。非推奨の `orchestune setup` は Grok へ配置しないため、`orchestune skills install --target grok` を使ってください。
+> Grok CLI は `~/.agents/skills/`（Codex のユーザー配置先）や Claude Code のスキルも読み込むため、Codex／Claude 向けに入れたスキルが Grok からも見えることがあります。同名スキルがある場合にどちらが優先されるかは公式ドキュメントに記載がなく、Orchestune は配置を自動的に省略しません。Grok だけに入れたい場合は `--target grok` を指定してください。`--target all` には Grok も含まれます。Grok 向けのスキル配置には `orchestune skills install --target grok` を使ってください。
 
 ### スキルのインストール (`orchestune skills install`)
 
@@ -196,7 +196,7 @@ orchestune skills doctor --target all --scope project --offline
 ```
 
 > [!TIP]
-> **旧セットアップからの移行**: 以前の `orchestune setup` コマンドや手動シンボリックリンクで配置していた場合は、`orchestune skills install --target all --scope user --migrate-legacy` を実行することで、管理された新形式へ安全に移行できます。旧 `orchestune setup` コマンドは非推奨です。`orchestune skills install` は経由せず、Claude Code、Codex CLI、Antigravity のユーザー用スキルディレクトリへ直接リンクを作ります（シンボリックリンクの権限がない Windows ではコピー）。manifest では管理されないため、`orchestune skills install` を使ってください。
+> **旧セットアップからの移行**: 以前のバージョンや手動シンボリックリンクで配置していた場合は、`orchestune skills install --target all --scope user --migrate-legacy` を実行することで、manifest 管理された新形式へ安全に移行できます。
 
 ### 作業用セッションディレクトリの作成 (`orchestune scratch create`)
 
@@ -321,7 +321,7 @@ PATH 上の `claude` と `codex` が片方だけの場合、上書きのない `
 - **ログと usage**: 出力はNDJSON（`--output-format streaming-json`）として `logs/<branch-slug>.log` に追記されます。JSONスキーマが公開されていないため、汎用の usage パーサだけが適用されます。`usage.input_tokens` / `output_tokens` が見つからなければ usage は取得できず、`max_tokens_per_task` を設定していても判定は `unknown`（`allowed` ではない）になります。モデル名や料金を推測で埋めることはありません。
 - **対象外**: セッション上限検知（#1270）は `claude-cli` 専用のため、Grokの上限到達は通常の early-death / reclaim として扱われます。
 
-別途、許可設定ファイルを準備するステップは不要です。`orchestune bootstrap`は必須のGitHubラベルの起票のみを行います。
+別途、許可設定ファイルを準備するステップは不要です。`orchestune doctor --fix`は必要に応じた空リポジトリ初期化と必須のGitHubラベルの起票を行います。
 
 ### CLIを持たないエージェントへの橋渡し（Muse bridge、実験的）
 

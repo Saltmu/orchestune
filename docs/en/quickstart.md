@@ -64,7 +64,7 @@ Follow this minimal path to claim, implement, verify, and report completion for 
 
 ```bash
 gh auth status
-orchestune bootstrap
+orchestune doctor --fix
 ```
 
 2. **Install Orchestune skills for your AI assistants** (recommended: project scope for team sharing)
@@ -73,7 +73,7 @@ orchestune bootstrap
 orchestune skills install --target all --scope project
 ```
 
-> See [Setup Guide §2 Installing and Managing Skills for AI Assistants](setup.md#2-installing-and-managing-skills-for-ai-assistants) for details (the legacy `orchestune setup` command is deprecated).
+> See [Setup Guide §2 Installing and Managing Skills for AI Assistants](setup.md#2-installing-and-managing-skills-for-ai-assistants) for details.
 
 3. **Create a minimal `orchestune.toml`** (or run the interactive wizard: `orchestune config init`)
 

@@ -96,7 +96,7 @@ class GitHubRepoAdminMixin:
     def ensure_labels(self, labels: tuple[LabelSpec, ...]) -> BootstrapResult:
         for label in labels:
             validate_label(label.name)
-        existing_names = self._list_existing_label_names()
+        existing_names = self.list_existing_label_names()
         created: list[str] = []
         existing: list[str] = []
         for label in labels:
@@ -127,7 +127,7 @@ class GitHubRepoAdminMixin:
             created_labels=tuple(created), existing_labels=tuple(existing)
         )
 
-    def _list_existing_label_names(self) -> set[str]:
+    def list_existing_label_names(self) -> set[str]:
         with _scoped_gh("label list") as bound:
             result = subprocess.run(
                 [
@@ -155,6 +155,9 @@ class GitHubRepoAdminMixin:
                 "誤って重複ラベルを作成しないようbootstrapを中断します。"
             )
         return {entry["name"] for entry in raw}
+
+    def _list_existing_label_names(self) -> set[str]:
+        return self.list_existing_label_names()
 
 
 REQUIRED_LABELS: tuple[LabelSpec, ...] = (
