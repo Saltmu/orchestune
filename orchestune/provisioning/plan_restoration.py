@@ -8,7 +8,11 @@ from pathlib import Path
 from typing import Any
 
 from orchestune.dag.graph import build_dag
-from orchestune.dag.models import SubTask
+from orchestune.dag.models import (
+    ISSUE_SOURCE_ADOPTED,
+    ISSUE_SOURCE_DERIVED,
+    SubTask,
+)
 from orchestune.dag.parsing import reject_retired_model_tier
 from orchestune.forge import IssueForge
 from orchestune.issue_parsing import (
@@ -20,7 +24,11 @@ from orchestune.issue_parsing import (
     restore_plan_dict_to_markdown,
 )
 from orchestune.models import IssueRecord
-from orchestune.provisioning.body_parsing import parse_subtask_issue_body
+from orchestune.provisioning.body_parsing import (
+    extract_adopted_subtask_marker,
+    parse_adopted_subtask_issue_body,
+    parse_subtask_issue_body,
+)
 from orchestune.provisioning.plan_manifest import is_manifest_plan
 from orchestune.provisioning.rendering import validate_template_identity_marker
 from orchestune.validation import validate_issue_number
@@ -126,9 +134,10 @@ def _reconcile_subtask(
             f"subtask_id mismatch for #{issue_num}: {child_data['subtask_id']!r} != {entry['id']!r}"
         )
 
+    is_adopted = entry.get("issue_source", ISSUE_SOURCE_DERIVED) == ISSUE_SOURCE_ADOPTED
     parent_desc = str(entry.get("description", "")).strip()
     child_desc = str(child_data.get("description", "")).strip()
-    if parent_desc and child_desc and parent_desc != child_desc:
+    if not is_adopted and parent_desc and child_desc and parent_desc != child_desc:
         raise ValueError(
             f"description mismatch for #{issue_num}: {child_desc!r} != {parent_desc!r}"
         )
@@ -138,6 +147,8 @@ def _reconcile_subtask(
     _validate_dependencies_match(parent_deps, child_deps, entry["id"], issue_num)
 
     restored = dict(entry)
+    if is_adopted:
+        restored["issue_source"] = ISSUE_SOURCE_ADOPTED
     # The 6 keys are restored from child body
     restored["overview"] = child_data["overview"]
     restored["proposed_changes"] = list(child_data["proposed_changes"])
@@ -184,6 +195,32 @@ def _validate_concurrent_modifications(
             )
 
 
+def _parse_child_issue_for_entry(
+    entry: dict[str, Any],
+    child: IssueRecord,
+    template_content: str,
+) -> dict[str, Any]:
+    raw_source = entry.get("issue_source", ISSUE_SOURCE_DERIVED)
+    if raw_source not in {ISSUE_SOURCE_DERIVED, ISSUE_SOURCE_ADOPTED}:
+        raise ValueError(
+            f"Unsupported issue_source for {entry['id']!r}: {raw_source!r}"
+        )
+    marker = extract_adopted_subtask_marker(child.body)
+    if raw_source == ISSUE_SOURCE_ADOPTED and marker is None:
+        raise ValueError(
+            f"Parent marks {entry['id']!r} as adopted but child #{child.number} "
+            "lacks adopted-subtask-v1 marker"
+        )
+    if raw_source == ISSUE_SOURCE_DERIVED and marker is not None:
+        raise ValueError(
+            f"Parent marks {entry['id']!r} as derived but child #{child.number} "
+            "has adopted-subtask-v1 marker"
+        )
+    if raw_source == ISSUE_SOURCE_ADOPTED:
+        return parse_adopted_subtask_issue_body(child.title, child.body)
+    return parse_subtask_issue_body(template_content, child.title, child.body)
+
+
 def _restore_single_subtask(
     entry: dict[str, Any],
     forge: IssueForge,
@@ -191,8 +228,17 @@ def _restore_single_subtask(
     fetched_children: dict[int, IssueRecord],
 ) -> dict[str, Any]:
     entry = {k: v for k, v in entry.items() if k != "model_tier"}
+    raw_source = entry.get("issue_source", ISSUE_SOURCE_DERIVED)
+    if raw_source not in {ISSUE_SOURCE_DERIVED, ISSUE_SOURCE_ADOPTED}:
+        raise ValueError(
+            f"Unsupported issue_source for {entry['id']!r}: {raw_source!r}"
+        )
     issue_num = entry.get("issue_number")
     if issue_num is None:
+        if raw_source == ISSUE_SOURCE_ADOPTED:
+            raise ValueError(
+                f"Adopted subtask {entry['id']!r} must specify issue_number"
+            )
         return dict(entry)
 
     num = validate_issue_number(issue_num)
@@ -201,7 +247,7 @@ def _restore_single_subtask(
         raise ValueError(f"Child issue #{num} was not found on the forge.")
     fetched_children[num] = child
 
-    child_data = parse_subtask_issue_body(template_content, child.title, child.body)
+    child_data = _parse_child_issue_for_entry(entry, child, template_content)
 
     parent_rem = entry.get("remediation")
     child_rem = remediation_record_from_body(child.body)
@@ -234,6 +280,7 @@ def _validate_restored_dag(subtasks: list[dict[str, Any]]) -> None:
             shared_contract=t.get("shared_contract"),
             writes_shared_contract=bool(t.get("writes_shared_contract", False)),
             issue_number=t.get("issue_number"),
+            issue_source=t.get("issue_source", ISSUE_SOURCE_DERIVED),
             execution_profile=t.get("execution_profile"),
         )
         for t in subtasks
