@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import orchestune.parent_status as parent_status
 from orchestune.blocked_report import classify_comment
 from orchestune.dispatch.external_execution import ExternalExecutionHold, _hold_notice
 from orchestune.infra.cli_output import CliOutput, make_output
@@ -66,12 +67,8 @@ def test_parent_status_detail_shows_blocked_triage_and_done_coexistence(
         if num == 2076
         else [{"body": "<!-- orchestune:child-review-gate digest=abc -->"}]
     )
-    monkeypatch.setattr(
-        "orchestune.parent_status.find_children_by_parent", lambda _f, _p: issues
-    )
-    monkeypatch.setattr(
-        "orchestune.parent_status.find_open_attempts", lambda _f, _p: []
-    )
+    monkeypatch.setattr(parent_status, "find_children_by_parent", lambda _f, _p: issues)
+    monkeypatch.setattr(parent_status, "find_open_attempts", lambda _f, _p: [])
     monkeypatch.chdir(tmp_path)
     out, stream = _output()
 
@@ -110,12 +107,8 @@ def test_parent_status_json_outputs_triage_payload(
     forge.list_all_issue_comments.return_value = [
         {"body": "<!-- orchestune:notice:external-execution-held -->"}
     ]
-    monkeypatch.setattr(
-        "orchestune.parent_status.find_children_by_parent", lambda _f, _p: issues
-    )
-    monkeypatch.setattr(
-        "orchestune.parent_status.find_open_attempts", lambda _f, _p: []
-    )
+    monkeypatch.setattr(parent_status, "find_children_by_parent", lambda _f, _p: issues)
+    monkeypatch.setattr(parent_status, "find_open_attempts", lambda _f, _p: [])
     monkeypatch.chdir(tmp_path)
     out, stream = _output()
 
@@ -201,12 +194,8 @@ def test_status_detail_rejects_watch_and_reports_forge_error(
     )
     parent_forge = MagicMock()
     parent_forge.list_all_issue_comments.side_effect = RuntimeError("comments down")
-    monkeypatch.setattr(
-        "orchestune.parent_status.find_children_by_parent", lambda _f, _p: issues
-    )
-    monkeypatch.setattr(
-        "orchestune.parent_status.find_open_attempts", lambda _f, _p: []
-    )
+    monkeypatch.setattr(parent_status, "find_children_by_parent", lambda _f, _p: issues)
+    monkeypatch.setattr(parent_status, "find_open_attempts", lambda _f, _p: [])
     monkeypatch.chdir(tmp_path)
     out_parent, _ = _output()
     parent_code = main(
