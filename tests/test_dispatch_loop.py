@@ -103,6 +103,7 @@ def outcome(*, code=0, phases=(), integration=None, **kwargs):
         (["--max-duration-seconds", "28800"], "--loop"),
         (["--max-consecutive-errors", "3"], "--loop"),
         (["--bell"], "--loop"),
+        (["--stop-at-final-pr"], "--loop"),
         (["--loop"], "orchestune status --watch"),
         (["--interval", "0"], "--interval"),
         (["--max-duration-seconds", "0"], "--max-duration-seconds"),
@@ -132,6 +133,9 @@ def test_resolve_defaults():
         loop.resolve_loop_options(Namespace(loop=True), apply=True, report_path=None)
         == DispatchLoopOptions()
     )
+    assert loop.resolve_loop_options(
+        Namespace(loop=True, stop_at_final_pr=True), apply=True, report_path=None
+    ) == DispatchLoopOptions(stop_at_final_pr=True)
 
 
 def test_loop_owner_and_report_use_distinct_paths(config, runtime):
@@ -154,7 +158,7 @@ def test_loop_owner_and_report_use_distinct_paths(config, runtime):
 @pytest.mark.parametrize(
     "report,phase_status,code",
     [
-        ({"status": "final_pr_ready", "pr_number": 99}, PhaseStatus.SUCCESS, 0),
+        ({"status": "final_pr_ready", "pr_number": 99}, PhaseStatus.SUCCESS, 4),
         (
             {
                 "status": "final_pr_ready",

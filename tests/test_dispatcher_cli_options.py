@@ -199,6 +199,7 @@ class TestDispatcherCliSingleResponsibility:
             "max_duration_seconds",
             "max_consecutive_errors",
             "bell",
+            "stop_at_final_pr",
             "profile",
             "child_review_gate",
             "allow_unsafe_agent_execution",

@@ -89,6 +89,7 @@ class DispatchLoopOptions:
     max_duration_seconds: int = 28800
     max_consecutive_errors: int = 3
     bell: bool = False
+    stop_at_final_pr: bool = False
 
 
 @dataclass(frozen=True)
@@ -131,8 +132,9 @@ def resolve_loop_options(
         if (value := getattr(parsed, name, None)) is not None
     }
     bell = getattr(parsed, "bell", False)
+    stop_at_final_pr = getattr(parsed, "stop_at_final_pr", False)
     if not getattr(parsed, "loop", False):
-        if values or bell:
+        if values or bell or stop_at_final_pr:
             raise ConfigError("Loop options require --loop")
         return None
     if not apply:
@@ -141,7 +143,7 @@ def resolve_loop_options(
         )
     if report_path is not None:
         raise ConfigError("ORCHESTUNE_DISPATCH_REPORT_PATH cannot be used with --loop")
-    return DispatchLoopOptions(**values, bell=bell)
+    return DispatchLoopOptions(**values, bell=bell, stop_at_final_pr=stop_at_final_pr)
 
 
 @contextmanager
@@ -344,9 +346,39 @@ def _cycle_status_lines(outcome: CycleExecutionOutcome, parent: int) -> list[str
     return lines
 
 
+def _final_pr_ready_number(result: Any) -> int | None:
+    if result is None:
+        return None
+    for phase in result.post_cycle_results:
+        if phase.phase_name != "process_parent_completion" or not phase.report:
+            continue
+        if phase.status != PhaseStatus.SUCCESS:
+            continue
+        if phase.report.get("status") != "final_pr_ready":
+            continue
+        pr_number = phase.report.get("pr_number")
+        if (
+            isinstance(pr_number, int)
+            and not isinstance(pr_number, bool)
+            and pr_number > 0
+        ):
+            return pr_number
+    return None
+
+
 def _emit_cycle_notes(
     session: _LoopSession, outcome: CycleExecutionOutcome, parent: int
 ) -> None:
+    pr_number = _final_pr_ready_number(outcome.run_result)
+    if pr_number is not None and pr_number != session.announced_final_pr:
+        session.announced_final_pr = pr_number
+        session.output.emit(
+            session.output.text_block(
+                f"[orchestune:loop] final_pr_ready pr=#{pr_number}; "
+                f"waiting for merge and parent #{parent} close",
+                multiline=False,
+            )
+        )
     for line in _cycle_status_lines(outcome, parent):
         session.output.emit(session.output.text_block(line, multiline=False))
 
@@ -419,7 +451,9 @@ def _review_gate_stalled(
     )
 
 
-def _parent_stop(result: Any) -> LoopStopReason | None:
+def _parent_stop(
+    result: Any, *, stop_at_final_pr: bool = False
+) -> LoopStopReason | None:
     if result is None:
         return None
     for phase in result.post_cycle_results:
@@ -428,7 +462,8 @@ def _parent_stop(result: Any) -> LoopStopReason | None:
         status = phase.report.get("status")
         pr_number = phase.report.get("pr_number")
         final_pr_confirmed = (
-            status == "final_pr_ready"
+            stop_at_final_pr
+            and status == "final_pr_ready"
             and isinstance(pr_number, int)
             and not isinstance(pr_number, bool)
             and pr_number > 0
@@ -503,6 +538,7 @@ class _LoopSession:
     errors: int = 0
     latest_report: Path | None = None
     invalid_parent_detail: str | None = None
+    announced_final_pr: int | None = None
 
     def record(self, outcome: CycleExecutionOutcome) -> None:
         self.cycles += 1
@@ -585,7 +621,9 @@ def _after_cycle(
         return LoopStopReason.AUTH_ERROR
     if session.errors >= options.max_consecutive_errors:
         return LoopStopReason.CONSECUTIVE_ERRORS
-    if reason := _parent_stop(outcome.run_result):
+    if reason := _parent_stop(
+        outcome.run_result, stop_at_final_pr=options.stop_at_final_pr
+    ):
         return reason
     _emit_cycle_notes(session, outcome, config.parent_issue_number)
     pending = _integration_pending(outcome.run_result, config.parent_issue_number)

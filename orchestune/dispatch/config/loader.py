@@ -299,6 +299,11 @@ def _add_loop_cli_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Ring the terminal bell when the loop stops.",
     )
+    group.add_argument(
+        "--stop-at-final-pr",
+        action="store_true",
+        help="Stop as soon as the final integration PR is ready instead of waiting for parent close.",
+    )
 
 
 def _add_cli_arguments(parser: argparse.ArgumentParser) -> None:
