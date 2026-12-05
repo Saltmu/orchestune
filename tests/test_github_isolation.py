@@ -786,3 +786,37 @@ def test_git_push_config_env_and_local_pushurl_with_https_fetch(
             },
             check=False,
         )
+
+
+def test_git_push_file_url_host_validation(
+    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+) -> None:
+    bare = tmp_path / "github.com" / "local.git"
+    bare.parent.mkdir(parents=True)
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "--bare", str(bare)], check=True)
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"], cwd=repo, check=True
+    )
+    (repo / "file.txt").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "add", "file.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True)
+
+    res = subprocess.run(
+        ["git", "push", bare.as_uri(), "main"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+
+    github_access_isolation.expect("git_push")
+    with pytest.raises(GitHubAccessBlocked):
+        subprocess.run(
+            ["git", "push", "file://github.com/Saltmu/orchestune.git", "main"],
+            cwd=repo,
+            check=False,
+        )

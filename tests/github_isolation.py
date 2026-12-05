@@ -222,12 +222,12 @@ def _is_local_git_remote_target(target: str) -> bool:
     stripped = target.strip()
     if not stripped:
         return True
-    if _is_github_target(stripped) or "github.com" in stripped.lower():
+    if _is_github_target(stripped):
         return False
-    lowered = stripped.lower()
-    if lowered.startswith("file://"):
-        return True
     if "://" in stripped:
+        parsed = urlsplit(stripped)
+        if parsed.scheme.lower() == "file":
+            return (parsed.hostname or "").rstrip(".").lower() in {"", "localhost"}
         return False
     # scp-style syntax like git@host:owner/repo.git (excluding Windows drive letters C:\...)
     if ":" in stripped and not (
