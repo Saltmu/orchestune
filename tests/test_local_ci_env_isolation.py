@@ -649,6 +649,7 @@ def test_posix_local_ci_shared_mypy_cache_default_and_opt_out(
     assert Path(default_env["MYPY_CACHE_DIR"]).resolve() == expected
 
     mypy_env = tmp_path / "mypy-env.json"
+    monkeypatch.delenv("MYPY_CACHE_DIR", raising=False)
     monkeypatch.setenv("CI_MYPY_ENV", str(mypy_env))
 
     monkeypatch.setenv("ORCHESTUNE_SHARED_MYPY_CACHE", "0")
