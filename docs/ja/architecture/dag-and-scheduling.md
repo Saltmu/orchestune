@@ -172,7 +172,7 @@ graph LR
 
 | 種別 | 判定条件 | `reason` | `dag_ignore_patterns` の影響 | 警告（`Warnings:`）の有無 |
 | :--- | :--- | :--- | :--- | :--- |
-| `similarity` | 宣言済み`footprint`/`symbols`の一致、またはIDF加重コサイン類似度が閾値超過（`dag/similarity.py`） | `similarity` | 対象パスを類似度計算から除外 | なし（共有契約警告も抑制しない） |
+| `similarity` | 宣言済み`footprint`/`symbols`が重複し、IDF加重コサイン類似度が閾値超過（`dag/similarity.py`） | `similarity` | 対象パスを類似度計算から除外 | なし（共有契約警告も抑制しない） |
 | `shared-contract` | 同一`shared_contract`タグを持つwriter pair（段階1） | `shared-contract` | 影響なし（明示契約のwriter判定・排他は解除しない） | Precedence DAG上で互いに到達不能な場合あり（同契約Cの`shared_contract:C`排他辺で排他済みなら除外） |
 | `shared-document` | ルート`docs/`配下の`.md`正規化パスの完全一致（`dag/documents.py`） | `shared-document` | 自動の文書辺のみ除外対象 | なし（文書共有だけを理由とする所有者不明警告は追加しない；共有契約警告も抑制しない） |
 | `hotspot`（段階2） | タグ有無を問わず、`footprint`が同一共有カテゴリかつ同一ディレクトリのwriter pair | `hotspot` | 影響なし | Precedence DAG上で互いに到達不能な場合あり（段階1で警告済みのペアは二重報告を抑止） |

@@ -172,7 +172,7 @@ The conflict edge and exclusion rules compare as follows:
 
 | Type | Trigger Condition | `reason` | `dag_ignore_patterns` Effect | Non-blocking Warning (`Warnings:`) |
 | :--- | :--- | :--- | :--- | :--- |
-| `similarity` | Declared `footprint`/`symbols` match or IDF-weighted cosine similarity exceeds threshold (`dag/similarity.py`) | `similarity` | Excludes matching paths from similarity calculation | None (also never suppresses shared-contract warnings) |
+| `similarity` | Declared `footprint`/`symbols` overlap and IDF-weighted cosine similarity exceeds threshold (`dag/similarity.py`) | `similarity` | Excludes matching paths from similarity calculation | None (also never suppresses shared-contract warnings) |
 | `shared-contract` | Writer pairs sharing the same `shared_contract` tag (Tier 1) | `shared-contract` | No effect (does not undo explicit-contract writer classification or exclusion) | Emitted when pairs are mutually unreachable in Precedence DAG (excluded if already covered by `shared_contract:C` edge of the same contract C) |
 | `shared-document` | Exact normalized-path match on `.md` files under repository-root `docs/` (`dag/documents.py`) | `shared-document` | Affects automatic document edges only | None (sharing a document alone adds no unowned warning; never suppresses shared-contract warnings) |
 | `hotspot` (Tier 2) | Writer pairs (regardless of tagging) whose `footprint` falls into the same shared category and same directory | `hotspot` | No effect | Emitted when pairs are mutually unreachable in Precedence DAG (pairs already flagged by Tier 1 are not re-flagged) |
