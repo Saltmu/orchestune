@@ -29,8 +29,8 @@ After a human resolves the blocker and sets the Issue to in-progress, preview an
 `orchestune recover --issue <N> --claim-id <old-claim-id> --reason "blocker resolved" --restart-blocked`
 
 For `--takeover-dispatch`, guardrails, and interruption recovery details, see
-[docs/operator-completion-lifecycle.md](../../../docs/operator-completion-lifecycle.md#restarting-a-completed-blocked-local-task).
-`orchestune complete` preserves the worktree. Before GC, follow [operator completion and GC lifecycle](../../../docs/operator-completion-lifecycle.md).
+[docs/operator-completion-lifecycle.md](../../../docs/en/operator-completion-lifecycle.md#restarting-a-completed-blocked-local-task).
+`orchestune complete` preserves the worktree. Before GC, follow [operator completion and GC lifecycle](../../../docs/en/operator-completion-lifecycle.md).
 
 ## Initial Footprint Procedure
 
@@ -49,4 +49,4 @@ depends_on: []
 For existing Issues, verify/fix the YAML before claim. Omit `footprint` (never `footprint: []`) with a concrete reason
 only when scope is unknown to select a **repository reservation**.
 Editing an Issue body does not resize a held reservation; for `--amend-footprint` and `footprint-expansion-required`
-procedures, see [docs/operator-completion-lifecycle.md](../../../docs/operator-completion-lifecycle.md#amending-a-held-footprint-reservation).
+procedures, see [docs/operator-completion-lifecycle.md](../../../docs/en/operator-completion-lifecycle.md#amending-a-held-footprint-reservation).

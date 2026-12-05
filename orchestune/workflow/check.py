@@ -727,7 +727,7 @@ def _terminal_result(
             "skills/local-ci-developer/references/worktree.md#restart-a-completed-blocked-local-task",
         )
         if blocked
-        else ("docs/operator-completion-lifecycle.md",)
+        else ("docs/en/operator-completion-lifecycle.md",)
     )
     references = stage.references if stage is not None else default_ref
     observation = _Observation(
