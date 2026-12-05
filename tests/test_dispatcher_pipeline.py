@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import orchestune.dispatch.cycle.run as cycle_run
 from orchestune.consistency.models import RepairStatus
 from orchestune.consistency.repairs.execution import COMMAND_REQUEUE
 from orchestune.dispatch.cycle.events import (
@@ -342,8 +343,9 @@ class TestRecoveredActiveTask:
 class TestDispatcherLocking:
     @pytest.mark.uses_real_file_lock
     def test_run_dispatch_cycle_raises_runtime_error_if_locked(
-        self, tmp_path, fake_forge
+        self, tmp_path, fake_forge, monkeypatch
     ):
+        monkeypatch.setattr(cycle_run, "DISPATCH_STATE_LOCK_WAIT_SECONDS", 0.05)
         config = make_dispatcher_config(tmp_path, apply=False)
         lock_path = Path(config.run_state_path).with_suffix(".lock")
         lock_path.parent.mkdir(parents=True, exist_ok=True)

@@ -178,3 +178,43 @@ def test_assign_test_shards_falls_back_to_unit_weight_for_missing_files(
     shards = assign_test_shards(files, 2, worktree_root=tmp_path)
     assert set().union(*(set(s) for s in shards)) == set(files)
     assert sorted(len(s) for s in shards) == [1, 2]
+
+
+def test_heavy_modules_with_measured_weights_spread_across_three_shards() -> None:
+    shards = [select_test_shard(ROOT, index, 3, QUINT_EXCLUDES) for index in (1, 2, 3)]
+    stale_shard = next(
+        i for i, s in enumerate(shards) if "tests/e2e/test_stale_read_gate.py" in s
+    )
+    liveness_shard = next(
+        i
+        for i, s in enumerate(shards)
+        if "tests/test_dependency_liveness_stateful.py" in s
+    )
+    assert stale_shard != liveness_shard
+
+
+@pytest.mark.integration
+def test_cli_list_ast_scan_outputs_existing_ast_modules() -> None:
+    result = _run_cli("--list-ast-scan", "--worktree", str(ROOT))
+    assert result.returncode == 0
+    listed = [line for line in result.stdout.splitlines() if line.strip()]
+    expected = sorted(m for m in _AST_SCAN_TEST_MODULES if (ROOT / m).is_file())
+    assert listed == expected
+
+
+@pytest.mark.integration
+def test_cli_exclude_ast_scan_omits_ast_modules() -> None:
+    all_selected: set[str] = set()
+    for index in ("1", "2"):
+        result = _run_cli(
+            "--shard-index",
+            index,
+            "--shard-count",
+            "2",
+            "--exclude-ast-scan",
+            "--worktree",
+            str(ROOT),
+        )
+        assert result.returncode == 0
+        all_selected.update(line for line in result.stdout.splitlines() if line.strip())
+    assert not (all_selected & set(_AST_SCAN_TEST_MODULES))

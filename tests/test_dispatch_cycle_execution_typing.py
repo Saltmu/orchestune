@@ -185,6 +185,7 @@ def test_cycle_dependency_builder_returns_frozen_contract() -> None:
         setattr(dependencies, field_name, lambda: 0.0)
 
 
+@pytest.mark.xdist_group("mypy_typing")
 def test_cycle_builder_is_assignable_to_generic_dependency_contract() -> None:
     result = _run_mypy(_COMBINED_FIXTURE)
     errors = [line for line in result.stdout.splitlines() if ": error:" in line]
@@ -196,6 +197,7 @@ def test_cycle_builder_is_assignable_to_generic_dependency_contract() -> None:
     assert "Cannot find implementation or library stub" not in result.stdout
 
 
+@pytest.mark.xdist_group("mypy_typing")
 def test_mypy_rejects_wrong_callback_arguments_and_returns() -> None:
     result = _run_mypy(_COMBINED_FIXTURE)
     errors = [line for line in result.stdout.splitlines() if ": error:" in line]
