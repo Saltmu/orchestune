@@ -250,21 +250,6 @@ def test_document_table_equals_the_contract_table(lang: str) -> None:
     assert documented == expected
 
 
-@pytest.mark.parametrize("lang", ["ja", "en"])
-def test_documents_state_the_scope_of_the_guarantee(lang: str) -> None:
-    text = (_DOCS / lang / "verification-contracts.md").read_text(encoding="utf-8")
-    for marker in (
-        "<!-- contract-table -->",
-        "<!-- cycle-definitions -->",
-        "<!-- detection-matrix -->",
-        "<!-- quint-model -->",
-    ):
-        assert marker in text, marker
-    assert "unverified" in text and "known_defect" in text
-    # The Quint exploration is a sampled search; the document must never read as a proof.
-    assert ("not a proof" in text) or ("証明ではありません" in text)
-
-
 def test_p3a_route_coverage_includes_callsite_scan_test() -> None:
     """P3A-ROUTE-COVERAGE must explicitly pin the call-site scan test node (#1293)."""
     p3a = next(c for c in CONTRACTS if c.id == "P3A-ROUTE-COVERAGE")

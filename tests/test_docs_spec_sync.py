@@ -1,7 +1,7 @@
 """#272: Usageドキュメント（日英）と実装の乖離を機械的に検知するテスト。
 
-`decomposition_plan.md` のスキーマ、`orchestune-dispatch` のCLIオプション、
-統合パイプラインの説明が、実装からドリフトしていないことを検証する。
+本ファイルは構造化表・CLI パーサー・TOML/JSON 例の機械的同期のみを検証し、
+自然言語散文の語句・節順チェックは追加しない。
 """
 
 import inspect
@@ -13,7 +13,6 @@ import tomllib
 import pytest
 
 from orchestune.dag.cli import _build_parser as _build_dag_arg_parser
-from orchestune.dag.contracts import _SHARED_CONTRACT_PATTERNS
 from orchestune.dag.models import DAG_TOOL_CONFIG_KEYS
 from orchestune.dag.parsing import parse_subtask
 from orchestune.dispatch.dispatcher import _build_arg_parser
@@ -36,38 +35,6 @@ _SCHEMA_BULLET_PATTERN = re.compile(r"^\*\s+\*\*`([a-z_]+)`\*\*\s*\(([^)]*)\)")
 
 def _read_usage(lang: str) -> str:
     return USAGE_DOCS[lang].read_text(encoding="utf-8")
-
-
-@pytest.mark.parametrize("lang", ["ja", "en"])
-def test_dispatch_report_file_migration_documented(lang):
-    text = _section(lang, 4)
-    for marker in (
-        "report-dir",
-        "ORCHESTUNE_DISPATCH_REPORT_PATH",
-        "report saved",
-        "report not created",
-        "dispatch_code",
-        "$LASTEXITCODE",
-        "dispatch | jq",
-    ):
-        assert marker in text
-    assert "report-dir" in (REPO_ROOT / "orchestune.toml.example").read_text()
-
-
-@pytest.mark.parametrize("lang", ["ja", "en"])
-def test_stale_read_docs_match_the_implemented_contract(lang):
-    docs = REPO_ROOT / "docs" / lang
-    architecture = (docs / "architecture.md").read_text(encoding="utf-8")
-    setup = (docs / "setup.md").read_text(encoding="utf-8")
-    usage = (docs / "usage.md").read_text(encoding="utf-8")
-    for marker in ("candidate_stale", "unknown", "advisory", "required", "off"):
-        assert marker in architecture
-    assert "stale-read-gate" in setup
-    assert "stale-read-gate" in usage
-    assert "orchestune complete" in usage and "--read-evidence" in usage
-    assert "read-evidence-v1" in usage
-    assert "agent_reported" in usage and "adapter_observed" in usage
-    assert "semantic-review-mode" in usage
 
 
 @pytest.mark.parametrize("lang", ["ja", "en"])
@@ -142,11 +109,6 @@ def _documented_schema_fields(lang: str) -> dict[str, str]:
         elif _OPTIONAL_MARKERS[lang] in qualifiers:
             fields[match.group(1)] = "optional"
     return fields
-
-
-def _integration_section(lang: str) -> str:
-    """Usageの「5. 統合」節（次の`## `見出しの直前まで）を切り出す。"""
-    return _section(lang, 5)
 
 
 def _supported_plan_fields() -> set[str]:
@@ -356,34 +318,6 @@ class TestDocsSchemaConsistency:
         assert "model_tier" not in skill
 
 
-class TestDocsIntegrationConsistency:
-    """#272: 統合節が親ブランチ二層モデルを説明していることを検証する。"""
-
-    @pytest.mark.parametrize("lang", sorted(USAGE_DOCS))
-    def test_describes_parent_branch_auto_integration(self, lang):
-        section = _integration_section(lang)
-        assert "--parent-issue" in section
-        assert "parent/issue-" in section
-        assert "integration/temp-parent-issue-" in section
-
-
-class TestDocsSharedContractConsistency:
-    """#279レビュー対応: `writes_shared_contract` の要否は、`orchestune-dag` が
-    自動検出できるカテゴリに依存する。カテゴリ一覧が実装と文書で乖離しないよう検証する。"""
-
-    @pytest.mark.parametrize("lang", sorted(USAGE_DOCS))
-    def test_auto_detected_categories_are_documented(self, lang):
-        text = _read_usage(lang)
-        missing = [
-            category
-            for category, _ in _SHARED_CONTRACT_PATTERNS
-            if category not in text
-        ]
-        assert (
-            not missing
-        ), f"{lang}のUsageに未記載の共有拡張ポイントカテゴリがあります: {missing}"
-
-
 class TestDocsExecutionProfilesConsistency:
     """#670: Usageに記載されたExecution Profilesの設定例とスキーマの乖離を検証する。"""
 
@@ -458,18 +392,6 @@ class TestDocsExecutionProfilesConsistency:
                 assert (
                     prohibited not in config_table
                 ), f"Prohibited key {prohibited!r} found in {lang} TOML example"
-
-    @pytest.mark.parametrize("lang", sorted(USAGE_DOCS))
-    def test_complex_code_profile_is_documented_with_usage_and_selection(self, lang):
-        section = _section(lang, 4)
-        for marker in (
-            "complex-code",
-            "gpt-6.2-sol",
-            "execution_profile: complex-code",
-            "--profile complex-code",
-            "codex-cli",
-        ):
-            assert marker in section, f"{lang} usage.md ## 4. is missing {marker!r}"
 
 
 class TestOrchestuneTomlExample:
@@ -649,40 +571,6 @@ class TestOrchestuneTomlExample:
         )
         assert "orchestune.toml" in ignore_rules
 
-    @pytest.mark.parametrize(
-        "doc_rel_path",
-        [
-            "docs/ja/setup.md",
-            "docs/ja/usage.md",
-            "docs/en/setup.md",
-            "docs/en/usage.md",
-        ],
-    )
-    def test_docs_reference_orchestune_toml_example(self, doc_rel_path):
-        doc_path = REPO_ROOT / doc_rel_path
-        content = doc_path.read_text(encoding="utf-8")
-        assert (
-            "orchestune.toml.example" in content
-        ), f"{doc_rel_path} に orchestune.toml.example への言及がありません"
-
-
-@pytest.mark.parametrize(
-    "relative_path",
-    [
-        "docs/ja/setup.md",
-        "docs/en/setup.md",
-        "docs/ja/usage.md",
-        "docs/en/usage.md",
-        "skills/local-ci-developer/SKILL.md",
-        "skills/orchestune-dispatch/SKILL.md",
-        "orchestune.toml.example",
-    ],
-)
-def test_reviewer_by_target_table_is_documented(relative_path):
-    """#1560: every place that states the auto reviewer mapping names the table."""
-    text = (REPO_ROOT / relative_path).read_text(encoding="utf-8")
-    assert "reviewer_by_target" in text, relative_path
-
 
 # --- #1563: preview/apply quick reference and the daily flow in usage.md ---
 
@@ -714,10 +602,6 @@ _QUICK_REFERENCE_COMMANDS = {
 _QUICK_REFERENCE_HEADINGS = {
     "ja": "## コマンドの早見表（プレビューと適用）",
     "en": "## Preview and apply quick reference",
-}
-_DAILY_FLOW_HEADINGS = {
-    "ja": "## 日常の開発フロー",
-    "en": "## Daily development flow",
 }
 
 
@@ -777,92 +661,3 @@ class TestPreviewApplyQuickReference:
             help_text = _command_help([name], monkeypatch, capsys)
             if any(flag in help_text for flag in _PREVIEW_APPLY_FLAGS):
                 assert name in documented, f"{lang}: `{name}` is not in the table"
-
-    def test_daily_flow_names_the_steps_in_order(self, lang):
-        text = _read_usage(lang)
-        heading = _DAILY_FLOW_HEADINGS[lang]
-        assert heading in text, f"{lang}: usage.md に「{heading}」がありません"
-        block = text.split(heading, 1)[1].split("\n## ", 1)[0]
-        positions = [
-            block.find(step)
-            for step in (
-                "orchestune claim",
-                "orchestune complete",
-                "gh pr merge",
-                "orchestune gc",
-            )
-        ]
-        assert all(position >= 0 for position in positions), (lang, positions)
-        assert positions == sorted(positions), (lang, positions)
-
-    def test_merge_step_is_described_in_the_gc_section(self, lang):
-        assert "gh pr merge" in _section(lang, 9)
-
-    def test_new_sections_precede_the_numbered_sections(self, lang):
-        text = _read_usage(lang)
-        first_numbered = re.search(r"^## 1\.", text, re.MULTILINE)
-        assert first_numbered is not None
-        for heading in (
-            _QUICK_REFERENCE_HEADINGS[lang],
-            _DAILY_FLOW_HEADINGS[lang],
-        ):
-            assert 0 <= text.find(heading) < first_numbered.start()
-
-
-# --- #1854: context tiers and degradation in usage.md ---
-
-_CONTEXT_HEADINGS = {
-    "ja": "## 起動コンテキスト（`orchestune context`）",
-    "en": "## Launch context (`orchestune context`)",
-}
-
-
-def _context_section(lang: str) -> str:
-    text = _read_usage(lang)
-    heading = _CONTEXT_HEADINGS[lang]
-    assert heading in text, lang
-    return text.split(heading, 1)[1].split("\n## ", 1)[0]
-
-
-def _context_contract(lang: str) -> str:
-    match = re.search(r"```text\n(.*?)```", _context_section(lang), re.DOTALL)
-    assert match is not None, lang
-    return match.group(1)
-
-
-def test_context_contract_block_matches_across_languages():
-    assert _context_contract("ja") == _context_contract("en")
-
-
-@pytest.mark.parametrize("lang", ["ja", "en"])
-def test_context_usage_states_tiers_and_degradation(lang):
-    from orchestune.context.budget import (
-        DEFAULT_CLOUD_PROMPT_MAX_BYTES,
-        DEFAULT_LOCAL_CONTEXT_MAX_BYTES,
-        DEFAULT_TIER2_LIMIT,
-    )
-
-    section = _context_section(lang)
-    contract = _context_contract(lang)
-    for marker in (
-        "orchestune context rebuild",
-        "orchestune context export",
-        "orchestune context export --issue",
-        "Tier 1",
-        "Tier 2",
-        "Tier 3",
-        "--apply",
-        "--no-apply",
-        "--dry-run",
-        "context.json",
-    ):
-        assert marker in section, (lang, marker)
-    for value in (
-        DEFAULT_TIER2_LIMIT,
-        DEFAULT_LOCAL_CONTEXT_MAX_BYTES,
-        DEFAULT_CLOUD_PROMPT_MAX_BYTES,
-    ):
-        assert str(value) in contract, (lang, value)
-    preview = _read_usage(lang).split(_QUICK_REFERENCE_HEADINGS[lang], 1)[1]
-    preview = preview.split("\n## ", 1)[0]
-    assert "orchestune context" not in preview
