@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from orchestune.claim.lease_contracts import parse_issue_number_from_lease_ref
 from orchestune.claim.remote_lease import list_remote_leases
 from orchestune.dag.models import ISSUE_SOURCE_ADOPTED, SubTask
@@ -309,7 +311,10 @@ def _check_active_claim(
     snapshot: AdoptedIssueSnapshot,
     problems: list[AdoptionProblem],
 ) -> None:
-    fp_data = parse_footprint_block(snapshot.body)
+    try:
+        fp_data = parse_footprint_block(snapshot.body)
+    except (yaml.YAMLError, ValueError):
+        fp_data = None
     has_active_meta = isinstance(fp_data, dict) and any(
         bool(fp_data.get(key)) for key in ("claim_id", "owner_kind")
     )
@@ -381,11 +386,15 @@ def _check_footprint_and_body_limit(
     )
     has_fp = FOOTPRINT_BLOCK_PATTERN.search(snapshot.body) is not None
     if has_fp:
-        if (
-            marker_ok
-            and parent_issue_number is not None
-            and is_already_adopted(snapshot.body, subtask, parent_issue_number)
-        ):
+        already = False
+        if marker_ok and parent_issue_number is not None:
+            try:
+                already = is_already_adopted(
+                    snapshot.body, subtask, parent_issue_number
+                )
+            except (yaml.YAMLError, ValueError):
+                already = False
+        if already:
             return True, ""
         problems.append(
             AdoptionProblem(

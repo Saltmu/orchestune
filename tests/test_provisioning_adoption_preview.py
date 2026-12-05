@@ -445,3 +445,21 @@ def test_token_changes_when_derived_subtask_changes_and_resolves_derived_blocker
     )
     assert res2.ok is True
     assert res2.token != res1.token
+
+
+def test_malformed_adopted_footprint_yaml_is_classified_as_conflict() -> None:
+    adopted_body = append_adopted_subtask_metadata(
+        "Original description.", _subtask("a", 101), 1899
+    ).replace("footprint:", "symbols: [\nfootprint:")
+    forge = _StubForge(
+        {
+            1899: _issue(1899, body=PARENT_MARKER),
+            101: _issue(101, body=adopted_body),
+        }
+    )
+    res = build_adoption_preview(
+        forge, [_subtask("a", 101)], 1899, active_lease_issues=frozenset()
+    )
+    assert not res.ok
+    assert res.token is None
+    assert {p.code for p in res.problems} == {"footprint_conflict"}
