@@ -691,3 +691,46 @@ def test_blocks_git_push_recurse_submodules_and_push_default(
             cwd=repo,
             check=False,
         )
+
+
+def test_blocks_git_push_slash_remote_relative_git_dir_and_branch_push_remote(
+    github_access_isolation: GitHubAccessMonitor, tmp_path: Path
+) -> None:
+    bare = tmp_path / "local.git"
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "--bare", str(bare)], check=True)
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "remote",
+            "add",
+            "team/upstream",
+            "https://github.com/Saltmu/orchestune.git",
+        ],
+        cwd=repo,
+        check=True,
+    )
+    subprocess.run(["git", "remote", "add", "local", str(bare)], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "remote", "add", "ext", "https://github.com/Saltmu/orchestune.git"],
+        cwd=repo,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "config", "remote.pushDefault", "local"], cwd=repo, check=True
+    )
+    subprocess.run(
+        ["git", "config", "branch.main.pushRemote", "ext"], cwd=repo, check=True
+    )
+    github_access_isolation.expect("git_push", 3)
+    with pytest.raises(GitHubAccessBlocked):
+        subprocess.run(["git", "push", "team/upstream", "HEAD"], cwd=repo, check=False)
+    with pytest.raises(GitHubAccessBlocked):
+        subprocess.run(
+            ["git", "--git-dir=repo/.git", "push", "ext", "HEAD"],
+            cwd=tmp_path,
+            check=False,
+        )
+    with pytest.raises(GitHubAccessBlocked):
+        subprocess.run(["git", "push"], cwd=repo, check=False)

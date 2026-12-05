@@ -270,10 +270,20 @@ def _parse_git_global_options(
             config_args.append(tok)
             index += 1
         elif tok.startswith("--git-dir="):
-            git_dir_override = Path(tok.split("=", 1)[1])
+            raw_dir = Path(tok.split("=", 1)[1])
+            git_dir_override = (
+                raw_dir
+                if raw_dir.is_absolute() or cwd_path is None
+                else cwd_path / raw_dir
+            )
             index += 1
         elif tok == "--git-dir" and index + 1 < len(tokens):
-            git_dir_override = Path(tokens[index + 1])
+            raw_dir = Path(tokens[index + 1])
+            git_dir_override = (
+                raw_dir
+                if raw_dir.is_absolute() or cwd_path is None
+                else cwd_path / raw_dir
+            )
             index += 2
         elif tok in global_value_flags:
             index += 2
@@ -352,18 +362,25 @@ def _resolve_default_push_remote(
     if cwd is not None:
         base.extend(["-C", str(cwd)])
     base.extend(config_args)
-    rc, out = _run_git_query(popen_cls, base, "config", "--get", "remote.pushDefault")
-    if rc == 0 and out.strip():
-        return out.strip()
     rc, branch_out = _run_git_query(
         popen_cls, base, "symbolic-ref", "--quiet", "--short", "HEAD"
     )
-    if rc == 0 and branch_out.strip():
-        branch = branch_out.strip()
-        for key in (f"branch.{branch}.pushRemote", f"branch.{branch}.remote"):
-            rc, val = _run_git_query(popen_cls, base, "config", "--get", key)
-            if rc == 0 and val.strip():
-                return val.strip()
+    branch = branch_out.strip() if rc == 0 else ""
+    if branch:
+        rc, val = _run_git_query(
+            popen_cls, base, "config", "--get", f"branch.{branch}.pushRemote"
+        )
+        if rc == 0 and val.strip():
+            return val.strip()
+    rc, out = _run_git_query(popen_cls, base, "config", "--get", "remote.pushDefault")
+    if rc == 0 and out.strip():
+        return out.strip()
+    if branch:
+        rc, val = _run_git_query(
+            popen_cls, base, "config", "--get", f"branch.{branch}.remote"
+        )
+        if rc == 0 and val.strip():
+            return val.strip()
     return "origin"
 
 
@@ -406,7 +423,7 @@ def _would_push_non_local_git_remote(
     exe = executable if executable is not None else parts[0]
     if not _is_git_executable(exe):
         return False
-    index, effective_cwd, config_args = _parse_git_global_options(parts, cwd)
+    index, _, _ = _parse_git_global_options(parts, cwd)
     if index >= len(parts) or parts[index] != "push":
         return False
     target, effective_cwd, config_args = _extract_git_push_target(parts, cwd)
@@ -416,9 +433,6 @@ def _would_push_non_local_git_remote(
         target = _resolve_default_push_remote(popen_cls, effective_cwd, config_args)
     if not _is_local_git_remote_target(target):
         return True
-    # If target looks like a local filesystem path, allow it without remote lookup.
-    if "/" in target or "\\" in target:
-        return False
     if popen_cls is None:
         return False
     resolved_urls = _resolve_git_remote_urls(
