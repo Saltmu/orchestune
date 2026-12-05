@@ -517,6 +517,17 @@ def _emit_cross_repo_triage(
     return 0
 
 
+def _emit_parent_triage_json(out: CliOutput, snapshot: ParentStatusSnapshot) -> int:
+    if snapshot.blocked_triage is None:
+        print(
+            snapshot.blocked_triage_note or "status: failed to collect triage",
+            file=sys.stderr,
+        )
+        return 1
+    out.payload(_triage_json_payload(snapshot.blocked_triage))
+    return 0
+
+
 def _emit_parent_dashboard(
     args: argparse.Namespace,
     out: CliOutput,
@@ -530,7 +541,6 @@ def _emit_parent_dashboard(
     resolved = forge if forge is not None else GitHubForge()
     label_cache: dict[int, tuple[float, tuple[str, ...]]] = {}
     cache = ParentObservationCache()
-    need_detail = bool(args.detail or args.json)
 
     def take_snapshot(now: float) -> ParentStatusSnapshot:
         return build_parent_status_snapshot(
@@ -538,19 +548,11 @@ def _emit_parent_dashboard(
             resolved,
             cache=cache,
             label_cache=label_cache,
-            detail=need_detail,
+            detail=bool(args.detail or args.json),
         )
 
     if args.json:
-        snapshot = take_snapshot(now_fn())
-        if snapshot.blocked_triage is None:
-            print(
-                snapshot.blocked_triage_note or "status: failed to collect triage",
-                file=sys.stderr,
-            )
-            return 1
-        out.payload(_triage_json_payload(snapshot.blocked_triage))
-        return 0
+        return _emit_parent_triage_json(out, take_snapshot(now_fn()))
     if not args.watch:
         now = now_fn()
         snapshot = take_snapshot(now)
