@@ -132,3 +132,45 @@ def test_collect_test_files_excludes_directory_prefix(tmp_path: Path) -> None:
         (tests_dir / rel).write_text("", encoding="utf-8")
     collected = collect_test_files(tmp_path, ("tests/e2e",))
     assert collected == ("tests/e2e_extra/test_d.py", "tests/test_a.py")
+
+
+def test_heavy_test_modules_includes_measured_heavy_files() -> None:
+    expected = {
+        "tests/test_verification_contracts.py",
+        "tests/test_git_cli.py",
+        "tests/test_dispatch_gc_git_primitives.py",
+        "tests/test_dispatch_worktree_claim.py",
+        "tests/test_wheel_skills_packaging.py",
+        "tests/test_workflow_readers.py",
+    }
+    assert expected <= set(HEAVY_TEST_MODULES)
+
+
+def test_assign_test_shards_uses_lpt_file_size_weights(tmp_path: Path) -> None:
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    sizes = {
+        "tests/test_small_1.py": 100,
+        "tests/test_small_2.py": 100,
+        "tests/test_large_1.py": 1000,
+        "tests/test_large_2.py": 900,
+    }
+    for rel, size in sizes.items():
+        (tmp_path / rel).write_bytes(b"x" * size)
+
+    shards = assign_test_shards(tuple(sorted(sizes)), 2, worktree_root=tmp_path)
+    weights = [sum(sizes[m] for m in shard) for shard in shards]
+    assert sorted(weights) == [1000, 1100]
+
+
+def test_assign_test_shards_falls_back_to_unit_weight_for_missing_files(
+    tmp_path: Path,
+) -> None:
+    files = (
+        "tests/test_missing_a.py",
+        "tests/test_missing_b.py",
+        "tests/test_missing_c.py",
+    )
+    shards = assign_test_shards(files, 2, worktree_root=tmp_path)
+    assert set().union(*(set(s) for s in shards)) == set(files)
+    assert sorted(len(s) for s in shards) == [1, 2]
