@@ -1,4 +1,4 @@
-"""Local CLI and subagent review evidence on orchestune complete."""
+"""Local CLI and subagent review evidence on orchestune agent complete."""
 
 from __future__ import annotations
 

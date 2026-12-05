@@ -1,7 +1,7 @@
 # Operator completion and GC lifecycle
 
 For dispatcher-launched (`owner_kind=dispatch`) and claimed interactive
-(`owner_kind=interactive`) worktrees, run `orchestune complete` for the task
+(`owner_kind=interactive`) worktrees, run `orchestune agent complete` for the task
 outcome. It posts the fixed Outcome, confirms its result label, saves durable
 handoff/replay evidence, and preserves the worktree. Do not remove
 the worktree as part of completion. The dispatch cycle handles dispatcher
@@ -81,7 +81,7 @@ ID and reason to reconcile interrupted publication without rotating again; an ol
 
 For a stopped local `dispatch` claim whose `blocked` Outcome is handed off, run `orchestune recover --issue <N> --apply` to automatically take over as `interactive` (or
 release with `orchestune recover --apply`, requeue, and run
-`orchestune claim <N> --apply`). Pending publication, live workers, external/cloud
+`orchestune agent claim <N> --apply`). Pending publication, live workers, external/cloud
 claims, and out-of-footprint changes are rejected. CI/review gates still apply:
 require successful CI for the current clean HEAD before `done`.
 
@@ -97,16 +97,16 @@ held reservation; do not release other tasks' reservations or write outside the 
 scope. If additional files are needed beyond a file reservation, stop editing them:
 
 - **Interactive claim**: Add the needed files to the Issue `footprint` and run
-  `orchestune claim <issue_number> --apply --amend-footprint` (omit `--apply` to
+  `orchestune agent claim <issue_number> --apply --amend-footprint` (omit `--apply` to
   preview). It widens the held reservation to the Issue footprint plus files already
   changed in the worktree, or reports the conflicting task and changes nothing. On
   conflict, revert the overlapping changes or wait for that task; an overlap with
   another interactive reservation only warns, as for a new claim. Never use it to
   shrink scope or take files another task holds.
 - **Local dispatcher-launched task**: Before modifying files outside the reservation,
-  run `orchestune claim <issue_number> --apply --amend-footprint --add-path <path>...`
+  run `orchestune agent claim <issue_number> --apply --amend-footprint --add-path <path>...`
   (do not edit the Issue footprint directly; amend updates it automatically). If
   rejected due to conflicts with another dispatch reservation, or when running in the
   cloud where local claims are unavailable, run
-  `orchestune complete --apply --issue <issue_number> --result blocked --reason footprint-expansion-required`
+  `orchestune agent complete --apply --issue <issue_number> --result blocked --reason footprint-expansion-required`
   instead.

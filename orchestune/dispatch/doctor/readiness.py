@@ -61,8 +61,8 @@ def _check_discipline(repo_root: Path) -> Diagnostic:
     )
     if detection.status == "custom_complete":
         msg = (
-            f"エージェント規律ファイル／開発スキルと orchestune complete 手順が確認されました ({', '.join(evidence)})。"
-            " / Agent discipline/workflow skill with orchestune complete found."
+            f"エージェント規律ファイル／開発スキルと orchestune agent complete 手順が確認されました ({', '.join(evidence)})。"
+            " / Agent discipline/workflow skill with orchestune agent complete found."
         )
         return Diagnostic(CODE_READINESS_DISCIPLINE, "ok", msg, evidence=evidence)
     if detection.status == "workflow_template":
@@ -77,10 +77,10 @@ def _check_discipline(repo_root: Path) -> Diagnostic:
         missing = ", ".join(detection.missing_procedures)
         msg = (
             f"既存の規律文書／開発スキル ({', '.join(evidence)}) に {missing} の手順が見つかりません。"
-            f"claim のみ実行され orchestune complete が呼ばれない恐れがあります。 / Existing discipline/skill lacks {missing}."
+            f"claim のみ実行され orchestune agent complete が呼ばれない恐れがあります。 / Existing discipline/skill lacks {missing}."
         )
         remed = (
-            "既存の開発スキル／規律文書へ `orchestune claim` および `orchestune complete` 手順をマージするか、"
+            "既存の開発スキル／規律文書へ `orchestune agent claim` および `orchestune agent complete` 手順をマージするか、"
             "`orchestune-readiness` スキルでマージ案を作成してください。"
             "テンプレート参照には `orchestune skills install --target all --scope project --with-workflow-skill` を使用できます。"
         )

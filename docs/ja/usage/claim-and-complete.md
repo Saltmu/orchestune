@@ -2,17 +2,17 @@
 
 [English](../../en/usage/claim-and-complete.md) | [日本語](claim-and-complete.md)
 
-`orchestune claim`、`orchestune complete`、`orchestune workflow next`、`orchestune workflow check`、`orchestune gc` の詳細リファレンスです。[使用方法とコマンドリファレンス](../usage.md)へ戻る。
+`orchestune agent claim`、`orchestune agent complete`、`orchestune agent workflow next`、`orchestune agent workflow check`、`orchestune gc` の詳細リファレンスです。[使用方法とコマンドリファレンス](../usage.md)へ戻る。
 
 ---
 
-## 1. タスクの着手とワークツリー準備（`orchestune claim`）
+## 1. タスクの着手とワークツリー準備（`orchestune agent claim`）
 
-起票されたサブタスクに着手する際は、`orchestune claim` コマンドを使用します。タスクの前提条件（依存タスクの完了など）の事前検証、ベースブランチの取得、作業用 worktree の作成、進行中台帳の記録、および GitHub Issue のステータスラベル更新を安全に一括実行します。
+起票されたサブタスクに着手する際は、`orchestune agent claim` コマンドを使用します。タスクの前提条件（依存タスクの完了など）の事前検証、ベースブランチの取得、作業用 worktree の作成、進行中台帳の記録、および GitHub Issue のステータスラベル更新を安全に一括実行します。
 
 ```bash
 # 対象のIssue番号を指定して着手
-orchestune claim --apply 123
+orchestune agent claim --apply 123
 ```
 
 着手前の fetch は `FETCH_HEAD` を更新しませんが、refs と取得した objects のために Git 管理領域への書き込みは必要です。失敗した場合は表示された Git エラーを確認してください。権限拒否または読み取り専用エラーの場合は、チェックアウトと共有 Git 管理領域（`git rev-parse --git-dir --git-common-dir`）の権限を確認し、Git 管理領域へ書き込める環境で元の claim コマンドを再実行してください。worktree 作成にも書き込み権限が必要なため、fetch 単独の成功は claim 完了を保証しません。
@@ -36,11 +36,11 @@ orchestune claim --apply 123
 ワーカーが claim を完了せずに終了すると、GC が `completed_orphaned_pr` と報告することがあります。Issue を再キューせず既存 PR を引き継ぐには、主チェックアウトで次を実行します。
 
 ```bash
-orchestune claim <issue> --adopt-pr <pr>
-orchestune claim --apply <issue> --adopt-pr <pr>
+orchestune agent claim <issue> --adopt-pr <pr>
+orchestune agent claim --apply <issue> --adopt-pr <pr>
 cd <表示されたworktree>
 ./scripts/local-ci.sh
-orchestune complete --apply --issue <issue> --pr <pr> --result done --reviewer <bot> --review-reply <file>
+orchestune agent complete --apply --issue <issue> --pr <pr> --result done --reviewer <bot> --review-reply <file>
 ```
 
 最新の信頼できる通知が現在の PR 番号と HEAD に一致すること、同一リポジトリの一意な open PR、正規 head ブランチ、親 base、リモート HEAD の一致を確認します。`orphaned-pr` 通知では旧実行の一意な記録と停止確認を必須とします。`duplicate-pr` 通知に対応する孤立 receipt がない場合は、競合する claim や未完了 completion などの通常の admission gate を通れば引き継げます。孤立 receipt が残っている場合は `orphaned-pr` と同じ厳密な検証と停止確認を行います。receipt がない duplicate-pr では台帳外の旧実行が止まっていることを `--adopt-pr` の前に運用者が確認してください。通知や証跡の欠落・曖昧さ、他の claim、未完了の completion、fork、HEAD の変更があれば拒否します。PR 番号と HEAD は claim に結び付けられ、その後 HEAD が変わると完了できません。通常のローカル CI とレビュー証跡のゲートも必要です。手動マージは Layer-1 ゲートを通らない代替手段です。
@@ -53,9 +53,9 @@ orchestune complete --apply --issue <issue> --pr <pr> --result done --reviewer <
 
 子タスクの claim で基点ブランチ `parent/issue-<N>` がまだ存在しない場合、親が EPIC Issue であれば claim は worktree 作成前に origin 上の `main` から `parent/issue-<N>` を自動作成します。親が EPIC でない場合やブランチ作成に失敗した場合は、台帳への予約やラベル変更を残さずに `base_resolution_failed` で終了します。また、新規 claim で `git worktree add` が例外で失敗しディスク上に worktree ディレクトリが残らなかった場合は、初期予約が自動的に取り消されるため、`--resume` を介さずにそのまま claim を再試行できます。
 
-すでに保持している Issue に対して `orchestune claim <N>` を再実行すると `existing_claim_unrecovered` で失敗し、次のアクションとして worktree のパス、`--resume` コマンド、`--amend-footprint` コマンドが表示されます。
+すでに保持している Issue に対して `orchestune agent claim <N>` を再実行すると `existing_claim_unrecovered` で失敗し、次のアクションとして worktree のパス、`--resume` コマンド、`--amend-footprint` コマンドが表示されます。
 
-GitHub GraphQL が使えない環境（例: Claude Code のクラウドセッションは HTTP 403 を返す。古い `gh` は `parent` / `blockedBy` フィールドを受け付けない）では、claim は REST API（`gh api`）で Issue を読み書きします。対象は Issue の本文・状態・ラベル・ネイティブの親と blocked-by 依存、リポジトリ名です。依存は、REST API が件数を返し、取得した一覧がその件数と一致した場合にだけ受け入れます。確認できない場合は「依存なし」とはみなさず、`forge_unavailable`（終了コード `35`）で止まります。それ以外の想定外のエラーは従来どおり詳細を出さずに `generic_error` と表示し、例外のクラス名だけを `error_type=` として出します。`orchestune complete` も、PR の証跡（head・base・状態・マージコミット・変更ファイル・CI のチェック）を REST で取得します。REST API は「その PR が閉じる Issue」とレビュー判定を返さないため、レビュー判定は記録されません。マージ済みの PR で完了する場合は、対象の Issue のタイムラインで、そのマージが Issue を閉じたことを確かめます。条件は、PR 本文の closing keyword（`Closes #N` など、同じリポジトリの `#N` の形）がその Issue を指し、GitHub がその PR と Issue を結び付けていて（`cross-referenced`）、マージした人がマージ直後にその Issue を閉じ、その後に再オープンされていないことです。確かめられない場合（サイドバーでの手動リンク、既定以外のブランチ宛ての PR、マージから時間がたってから手で閉じたなど）は拒否されるので、GitHub GraphQL が使える環境で完了してください。なお、REST の `closed` イベントは誰が閉じたか（PR かどうか）を返さないため、マージした人がマージ直後に手で閉じた場合は、自動クローズと区別できません。
+GitHub GraphQL が使えない環境（例: Claude Code のクラウドセッションは HTTP 403 を返す。古い `gh` は `parent` / `blockedBy` フィールドを受け付けない）では、claim は REST API（`gh api`）で Issue を読み書きします。対象は Issue の本文・状態・ラベル・ネイティブの親と blocked-by 依存、リポジトリ名です。依存は、REST API が件数を返し、取得した一覧がその件数と一致した場合にだけ受け入れます。確認できない場合は「依存なし」とはみなさず、`forge_unavailable`（終了コード `35`）で止まります。それ以外の想定外のエラーは従来どおり詳細を出さずに `generic_error` と表示し、例外のクラス名だけを `error_type=` として出します。`orchestune agent complete` も、PR の証跡（head・base・状態・マージコミット・変更ファイル・CI のチェック）を REST で取得します。REST API は「その PR が閉じる Issue」とレビュー判定を返さないため、レビュー判定は記録されません。マージ済みの PR で完了する場合は、対象の Issue のタイムラインで、そのマージが Issue を閉じたことを確かめます。条件は、PR 本文の closing keyword（`Closes #N` など、同じリポジトリの `#N` の形）がその Issue を指し、GitHub がその PR と Issue を結び付けていて（`cross-referenced`）、マージした人がマージ直後にその Issue を閉じ、その後に再オープンされていないことです。確かめられない場合（サイドバーでの手動リンク、既定以外のブランチ宛ての PR、マージから時間がたってから手で閉じたなど）は拒否されるので、GitHub GraphQL が使える環境で完了してください。なお、REST の `closed` イベントは誰が閉じたか（PR かどうか）を返さないため、マージした人がマージ直後に手で閉じた場合は、自動クローズと区別できません。
 
 ### footprint 重複の警告
 
@@ -75,10 +75,10 @@ dispatch の claim は、footprint が重なれば相手の種類に関わらず
 保持中のファイル予約の外にあるファイルの変更が必要になった場合は、次を実行します。
 
 ```bash
-orchestune claim <N> --amend-footprint  # プレビュー
-orchestune claim --apply <N> --amend-footprint
+orchestune agent claim <N> --amend-footprint  # プレビュー
+orchestune agent claim --apply <N> --amend-footprint
 # パスを明示して追加する場合
-orchestune claim --apply <N> --amend-footprint --add-path path/to/file.py
+orchestune agent claim --apply <N> --amend-footprint --add-path path/to/file.py
 ```
 
 新しい footprint は、保持中の footprint・Issue 本文の footprint・`--add-path` で指定されたパス・claim の基点以降に worktree で変更済みのすべてのファイル（コミット済み・未コミット・未追跡）の和集合です。縮小はしません。
@@ -101,7 +101,7 @@ MCP の `--validate-request` は、`request_operation: replace`、置換元の i
 
 オンライン待機は必ず有限時間で終わります。Exit 20 は `--timeout`（既定1800秒）以内に結果が得られなかったこと、Exit 21 は現在のラウンド（同じ round・要求 HEAD）の進行中 tracker が `--stall-grace`（既定600秒）のあいだ同じ署名のままだったことを示します。tracker に変化があれば stall の猶予は計り直しますが、全体の timeout は計り直しません。前のラウンドや別 HEAD の tracker は stall とみなさないため、応答のないトリガーは Exit 20 のままです。どちらの期限も単調時計で測るため、壁時計の補正で短くも長くもなりません。sleep は残り時間を超えません。期限を超えうるのは実行中の1回の poll（`gh` 呼び出しはそれぞれ30秒まで）と、最後の HEAD 再取得（30秒まで）だけです。Exit 30（Completed だがレビュー本文なし）と Exit 11（単一 snapshot の評価）の意味は変わりません。
 
-`--output-file` を指定すると、Exit 20/21 でもこの実行の診断でファイルを置き換えます。内容は `acquisition_status: unavailable`、`reason_code`（`review_timeout` / `review_stalled`）、`exit_code`、repository・PR・reviewer・round・trigger の ID と時刻・要求 HEAD、再取得した `current_head_sha`（取得失敗時は null。要求 HEAD で代用しません）、および `wait_diagnostics`（経過時間、timeout と猶予の設定、現在ラウンドで最後に見た tracker の ID・status・更新時刻・本文 SHA-256、トリガー以降に観測した bot 項目の出所情報）です。`reviewed_head_sha` と `review_target_sha` は null なので、`orchestune complete` のレビュー証跡にはなりません。各 section を `complete` とするのは最後の poll で取得できた場合だけです。ファイルを書き込めない場合は Exit 2 で終了し、以前の成功結果を残さないよう旧ファイルを削除します。
+`--output-file` を指定すると、Exit 20/21 でもこの実行の診断でファイルを置き換えます。内容は `acquisition_status: unavailable`、`reason_code`（`review_timeout` / `review_stalled`）、`exit_code`、repository・PR・reviewer・round・trigger の ID と時刻・要求 HEAD、再取得した `current_head_sha`（取得失敗時は null。要求 HEAD で代用しません）、および `wait_diagnostics`（経過時間、timeout と猶予の設定、現在ラウンドで最後に見た tracker の ID・status・更新時刻・本文 SHA-256、トリガー以降に観測した bot 項目の出所情報）です。`reviewed_head_sha` と `review_target_sha` は null なので、`orchestune agent complete` のレビュー証跡にはなりません。各 section を `complete` とするのは最後の poll で取得できた場合だけです。ファイルを書き込めない場合は Exit 2 で終了し、以前の成功結果を残さないよう旧ファイルを削除します。
 
 復旧も同じ単一の待機経路で行います。
 
@@ -110,25 +110,25 @@ MCP の `--validate-request` は、`request_operation: replace`、置換元の i
 3. Exit 21: tracker の最後の進行と、見える場合は関連する workflow run / job を確認します。Codex の内部 job は見えないため「不明」と記録し、GitHub Actions の実行がある前提にしません。その後は手順2と同じく再開します。
 4. Exit 30: `--no-post` で再取得します。tracker の表はレビュー結果ではありません。
 5. reviewer の切り替えは、人間が明示的に選んだ場合だけ `--switch-reviewer` で行います（検証付きの置換、または次のラウンド）。自動復旧の既定にはしません。Claude が起動しない場合は、再投稿せずに workflow の actor・`allowed_bots`・trigger marker・job の conclusion を確認します。
-6. 有限回の再開でも完了しなければ、`orchestune complete --apply --issue <N> --result blocked --reason review-timeout`（または `review-stalled`）で停止します。timeout をレビューの pass や skip に読み替えません。
+6. 有限回の再開でも完了しなければ、`orchestune agent complete --apply --issue <N> --result blocked --reason review-timeout`（または `review-stalled`）で停止します。timeout をレビューの pass や skip に読み替えません。
 
 待機プロセスは `wait_for_review.py` の1本のみとし、バックグラウンド実行をポーリングループで監視する二重構造や、コマンドライン文字列に自己一致してハング・異常終了を引き起こす `pgrep -f` / `pkill -f` は厳禁です。ツール呼び出しが yield した場合は新しいプロセスを起動せず、同一 session/task ID への再接続や完了通知を利用してください。ツールの実行上限を設定できる場合は、polling や最終 HEAD 取得の余裕を `--timeout` に加算して強制終了を防ぎます。`--no-post --round <n>` による再開は必ず元の待機プロセスの終了を確認後に行い、終了確認不能時の多重起動や内部投稿制御を根拠にした並行待機は行わないでください。
 
-### Pull 型参加ワーカー（`orchestune claim --next` と `orchestune-worker`）
+### Pull 型参加ワーカー（`orchestune agent claim --next` と `orchestune-worker`）
 
-別マシン・別 clone・対話セッションから実行ワーカーとして参加する場合は、`orchestune claim --next` で次の着手可能タスクを取得できます。制御・統合側は単一所有者を維持したまま、タスク実行だけを複数マシンへ分散できます（Push / Pull ハイブリッド運用）。
+別マシン・別 clone・対話セッションから実行ワーカーとして参加する場合は、`orchestune agent claim --next` で次の着手可能タスクを取得できます。制御・統合側は単一所有者を維持したまま、タスク実行だけを複数マシンへ分散できます（Push / Pull ハイブリッド運用）。
 
 ```bash
 # プレビュー（候補・スキップ理由のみ確認し、状態やリースは変更しない）
-orchestune claim --next -p <parent_issue_number> --json
+orchestune agent claim --next -p <parent_issue_number> --json
 
 # 次の着手可能タスクを取得し、リモート CAS リースと worktree を確保
-orchestune claim --next -p <parent_issue_number> --apply --json
+orchestune agent claim --next -p <parent_issue_number> --apply --json
 ```
 
 主な終了コードは次のとおりです。
 
-- `0`: 選出成功。`issue_number` / `claim_id` / `branch` / `worktree_path` / `base_ref` が出力されます。該当 `worktree_path` へ移動して実装・CI・PR・レビューを進め、完了時は `orchestune complete --apply` で Outcome Record 投稿とリモートリース解放を行います。
+- `0`: 選出成功。`issue_number` / `claim_id` / `branch` / `worktree_path` / `base_ref` が出力されます。該当 `worktree_path` へ移動して実装・CI・PR・レビューを進め、完了時は `orchestune agent complete --apply` で Outcome Record 投稿とリモートリース解放を行います。
 - `23` (`NO_ELIGIBLE_TASK`): 依存関係・3 層分散 Footprint 競合・既存リモートリース等により着手可能なタスクがない場合の正常終了です（`skips` にスキップ理由が含まれます）。
 - `24` (`REMOTE_LEASE_CONFLICT`): 同一タスクのリモートリース取得で他者と競合した場合の安全停止です（手動でのラベル操作やリース削除は行いません）。
 
@@ -136,11 +136,11 @@ orchestune claim --next -p <parent_issue_number> --apply --json
 
 ---
 
-## 2. ローカルCI証跡の保存と完了処理 (`orchestune complete`)
+## 2. ローカルCI証跡の保存と完了処理 (`orchestune agent complete`)
 
-`orchestune complete` の成功は、固定したOutcome Recordの投稿、結果に対応するIssueラベル（`status:done` / `status:blocked` / `status:not-needed`）の確認、および共有台帳へのhandoffとreplay receiptの永続保存が成立したことを意味します。PRマージ、対応不要の独立レビュー承認、worktree回収の完了までは意味しません。`done` は公開前にローカルCI、PR/head、子レビュー証跡（[ディスパッチ・統合・監視 §2.5](dispatch-and-integration.md#25-子レビュー証跡ゲートと第2層セマンティックレビューゲート)）、トークン上限の証跡を検証し、GCはその証跡を消費します。予約なしの旧完了経路ではGC側のトークン上限判定を維持します。
+`orchestune agent complete` の成功は、固定したOutcome Recordの投稿、結果に対応するIssueラベル（`status:done` / `status:blocked` / `status:not-needed`）の確認、および共有台帳へのhandoffとreplay receiptの永続保存が成立したことを意味します。PRマージ、対応不要の独立レビュー承認、worktree回収の完了までは意味しません。`done` は公開前にローカルCI、PR/head、子レビュー証跡（[ディスパッチ・統合・監視 §2.5](dispatch-and-integration.md#25-子レビュー証跡ゲートと第2層セマンティックレビューゲート)）、トークン上限の証跡を検証し、GCはその証跡を消費します。予約なしの旧完了経路ではGC側のトークン上限判定を維持します。
 
-claim済みworktreeから `orchestune complete --apply --issue <N> --pr <PR> --result done` を実行します。`blocked` は `--reason` が必要です。`not-needed` は未claimのIssueにもworktreeを作らず予約できます。コマンドは外部操作前にcompletion IDを表示します。途中から再開するには、対応する claim marker を保持したまま、同一引数に `--completion-id <ID>` を付けて再実行してください。引数・所有者・generationが変わると固定済み要求を上書きできません。handoff後の再実行は、後続ポリシーがIssueをqueuedにした後やactive回収後でも保存結果を返し、古いラベルへ戻しません。
+claim済みworktreeから `orchestune agent complete --apply --issue <N> --pr <PR> --result done` を実行します。`blocked` は `--reason` が必要です。`not-needed` は未claimのIssueにもworktreeを作らず予約できます。コマンドは外部操作前にcompletion IDを表示します。途中から再開するには、対応する claim marker を保持したまま、同一引数に `--completion-id <ID>` を付けて再実行してください。引数・所有者・generationが変わると固定済み要求を上書きできません。handoff後の再実行は、後続ポリシーがIssueをqueuedにした後やactive回収後でも保存結果を返し、古いラベルへ戻しません。
 
 ### CI証跡の保存場所とGit管理
 - **既定保存先**: 各worktree内の `.orchestune/ci/ci_evidence.json`
@@ -165,7 +165,7 @@ claim済みworktreeから `orchestune complete --apply --issue <N> --pr <PR> --r
 
 ---
 
-## 3. 次のワークフロー操作（`orchestune workflow next`）
+## 3. 次のワークフロー操作（`orchestune agent workflow next`）
 
 `next` にタスク固有のsession directoryを指定すると、最も早く未完了の段階と、
 その確認項目・安全な操作候補・参照先・成果物を表示します。`check` と同じ証拠を
@@ -173,8 +173,8 @@ claim済みworktreeから `orchestune complete --apply --issue <N> --pr <PR> --r
 保存は行いません。JSONのstatusが終了コードを決めます。表示されたコマンドも実行しません。
 
 ```bash
-orchestune workflow next --issue 1497 --session-dir .orchestune/tmp/task-example --json
-orchestune workflow next --issue 1497 --session-dir .orchestune/tmp/task-example --pr 42 --json
+orchestune agent workflow next --issue 1497 --session-dir .orchestune/tmp/task-example --json
+orchestune agent workflow next --issue 1497 --session-dir .orchestune/tmp/task-example --pr 42 --json
 ```
 MCP snapshotを明示する場合は `--snapshot PATH` を渡します。plan contextが未作成の間も
 Issueとclaimを検証できるよう、この場合はstateにbackendが無くても指定できます。
@@ -194,7 +194,7 @@ Issueとclaimを検証できるよう、この場合はstateにbackendが無く�
 
 ---
 
-## 4. ワークフローの読み取り専用チェック（`orchestune workflow check`）
+## 4. ワークフローの読み取り専用チェック（`orchestune agent workflow check`）
 
 明示したタスクセッションの証拠を読み、4つのゲートを助言として判定します。
 claim、Git fetch、CI実行、レビュー依頼、返信投稿、ラベル変更、state保存は行いません。
@@ -202,10 +202,10 @@ claim、Git fetch、CI実行、レビュー依頼、返信投稿、ラベル変�
 確認した結果であり、影響範囲の分類内容が妥当・網羅的であることまでは保証しません。
 
 ```bash
-orchestune workflow check pre-claim --issue 1496 --session-dir .orchestune/tmp/task-example --json
-orchestune workflow check pre-edit --issue 1496 --session-dir .orchestune/tmp/task-example --json
-orchestune workflow check pre-pr --issue 1496 --session-dir .orchestune/tmp/task-example --pr-body .orchestune/tmp/task-example/pr-body.md --json
-orchestune workflow check pre-complete --issue 1496 --session-dir .orchestune/tmp/task-example --pr 42 --review-reply .orchestune/tmp/task-example/review-reply.md --json
+orchestune agent workflow check pre-claim --issue 1496 --session-dir .orchestune/tmp/task-example --json
+orchestune agent workflow check pre-edit --issue 1496 --session-dir .orchestune/tmp/task-example --json
+orchestune agent workflow check pre-pr --issue 1496 --session-dir .orchestune/tmp/task-example --pr-body .orchestune/tmp/task-example/pr-body.md --json
+orchestune agent workflow check pre-complete --issue 1496 --session-dir .orchestune/tmp/task-example --pr 42 --review-reply .orchestune/tmp/task-example/review-reply.md --json
 ```
 
 | ゲート | 確認する証拠 |
@@ -260,7 +260,7 @@ reviewにはrepository/PR、取得期間、取得前後のHEAD、全ページの
 
 ## 5. handoff-readyタスクのGC（`orchestune gc`）
 
-`orchestune complete` がOutcome Recordを記録し、対象PRがマージされた後、primary checkoutからGC専用コマンドを実行して予約を解放できます。親Issueなしの対話タスクにも使用できます。
+`orchestune agent complete` がOutcome Recordを記録し、対象PRがマージされた後、primary checkoutからGC専用コマンドを実行して予約を解放できます。親Issueなしの対話タスクにも使用できます。
 
 PRのマージは、primary checkout から次のコマンドで行えます（merge commit を作り、ブランチを削除します）。
 
@@ -283,7 +283,7 @@ active回収後もreplay receiptと後続処理の対象・設定情報を保持
 
 既定のプレビューは読み取り専用で、lockも作りません。applyモードではIssueのラベル・コメント・closeを更新し、独立レビューを起動する場合があります。Dispatcher不在でも `orchestune gc --apply` を再実行してpending処理を進められます。cloudレビューには `ORCHESTUNE_ROUTINE_ID` / `ORCHESTUNE_ROUTINE_TOKEN` が必要です。provider不在・起動結果不明ならレビューを保留します。保存済みlaunch/attempt IDをproviderのlookupで照合できる場合は復旧し、不明な起動を二重実行しません。設定されたレビューtimeoutまで起動結果を確認できない場合は人間の確認へ移行し、policyと依存は保留を維持します。レビュー結果コメントには当該operationのmarkerが必要で、一般的な結果ラベルだけではgenerationの承認にしません。
 
-対象のIssueまたはPRがすでに `CLOSED` / `MERGED` のinteractive claim（overrideマージ後に `orchestune complete` が実行されなかった場合など）は、Dispatcherのgcフェーズと `orchestune gc --apply` のどちらでも解放され、後続claimの `footprint_overlap` の原因にならなくなります。解放するのは、interactive所有で、完了journal・stage・完了予約のいずれにも属さず、Forgeから取得した現在の状態が閉じており、`orchestune recover` と同じ検査（repository identity、markerの世代、launch phase、プロセス生存）に問題がない場合だけです。解放ではactiveエントリを削除し、理由 `closed-target:<CLOSED|MERGED>` の `release` recovery receiptを記録します。worktree・ブランチ・claim markerは残すため、未コミットの作業がないことを確認してから手動で削除してください。プレビューでは理由 `closed_target` の `would_release` を表示します。対象がOPENの場合は何もせず、Forgeの取得に失敗した場合は保留します。
+対象のIssueまたはPRがすでに `CLOSED` / `MERGED` のinteractive claim（overrideマージ後に `orchestune agent complete` が実行されなかった場合など）は、Dispatcherのgcフェーズと `orchestune gc --apply` のどちらでも解放され、後続claimの `footprint_overlap` の原因にならなくなります。解放するのは、interactive所有で、完了journal・stage・完了予約のいずれにも属さず、Forgeから取得した現在の状態が閉じており、`orchestune recover` と同じ検査（repository identity、markerの世代、launch phase、プロセス生存）に問題がない場合だけです。解放ではactiveエントリを削除し、理由 `closed-target:<CLOSED|MERGED>` の `release` recovery receiptを記録します。worktree・ブランチ・claim markerは残すため、未コミットの作業がないことを確認してから手動で削除してください。プレビューでは理由 `closed_target` の `would_release` を表示します。対象がOPENの場合は何もせず、Forgeの取得に失敗した場合は保留します。
 
 同じ解決済みstate pathを使うwriterは、上限付き外部操作と保存を含めて共通の再入可能な台帳lockを保持し、物理回収はworktree別claim lockも保持します。異なるstate path間にはこの排他は成立しません。実行中/current worktree、所有者不一致の保護は維持します。`current_worktree` の場合はprimary checkoutから再実行してください。旧 `handed_off_to_gc` は自動昇格せず証跡移行まで保留します。再開可能な公開処理は元のcompletion IDと対応するclaim markerで `complete` から再開してください。
 

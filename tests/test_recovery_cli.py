@@ -148,7 +148,9 @@ def test_abandoned_in_progress_cli_preview_and_held_next_action(monkeypatch, cap
             request.issue_number,
             "held",
             "open PR exists",
-            diagnostics={"next_action": "orchestune claim 2025 --adopt-pr 99 --apply"},
+            diagnostics={
+                "next_action": "orchestune agent claim 2025 --adopt-pr 99 --apply"
+            },
         )
 
     monkeypatch.setattr(cli, "recover_claim", capture_held)
@@ -156,5 +158,5 @@ def test_abandoned_in_progress_cli_preview_and_held_next_action(monkeypatch, cap
     failure_out = capsys.readouterr().out
     assert (
         failure_out.rstrip("\n").splitlines()[-1]
-        == "Next: orchestune claim 2025 --adopt-pr 99 --apply"
+        == "Next: orchestune agent claim 2025 --adopt-pr 99 --apply"
     )

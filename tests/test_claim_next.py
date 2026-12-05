@@ -1,4 +1,4 @@
-"""Tests for `orchestune claim --next`, CAS fallback, rollback, and lease sync."""
+"""Tests for `orchestune agent claim --next`, CAS fallback, rollback, and lease sync."""
 
 from __future__ import annotations
 

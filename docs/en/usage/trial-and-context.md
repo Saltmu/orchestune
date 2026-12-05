@@ -2,7 +2,7 @@
 
 [English](trial-and-context.md) | [日本語](../../ja/usage/trial-and-context.md)
 
-Detailed reference for `orchestune trial` and `orchestune context`. Back to [Usage & Command Reference](../usage.md).
+Detailed reference for `orchestune trial` and `orchestune agent context`. Back to [Usage & Command Reference](../usage.md).
 
 ---
 
@@ -102,16 +102,16 @@ orchestune trial result <TRIAL_ID> --decision keep --repo "<source_root>"
 
 ---
 
-## 2. Launch context (`orchestune context`)
+## 2. Launch context (`orchestune agent context`)
 
-`orchestune context` rebuilds the local index and exports it as JSON. It has no `--apply`, `--no-apply`, or `--dry-run` flag, so it stays out of the preview and apply table at the top. An interactive session does not receive it automatically. The `context.json` file that dispatch writes in the worktree is a separate path.
+`orchestune agent context` rebuilds the local index and exports it as JSON. It has no `--apply`, `--no-apply`, or `--dry-run` flag, so it stays out of the preview and apply table at the top. An interactive session does not receive it automatically. The `context.json` file that dispatch writes in the worktree is a separate path.
 
 ### Rebuild and export
 
 ```bash
-orchestune context rebuild --repository OWNER/REPO --issue 7
-orchestune context export
-orchestune context export --issue 7
+orchestune agent context rebuild --repository OWNER/REPO --issue 7
+orchestune agent context export
+orchestune agent context export --issue 7
 ```
 
 `--db` defaults to `.orchestune/context-index.sqlite3` for both subcommands. `rebuild` requires `--repository` and one of `--parent-issue`, `--issue` (repeatable), or `--since`. A missing selector exits 2. A fetch or write failure exits 1. When the fetch fails, the command does not replace the index, so the existing file remains. Omit `--indexed-at` to use the current UTC time. `--max-pages` must be at least 1.
@@ -149,7 +149,7 @@ Tier 2 drops the target issue before search. Remaining hits below an absolute sc
 - A missing, corrupt, or failed Tier 2 index degrades to 0 hits, as in `Tier 2 missing` above. `context_status` stays `ready` when Tier 1 fits. A readable index with no hits uses `tier2_status` `empty`, which is separate from a missing index.
 - Tail trimming that stays inside the budget uses `tier2_status` `reduced`, `reduction_reason` `tier2_tail_dropped`, and `context_status` `ready`.
 
-In an interactive session, read the JSON from `orchestune context export --issue <issue_number>` before implementation. Do not use it as a substitute for the `context.json` dispatch writes. Keep using `orchestune claim`, completed dependencies, and the stale-read gate.
+In an interactive session, read the JSON from `orchestune agent context export --issue <issue_number>` before implementation. Do not use it as a substitute for the `context.json` dispatch writes. Keep using `orchestune agent claim`, completed dependencies, and the stale-read gate.
 
 ---
 
@@ -173,13 +173,13 @@ Both `init` and `edit` accept:
 
 ---
 
-## 4. Scratch Session Directories (`orchestune scratch`)
+## 4. Scratch Session Directories (`orchestune agent scratch`)
 
 Create a unique, gitignored session directory under `.orchestune/tmp/<artifact>-<issue_or_task>-<UTC timestamp>-<random>/` for transient plans, PR bodies, review replies, and verification artifacts:
 
 ```bash
-orchestune scratch create planning my-task
-orchestune scratch create task 123 --project-dir /path/to/worktree
+orchestune agent scratch create planning my-task
+orchestune agent scratch create task 123 --project-dir /path/to/worktree
 ```
 
 - `artifact`: artifact category such as `planning`, `task`, or `pr`.

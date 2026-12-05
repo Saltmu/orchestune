@@ -139,7 +139,7 @@ Before mutating anything, this command verifies all preconditions and stops with
 - The target issue is `OPEN` and currently holds `status:in-progress`.
 - Local `run_state.json` has no active claim, pending completion reservation, or unhanded-off completion journal entry for the issue (if an active claim exists, it directs you to `--to blocked-human-review`).
 - No local Git worktree exists for a task branch matching the issue.
-- No open PR matches the issue or its task branch (if an open PR exists, it directs you to `orchestune claim <N> --adopt-pr <PR> --apply`).
+- No open PR matches the issue or its task branch (if an open PR exists, it directs you to `orchestune agent claim <N> --adopt-pr <PR> --apply`).
 - No remote task branch for the issue exists on `origin`.
 
 When all preconditions pass with `--apply`, it transitions `status:in-progress` to `--target-status` (`queued` by default, or `blocked-human-review`) and posts an audit comment (`<!-- orchestune:abandoned-in-progress-recovery -->`) recording the verified preconditions.

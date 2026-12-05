@@ -26,7 +26,7 @@ def _positive(value: str) -> int:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="orchestune workflow",
+        prog="orchestune agent workflow",
         description="Read-only advisory workflow evidence; never runs actions.",
     )
     commands = parser.add_subparsers(dest="command", required=True)

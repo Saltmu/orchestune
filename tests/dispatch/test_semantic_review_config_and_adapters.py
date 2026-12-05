@@ -388,8 +388,8 @@ class TestSemanticReviewOperations:
         assert "orchestune-review-judgments" in target.prompt
         assert "SemanticFixResultV1" in target.prompt
         assert "Do not push to `integration/temp-parent-1033`" in target.prompt
-        assert "orchestune claim" in target.prompt
-        assert "orchestune complete" in target.prompt
+        assert "orchestune agent claim" in target.prompt
+        assert "orchestune agent complete" in target.prompt
 
     def test_fix_dispatch_carries_read_context_and_local_launch_paths(
         self, tmp_path: Path

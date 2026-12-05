@@ -96,7 +96,7 @@ class TestDisciplineCheck:
         self, tmp_path: Path
     ) -> None:
         (tmp_path / "AGENTS.md").write_text(
-            "rules\norchestune complete --apply\n", encoding="utf-8"
+            "rules\norchestune agent complete --apply\n", encoding="utf-8"
         )
         diags = run_readiness_checks(tmp_path, {}, True, which_fn=lambda _: None)
         diag = next(d for d in diags if d.code == CODE_READINESS_DISCIPLINE)
@@ -107,7 +107,7 @@ class TestDisciplineCheck:
         self, tmp_path: Path
     ) -> None:
         (tmp_path / "CLAUDE.md").write_text(
-            "rules\norchestune complete --apply\n", encoding="utf-8"
+            "rules\norchestune agent complete --apply\n", encoding="utf-8"
         )
         diags = run_readiness_checks(tmp_path, {}, True, which_fn=lambda _: None)
         diag = next(d for d in diags if d.code == CODE_READINESS_DISCIPLINE)
@@ -120,7 +120,7 @@ class TestDisciplineCheck:
         agents_dir = tmp_path / ".agents"
         agents_dir.mkdir()
         (agents_dir / "AGENTS.md").write_text(
-            "rules\norchestune complete --apply\n", encoding="utf-8"
+            "rules\norchestune agent complete --apply\n", encoding="utf-8"
         )
         diags = run_readiness_checks(tmp_path, {}, True, which_fn=lambda _: None)
         diag = next(d for d in diags if d.code == CODE_READINESS_DISCIPLINE)
@@ -133,7 +133,7 @@ class TestDisciplineCheck:
         wf_dir = tmp_path / ".agents" / "skills" / "workflow-template"
         wf_dir.mkdir(parents=True)
         (wf_dir / "SKILL.md").write_text(
-            "Run `orchestune complete --apply`.\n", encoding="utf-8"
+            "Run `orchestune agent complete --apply`.\n", encoding="utf-8"
         )
         diags = run_readiness_checks(tmp_path, {}, True, which_fn=lambda _: None)
         diag = next(d for d in diags if d.code == CODE_READINESS_DISCIPLINE)
@@ -149,7 +149,7 @@ class TestDisciplineCheck:
         diags = run_readiness_checks(tmp_path, {}, True, which_fn=lambda _: None)
         diag = next(d for d in diags if d.code == CODE_READINESS_DISCIPLINE)
         assert diag.status == "warning"
-        assert "orchestune complete" in diag.message
+        assert "orchestune agent complete" in diag.message
         assert "AGENTS.md" in diag.evidence
         assert "orchestune-readiness" in diag.remediation
 

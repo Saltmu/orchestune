@@ -379,7 +379,7 @@ queued保持とpromotion hold不在を確認してdoneだけを除去します�
 - 人の確認待ち（`status:blocked-human-review` / `status:manual-merge-required`）の
   タスクでは、解除時の通知は「自動では起動しません」と書きます（[#1654](https://github.com/Saltmu/orchestune/issues/1654)）。
   ロックが解除されてもラベルは `status:blocked-human-review` のまま残り、
-  孤立PRの採用は人が `orchestune claim --apply --adopt-pr` で行います。
+  孤立PRの採用は人が `orchestune agent claim --apply --adopt-pr` で行います。
 
 ### 14. 親Issue → `status:blocked-human-review`（子レビューゲートによる停止）
 - 発生元: `orchestune/integrator/steps.py`の`AutoMergeChildIntegrationStep._handle_review_gate_block`
@@ -506,7 +506,7 @@ merged成果物ありのIssueは置換せず、manual reviewとしてpreviewに�
   クラウド実行はクラウド側で停止し、停止を確認してください。ラベル除去だけでは外部実行は止まらず、
   停止未確認の枠は保持されます。
 - 対話型claimをやめたいとき: ラベルは触らず`orchestune recover`（既定はプレビュー）を使います。
-  終わった作業は`orchestune complete`で完了させます。
+  終わった作業は`orchestune agent complete`で完了させます。
 - ラベル更新だけを行いたいとき: `max-launches-per-window = 0`を使います。
 - タイムアウトと外部実行: `task-timeout-seconds`（既定7200）が有効なため、停止を確認できない
   dispatch起動の外部実行は枠を保持したまま`status:blocked-human-review`へ送られます。クラウド側の実行状態と

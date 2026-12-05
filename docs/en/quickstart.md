@@ -103,10 +103,10 @@ For adoption prerequisites, Cloud Routine, or GitHub Actions setup, see [Setup G
 
 ```bash
 # Claim a standalone Issue directly
-orchestune claim <ISSUE_NUMBER> --apply
+orchestune agent claim <ISSUE_NUMBER> --apply
 
 # Pull the next eligible child Issue from a parent EPIC (orchestune-worker flow)
-orchestune claim --next -p <EPIC_NUMBER> --apply --json
+orchestune agent claim --next -p <EPIC_NUMBER> --apply --json
 ```
 
 2. **Implement and run the target repository's CI inside the claimed worktree**
@@ -128,11 +128,11 @@ git push -u origin HEAD
 gh pr create --base <BASE_BRANCH> --title "<PR_TITLE>" --body-file <SESSION_DIR>/pr-body.md
 
 # After recording and posting review judgments in <SESSION_DIR>/review-reply.md, report completion
-orchestune complete --apply --issue <ISSUE_NUMBER> --pr <PR_NUMBER> --result done \
+orchestune agent complete --apply --issue <ISSUE_NUMBER> --pr <PR_NUMBER> --result done \
   --reviewer <claude|codex|skip> --review-reply <SESSION_DIR>/review-reply.md
 ```
 
-For full command options and completion preconditions, see [Usage Reference: Daily development flow](usage.md#daily-development-flow), [`orchestune claim`](usage/claim-and-complete.md#1-claiming-a-task-and-preparing-a-worktree-orchestune-claim), and [`orchestune complete`](usage/claim-and-complete.md#2-local-ci-evidence-storage-and-task-completion-orchestune-complete).
+For full command options and completion preconditions, see [Usage Reference: Daily development flow](usage.md#daily-development-flow), [`orchestune agent claim`](usage/claim-and-complete.md#1-claiming-a-task-and-preparing-a-worktree-orchestune-agent-claim), and [`orchestune agent complete`](usage/claim-and-complete.md#2-local-ci-evidence-storage-and-task-completion-orchestune-agent-complete).
 
 ---
 

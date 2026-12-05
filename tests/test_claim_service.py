@@ -334,7 +334,7 @@ class TestClaimPreflightAndConflictRejections:
         assert outcome.failure is not None
         assert outcome.failure.reason == ClaimFailureReason.ALREADY_IN_PROGRESS
         assert outcome.failure.next_actions == (
-            "orchestune claim 103 --adopt-pr 55 --apply",
+            "orchestune agent claim 103 --adopt-pr 55 --apply",
         )
 
     def test_issue_already_in_progress_with_local_claim_suggests_resume_and_release(
@@ -361,7 +361,7 @@ class TestClaimPreflightAndConflictRejections:
         assert outcome.failure is not None
         assert outcome.failure.reason == ClaimFailureReason.ALREADY_IN_PROGRESS
         assert outcome.failure.next_actions == (
-            "orchestune claim 103 --apply --resume claim-103",
+            "orchestune agent claim 103 --apply --resume claim-103",
             "orchestune recover --issue 103 --to blocked-human-review --apply",
         )
 

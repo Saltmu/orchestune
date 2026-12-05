@@ -12,9 +12,9 @@ Detailed CLI options, schemas, and operational procedures are organized by comma
 | :--- | :--- |
 | [Planning, Provisioning & DAG Validation](usage/planning-and-provision.md) | Decomposition Plan schema, `orchestune provision`, `orchestune-dag`, `orchestune replan`, `orchestune remediate` |
 | [Dispatch, Integration & Monitoring](usage/dispatch-and-integration.md) | `orchestune-dispatch`, integration & review gates, launch control defaults, `orchestune status` |
-| [Claim, Workflow Gates, Completion & GC](usage/claim-and-complete.md) | `orchestune claim`, `orchestune complete`, `orchestune workflow next`, `orchestune workflow check`, `orchestune gc` |
+| [Claim, Workflow Gates, Completion & GC](usage/claim-and-complete.md) | `orchestune agent claim`, `orchestune agent complete`, `orchestune agent workflow next`, `orchestune agent workflow check`, `orchestune gc` |
 | [Recovery & Runtime Maintenance](usage/recovery-and-maintenance.md) | `orchestune recover`, `orchestune maintenance` (`compact` / `prune`) |
-| [Local Trial & Launch Context](usage/trial-and-context.md) | `orchestune trial`, `orchestune context`, `orchestune config`, `orchestune scratch` |
+| [Local Trial & Launch Context](usage/trial-and-context.md) | `orchestune trial`, `orchestune agent context`, `orchestune config`, `orchestune agent scratch` |
 
 ## Preview and apply quick reference
 
@@ -22,8 +22,8 @@ The behavior of a command run with no extra option, and the option that switches
 
 | Command | With no option | Switching option |
 | :--- | :--- | :--- |
-| `orchestune claim` | Preview | `--apply` to apply |
-| `orchestune complete` | Preview | `--apply` to apply |
+| `orchestune agent claim` | Preview | `--apply` to apply |
+| `orchestune agent complete` | Preview | `--apply` to apply |
 | `orchestune gc` | Preview | `--apply` to apply |
 | `orchestune provision` | Preview | `--apply` to apply |
 | `orchestune dispatch` | Preview | `--apply` to apply |
@@ -50,10 +50,10 @@ Add `--apply` to mutating calls in existing Actions workflows and scripts. Remov
 The flow for one Issue. For command details see [Claim, Workflow Gates, Completion & GC](usage/claim-and-complete.md) (`claim`, `complete`, `gc`).
 
 ```bash
-orchestune claim <N>   # validate before starting (optional)
-orchestune claim --apply <N>              # start and create the worktree
+orchestune agent claim <N>   # validate before starting (optional)
+orchestune agent claim --apply <N>              # start and create the worktree
 # implement, run local CI, open the PR and handle review in the worktree
-orchestune complete --apply --issue <N> --pr <PR> --result done --reviewer <claude|codex|skip> --review-reply <session-dir>/review-reply.md
+orchestune agent complete --apply --issue <N> --pr <PR> --result done --reviewer <claude|codex|skip> --review-reply <session-dir>/review-reply.md
 gh pr merge <PR> --merge --delete-branch   # merge from the primary checkout
 orchestune gc          # inspect which reservations are released
 orchestune gc --apply                     # release the reservations

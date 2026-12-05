@@ -119,7 +119,7 @@ def _selected(
     active = state.active_worktrees.get(str(issue_number))
     if active is None or active.claim.claim_id != claim_id:
         raise ValueError(
-            f"Claim generation changed or active claim is absent; for an eligible orphan PR, preview orchestune claim {issue_number} --adopt-pr <PR>"
+            f"Claim generation changed or active claim is absent; for an eligible orphan PR, preview orchestune agent claim {issue_number} --adopt-pr <PR>"
         )
     _assert_restartable_owner(active)
     _, problem = inspect_claim(active, state, workspace, cwd, restore_marker=False)
@@ -450,7 +450,7 @@ def _resolve_restart_claim_id(
     active_entry = state.active_worktrees.get(str(issue_number))
     if active_entry is None or not active_entry.claim.claim_id:
         raise ValueError(
-            f"Claim generation changed or active claim is absent; for an eligible orphan PR, preview orchestune claim {issue_number} --adopt-pr <PR>"
+            f"Claim generation changed or active claim is absent; for an eligible orphan PR, preview orchestune agent claim {issue_number} --adopt-pr <PR>"
         )
     return active_entry.claim.claim_id
 

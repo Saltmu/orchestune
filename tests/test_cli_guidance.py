@@ -78,7 +78,7 @@ def test_placeholder_is_not_an_executable_command() -> None:
             actions=(
                 GuidanceAction(
                     description="claim する",
-                    argv=("orchestune", "claim", "<issue>"),
+                    argv=("orchestune", "agent", "claim", "<issue>"),
                 ),
             )
         )

@@ -1,6 +1,6 @@
 # オペレーター完了および GC ライフサイクル
 
-ディスパッチャーが起動した worktree（`owner_kind=dispatch`）および対話的に claim した worktree（`owner_kind=interactive`）では、タスクの結果を確定する際に `orchestune complete` を実行します。これにより固定フォーマットの Outcome が投稿され、結果ラベルが確認され、永続的な handoff / replay 証跡が保存されたうえで worktree が保持されます。完了処理の一部として worktree を削除してはいけません。ディスパッチャーが起動した worktree は dispatch サイクルが処理します。対話的タスクの PR がマージされた後は、プライマリチェックアウトからローカルの GC コマンドを実行してください。
+ディスパッチャーが起動した worktree（`owner_kind=dispatch`）および対話的に claim した worktree（`owner_kind=interactive`）では、タスクの結果を確定する際に `orchestune agent complete` を実行します。これにより固定フォーマットの Outcome が投稿され、結果ラベルが確認され、永続的な handoff / replay 証跡が保存されたうえで worktree が保持されます。完了処理の一部として worktree を削除してはいけません。ディスパッチャーが起動した worktree は dispatch サイクルが処理します。対話的タスクの PR がマージされた後は、プライマリチェックアウトからローカルの GC コマンドを実行してください。
 
 ```bash
 orchestune gc
@@ -31,7 +31,7 @@ orchestune recover --issue <N> --reason "moved to another VM" --allow-repo-misma
 
 再起動を適用すると、旧 Outcome・ジャーナル・リプレイレシートが保持され、ブランチ・worktree・footprint を維持したまま新しい世代が割り当てられるため、別途 claim し直すことなく報告された worktree 内で作業を継続できます。中断された公開処理を再度世代交代させずに調停するには、同じリクエストで再試行してください（古い `--completion-id` は引き続き不変の結果をリプレイします）。
 
-`blocked` の Outcome が handed off されている停止済みのローカル `dispatch` claim についても、`orchestune recover --issue <N> --apply` で自動的に `interactive` として引き継ぐことができます（解放して再キューする場合は `--to queued --apply` を指定して `orchestune claim <N> --apply` を実行します）。保留中の公開処理、稼働中のワーカー、外部／クラウドの claim、footprint 外の変更がある場合は拒否されます。CI／レビューゲートは引き続き適用されるため、`done` にする前に現在のクリーンな HEAD に対する CI 成功が必要です。
+`blocked` の Outcome が handed off されている停止済みのローカル `dispatch` claim についても、`orchestune recover --issue <N> --apply` で自動的に `interactive` として引き継ぐことができます（解放して再キューする場合は `--to queued --apply` を指定して `orchestune agent claim <N> --apply` を実行します）。保留中の公開処理、稼働中のワーカー、外部／クラウドの claim、footprint 外の変更がある場合は拒否されます。CI／レビューゲートは引き続き適用されるため、`done` にする前に現在のクリーンな HEAD に対する CI 成功が必要です。
 
 中断から再開する場合は、続行前に明示的なセッション・claim/Issue・Git 状態・PR・証跡を再読み込みしてください。中断前に表示されたステージだけでは現在の準備完了状態は保証されず、世代や worktree が変化している場合は調停が必要です。
 
@@ -39,5 +39,5 @@ orchestune recover --issue <N> --reason "moved to another VM" --allow-repo-misma
 
 Issue 本文を編集しても、すでに取得済みの予約は縮小・拡大されません。すでに claim 済みのタスクでは、Step 2.6 に進んで宣言内容と保持中の予約を調停してください。他タスクの予約を解放したり、保持中のスコープ外へ書き込んだりしてはいけません。ファイル予約を超えて追加ファイルが必要になった場合は、編集を停止したうえで次のように対応してください。
 
-- **対話的 claim**: 必要なファイルを Issue の `footprint` に追記し、`orchestune claim <issue_number> --apply --amend-footprint` を実行します（プレビューのみの場合は `--apply` を省略）。これにより、保持中の予約が Issue の footprint と worktree 内で変更済みのファイルを含む範囲へ拡張されるか、競合するタスクを報告して変更を行わずに終了します。競合時は重複する変更を元に戻すか該当タスクの完了を待ってください。別の対話的予約との重複は新規 claim 時と同様に警告のみとなります。スコープの縮小や他タスクが保持しているファイルの取得には使用しないでください。
-- **ローカルディスパッチャー起動タスク**: 予約外のファイルを変更する前に、`orchestune claim <issue_number> --apply --amend-footprint --add-path <path>...` を実行してください（Issue の footprint を直接編集しないでください。amend が自動更新します）。別の dispatch 予約との競合で拒否された場合、またはローカル claim を利用できないクラウド環境で実行している場合は、代わりに `orchestune complete --apply --issue <issue_number> --result blocked --reason footprint-expansion-required` を実行してください。
+- **対話的 claim**: 必要なファイルを Issue の `footprint` に追記し、`orchestune agent claim <issue_number> --apply --amend-footprint` を実行します（プレビューのみの場合は `--apply` を省略）。これにより、保持中の予約が Issue の footprint と worktree 内で変更済みのファイルを含む範囲へ拡張されるか、競合するタスクを報告して変更を行わずに終了します。競合時は重複する変更を元に戻すか該当タスクの完了を待ってください。別の対話的予約との重複は新規 claim 時と同様に警告のみとなります。スコープの縮小や他タスクが保持しているファイルの取得には使用しないでください。
+- **ローカルディスパッチャー起動タスク**: 予約外のファイルを変更する前に、`orchestune agent claim <issue_number> --apply --amend-footprint --add-path <path>...` を実行してください（Issue の footprint を直接編集しないでください。amend が自動更新します）。別の dispatch 予約との競合で拒否された場合、またはローカル claim を利用できないクラウド環境で実行している場合は、代わりに `orchestune agent complete --apply --issue <issue_number> --result blocked --reason footprint-expansion-required` を実行してください。

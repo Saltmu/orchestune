@@ -116,7 +116,7 @@ orchestune recover --issue <N> --to blocked-human-review --reason "requires manu
 - 対象 Issue が `OPEN` であり、`status:in-progress` ラベルが付与されていること。
 - ローカル `run_state.json` に当該 Issue のアクティブな claim、未完了の completion reservation、または未 handoff の completion journal エントリが存在しないこと（存在する場合は `--to blocked-human-review` を案内）。
 - ローカルに当該 Issue のタスクブランチ用 Git worktree が存在しないこと。
-- 当該 Issue またはタスクブランチに紐づくオープン PR が存在しないこと（存在する場合は `orchestune claim <N> --adopt-pr <PR> --apply` を案内）。
+- 当該 Issue またはタスクブランチに紐づくオープン PR が存在しないこと（存在する場合は `orchestune agent claim <N> --adopt-pr <PR> --apply` を案内）。
 - `origin` に当該 Issue のリモートタスクブランチが存在しないこと。
 
 すべての前提条件を満たした状態で `--apply` を実行すると、`status:in-progress` を `--target-status`（既定 `queued`、または `blocked-human-review`）へ遷移させ、確認済み前提条件を記録した監査コメント（`<!-- orchestune:abandoned-in-progress-recovery -->`）を Issue に投稿します。

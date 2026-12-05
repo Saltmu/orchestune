@@ -16,8 +16,8 @@ three unsuccessful analysis attempts.
 ## 9. Mandatory CI verification
 Before committing or pushing, verify according to the configured `ci-evidence-source`:
 - `ci-evidence-source = "remote"`: run `./scripts/local-ci.sh --mode pre-push` (Windows `.\scripts\local-ci.ps1 -Mode pre-push`) locally before pushing (runs `ruff`, `mypy`, impacted + contract `pytest`, `detect_bloat.py`, `gitleaks` without full promotion or `ci_evidence.json`),
-  then push the clean committed HEAD and wait for GitHub Actions Required Checks on the PR before `orchestune complete`.
-- `ci-evidence-source = "local-fast-and-remote"`: run `./scripts/local-ci.sh --mode fast` (Windows `.\\scripts\\local-ci.ps1 -Mode fast`) on the clean final committed HEAD, then wait for remote Required Checks before `orchestune complete`.
+  then push the clean committed HEAD and wait for GitHub Actions Required Checks on the PR before `orchestune agent complete`.
+- `ci-evidence-source = "local-fast-and-remote"`: run `./scripts/local-ci.sh --mode fast` (Windows `.\\scripts\\local-ci.ps1 -Mode fast`) on the clean final committed HEAD, then wait for remote Required Checks before `orchestune agent complete`.
 - `ci-evidence-source = "local"` (default / offline): run `./scripts/local-ci.sh` (`--mode full`, Windows `.\\scripts\\local-ci.ps1`) and confirm zero errors.
 - Baseline-aware check: `uv run python scripts/ci_baseline.py check` (append `--ci-command ...` on Windows).
 - Quality gates: `uv run ruff format`, `uv run ruff check --fix`, `uv run mypy orchestune tests`, and

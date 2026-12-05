@@ -239,7 +239,7 @@ def test_isolated_installation_and_skills_portability(
     assert "status" in res_help.stdout
 
     res_scratch_help = subprocess.run(
-        [str(venv_orchestune), "scratch", "--help"],
+        [str(venv_orchestune), "agent", "scratch", "--help"],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -247,7 +247,7 @@ def test_isolated_installation_and_skills_portability(
     )
     assert (
         res_scratch_help.returncode == 0
-    ), f"orchestune scratch --help failed: {res_scratch_help.stderr}"
+    ), f"orchestune agent scratch --help failed: {res_scratch_help.stderr}"
 
     res_version = subprocess.run(
         [str(venv_orchestune), "--version"],

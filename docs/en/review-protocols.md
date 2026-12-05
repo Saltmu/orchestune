@@ -27,7 +27,7 @@ The MCP client, not the offline CLI, posts one combined normal PR comment (`issu
    `repository`, `reviewer`, `round`, `trigger_id`, `triggered_at`, `requested_head_sha`, `current_head_sha`, `reviewed_head_sha` and `review_target_sha` come from the posted trigger and the MCP evidence with the online meanings (`review_commit`, `trigger_head_verified` only when the trigger head equals the fetched head, else `unknown`);
    past rounds, later edits, inline comments of past reviews, trigger comments and telemetry are not this round's result. Round n >= 2 also validates the table inside the posted trigger body (`reply_validation`; an optional `--body-file` must match it).
    Exit 0 is acquisition only; Exit 11/30: re-fetch and re-evaluate without another trigger; a past round is context, never for completion.
-   If Step 5/6 conditions are unmet or the PR HEAD changed after the snapshot, do not advance to done: `orchestune complete` re-verifies fresh evidence itself, so this JSON never passes the gate alone.
+   If Step 5/6 conditions are unmet or the PR HEAD changed after the snapshot, do not advance to done: `orchestune agent complete` re-verifies fresh evidence itself, so this JSON never passes the gate alone.
 
 ## Terminal judgment posting (round limit)
 
@@ -57,6 +57,6 @@ parent_issue_number: null
    Otherwise start `review-reply.md` with `<!-- orchestune:review-reply -->` as the first non-blank line, then `Round X/5` and the `orchestune-review-judgments` block for round r; never include `@<bot> review`, trigger, round, head or selection markers, preventing re-review.
    Post once: CLI/gh via `gh pr comment <PR_NUMBER> --body-file <session-dir>/review-reply.md`; GitHub MCP backend via `issue_comments` with that file's body.
 4. Verify & complete: save the returned comment id and URL. If the posting response is unknown, re-fetch and check before any action; never resend without verification.
-   After confirming posting, run `orchestune complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> --review-reply <session-dir>/review-reply.md`; the gate re-validates each follow-up (a lookup failure is `evidence_missing`) and records `required_deferred`. If `complete` fails, do not repost.
-5. Fallback (blocked): when HEAD already differs from the reviewed HEAD after the final round (a skipped step, noticed via Exit 12, or a trigger beyond the limit), the done gate rejects it as head mismatch: post the final judgments as above, then run `orchestune complete --apply --issue <N> --result blocked --reason review-round-limit`.
+   After confirming posting, run `orchestune agent complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> --review-reply <session-dir>/review-reply.md`; the gate re-validates each follow-up (a lookup failure is `evidence_missing`) and records `required_deferred`. If `complete` fails, do not repost.
+5. Fallback (blocked): when HEAD already differs from the reviewed HEAD after the final round (a skipped step, noticed via Exit 12, or a trigger beyond the limit), the done gate rejects it as head mismatch: post the final judgments as above, then run `orchestune agent complete --apply --issue <N> --result blocked --reason review-round-limit`.
    A limit lowered with `--max-rounds` is not the final round: its exhaustion ends in this blocked escalation, never in deferred required findings.

@@ -56,7 +56,7 @@ As an exception, a human may load this skill directly if they only want to re-ru
    For machine processing, create a fresh session directory with the scratch CLI and specify its unused file via `ORCHESTUNE_DISPATCH_REPORT_PATH` (relative paths use invocation cwd). Preserve the exit code before reading even a failed run's report:
 
    ```bash
-   session_dir=$(orchestune scratch create dispatch-result <parent_issue_number>)
+   session_dir=$(orchestune agent scratch create dispatch-result <parent_issue_number>)
    result_path="$session_dir/dispatch-result.json"
    dispatch_code=0
    ORCHESTUNE_DISPATCH_REPORT_PATH="$result_path" orchestune-dispatch --apply -p <parent_issue_number> || dispatch_code=$?
@@ -65,7 +65,7 @@ As an exception, a human may load this skill directly if they only want to re-ru
    ```
 
    ```powershell
-   $sessionDir = orchestune scratch create dispatch-result <parent_issue_number>
+   $sessionDir = orchestune agent scratch create dispatch-result <parent_issue_number>
    $resultPath = Join-Path $sessionDir 'dispatch-result.json'
    $env:ORCHESTUNE_DISPATCH_REPORT_PATH = $resultPath
    $savedPreference = $PSNativeCommandUseErrorActionPreference
