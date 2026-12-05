@@ -23,20 +23,9 @@ from orchestune.infra.git_cli import run_git
 
 
 @pytest.fixture
-def git_repo_with_worktree(tmp_path: Path) -> tuple[Path, Path]:
+def git_repo_with_worktree(tmp_path: Path, git_repo_factory) -> tuple[Path, Path]:
     """Create a primary git repo and a linked worktree for testing."""
-    primary_repo = tmp_path / "primary_repo"
-    primary_repo.mkdir()
-
-    # git init
-    run_git(["init", "-b", "main"], cwd=primary_repo)
-    run_git(["config", "user.name", "Test User"], cwd=primary_repo)
-    run_git(["config", "user.email", "test@example.com"], cwd=primary_repo)
-
-    # Initial commit so HEAD exists
-    (primary_repo / "README.md").write_text("hello")
-    run_git(["add", "README.md"], cwd=primary_repo)
-    run_git(["commit", "-m", "initial commit"], cwd=primary_repo)
+    primary_repo = git_repo_factory("primary_repo")
 
     # Create a linked worktree
     linked_worktree = tmp_path / "linked_worktree"

@@ -246,15 +246,9 @@ def test_run_git_keeps_core_filemode_command_override(tmp_path: Path):
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX chmod is unavailable on Windows")
 def test_chmod_does_not_stage_executable_mode_without_explicit_git_option(
-    tmp_path: Path,
+    git_repo_factory,
 ):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    assert _git(["init", "-q"], repo).returncode == 0
-    assert _git(["config", "user.name", "test-bot"], repo).returncode == 0
-    assert (
-        _git(["config", "user.email", "test-bot@example.invalid"], repo).returncode == 0
-    )
+    repo = git_repo_factory("repo")
 
     script = repo / "mode.sh"
     script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
