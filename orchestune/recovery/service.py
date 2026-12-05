@@ -312,6 +312,11 @@ def _preview_active_check(
     return None
 
 
+_HELD_PLAN_ACTIONS = frozenset(
+    {"refuse_active", "refuse_incompatible", "confirm_external_stopped"}
+)
+
+
 def _preview_result(
     request: RecoveryRequest,
     workspace: ClaimWorkspace,
@@ -322,7 +327,7 @@ def _preview_result(
     forge: Forge | None,
 ) -> RecoveryResult:
     diag = _plan_diagnostics(obs, plan)
-    if plan.action == "refuse_active":
+    if plan.action in {"refuse_active", "refuse_incompatible"}:
         return RecoveryResult(False, request.issue_number, "held", plan.reason, diag)
     if plan.action == "recover_external":
         return recover_external(request, workspace, cwd, reason=plan.reason)
@@ -366,7 +371,7 @@ def _execute_plan(
     forge: Forge | None,
 ) -> RecoveryResult:
     diag = _plan_diagnostics(obs, plan)
-    if plan.action in {"refuse_active", "confirm_external_stopped"}:
+    if plan.action in _HELD_PLAN_ACTIONS:
         return RecoveryResult(False, request.issue_number, "held", plan.reason, diag)
     if plan.requires_allow_repo_mismatch:
         return RecoveryResult(False, request.issue_number, "held", plan.reason, diag)

@@ -295,7 +295,7 @@ def _has_restart_receipt(
 ) -> bool:
     return bool(
         claim_id is not None
-        and active.completion.completion_id is None
+        and not has_completion_reservation(active)
         and any(
             isinstance(value, RestartBlockedReceipt)
             and value.repository_id == workspace.repository_identity
@@ -657,6 +657,32 @@ def _plan_active_claim(
     return _plan_mismatch_or_release(obs, request, diag)
 
 
+def _plan_abandoned_in_progress(
+    obs: RecoveryObservation, request: RecoveryRequest, diag: dict[str, Any]
+) -> RecoveryPlan:
+    issue = obs.issue_number
+    if request.to not in {"auto", "queued", "blocked-human-review"}:
+        return RecoveryPlan(
+            action="refuse_incompatible",
+            reason=f"--to {request.to} is incompatible with orphaned status:in-progress issue (no active claim or worktree)",
+            summary=f"Cannot perform --to {request.to}: no active claim or worktree found for orphaned status:in-progress issue.",
+            next_command=f"orchestune recover --issue {issue} --to queued --apply",
+            diagnostics=diag,
+        )
+    target_status = (
+        "blocked-human-review" if request.to == "blocked-human-review" else "queued"
+    )
+    return RecoveryPlan(
+        action="release_abandoned_in_progress",
+        reason=request.reason
+        or f"orphaned status:in-progress issue with no claim/worktree/branch/PR; transition to status:{target_status}",
+        summary=f"Orphaned status:in-progress issue detected; transition to status:{target_status}.",
+        next_command=f"orchestune recover --issue {issue} --apply",
+        target_status=target_status,
+        diagnostics=diag,
+    )
+
+
 def _plan_inactive_issue(
     obs: RecoveryObservation, request: RecoveryRequest, diag: dict[str, Any]
 ) -> RecoveryPlan:
@@ -669,18 +695,7 @@ def _plan_inactive_issue(
         and not obs.remote_task_branches
         and obs.remote_check_error is None
     ):
-        target_status = (
-            "blocked-human-review" if request.to == "blocked-human-review" else "queued"
-        )
-        return RecoveryPlan(
-            action="release_abandoned_in_progress",
-            reason=request.reason
-            or f"orphaned status:in-progress issue with no claim/worktree/branch/PR; transition to status:{target_status}",
-            summary=f"Orphaned status:in-progress issue detected; transition to status:{target_status}.",
-            next_command=f"orchestune recover --issue {issue} --apply",
-            target_status=target_status,
-            diagnostics=diag,
-        )
+        return _plan_abandoned_in_progress(obs, request, diag)
     if obs.existing_release_receipt_key is not None:
         if request.to == "blocked-human-review":
             return RecoveryPlan(

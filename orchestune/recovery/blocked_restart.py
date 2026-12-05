@@ -26,6 +26,7 @@ from orchestune.labels import StatusLabel
 from orchestune.ledger.active_codec import (
     encode_active_worktree,
 )
+from orchestune.ledger.active_lifecycle import has_completion_reservation
 from orchestune.ledger.active_records import ActiveCompletionJournal, LaunchInfo
 from orchestune.ledger.completion_reservations import completion_handoff_matches_active
 from orchestune.ledger.recovery_receipts import (
@@ -148,7 +149,7 @@ def _find_restart_receipt(
             raise ValueError("Invalid restart receipt phase")
         return direct
     active = state.active_worktrees.get(str(issue_number))
-    if active is not None and active.completion.completion_id is not None:
+    if active is not None and has_completion_reservation(active):
         return None
     for value in reversed(list(state.recovery_receipts.values())):
         if (

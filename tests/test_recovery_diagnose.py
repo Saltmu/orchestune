@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
+import pytest
+
 from orchestune.labels import StatusLabel
 from orchestune.models import IssueRecord, PrRecord
 from orchestune.recovery.cli import main
@@ -537,3 +539,36 @@ def test_reconcile_release_to_review_with_existing_release_receipt(local_claim):
     assert res.success
     assert res.action == "released_to_review"
     assert StatusLabel.BLOCKED_HUMAN_REVIEW.value in forge.labels
+
+
+@pytest.mark.parametrize("target", ["restore-marker", "restart"])
+def test_orphaned_in_progress_rejects_incompatible_targets(local_claim, target: str):
+    import subprocess
+
+    workspace, _active, _worktree = local_claim
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(workspace.repository_root),
+            "remote",
+            "add",
+            "origin",
+            str(workspace.repository_root),
+        ],
+        check=True,
+    )
+    forge = _FakeForge(
+        state="OPEN",
+        labels=(StatusLabel.IN_PROGRESS.value,),
+    )
+    for apply_flag in (False, True):
+        res = recover_claim(
+            RecoveryRequest(issue_number=99, to=target, apply=apply_flag),
+            cwd=workspace.repository_root,
+            forge=forge,
+        )
+        assert not res.success
+        assert res.action == "held"
+        assert target in res.reason
+        assert forge.labels == [StatusLabel.IN_PROGRESS.value]
