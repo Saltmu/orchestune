@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, cast
 
 from orchestune.consistency.models import (
@@ -28,28 +29,16 @@ from orchestune.consistency.supervisor import (
 )
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import (
-    AbandonedExternalExecutionHeldCompletion,
-    AbandonmentPersistenceFailureCompletion,
-    ChangesRequestedEscalationCompletion,
-    CompletingExcludedCompletion,
-    CompletionEvent,
-    ConfirmedExternalExecutionHeldCompletion,
     DeviationEvent,
-    EarlyDeathRequeuedCompletion,
-    ExternalExecutionHeldCompletion,
-    InteractiveExcludedCompletion,
     PromotionEvent,
-    ReclaimedCompletion,
-    ReviewTimeoutRequeuedCompletion,
-    StaleEntryDiscardedCompletion,
-    TaskWorktreeCompletion,
-    UsageLimitCompletion,
-    WorktreeCompletion,
 )
 from orchestune.dispatch.cycle.run import CycleReport
 from orchestune.dispatch.reporting.summary import (
+    InProgressTaskSummary,
     merge_skips,
+    render_completions_markdown,
     render_forge_warnings_markdown,
+    render_in_progress_markdown,
     render_skipped_markdown,
 )
 from orchestune.dispatch.result import PhaseResult, PhaseStatus
@@ -61,7 +50,9 @@ from orchestune.forge import Forge, ForgeAuthError
 from orchestune.integrator.parent_completion import process_parent_completion
 from orchestune.integrator.types import IntegrationStatus
 from orchestune.issue_notice import NoticeOutcome, post_notice_if_changed
-from orchestune.models import Usage
+from orchestune.issue_parsing import parse_task_from_issue
+from orchestune.labels import StatusLabel
+from orchestune.ledger.run_state import load_run_state_readonly
 
 
 def _run_best_effort_phase(
@@ -141,54 +132,106 @@ def _noteworthy_deviation_events(report: CycleReport) -> list[DeviationEvent]:
     ]
 
 
-def _completion_item_fields(
-    event: CompletionEvent,
-) -> tuple[int, str | None, str, Usage | None]:
-    if isinstance(
-        event,
-        WorktreeCompletion
-        | EarlyDeathRequeuedCompletion
-        | ReviewTimeoutRequeuedCompletion,
-    ):
-        return event.issue_number, event.subtask_id, event.action, event.usage
-    if isinstance(
-        event,
-        TaskWorktreeCompletion
-        | ExternalExecutionHeldCompletion
-        | ConfirmedExternalExecutionHeldCompletion
-        | AbandonedExternalExecutionHeldCompletion
-        | InteractiveExcludedCompletion
-        | CompletingExcludedCompletion
-        | ReclaimedCompletion
-        | StaleEntryDiscardedCompletion
-        | AbandonmentPersistenceFailureCompletion
-        | UsageLimitCompletion,
-    ):
-        return event.issue_number, event.subtask_id, event.action, None
-    if isinstance(event, ChangesRequestedEscalationCompletion):
-        return event.issue_number, event.subtask_id, event.action, None
-    return event.issue_number, None, event.action, None
-
-
 def _format_promotion_item(event: PromotionEvent) -> str:
     """#1296: a late report is not a promotion of this cycle; say so."""
     note = "（以前のcycleの昇格を検証）" if event.recovered else ""
     return f"`{event.to_dict()}`{note}"
 
 
-def _format_completion_item(event: CompletionEvent) -> str:
-    issue_num, subtask_id, action, usage = _completion_item_fields(event)
+def _active_worktrees_by_issue(run_state_path: Path | None) -> dict[int, Any]:
+    if run_state_path is None or not run_state_path.exists():
+        return {}
+    try:
+        state = load_run_state_readonly(run_state_path)
+    except Exception:  # noqa: BLE001 - best-effort enrichment
+        return {}
+    return {
+        active.core.issue_number: active for active in state.active_worktrees.values()
+    }
 
-    if not (issue_num and subtask_id):
-        return f"`{event.to_dict()}`"
 
-    prefix = f"Issue #{issue_num}（`{subtask_id}`）"
-    if usage is not None:
-        model = usage.model or "不明"
-        tokens = usage.total_tokens
-        tokens_str = f"{tokens:,} tokens" if tokens is not None else "不明"
-        return f"{prefix}: `{action}` [Model: `{model}`, Tokens: **{tokens_str}**]"
-    return f"{prefix}: `{action}` [Model: `不明`, Tokens: **不明**]"
+def _in_progress_summary(
+    issue_number: int, subtask_id: str | None, active: Any | None
+) -> InProgressTaskSummary:
+    claim = getattr(active, "claim", None)
+    core = getattr(active, "core", None)
+    return InProgressTaskSummary(
+        issue_number=issue_number,
+        subtask_id=subtask_id,
+        owner_kind=getattr(claim, "owner_kind", None),
+        branch=getattr(core, "branch", None),
+    )
+
+
+_FINISHED_IN_CYCLE_ACTIONS = frozenset(
+    {
+        "completed",
+        "completed_no_commits",
+        "completed_orphaned_pr",
+        "completed_without_outcome",
+        "already_merged",
+        "blocked_base_branch_red",
+        "escalated_base_branch_red",
+        "blocked_review_timeout",
+        "not_needed",
+        "not_needed_review_dispatched",
+        "abandoned_pr_requeued",
+        "escalated_reclaim_limit_exceeded",
+        "usage_limit_requeued",
+        "usage_limit_escalated",
+        "early_death_requeued",
+        "gc_reclaimed",
+        "stale_active_entry_discarded",
+        "escalated_due_to_changes_requested",
+        "gc_released_interactive_closed_target",
+    }
+)
+
+
+def _collect_in_progress_tasks(
+    report: CycleReport, run_state_path: Path | None = None
+) -> list[InProgressTaskSummary]:
+    """`discovered_children` と `selected` から重複なく進行中タスクを抽出する。"""
+    active_by_issue = _active_worktrees_by_issue(run_state_path)
+    selected_ids = {task.issue_number for task in report.selected}
+    finished_in_cycle = {
+        getattr(event, "issue_number", None)
+        for event in report.completion_events
+        if getattr(event, "action", None) in _FINISHED_IN_CYCLE_ACTIONS
+    } - selected_ids
+    by_issue: dict[int, InProgressTaskSummary] = {}
+
+    for issue in report.discovered_children or ():
+        if (
+            issue.state.upper() != "OPEN"
+            or StatusLabel.IN_PROGRESS not in issue.labels
+            or issue.number in finished_in_cycle
+        ):
+            continue
+        subtask_id: str | None = None
+        try:
+            subtask_id = parse_task_from_issue(issue).subtask_id or None
+        except Exception:  # noqa: BLE001 - best-effort parsing
+            subtask_id = None
+        by_issue[issue.number] = _in_progress_summary(
+            issue.number, subtask_id, active_by_issue.get(issue.number)
+        )
+
+    for task in report.selected:
+        existing = by_issue.get(task.issue_number)
+        if existing is not None:
+            if existing.subtask_id is None and task.subtask_id:
+                by_issue[task.issue_number] = replace(
+                    existing, subtask_id=task.subtask_id
+                )
+            continue
+        by_issue[task.issue_number] = _in_progress_summary(
+            task.issue_number,
+            task.subtask_id or None,
+            active_by_issue.get(task.issue_number),
+        )
+
+    return [by_issue[num] for num in sorted(by_issue)]
 
 
 _NORMAL_INTEGRATION_STATUSES = frozenset(
@@ -301,12 +344,19 @@ def _render_integration_status_markdown(
     return lines
 
 
+def _bullet_section_lines(header: str, items: Sequence[str]) -> list[str]:
+    if not items:
+        return []
+    return [f"### {header}", *(f"- {item}" for item in items), ""]
+
+
 def _format_event_log_comment(
     report: CycleReport,
     deviation_events: list[DeviationEvent],
     child_review_gate: str = "required",
     integrator_report: Any | None = None,
     parent_issue_number: int | None = None,
+    in_progress_tasks: Sequence[InProgressTaskSummary] | None = None,
 ) -> str:
     lines = ["## 🤖 Orchestune Dispatch Cycle Report\n"]
     if child_review_gate == "off":
@@ -315,41 +365,37 @@ def _format_event_log_comment(
             "> **Child Review Gate is OFF**: 子タスクのレビュー合格証跡の検証は行われません。\n"
         )
     lines.append(f"Quota slots available: **{report.quota_slots_available}**\n")
-
-    sections = [
-        (
+    resolved_in_progress = (
+        list(in_progress_tasks)
+        if in_progress_tasks is not None
+        else _collect_in_progress_tasks(report)
+    )
+    lines.extend(render_in_progress_markdown(resolved_in_progress))
+    lines.extend(
+        _bullet_section_lines(
             "🚀 選定タスク（Selected）",
             [f"Issue #{t.issue_number}（`{t.subtask_id}`）" for t in report.selected],
-        ),
-        (
+        )
+    )
+    lines.extend(
+        _bullet_section_lines(
             "⚠️ footprint逸脱イベント（Deviation）",
             [f"`{event.to_dict()}`" for event in deviation_events],
-        ),
-        (
-            "✅ 完了イベント（Completion）",
-            [_format_completion_item(event) for event in report.completion_events],
-        ),
-        (
+        )
+    )
+    lines.extend(render_completions_markdown(report.completion_events))
+    lines.extend(
+        _bullet_section_lines(
             "⬆️ 昇格イベント（Promotion）",
             [_format_promotion_item(event) for event in report.promotion_events],
-        ),
-    ]
-    for header, items in sections:
-        if not items:
-            continue
-        lines.append(f"### {header}")
-        lines.extend(f"- {item}" for item in items)
-        lines.append("")
-
+        )
+    )
     lines.extend(
         _render_integration_status_markdown(
             integrator_report, parent_issue_number=parent_issue_number
         )
     )
-
-    # #787: 未選定タスクの有無は`_post_event_log_comment`の投稿要否
-    # (`has_events`)には算入しない。未選定は毎サイクル起こりうるため、算入すると
-    # 何も動いていないサイクルでも親Issueにコメントが積み上がる。
+    # #787: 未選定タスクの有無は`_post_event_log_comment`の投稿要否には算入しない。
     lines.extend(
         render_skipped_markdown(merge_skips(report.skips, report.scheduling_decisions))
     )
@@ -392,24 +438,88 @@ def _merge_cycle_reports_for_comment(
     )
 
 
-def _has_duplicate_integration_status_comment(
-    forge: Forge, parent_issue_number: int, integration_block: str
-) -> bool:
-    if not integration_block:
-        return False
+def _latest_cycle_report_body(forge: Forge, parent_issue_number: int) -> str | None:
     try:
         comments = forge.list_comments(parent_issue_number)
     except Exception:  # noqa: BLE001 - best-effort deduplication
-        return False
+        return None
     if not isinstance(comments, list):
-        return False
+        return None
     for comment in reversed(comments):
         if not isinstance(comment, dict):
             continue
         body = comment.get("body")
         if isinstance(body, str) and "## 🤖 Orchestune Dispatch Cycle Report" in body:
-            return integration_block in body
-    return False
+            return body
+    return None
+
+
+def _has_duplicate_integration_status_comment(
+    forge: Forge, parent_issue_number: int, integration_block: str
+) -> bool:
+    if not integration_block:
+        return False
+    latest_body = _latest_cycle_report_body(forge, parent_issue_number)
+    return latest_body is not None and integration_block in latest_body
+
+
+def _empty_cycle_skip_reason(
+    latest_body: str | None, integration_lines: list[str]
+) -> str | None:
+    if latest_body is not None and "### 🔄 進行中タスク（In-Progress）" in latest_body:
+        return None
+    if not integration_lines:
+        return "no events in this cycle"
+    integration_block = "\n".join(integration_lines).strip()
+    if (
+        latest_body is not None
+        and integration_block
+        and integration_block in latest_body
+    ):
+        return "duplicate integration status in this cycle"
+    return None
+
+
+def _post_event_log_comment_work(
+    config: DispatcherConfig,
+    report: CycleReport,
+    pre_integration_report: CycleReport | None,
+    integrator_report: Any | None,
+) -> dict:
+    eff_report = _merge_cycle_reports_for_comment(report, pre_integration_report)
+    deviation_events = _noteworthy_deviation_events(eff_report)
+    has_cycle_events = bool(
+        eff_report.selected
+        or deviation_events
+        or eff_report.completion_events
+        or eff_report.promotion_events
+    )
+    in_progress_tasks = _collect_in_progress_tasks(
+        eff_report, run_state_path=config.run_state_path
+    )
+    integration_lines = _render_integration_status_markdown(
+        integrator_report, parent_issue_number=config.parent_issue_number
+    )
+    latest_body = _latest_cycle_report_body(
+        config.resolved_forge, config.parent_issue_number
+    )
+    if not has_cycle_events and not in_progress_tasks:
+        skip_reason = _empty_cycle_skip_reason(latest_body, integration_lines)
+        if skip_reason is not None:
+            return {"posted": False, "reason": skip_reason}
+
+    body = _format_event_log_comment(
+        eff_report,
+        deviation_events,
+        child_review_gate=config.child_review_gate,
+        integrator_report=integrator_report,
+        parent_issue_number=config.parent_issue_number,
+        in_progress_tasks=in_progress_tasks,
+    )
+    if latest_body is not None and latest_body.strip() == body.strip():
+        return {"posted": False, "reason": "duplicate cycle report"}
+    config.resolved_forge.add_comment(config.parent_issue_number, body)
+    return {"posted": True, "issue_number": config.parent_issue_number}
 
 
 def _post_event_log_comment(
@@ -419,61 +529,13 @@ def _post_event_log_comment(
     pre_integration_report: CycleReport | None = None,
     integrator_report: Any | None = None,
 ) -> PhaseResult:
-    """#396: ディスパッチサイクルの意思決定ログを親Issueへコメント投稿する。
-
-    `events.jsonl`はgitignore対象でCI環境では実行のたびに揮発するため、
-    恒久的なトレーサビリティを補完する。GitHub Actions artifactは
-    Actions固有機能でありローカル実行・Codex Cloud等では成立しないため、
-    Orchestuneが全実行環境で共通して前提にできる`gh`（`Forge.add_comment`）
-    経由で親Issueへ投稿する方式を採る（#396のコメント参照）。
-    ベストエフォート処理: 失敗しても警告を出すだけでmain()は続行する。
-
-    頻繁なディスパッチサイクルで親Issueが空コメントに埋め尽くされるのを
-    防ぐため、選定・逸脱・完了・昇格のいずれのイベントも無いサイクルでは
-    投稿をスキップする。footprint逸脱のうち、状態が変わらず定常的に再生成
-    され続ける種類のイベント（`_noteworthy_deviation_events`参照）は、この
-    判定・投稿内容のいずれからも除外する。
-    """
-
-    def work() -> dict:
-        eff_report = _merge_cycle_reports_for_comment(report, pre_integration_report)
-        deviation_events = _noteworthy_deviation_events(eff_report)
-        has_cycle_events = bool(
-            eff_report.selected
-            or deviation_events
-            or eff_report.completion_events
-            or eff_report.promotion_events
-        )
-        integration_lines = _render_integration_status_markdown(
-            integrator_report, parent_issue_number=config.parent_issue_number
-        )
-        if not has_cycle_events:
-            if not integration_lines:
-                return {"posted": False, "reason": "no events in this cycle"}
-            if _has_duplicate_integration_status_comment(
-                config.resolved_forge,
-                config.parent_issue_number,
-                "\n".join(integration_lines).strip(),
-            ):
-                return {
-                    "posted": False,
-                    "reason": "duplicate integration status in this cycle",
-                }
-
-        body = _format_event_log_comment(
-            eff_report,
-            deviation_events,
-            child_review_gate=config.child_review_gate,
-            integrator_report=integrator_report,
-            parent_issue_number=config.parent_issue_number,
-        )
-        config.resolved_forge.add_comment(config.parent_issue_number, body)
-        return {"posted": True, "issue_number": config.parent_issue_number}
-
+    """#396: ディスパッチサイクルの意思決定ログを親Issueへコメント投稿する。"""
     return _run_best_effort_phase(
         phase_name="post_event_log_comment",
         report_label="Event Log Comment Report",
-        work=work,
+        work=lambda: _post_event_log_comment_work(
+            config, report, pre_integration_report, integrator_report
+        ),
         auth_error=auth_error,
         auth_error_message="authentication failed while posting event log comment",
         failure_message="failed to post event log comment to parent issue",

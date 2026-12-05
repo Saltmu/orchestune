@@ -13,11 +13,15 @@ GitHub Step SummaryとIssueコメント向けのMarkdown側だけで使う。
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from orchestune.dispatch.cycle.events import (
+    CompletionEvent,
+    EarlyDeathRequeuedCompletion,
     ForgeFailureCompletion,
+    ReviewTimeoutRequeuedCompletion,
+    WorktreeCompletion,
     WorktreeCompletionHold,
 )
 from orchestune.dispatch.scoring import (
@@ -275,5 +279,123 @@ def render_forge_warnings_markdown(
         f"{warning.error if warning.error is not None else 'unknown error'} |"
         for warning in warnings
     )
+    lines.append("")
+    return lines
+
+
+@dataclass(frozen=True, slots=True)
+class InProgressTaskSummary:
+    """親Issueの進行中タスク表に描画する不変サマリー（揮発値を含めない）。"""
+
+    issue_number: int
+    subtask_id: str | None = None
+    owner_kind: str | None = None
+    branch: str | None = None
+
+
+def _escape_markdown_cell(value: object) -> str:
+    """Markdown表セルを壊す改行・パイプをエスケープする。"""
+    text = str(value).replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
+    return text.replace("|", "\\|").strip()
+
+
+def _format_completion_usage(event: CompletionEvent) -> str | None:
+    usage = getattr(event, "usage", None)
+    if usage is not None:
+        model = _escape_markdown_cell(getattr(usage, "model", None) or "不明")
+        tokens = getattr(usage, "total_tokens", None)
+        tokens_str = f"{tokens:,} tokens" if tokens is not None else "不明"
+        return f"Model: `{model}`, Tokens: **{tokens_str}**"
+    if isinstance(
+        event,
+        WorktreeCompletion
+        | EarlyDeathRequeuedCompletion
+        | ReviewTimeoutRequeuedCompletion,
+    ):
+        return "Model: `不明`, Tokens: **不明**"
+    return None
+
+
+def _format_completion_detail(event: CompletionEvent) -> str:
+    parts: list[str] = []
+    pr_number = getattr(event, "pr_number", None)
+    base_ref = getattr(event, "base_ref", None)
+    if pr_number is not None and base_ref:
+        parts.append(f"PR #{pr_number} (base: `{_escape_markdown_cell(base_ref)}`)")
+    elif pr_number is not None:
+        parts.append(f"PR #{pr_number}")
+    elif base_ref:
+        parts.append(f"base: `{_escape_markdown_cell(base_ref)}`")
+
+    usage_part = _format_completion_usage(event)
+    if usage_part:
+        parts.append(usage_part)
+
+    action = getattr(event, "action", None)
+    for attr in ("reason", "detail", "error", "message"):
+        raw = getattr(event, attr, None)
+        if isinstance(raw, str) and raw.strip() and raw != action:
+            parts.append(_escape_markdown_cell(raw))
+    recovery_command = getattr(event, "recovery_command", None)
+    if isinstance(recovery_command, str) and recovery_command.strip():
+        parts.append(f"command: `{_escape_markdown_cell(recovery_command)}`")
+    return ", ".join(parts) if parts else "-"
+
+
+def render_completions_markdown(events: Sequence[CompletionEvent]) -> list[str]:
+    """完了イベントをMarkdown表形式で描画する。"""
+    if not events:
+        return []
+    lines = [
+        "### ✅ 完了イベント（Completion）",
+        "",
+        "| Issue | サブタスクID | アクション | 詳細 |",
+        "| --- | --- | --- | --- |",
+    ]
+    for event in events:
+        issue_num = getattr(event, "issue_number", None)
+        issue_cell = (
+            f"#{issue_num}"
+            if isinstance(issue_num, int) and not isinstance(issue_num, bool)
+            else "-"
+        )
+        subtask_id = getattr(event, "subtask_id", None)
+        subtask_cell = f"`{_escape_markdown_cell(subtask_id)}`" if subtask_id else "`-`"
+        action = getattr(event, "action", None)
+        action_cell = f"`{_escape_markdown_cell(action)}`" if action else "`-`"
+        detail_cell = _format_completion_detail(event)
+        lines.append(
+            f"| {issue_cell} | {subtask_cell} | {action_cell} | {detail_cell} |"
+        )
+    lines.append("")
+    return lines
+
+
+def render_in_progress_markdown(tasks: Sequence[InProgressTaskSummary]) -> list[str]:
+    """進行中タスクをMarkdown表形式で描画する。"""
+    if not tasks:
+        return []
+    lines = [
+        "### 🔄 進行中タスク（In-Progress）",
+        "",
+        "| Issue | サブタスクID | 状態 / 詳細 |",
+        "| --- | --- | --- |",
+    ]
+    for task in tasks:
+        subtask_cell = (
+            f"`{_escape_markdown_cell(task.subtask_id)}`" if task.subtask_id else "`-`"
+        )
+        if task.owner_kind and task.branch:
+            detail_cell = (
+                f"`{_escape_markdown_cell(task.owner_kind)}` "
+                f"(`{_escape_markdown_cell(task.branch)}`)"
+            )
+        elif task.owner_kind:
+            detail_cell = f"`{_escape_markdown_cell(task.owner_kind)}`"
+        elif task.branch:
+            detail_cell = f"`{_escape_markdown_cell(task.branch)}`"
+        else:
+            detail_cell = "`in-progress`"
+        lines.append(f"| #{task.issue_number} | {subtask_cell} | {detail_cell} |")
     lines.append("")
     return lines
