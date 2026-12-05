@@ -14,6 +14,8 @@ from orchestune.ledger.run_state import load_run_state_readonly, save_run_state
 from orchestune.models import PrRecord
 from tests.complete_lifecycle_test_support import PublicationForge
 
+pytestmark = pytest.mark.integration
+
 pytest_plugins = ["tests.test_local_claim_identity"]
 
 

@@ -21,6 +21,8 @@ from orchestune.claim.workspace import (
 )
 from orchestune.infra.git_cli import run_git
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture
 def git_repo_with_worktree(tmp_path: Path) -> tuple[Path, Path]:

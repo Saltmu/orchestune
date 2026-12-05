@@ -10,11 +10,15 @@ import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from orchestune.infra.process_utils import default_ci_command
 from orchestune.integrator import Integrator, IntegratorConfig
 from orchestune.integrator.git_ops import IntegrationMerger
 from orchestune.models import PrRecord
 from tests.conftest import IntegratorEnv, make_done_issue
+
+pytestmark = pytest.mark.integration
 
 _TASK_1_BRANCH = "task/issue-1-task-1"
 _TASK_1_REFSPEC = f"+refs/heads/{_TASK_1_BRANCH}:refs/remotes/origin/{_TASK_1_BRANCH}"

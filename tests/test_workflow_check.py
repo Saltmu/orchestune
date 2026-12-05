@@ -14,6 +14,8 @@ from orchestune.workflow.contracts import WorkflowExitCode
 from orchestune.workflow.stages import load_stage_definitions
 from tests.test_workflow_readers import prepared_context, ready_context
 
+pytestmark = pytest.mark.integration
+
 
 def test_workflow_exit_codes_do_not_reuse_task_failures():
     assert [int(x) for x in WorkflowExitCode] == [0, 2, 3, 4]

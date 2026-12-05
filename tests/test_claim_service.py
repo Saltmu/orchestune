@@ -31,6 +31,8 @@ from orchestune.worktree_ops.preparation import WorktreePreparation
 from tests.claim_helpers import MockForge, _make_issue
 from tests.dispatch_test_support import make_test_active_worktree
 
+pytestmark = pytest.mark.integration
+
 
 def test_preclaim_fetch_avoids_fetch_head_write(tmp_path: Path) -> None:
     result = MagicMock(returncode=0, stdout="", stderr="")

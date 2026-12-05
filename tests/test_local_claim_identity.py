@@ -9,6 +9,8 @@ from orchestune.ledger.run_state import RunState, save_run_state
 from orchestune.worktree_ops.claim_marker import write_claim_marker
 from tests.dispatch_test_support import flat_active_worktree, replace_flat
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture
 def local_claim(tmp_path):

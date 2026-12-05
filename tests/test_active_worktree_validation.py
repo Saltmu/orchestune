@@ -209,6 +209,7 @@ def test_unknown_completion_stage_is_rejected(stage: object) -> None:
         ActiveCompletionJournal(completion_stage=stage)  # type: ignore[arg-type]
 
 
+@pytest.mark.integration
 def test_ledger_records_do_not_import_the_complete_package() -> None:
     import subprocess
     import sys

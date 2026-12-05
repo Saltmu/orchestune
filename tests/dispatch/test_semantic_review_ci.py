@@ -34,6 +34,8 @@ from orchestune.infra.managed_process import (
 from orchestune.integrator.ci_execution import CI_STAGE
 from orchestune.review.semantic_gate import SemanticCiConclusion, SemanticCiObservation
 
+pytestmark = pytest.mark.integration
+
 TEMP_BRANCH = "integration/temp-x"
 EXIT_SUCCESS = [sys.executable, "-c", "raise SystemExit(0)"]
 EXIT_FAILURE = [sys.executable, "-c", "raise SystemExit(1)"]

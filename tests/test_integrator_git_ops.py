@@ -39,6 +39,8 @@ from orchestune.task_branch_resolution import (
 )
 from tests.conftest import IntegratorEnv, make_done_issue
 
+pytestmark = pytest.mark.integration
+
 _TASK_1_BRANCH = "task/issue-1-task-1"
 
 

@@ -4,6 +4,8 @@ import pytest
 
 from orchestune.session_dirs import SessionDirError, create_session_dir
 
+pytestmark = pytest.mark.integration
+
 
 def test_create_session_dir_success(tmp_path: Path):
     project_dir = tmp_path / "my_project"

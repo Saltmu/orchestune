@@ -5,6 +5,8 @@ import pytest
 from orchestune.complete.policy import token_limit_decision
 from orchestune.models import Usage
 
+pytestmark = pytest.mark.integration
+
 
 def test_unknown_usage_is_safe_only_for_unlimited_claim():
     assert token_limit_decision(None, None) == "allowed"

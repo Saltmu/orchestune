@@ -21,6 +21,7 @@ from orchestune.tui.theme import (
 )
 
 
+@pytest.mark.integration
 def test_runtime_module_does_not_import_textual() -> None:
     res = subprocess.run(
         [

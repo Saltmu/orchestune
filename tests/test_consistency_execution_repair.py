@@ -4,6 +4,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from unittest.mock import patch
 
+import pytest
+
 import orchestune.dispatch.execution_repair as execution_repair
 from orchestune.consistency.invariants.execution import (
     DISPATCH_PRELAUNCH_ORPHAN,
@@ -52,6 +54,8 @@ from tests.dispatch_gc_test_support import (
     run_gc_reclaims as _collect_zombies_and_timeouts,
 )
 from tests.dispatch_test_support import save_locked_run_state as save_run_state
+
+pytestmark = pytest.mark.integration
 
 
 def _task(issue_number: int, *labels: str) -> Task:

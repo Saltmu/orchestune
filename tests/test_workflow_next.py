@@ -11,6 +11,8 @@ from orchestune.workflow.next import next_step
 from orchestune.workflow.stages import load_stage_definitions
 from tests.test_workflow_readers import prepared_context, ready_context
 
+pytestmark = pytest.mark.integration
+
 
 def test_next_chooses_scope_before_implementation(tmp_path):
     context = prepared_context(tmp_path)

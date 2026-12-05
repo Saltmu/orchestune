@@ -20,6 +20,8 @@ from orchestune.dispatch.doctor.check import (
     run_doctor,
 )
 
+pytestmark = pytest.mark.integration
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = REPO_ROOT / "docs/examples/dispatch-single-executor.yml"
 WORKFLOW_REL = ".github/workflows/orchestune-dispatch.yml"

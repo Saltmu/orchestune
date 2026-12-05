@@ -19,6 +19,8 @@ from tests.dependency_liveness_test_support import (
 )
 from tests.dispatch_test_support import make_test_cycle_context
 
+pytestmark = pytest.mark.integration
+
 
 def test_recompute_release_observes_late_hold(tmp_path):
     world = LivenessWorld(tmp_path, t_labels=("status:blocked", RECOMPUTE))

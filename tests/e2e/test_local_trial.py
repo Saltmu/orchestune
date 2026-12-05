@@ -18,6 +18,8 @@ from orchestune.infra.git_cli import get_clean_git_env
 from orchestune.local_trial.contracts import plan_digest
 from orchestune.local_trial.models import TrialPlan
 
+pytestmark = pytest.mark.integration
+
 _FAKE_CODEX_SCRIPT = """#!/usr/bin/env python3
 import sys
 import json

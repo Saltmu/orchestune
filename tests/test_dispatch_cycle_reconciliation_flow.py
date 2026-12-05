@@ -317,6 +317,7 @@ class TestRunDispatchCycleBlockedPromotion:
         mock_remove_label.assert_not_called()
         assert [event.to_dict() for event in report.promotion_events] == []
 
+    @pytest.mark.integration
     def test_promotes_when_dependency_completes_in_same_cycle(
         self, tmp_path, fake_forge
     ):

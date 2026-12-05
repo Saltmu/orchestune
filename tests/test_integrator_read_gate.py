@@ -48,6 +48,8 @@ from tests.test_read_dependency_git import _commit, _git
 from tests.test_read_report_codec import sample_report
 from tests.test_read_report_transport import FakeForge
 
+pytestmark = pytest.mark.integration
+
 
 def report(*, fresh=False):
     return seal_report(

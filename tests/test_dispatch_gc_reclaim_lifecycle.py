@@ -38,6 +38,8 @@ from tests.dispatch_gc_test_support import (
 )
 from tests.verification_contract_test_support import expect_violation, require
 
+pytestmark = pytest.mark.integration
+
 _NOW = 2_000.0
 
 

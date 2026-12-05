@@ -29,6 +29,8 @@ from orchestune.read_dependencies.storage import (
     read_snapshot,
 )
 
+pytestmark = pytest.mark.integration
+
 
 def git(cwd: Path, *args: str) -> str:
     return run_git(list(args), cwd=cwd).stdout.strip()

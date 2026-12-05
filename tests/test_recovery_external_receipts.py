@@ -11,6 +11,8 @@ from orchestune.ledger.recovery_receipts import decode_recovery_receipt
 from orchestune.ledger.run_state import RunState
 from tests.dispatch_test_support import replace_flat
 
+pytestmark = pytest.mark.integration
+
 pytest_plugins = ["tests.test_local_claim_identity"]
 
 

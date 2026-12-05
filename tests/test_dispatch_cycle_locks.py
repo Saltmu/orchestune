@@ -45,6 +45,8 @@ from tests.dispatch_test_support import (
 )
 from tests.dispatch_test_support import save_locked_run_state as save_run_state
 
+pytestmark = pytest.mark.integration
+
 
 def _decide_external_lock_sync(tasks_by_issue, prs, run_state):
     return _decide_external_lock_sync_impl(

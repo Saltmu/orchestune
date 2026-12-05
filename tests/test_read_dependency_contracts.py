@@ -314,6 +314,7 @@ def test_unavailable_checkpoint_does_not_invent_a_sha() -> None:
         )
 
 
+@pytest.mark.integration
 def test_snapshot_reader_order_is_independent_of_hash_seed() -> None:
     script = """
 from orchestune.read_dependencies.contracts import (

@@ -720,6 +720,7 @@ class TestSuccessor:
         assert len(real) == 1
 
 
+@pytest.mark.integration
 class TestRemoteRefs:
     def _git(self, cwd: Path, *args: str) -> str:
         return subprocess.run(

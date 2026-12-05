@@ -28,6 +28,8 @@ from tests.dispatch_test_support import (
 )
 from tests.dispatch_test_support import make_test_task as _task
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture(autouse=True)
 def _stub_label_actor_permission_by_default(fake_forge):

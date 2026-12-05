@@ -21,6 +21,8 @@ from orchestune.infra.process_utils import is_run_state_lock_held, run_state_loc
 from orchestune.issue_parsing import launch_history_from_body
 from tests.conftest import FakeForge
 
+pytestmark = pytest.mark.integration
+
 TIMEOUT = 5
 
 

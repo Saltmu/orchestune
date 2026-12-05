@@ -65,6 +65,8 @@ from tests.test_status_transition_callsites import (
 )
 from tests.verification_contract_test_support import expect_violation
 
+pytestmark = pytest.mark.integration
+
 Q = StatusLabel.QUEUED
 B = StatusLabel.BLOCKED
 P = StatusLabel.IN_PROGRESS

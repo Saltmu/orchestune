@@ -27,6 +27,7 @@ def test_cli_command_specs_resolve_to_callable_entrypoints():
     )
 
 
+@pytest.mark.integration
 def test_cli_help_does_not_import_command_modules():
     result = subprocess.run(
         [

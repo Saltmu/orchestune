@@ -11,6 +11,8 @@ from orchestune.forge import ForgeError
 from orchestune.ledger.run_state import RunState, load_run_state, save_run_state
 from tests.conftest import FakeForge, make_issue, make_task, real_claim_fn
 
+pytestmark = pytest.mark.integration
+
 
 def _reap_stuck_claim_reservations(config: DispatcherConfig) -> None:
     """#943: dispatch launchはclaim_task経由の実予約(claim_id付き)を作るように

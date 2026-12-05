@@ -13,6 +13,8 @@ from orchestune.dispatch.gc_service import _is_standalone_gc_candidate
 from orchestune.ledger.run_state import RunState
 from tests.dispatch_test_support import flat_active_worktree
 
+pytestmark = pytest.mark.integration
+
 
 def _active(**fields):
     return flat_active_worktree(

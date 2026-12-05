@@ -15,6 +15,8 @@ from tests.conftest import make_issue, real_claim_fn, register_task_issue
 from tests.dispatch_test_support import make_test_active_worktree
 from tests.dispatch_test_support import save_locked_run_state as save_run_state
 
+pytestmark = pytest.mark.integration
+
 tmp_path = Path(tempfile.mkdtemp(prefix="orchestune-test-state-"))
 
 

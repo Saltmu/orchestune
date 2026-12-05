@@ -7,6 +7,8 @@ zombie/timeout判定（decide層）とcollect層は`test_dispatch_gc_zombies.py`
 
 from unittest.mock import patch
 
+import pytest
+
 from orchestune.consistency.invariants.execution import (
     EXECUTION_TIMED_OUT,
     LOCAL_PROCESS_DEAD,
@@ -28,6 +30,8 @@ from tests.dispatch_gc_test_support import _active, _task
 from tests.dispatch_gc_test_support import (
     decide_gc_reclaims as _decide_zombie_or_timeout_reclaims,
 )
+
+pytestmark = pytest.mark.integration
 
 
 class TestApplyZombieOrTimeoutReclaim:

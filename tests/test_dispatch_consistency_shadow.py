@@ -25,6 +25,8 @@ from orchestune.dispatch.rules import CycleContext
 from orchestune.ledger.run_state import RunState
 from tests.conftest import make_issue, make_task
 
+pytestmark = pytest.mark.integration
+
 
 def _issues(issue) -> IssuesByStatus:
     return IssuesByStatus(

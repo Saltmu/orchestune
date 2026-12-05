@@ -16,9 +16,10 @@ from orchestune.infra.managed_process import (
     run_managed,
 )
 
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason="POSIX process groups only"
-)
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups only"),
+]
 
 PY = sys.executable
 

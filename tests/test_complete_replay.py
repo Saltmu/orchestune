@@ -2,9 +2,13 @@
 
 from dataclasses import replace
 
+import pytest
+
 from orchestune.complete.contracts import CompleteRequest
 from orchestune.complete.replay import find_replay
 from orchestune.ledger.run_state import RunState
+
+pytestmark = pytest.mark.integration
 
 
 def test_unknown_explicit_id_never_selects_latest_claim():

@@ -19,6 +19,8 @@ from orchestune.task_branch_resolution import (
     TaskBranchResolution,
 )
 
+pytestmark = pytest.mark.integration
+
 
 def _make_task(
     issue_number: int,

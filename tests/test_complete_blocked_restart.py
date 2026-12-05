@@ -11,6 +11,8 @@ from orchestune.complete.service import complete_task
 from orchestune.ledger.active_records import ActiveCompletionJournal
 from orchestune.ledger.run_state import load_run_state_readonly, save_run_state
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture
 def blocked_history(tmp_path, monkeypatch):

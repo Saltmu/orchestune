@@ -35,6 +35,8 @@ from tests.dispatch_test_support import (
     patch_gc_process_alive as _patch_gc_process_alive,
 )
 
+pytestmark = pytest.mark.integration
+
 
 def _ctx(**overrides):
     return make_test_cycle_context(

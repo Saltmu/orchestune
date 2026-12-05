@@ -40,6 +40,8 @@ from orchestune.worktree_ops.temp_branches import (
 )
 from tests.dispatch_test_support import flat_active_worktree
 
+pytestmark = pytest.mark.integration
+
 
 def _isolated_git_env(isolated_gitconfig: Path) -> dict[str, str]:
     env = dict(os.environ)
@@ -529,6 +531,7 @@ class TestRemoveWorktree:
         assert claim_marker_path(worktree_path).exists()
 
 
+@pytest.mark.integration
 class TestWorktreeHasNewCommitsIntegration:
     """#172回帰テスト: ローカルに parent/issue-<N> ブランチがなく、
     origin/parent/issue-<N> のみ存在する状況で、子ブランチへコミットが積まれている場合に

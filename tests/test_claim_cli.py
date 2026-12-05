@@ -19,6 +19,8 @@ from orchestune.claim.contracts import (
     ReservationKind,
 )
 
+pytestmark = pytest.mark.integration
+
 
 def _success(*, owner_token: str = "owner-token-should-not-be-printed") -> ClaimOutcome:
     return ClaimOutcome(

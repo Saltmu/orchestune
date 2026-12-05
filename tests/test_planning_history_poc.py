@@ -14,6 +14,8 @@ import pytest
 
 from orchestune.context.budget import fit_context_budget
 
+pytestmark = pytest.mark.integration
+
 FIXTURE_CORPUS_PATH = Path("tests/fixtures/planning_history_poc_cases.json")
 
 CANONICAL_REQUEST: dict[str, Any] = {

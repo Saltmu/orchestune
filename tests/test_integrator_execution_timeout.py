@@ -40,6 +40,8 @@ from orchestune.integrator.timeout_retry import (
 from orchestune.worktree_ops.temp_branches import load_holds
 from tests.conftest import IntegratorEnv, make_done_issue
 
+pytestmark = pytest.mark.integration
+
 PRE_MERGE_SHA = "c" * 40
 BLOCKED = "status:blocked-human-review"
 

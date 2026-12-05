@@ -14,6 +14,8 @@ import pytest
 from orchestune.dispatch import review_cli
 from orchestune.review.local_evidence import parse_local_review_evidence
 
+pytestmark = pytest.mark.integration
+
 REPO = "octo/example"
 PR = 17
 

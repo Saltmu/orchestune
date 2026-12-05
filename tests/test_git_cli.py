@@ -23,6 +23,8 @@ from orchestune.infra.git_cli import (
     run_git,
 )
 
+pytestmark = pytest.mark.integration
+
 
 def _isolated_git_env(isolated_gitconfig: Path) -> dict[str, str]:
     env = dict(os.environ)
@@ -112,6 +114,7 @@ def git_repo_pair(
     return remote, work
 
 
+@pytest.mark.integration
 class TestRunGit:
     def test_prefixes_git_and_returns_git_result(self, tmp_path):
         with patch("orchestune.infra.git_cli.subprocess.run") as mock_run:
@@ -179,6 +182,7 @@ class TestRunGit:
         assert result.returncode == 1
 
 
+@pytest.mark.integration
 class TestListRemoteBranches:
     def test_parses_branch_lines(self):
         with patch("orchestune.infra.git_cli.subprocess.run") as mock_run:
@@ -344,6 +348,7 @@ class TestBranchChangedFiles:
         assert "fatal: bad revision" in stderr.getvalue()
 
 
+@pytest.mark.integration
 class TestEnsureParentBranch:
     def test_ensure_parent_branch_does_not_checkout_and_pushes_directly(self):
         # リモートに親ブランチが存在しない場合、checkoutを行わずに直接pushする
@@ -757,6 +762,7 @@ class TestResolveLocalOrRemoteBranch:
         )
 
 
+@pytest.mark.integration
 class TestIsAncestorCommit:
     def test_invokes_merge_base_is_ancestor(self, tmp_path):
         with patch("orchestune.infra.git_cli.subprocess.run") as mock_run:
@@ -834,6 +840,7 @@ class TestIsAncestorCommit:
         assert is_ancestor_commit(repo, diverged_sha) is False
 
 
+@pytest.mark.integration
 class TestGetGitRepositoryPaths:
     def test_get_git_repository_paths_success(self, git_repo):
         repo = git_repo
@@ -977,6 +984,7 @@ class TestRunGitExecutionScope:
                 run_git(["status"], cwd=tmp_path)
 
 
+@pytest.mark.integration
 class TestProbeMergeConflicts:
     @pytest.fixture
     def git_repo_with_remote(self, git_repo_pair):

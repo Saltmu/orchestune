@@ -17,6 +17,8 @@ from orchestune.recovery.service import recover_claim
 from orchestune.worktree_ops.claim_marker import claim_marker_path
 from tests.dispatch_test_support import replace_flat
 
+pytestmark = pytest.mark.integration
+
 pytest_plugins = ["tests.test_local_claim_identity"]
 
 

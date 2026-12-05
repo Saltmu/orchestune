@@ -23,6 +23,8 @@ from orchestune.dag.models import (
 from orchestune.dag.parsing import parse_decomposition_plan
 from tests.dag_test_support import _subtask, _write_plan
 
+pytestmark = pytest.mark.integration
+
 
 class TestBuildDag:
     def test_separates_explicit_and_similarity_edges(self):

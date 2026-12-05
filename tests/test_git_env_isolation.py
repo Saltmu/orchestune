@@ -10,6 +10,8 @@ import pytest
 
 from tests.test_closed_loop import DummyGitRepo
 
+pytestmark = pytest.mark.integration
+
 
 def test_isolated_git_env_removes_git_variables(monkeypatch: pytest.MonkeyPatch):
     """Verify that dangerous GIT_* variables are stripped from os.environ by conftest fixture."""

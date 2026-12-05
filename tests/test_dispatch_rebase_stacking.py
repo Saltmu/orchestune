@@ -9,6 +9,8 @@ import subprocess
 from dataclasses import replace
 from unittest.mock import ANY, MagicMock, patch
 
+import pytest
+
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import WorktreeCompletion
 from orchestune.dispatch.cycle.run import run_dispatch_cycle
@@ -27,6 +29,8 @@ from tests.dispatch_test_support import (
 from tests.dispatch_test_support import (
     save_locked_run_state as save_run_state,
 )
+
+pytestmark = pytest.mark.integration
 
 
 class TestBranchStacking:

@@ -8,6 +8,8 @@ test_dispatch_gc_integration.py を参照。
 
 from unittest.mock import patch
 
+import pytest
+
 from orchestune.consistency.models import RepairStatus
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import TaskWorktreeCompletion
@@ -19,6 +21,8 @@ from orchestune.dispatch.phase.gc import run_gc_phase
 from orchestune.ledger.run_state import RunState
 from orchestune.outcome_record import OutcomeRecord
 from tests.dispatch_gc_test_support import _active, _ctx, _task
+
+pytestmark = pytest.mark.integration
 
 
 class TestApplyStaleActiveEntryDiscard:

@@ -14,6 +14,8 @@ from tests.test_dispatch_gc_handoff_integration import (
     _write_state,
 )
 
+pytestmark = pytest.mark.integration
+
 
 def policy_case(tmp_path, result="blocked", reason="review-timeout", attempt=None):
     repo, worktree, branch = _create_repo(tmp_path)

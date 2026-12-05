@@ -75,6 +75,8 @@ from tests.stale_read_e2e_support import (
     git,
 )
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture
 def e2e_world(tmp_path: Path) -> World:
@@ -95,7 +97,6 @@ def git_review_world(tmp_path, in_memory_forge, monkeypatch):
     return world
 
 
-@pytest.mark.e2e
 def test_stale_read_fix_ci_new_report_and_rereview(git_review_world):
     world = git_review_world
     scenario = world.scenario
@@ -135,7 +136,6 @@ def test_stale_read_fix_ci_new_report_and_rereview(git_review_world):
     }
 
 
-@pytest.mark.e2e
 def test_stale_read_fix_cannot_bypass_review_budget(git_review_world):
     world = git_review_world
     world.config.max_semantic_review_rounds = 1
@@ -154,7 +154,6 @@ def test_stale_read_fix_cannot_bypass_review_budget(git_review_world):
     assert world.scenario.refs()[0] != fixed
 
 
-@pytest.mark.e2e
 @pytest.mark.parametrize("damage", ["digest", "missing_candidates", "missing_chunk"])
 def test_stale_read_runner_never_passes_unknown_evidence(git_review_world, damage):
     world = git_review_world

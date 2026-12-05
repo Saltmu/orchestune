@@ -25,6 +25,8 @@ from orchestune.ledger.active_records import (
     LaunchInfo,
 )
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture
 def temp_git_repo(tmp_path: Path) -> Path:

@@ -22,6 +22,8 @@ from orchestune.models import PrRecord
 from orchestune.task_metadata import CycleTask
 from tests.dispatch_gc_test_support import _active, _ctx, _task
 
+pytestmark = pytest.mark.integration
+
 
 class TestProcessActiveWorktrees:
     def test_completion_reaches_the_adapters_own_run_state(self, fake_forge):

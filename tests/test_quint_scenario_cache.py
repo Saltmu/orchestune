@@ -31,6 +31,8 @@ from tests.quint_scenario_cache_support import (
 )
 from tests.quint_scenarios import SCENARIO_BOUNDS, run_scenario
 
+pytestmark = pytest.mark.integration
+
 
 def _fake_ok_runner(out_dir: Path, scenario: str) -> ModelRun:
     out_dir.mkdir(parents=True, exist_ok=True)

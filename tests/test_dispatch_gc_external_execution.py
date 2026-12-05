@@ -20,6 +20,8 @@ from orchestune.dispatch.gc.zombies import (
 from orchestune.ledger.run_state import RunState
 from tests.dispatch_gc_test_support import _active
 
+pytestmark = pytest.mark.integration
+
 
 def _config(tmp_path, fake_forge, **overrides) -> DispatcherConfig:
     values = {

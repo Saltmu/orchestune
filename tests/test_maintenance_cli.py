@@ -32,6 +32,8 @@ from orchestune.maintenance.prune import (
     prune_runtime_artifacts,
 )
 
+pytestmark = pytest.mark.integration
+
 
 def _init_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"

@@ -11,6 +11,8 @@ from orchestune.workflow.cli import main
 from orchestune.workflow.contracts import WorkflowResult
 from tests.test_workflow_readers import prepared_context
 
+pytestmark = pytest.mark.integration
+
 
 def test_json_status_controls_exit(tmp_path, capsys):
     context = prepared_context(tmp_path)

@@ -21,6 +21,8 @@ from tests.dispatch_gc_test_support import (
     run_gc_reclaims as _collect_zombies_and_timeouts,
 )
 
+pytestmark = pytest.mark.integration
+
 
 class TestCollectZombiesAndTimeouts:
     def test_handleless_recovery_without_worktree_is_reclaimed(

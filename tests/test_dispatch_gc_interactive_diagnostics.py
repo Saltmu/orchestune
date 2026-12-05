@@ -18,6 +18,8 @@ from orchestune.models import IssueRecord
 from tests.conftest import FakeForge
 from tests.dispatch_test_support import make_test_active_worktree
 
+pytestmark = pytest.mark.integration
+
 
 class MockForge(FakeForge):
     def __init__(

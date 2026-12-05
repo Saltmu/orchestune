@@ -11,6 +11,8 @@ import pytest
 
 from orchestune.complete.contracts import CompleteResult
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.mark.parametrize(
     "options", [[], ["--reviewer", "claude"], ["--reviewer", "codex"]]

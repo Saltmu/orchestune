@@ -593,6 +593,7 @@ def test_invalid_config_skips_config_dependent_codes(tmp_path: Path) -> None:
     assert CODE_READINESS_AUTH not in codes
 
 
+@pytest.mark.integration
 def test_run_doctor_integration_and_clean_exit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -65,6 +65,8 @@ from orchestune.ledger.active_records import (
 from orchestune.ledger.run_state import ActiveWorktree, RunState, TaskReclaimRecord
 from tests.conftest import make_task
 
+pytestmark = pytest.mark.integration
+
 
 def _task(
     issue_number: int,

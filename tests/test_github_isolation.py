@@ -22,6 +22,8 @@ from tests.github_isolation import (
     _shell_contains_absolute_gh,
 )
 
+pytestmark = pytest.mark.integration
+
 _ORIGINAL_POPEN = subprocess.Popen
 
 

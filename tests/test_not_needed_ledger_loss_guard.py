@@ -14,6 +14,8 @@ from tests.complete_lifecycle_test_support import unclaimed_environment
 from tests.dispatch_test_support import make_test_cycle_context, make_test_task
 from tests.verification_contract_test_support import expect_violation, require
 
+pytestmark = pytest.mark.integration
+
 PENDING = "not-needed-review:pending"
 CONTRACT = "P3A-NOT-NEEDED-LEDGER-LOSS-GUARD"
 

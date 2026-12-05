@@ -587,6 +587,7 @@ class TestGitHubForgeRun:
         assert sent_input == b"line1\nline2\nline3\n"
         assert b"\r" not in sent_input
 
+    @pytest.mark.integration
     def test_run_handles_invalid_utf8_bytes_via_replace_errors(self, monkeypatch):
         # 実際にsubprocess.runを実行した際に、不正バイト列が含まれていても
         # errors="replace"により\ufffdに置換されて正常にstrが返ること
@@ -603,6 +604,7 @@ class TestGitHubForgeRun:
         assert "\ufffd" in out
         assert "world" in out
 
+    @pytest.mark.integration
     def test_run_decodes_japanese_utf8_output_without_crash(self):
         # UTF-8の日本語文字列を標準出力に吐くコマンド
         import sys

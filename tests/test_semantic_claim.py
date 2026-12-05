@@ -40,6 +40,8 @@ from orchestune.integrator.semantic_claim import (
 )
 from tests.conftest import require_git_hooks, require_git_receive_advertise_atomic
 
+pytestmark = pytest.mark.integration
+
 PARENT = 1033
 NOW = datetime(2026, 10, 18, 9, 0, tzinfo=UTC)
 TTL = 600

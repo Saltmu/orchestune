@@ -36,6 +36,8 @@ from orchestune.infra.git_cli import (
     run_git,
 )
 
+pytestmark = pytest.mark.integration
+
 
 def _make_record(**overrides: Any) -> RemoteLeaseRecord:
     defaults: dict[str, Any] = {

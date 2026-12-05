@@ -9,6 +9,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from orchestune.dependencies.assessment import (
     DependencyAssessment,
     assess_dependencies,
@@ -32,6 +34,8 @@ from orchestune.outcome_record import OutcomeLookupState, OutcomeRecord
 from tests.dispatch_test_support import make_plain_issue as _issue
 from tests.dispatch_test_support import make_test_cycle_context
 from tests.dispatch_test_support import make_test_task as _task
+
+pytestmark = pytest.mark.integration
 
 tmp_path = Path(tempfile.mkdtemp(prefix="orchestune-test-reconciliation-"))
 

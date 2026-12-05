@@ -11,6 +11,8 @@ import pytest
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.reporting.report_output import reserve_report
 
+pytestmark = pytest.mark.integration
+
 
 def config(tmp_path, path=None):
     return DispatcherConfig(

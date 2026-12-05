@@ -17,6 +17,8 @@ from orchestune.infra.managed_process import (
     run_managed,
 )
 
+pytestmark = pytest.mark.integration
+
 PY = sys.executable
 
 

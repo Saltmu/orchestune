@@ -23,7 +23,7 @@ from tests.conftest import get_clean_git_env
 from tests.dispatch_test_support import save_locked_run_state as save_run_state
 from tests.forge_event_support import EventCommentForgeMixin
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.uses_real_parent_branch]
 
 
 class DummyGitRepo:

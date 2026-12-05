@@ -21,6 +21,8 @@ from orchestune.recovery.service import recover_claim
 from orchestune.worktree_ops.claim_marker import claim_marker_path, read_claim_marker
 from tests.complete_lifecycle_test_support import PublicationForge
 
+pytestmark = pytest.mark.integration
+
 pytest_plugins = ["tests.test_local_claim_identity"]
 
 

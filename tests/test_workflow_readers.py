@@ -18,6 +18,8 @@ from orchestune.models import IssueRecord
 from orchestune.workflow.contracts import WorkflowContext
 from orchestune.workflow.readers import read_session
 
+pytestmark = pytest.mark.integration
+
 
 class ReadForge:
     """Only observations; an accidental lifecycle mutation fails immediately."""

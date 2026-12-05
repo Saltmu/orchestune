@@ -20,6 +20,8 @@ from orchestune.complete import CompleteRequest, CompletionEvidence, DonePayload
 from orchestune.complete import service as complete_service
 from orchestune.outcome_record import RESULT_DONE
 
+pytestmark = pytest.mark.integration
+
 
 def _read_evidence(*, blob=BLOB_V1, head_sha="b" * 40, claim_id="claim-reader"):
     return read_evidence(

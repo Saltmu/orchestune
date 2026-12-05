@@ -28,6 +28,8 @@ from orchestune.recovery.service import recover_claim
 from tests.conftest import FakeForge
 from tests.dispatch_test_support import make_test_active_worktree
 
+pytestmark = pytest.mark.integration
+
 
 def _issue(
     number: int,

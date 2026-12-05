@@ -452,6 +452,7 @@ class TestCreateWorktreeAndLaunch:
         mock_popen.assert_not_called()
         assert marker.exists()  # 未コミット作業が残ったworktreeは削除されていない
 
+    @pytest.mark.integration
     def test_retry_after_launch_failure_with_real_git_repo(self, tmp_path, monkeypatch):
         """#248: launchが失敗した後に同じtask/branchで再試行した際、Git metadataが原因で
         worktree再作成が失敗しないことを実際のGitリポジトリで検証する。"""

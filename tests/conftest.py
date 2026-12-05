@@ -1116,7 +1116,7 @@ def _guard_dispatch_cycle_ensure_parent_branch(request: pytest.FixtureRequest):
         _parent_branch_guard_active, \
         _parent_branch_guard_test_name, \
         _isolate_parent_branch_ready
-    if request.node.get_closest_marker("integration") is not None:
+    if request.node.get_closest_marker("uses_real_parent_branch") is not None:
         yield
         return
 
@@ -1135,6 +1135,27 @@ def _guard_dispatch_cycle_ensure_parent_branch(request: pytest.FixtureRequest):
         _parent_branch_guard_active = prev_active
         _parent_branch_guard_test_name = prev_name
         _isolate_parent_branch_ready = prev_isolate
+
+
+@pytest.fixture(autouse=True)
+def _guard_unmocked_git_in_unit_tests(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+):
+    """Ensure unit tests running without pytest.mark.integration do not execute real git commands."""
+    if request.node.get_closest_marker("integration") is not None:
+        yield
+        return
+
+    import orchestune.infra.git_cli as git_cli
+
+    def guarded_run_git(args: list[str], *a: Any, **kw: Any) -> Any:
+        pytest.fail(
+            f"Test '{request.node.nodeid}' executed unmocked real git command {list(args)[:3]} without @pytest.mark.integration. "
+            "Tests invoking real external git processes must be marked with @pytest.mark.integration."
+        )
+
+    monkeypatch.setattr(git_cli, "run_git", guarded_run_git)
+    yield
 
 
 @pytest.fixture(scope="session")

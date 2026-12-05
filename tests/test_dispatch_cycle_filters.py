@@ -103,6 +103,7 @@ class TestFilterDeviationBlockedCandidates:
         assert result is candidates
 
 
+@pytest.mark.integration
 class TestRunDispatchCycleFootprintRecompute:
     """#192: footprint逸脱検知 → DAG再計算 → notify_recompute の配線。"""
 

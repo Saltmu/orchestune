@@ -7,6 +7,8 @@ import pytest
 from orchestune.recovery.cli import main
 from tests.cli_tty_support import patch_tty_stdout
 
+pytestmark = pytest.mark.integration
+
 pytest_plugins = ["tests.test_local_claim_identity"]
 
 

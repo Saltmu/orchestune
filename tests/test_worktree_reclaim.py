@@ -36,6 +36,8 @@ from tests.test_dispatch_gc_handoff_integration import (
     _flat_dict,
 )
 
+pytestmark = pytest.mark.integration
+
 ISSUE = 250
 BRANCH = "claude/issue-250-task"
 FOOTPRINT = ("README.md", "notes.txt")

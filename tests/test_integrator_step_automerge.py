@@ -37,6 +37,8 @@ from orchestune.pr_link_notice import (
 )
 from tests.conftest import IntegratorEnv, make_done_issue
 
+pytestmark = pytest.mark.integration
+
 _CLOSE_CHILD_ISSUES = (
     "orchestune.integrator.AutoMergeChildIntegrationStep._close_merged_child_issues"
 )

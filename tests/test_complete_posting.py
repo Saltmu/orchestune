@@ -369,6 +369,7 @@ class TestCompletionService:
         reserve.assert_not_called()
         post.assert_not_called()
 
+    @pytest.mark.integration
     def test_rechecks_then_persists_comment_evidence_after_post(
         self, tmp_path, monkeypatch
     ) -> None:

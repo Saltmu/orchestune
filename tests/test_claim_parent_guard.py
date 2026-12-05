@@ -24,6 +24,8 @@ from orchestune.ledger.run_state import RunState, load_run_state
 from orchestune.models import IssueRecord
 from tests.claim_helpers import MockForge, _make_issue
 
+pytestmark = pytest.mark.integration
+
 
 class _SubIssueForge(MockForge):
     """MockForge supporting configurable sub-issue responses and errors."""

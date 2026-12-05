@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.integration
+
 
 def test_setup_git_hooks_ps1_content_uses_rev_parse():
     """Verify setup-git-hooks.ps1 uses rev-parse for hooks dir."""

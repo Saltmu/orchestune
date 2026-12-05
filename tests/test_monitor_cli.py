@@ -28,6 +28,8 @@ from orchestune.monitor import main
 from tests.dispatch_test_support import make_test_active_worktree
 from tests.dispatch_test_support import save_locked_run_state as save_run_state
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture(autouse=True)
 def _stub_get_issue_labels(fake_forge):
