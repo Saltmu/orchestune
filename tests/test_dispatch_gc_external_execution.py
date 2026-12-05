@@ -7,8 +7,10 @@ import pytest
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.external_execution import (
     ACTION_EXTERNAL_EXECUTION_HELD,
+    ExternalExecutionHold,
     hold_if_not_stopped,
     observe_runtime_state,
+    send_hold_to_human_review,
 )
 from orchestune.dispatch.gc.rule_chain import _apply_stale_active_entry_discard
 from orchestune.dispatch.gc.zombies import (
@@ -241,3 +243,91 @@ class TestCompletedCloudHoldNotice:
         )
         fake_forge.add_comment.assert_not_called()
         fake_forge.list_comments.assert_not_called()
+
+
+def _hold(issue_number: int = 280) -> ExternalExecutionHold:
+    return ExternalExecutionHold(
+        issue_number=issue_number,
+        reason="stale",
+        runtime_state="unknown",
+        claim_id="claim-1",
+        launch_attempt_id="attempt-1",
+        external_id="session-1",
+    )
+
+
+def test_send_hold_to_human_review_preserves_done_label(tmp_path, fake_forge):
+    fake_forge.list_comments.return_value = []
+    config = _config(tmp_path, fake_forge)
+
+    escalated = send_hold_to_human_review(_hold(), ("status:done",), config)
+
+    assert escalated is False
+    fake_forge.add_label.assert_not_called()
+    fake_forge.remove_label.assert_not_called()
+    fake_forge.add_comment.assert_called_once()
+    issue_number, body = fake_forge.add_comment.call_args.args
+    assert issue_number == 280
+    assert "<!-- orchestune:notice:external-execution-held -->" in body
+
+
+def test_stale_discard_hold_preserves_done_label(tmp_path, fake_forge):
+    fake_forge.list_comments.return_value = []
+    active = _external(tmp_path)
+    run_state = RunState(active_worktrees={"280": active})
+    config = _config(tmp_path, fake_forge)
+    events: list[dict] = []
+    with patch.object(
+        config.dispatch_target, "execution_status", return_value="unknown"
+    ):
+        discarded = _apply_stale_active_entry_discard(
+            run_state,
+            "280",
+            active,
+            "completed",
+            config,
+            status_labels=("status:done",),
+            events=events,
+        )
+
+    assert discarded is False
+    assert "280" in run_state.active_worktrees
+    assert [e.to_dict()["action"] for e in events] == [ACTION_EXTERNAL_EXECUTION_HELD]
+    fake_forge.add_label.assert_not_called()
+    fake_forge.remove_label.assert_not_called()
+
+
+def test_timeout_reclaim_hold_preserves_done_label(tmp_path, fake_forge):
+    fake_forge.list_comments.return_value = []
+    active = _external(tmp_path)
+    run_state = RunState(active_worktrees={"280": active})
+    config = _config(tmp_path, fake_forge)
+    reclaim = _reclaim(active)
+    reclaim = ZombieOrTimeoutReclaim(
+        **{
+            **reclaim.__dict__,
+            "status_labels": ("status:done",),
+        }
+    )
+    with patch.object(
+        config.dispatch_target, "execution_status", return_value="unknown"
+    ):
+        event = _apply_zombie_or_timeout_reclaim(run_state, reclaim, config)
+
+    assert event.to_dict()["action"] == ACTION_EXTERNAL_EXECUTION_HELD
+    assert "280" in run_state.active_worktrees
+    fake_forge.add_label.assert_not_called()
+    fake_forge.remove_label.assert_not_called()
+
+
+def test_send_hold_to_human_review_handles_done_notice_error(
+    tmp_path, fake_forge, capsys
+):
+    fake_forge.list_comments.side_effect = RuntimeError("api down")
+    config = _config(tmp_path, fake_forge)
+
+    escalated = send_hold_to_human_review(_hold(), ("status:done",), config)
+
+    assert escalated is False
+    fake_forge.add_label.assert_not_called()
+    assert "[orchestune:warn]" in capsys.readouterr().err
