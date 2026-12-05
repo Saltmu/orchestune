@@ -1,6 +1,6 @@
 ---
 name: "orchestune-worker"
-description: "Pull-side worker skill for participating machines/clones to claim eligible tasks via `orchestune claim --next`, delegate implementation to repo skills, and report completion."
+description: "Pull-side worker skill for participating machines/clones to claim eligible tasks via `orchestune agent claim --next`, delegate implementation to repo skills, and report completion."
 version: "1.0.0"
 category: "Development"
 input_schema:
@@ -26,7 +26,7 @@ output_schema:
 # Orchestune Worker Skill (Pull Mode)
 
 This skill is the **Pull-side execution counterpart** to `orchestune-dispatch` (the Push-side control plane).
-Use it from any participating machine, separate clone, or interactive coding session (IDE, Antigravity, cloud chat, or local CLI) to safely pull eligible tasks via `orchestune claim --next`, implement them in an isolated worktree, and hand them back to the Integrator.
+Use it from any participating machine, separate clone, or interactive coding session (IDE, Antigravity, cloud chat, or local CLI) to safely pull eligible tasks via `orchestune agent claim --next`, implement them in an isolated worktree, and hand them back to the Integrator.
 
 > [!NOTE]
 > **User-Facing Response Language**:
@@ -61,13 +61,13 @@ Before claiming any task, verify from the repository root:
 Preview first if you want to inspect candidates without mutating state:
 
 ```bash
-orchestune claim --next -p <parent_issue_number> --json
+orchestune agent claim --next -p <parent_issue_number> --json
 ```
 
 To acquire the next eligible task and its remote CAS lease:
 
 ```bash
-orchestune claim --next -p <parent_issue_number> --apply --json
+orchestune agent claim --next -p <parent_issue_number> --apply --json
 ```
 
 Branch strictly on the exit code and JSON payload:
@@ -86,21 +86,21 @@ Inside `worktree_path`:
 
 1. Read and follow the target repository's `AGENTS.md` and development workflow skill (`local-ci-developer`, `workflow-template`, etc.).
    Because `claim --next` has already secured the issue, `worktree_path`, and remote lease, when delegating to `local-ci-developer`,
-   skip **Step 2** (issue creation) and **Step 2.5** (re-running `orchestune claim <N>`), and execute **Step 1** (plan creation and reviewer resolution)
+   skip **Step 2** (issue creation) and **Step 2.5** (re-running `orchestune agent claim <N>`), and execute **Step 1** (plan creation and reviewer resolution)
    and **Step 2.6** (impact scope determination) onward.
 2. Complete TDD/implementation, local or remote CI verification, PR creation targeting `base_ref` (`parent/issue-<N>`), and the required PR review loop.
 3. If you need to touch files outside the declared Footprint during implementation, expand the held reservation and remote lease safely before committing:
 
 ```bash
-orchestune claim <issue_number> --apply --amend-footprint --add-path <path>
+orchestune agent claim <issue_number> --apply --amend-footprint --add-path <path>
 ```
 
 ### Step 4: Report Completion and Release Lease
 
-From inside `worktree_path`, finalize the task via `orchestune complete --apply` (see `local-ci-developer` [Completion commands](../local-ci-developer/SKILL.md#completion-commands) for the canonical option contract such as `--pr`, `--reviewer`, `--review-reply`, and `--read-evidence`):
+From inside `worktree_path`, finalize the task via `orchestune agent complete --apply` (see `local-ci-developer` [Completion commands](../local-ci-developer/SKILL.md#completion-commands) for the canonical option contract such as `--pr`, `--reviewer`, `--review-reply`, and `--read-evidence`):
 
 ```bash
-orchestune complete --apply --issue <issue_number> --pr <pr_number> --result done --reviewer <bot> --review-reply <session-dir>/review-reply.md
+orchestune agent complete --apply --issue <issue_number> --pr <pr_number> --result done --reviewer <bot> --review-reply <session-dir>/review-reply.md
 ```
 
 This posts the canonical Outcome Record to the Issue, updates labels through Orchestune's state machine, and releases the remote lease (`refs/orchestune/leases/issue-<N>`) so the control plane (`orchestune-dispatch --integrate-only`) can integrate the PR.
@@ -108,4 +108,4 @@ This posts the canonical Outcome Record to the Issue, updates labels through Orc
 ### Step 5: Optional Continuous Loop
 
 - By default, stop after completing **one** task (or hitting Exit `23`).
-- Only if the user explicitly asks to process multiple tasks or run "until empty", return to Step 2 from the primary checkout until either the requested task count is reached or `orchestune claim --next` returns Exit `23`.
+- Only if the user explicitly asks to process multiple tasks or run "until empty", return to Step 2 from the primary checkout until either the requested task count is reached or `orchestune agent claim --next` returns Exit `23`.

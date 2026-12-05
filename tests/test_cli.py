@@ -14,9 +14,9 @@ class _TTYStringIO(io.StringIO):
 
 
 def test_cli_command_specs_resolve_to_callable_entrypoints():
-    from orchestune.cli import _COMMAND_SPECS
+    from orchestune.cli import _AGENT_COMMAND_SPECS, _COMMAND_SPECS
 
-    for spec in _COMMAND_SPECS:
+    for spec in (*_COMMAND_SPECS, *_AGENT_COMMAND_SPECS):
         if spec.module is not None:
             assert callable(
                 getattr(importlib.import_module(spec.module), spec.function)
@@ -77,7 +77,7 @@ def test_claim_runtime_reader_is_loaded_only_for_adoption_or_resume(
         patch.object(cli.sys, "exit", side_effect=SystemExit) as exit_call,
         pytest.raises(SystemExit),
     ):
-        cli._dispatch_command("claim")
+        cli._run_agent(["claim", *argv[2:]])
 
     expected_runtime = bool(expected_kwargs)
     assert (
@@ -155,7 +155,7 @@ def test_cli_delegates_to_claim():
 
     captured_argv: list[list[str]] = []
     with (
-        patch("sys.argv", ["orchestune", "claim", "123", "--apply"]),
+        patch("sys.argv", ["orchestune", "agent", "claim", "123", "--apply"]),
         patch(
             "orchestune.claim.cli.main",
             autospec=True,
@@ -174,7 +174,7 @@ def test_cli_delegates_to_complete_with_its_exit_code():
     from orchestune.cli import main
 
     with (
-        patch("sys.argv", ["orchestune", "complete", "123"]),
+        patch("sys.argv", ["orchestune", "agent", "complete", "123"]),
         patch(
             "orchestune.complete.cli.main", autospec=True, return_value=32
         ) as mock_complete_main,
@@ -255,7 +255,7 @@ def test_cli_delegates_to_scratch_with_its_exit_code():
     from orchestune.cli import main
 
     with (
-        patch("sys.argv", ["orchestune", "scratch", "create", "plan", "123"]),
+        patch("sys.argv", ["orchestune", "agent", "scratch", "create", "plan", "123"]),
         patch(
             "orchestune.scratch.cli.main", autospec=True, return_value=0
         ) as mock_scratch_main,
@@ -310,7 +310,6 @@ def test_cli_no_args_renders_command_table_on_tty():
         "Getting started",
         "Run and monitor",
         "Recovery and maintenance",
-        "Agent and advanced commands",
     )
     positions = [rendered.index(heading) for heading in headings]
     assert positions == sorted(positions)
@@ -336,7 +335,7 @@ def test_cli_delegates_to_workflow():
     from orchestune.cli import main
 
     with (
-        patch("sys.argv", ["orchestune", "workflow", "check", "pre-pr"]),
+        patch("sys.argv", ["orchestune", "agent", "workflow", "check", "pre-pr"]),
         patch("orchestune.workflow.cli.main", return_value=2) as run,
         pytest.raises(SystemExit) as error,
     ):
@@ -405,7 +404,7 @@ def test_cli_help_flag_after_a_command_still_reaches_that_command():
     from orchestune.cli import main
 
     with (
-        patch("sys.argv", ["orchestune", "claim", "--help"]),
+        patch("sys.argv", ["orchestune", "agent", "claim", "--help"]),
         patch("orchestune.claim.cli.main", return_value=0) as run,
         pytest.raises(SystemExit),
     ):
@@ -442,18 +441,13 @@ Run and monitor
   dispatch     Dispatcher/scheduler tool
   status       Monitor dispatched agent sessions (--watch for live view)
   review       Inspect, retry or override a Layer-2 semantic review
+  agent        Agent and skill internal commands (claim, complete, scratch, workflow, context)
 Recovery and maintenance
   replan       Preview or replace an unstarted decomposition generation
   remediate    Preview parent-scope remediation tasks
   recover      Inspect or recover one stopped claim (preview by default)
   gc           Release handoff-ready task reservations (--apply to release)
   maintenance  Compact runtime ledgers and prune old dispatch artifacts
-Agent and advanced commands
-  claim        Claim a task issue (--apply to claim)
-  complete     Complete a claimed task issue
-  scratch      Create scratch session directories for task artifacts
-  workflow     Check read-only advisory workflow gates
-  context      Rebuild and export the local context index
 """
 
 
@@ -462,7 +456,9 @@ def test_commands_list_each_registered_name_once_in_group_order():
 
     names = [name for name, _description in COMMANDS]
     assert names[0] == "trial"
-    assert names[-1] == "context"
+    assert names[-1] == "maintenance"
+    assert "agent" in names
+    assert not {"claim", "complete", "scratch", "workflow", "context"} & set(names)
     assert "setup" not in names
     assert "bootstrap" not in names
     assert len(names) == len(set(names)) == len(_COMMAND_SPECS)
@@ -487,6 +483,9 @@ def test_registered_command_help_names_the_command(capsys: pytest.CaptureFixture
 
     for spec in _COMMAND_SPECS:
         output = _help_output([spec.name, "--help"], capsys)
+        if spec.name == "agent":
+            assert "orchestune agent <command>" in output
+            continue
         assert f"usage: orchestune {spec.name}" in output
         assert "#215" not in output
         assert "#163" not in output
@@ -531,3 +530,32 @@ def test_removed_onboarding_commands_are_unknown(
 
     assert exc_info.value.code == 1
     assert f"Unknown command: {removed}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "command", ["claim", "complete", "scratch", "workflow", "context"]
+)
+def test_agent_commands_are_not_top_level(command: str, capsys) -> None:
+    from orchestune.cli import main
+
+    with (
+        patch("sys.argv", ["orchestune", command]),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        main()
+
+    assert exc_info.value.code == 1
+    assert f"Unknown command: {command}" in capsys.readouterr().out
+
+
+def test_unknown_agent_command_exits(capsys) -> None:
+    from orchestune.cli import main
+
+    with (
+        patch("sys.argv", ["orchestune", "agent", "unknown"]),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        main()
+
+    assert exc_info.value.code == 1
+    assert "Unknown agent command: unknown" in capsys.readouterr().out

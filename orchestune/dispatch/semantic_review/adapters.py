@@ -295,7 +295,7 @@ def _fix_prompt(
         "`orchestune-review-judgments` table to the integration PR, even with zero findings.\n"
         f"If code changes are required, push them to `{output_branch}`. "
         f"Do not push to `{temp_branch}`; Orchestune alone promotes the result.\n"
-        "Prohibited operations: do not run `orchestune claim` or `orchestune complete`, "
+        "Prohibited operations: do not run `orchestune agent claim` or `orchestune agent complete`, "
         "do not create a pull request (gh pr create), do not push to temp branches, "
         "and do not post review trigger comments.\n"
         "Finally post the SemanticFixResultV1 marker with operation_id, input_sha, "

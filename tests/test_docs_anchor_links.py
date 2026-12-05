@@ -289,8 +289,8 @@ def test_broken_link_and_missing_anchor_are_detected(tmp_path: Path) -> None:
         ("0. 導入要件（Prerequisites）", "0-導入要件prerequisites"),
         ("4. Setting Up Codex Cloud", "4-setting-up-codex-cloud"),
         (
-            "7. タスクの着手とワークツリー準備（`orchestune claim`）",
-            "7-タスクの着手とワークツリー準備orchestune-claim",
+            "7. タスクの着手とワークツリー準備（`orchestune agent claim`）",
+            "7-タスクの着手とワークツリー準備orchestune-agent-claim",
         ),
     ],
 )

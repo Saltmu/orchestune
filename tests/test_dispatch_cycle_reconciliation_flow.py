@@ -739,7 +739,7 @@ class TestRunDispatchCycleBlockedPromotion:
 
     @staticmethod
     def _reserve_completion(config, issue_number):
-        """`orchestune complete`の途中: 完了予約が未解放のままラベルだけ`done`。"""
+        """`orchestune agent complete`の途中: 完了予約が未解放のままラベルだけ`done`。"""
         state = RunState()
         state.completion_reservations[f"repo::{issue_number}"] = {
             "schema_version": 1,

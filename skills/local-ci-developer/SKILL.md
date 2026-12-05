@@ -13,7 +13,7 @@ Stage data is guidance, never approval or executable state.
 > **User-Facing Response Language**: Instructions are English; user-facing plans, questions, and replies must use the user's preferred language.
 
 > [!IMPORTANT]
-> **No Direct GitHub Label Operations**: Never add, remove, or modify labels directly (never `gh issue edit --add-label` / `--remove-label`). `orchestune claim` and Orchestune manage labels; report outcomes via `orchestune complete` (Outcome Record in Issue comments, never PR comments).
+> **No Direct GitHub Label Operations**: Never add, remove, or modify labels directly (never `gh issue edit --add-label` / `--remove-label`). `orchestune agent claim` and Orchestune manage labels; report outcomes via `orchestune agent complete` (Outcome Record in Issue comments, never PR comments).
 
 ## Execution Modes
 
@@ -21,11 +21,11 @@ Stage data is guidance, never approval or executable state.
 | :--- | :--- | :--- |
 | **Plan Approval (Step 1)** | Present plan and wait for approval | For existing Issue / Auto-Dispatch, bypass user approval after writing `<session-dir>/implementation-plan.md` |
 | **Issue Creation (Step 2)** | Create via selected backend (`gh` CLI or MCP/Web) if needed | Use issue number from prompt (skip creation) |
-| **Escalation** | Prompt user for decision | Run `orchestune complete --apply --issue <N> --result blocked --reason <REASON>` |
+| **Escalation** | Prompt user for decision | Run `orchestune agent complete --apply --issue <N> --result blocked --reason <REASON>` |
 
-- **Worktree (Step 2.5)**: Check initial footprint, then run `orchestune claim <issue_number> --apply` (proceed if already inside it).
+- **Worktree (Step 2.5)**: Check initial footprint, then run `orchestune agent claim <issue_number> --apply` (proceed if already inside it).
 - **Review Execution (Step 11)**: Reuse the Step 1 recorded reviewer without re-asking or re-running resolve; later rounds inherit the trigger and do not switch because config changed (`--switch-reviewer` requires user instruction). Unresolved uses `--bot-name skip` and stops for human review.
-- **Interactive context read**: Read `orchestune context export --issue <issue_number>` (separate from `context.json` dispatch writes; does not replace `orchestune claim` or stale-read checks).
+- **Interactive context read**: Read `orchestune agent context export --issue <issue_number>` (separate from `context.json` dispatch writes; does not replace `orchestune agent claim` or stale-read checks).
 - **Minor Changes Fast-Path (Typo / Docs)**: Docs/typos without logic changes skip **Steps 3–8 (TDD)**; **Step 9 CI** stays mandatory (`ci-evidence-source = "remote"` waits for remote Required Checks on the PR instead of local full CI).
 
 ## Reviewer Resolution
@@ -52,7 +52,7 @@ Inspect code/tests before Issue creation or claim per [issue-design-review](../i
 
 ## Development Steps
 
-During #822 observation, follow [code-analysis-observation-822.md](../../docs/plans/code-analysis-observation-822.md). Check `orchestune workflow --help`, run `orchestune workflow next --issue <N> --session-dir <session-dir> --json` and `workflow check`; if `next` is absent, follow these prose steps:
+During #822 observation, follow [code-analysis-observation-822.md](../../docs/plans/code-analysis-observation-822.md). Check `orchestune agent workflow --help`, run `orchestune agent workflow next --issue <N> --session-dir <session-dir> --json` and `workflow check`; if `next` is absent, follow these prose steps:
 
 | Step | Item | Stage | Procedure |
 | :--- | :--- | :--- | :--- |
@@ -66,12 +66,12 @@ During #822 observation, follow [code-analysis-observation-822.md](../../docs/pl
 
 ### Completion commands
 
-Use `orchestune complete` for every outcome (Issue comments; never post the Outcome Record to PR comments). With stale-read gate enabled, pass `--read-evidence <session-dir>/read-evidence.json` for `done` (bound to reviewed HEAD; rerun CI and review if a fix advances HEAD):
+Use `orchestune agent complete` for every outcome (Issue comments; never post the Outcome Record to PR comments). With stale-read gate enabled, pass `--read-evidence <session-dir>/read-evidence.json` for `done` (bound to reviewed HEAD; rerun CI and review if a fix advances HEAD):
 
 ```bash
-orchestune complete --apply --issue <N> --result not-needed
-orchestune complete --apply --issue <N> --pr <PR> --result done --reviewer <claude|codex|skip> --review-reply <session-dir>/review-reply.md
-orchestune complete --apply --issue <N> --result blocked --reason <REASON>
+orchestune agent complete --apply --issue <N> --result not-needed
+orchestune agent complete --apply --issue <N> --pr <PR> --result done --reviewer <claude|codex|skip> --review-reply <session-dir>/review-reply.md
+orchestune agent complete --apply --issue <N> --result blocked --reason <REASON>
 ```
 
 `done` and `blocked` require an existing claim; `complete` preserves the worktree (run GC without a Dispatcher; see [worktree.md](references/worktree.md)).

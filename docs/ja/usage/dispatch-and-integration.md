@@ -143,8 +143,8 @@ dry-run dispatchを使って各ターゲットの解決結果を確認します�
 | :--- | :--- | :--- |
 | `reviewer-bot` | `"auto"` | 実装後に依頼するレビュアー（`"auto"`, `"claude"`, `"codex"`）。`auto`はレビュー用CLIがPATHに片方だけあればその担当を使い、それ以外はClaude系にCodex、Codex/agy/Grok系にClaudeを割り当てます。割り当ては`[reviewer_by_target]`でターゲットごとに上書きできます（下記）。`"claude"`/`"codex"`の固定指定が常に優先されます。 |
 | `ci-command` | `"./scripts/local-ci.sh"` | Integratorが統合ブランチ上で実行するCIコマンド（shlex構文の文字列または文字列リスト。例: `"make ci"`）。プラットフォームの既定スクリプトが無い場合は設定が必要です。未設定のapply dispatchはレポート予約前に終了コード2で停止します。 |
-| `ci-evidence-source` | `"local"` | `orchestune complete` が受け入れるCI証跡ソース（`"local"`, `"remote"`, `"local-or-remote"`, `"local-fast-and-remote"`）。`"local-fast-and-remote"` はローカル `fast` 証跡を前提としつつ `orchestune complete` でリモート Required Checks（`full`）通過を必須検証します（オフライン・リモート未設定時はローカル `full` 必須へ Fail-Closed フォールバック。なお Branch Protection がない `parent/**` 向け子 PR では `required-ci-checks` の明示指定が必要）。 |
-| `required-ci-checks` | `[]` | `ci-evidence-source` が `"remote"` / `"local-or-remote"` / `"local-fast-and-remote"` のときに `orchestune complete` が必須検証するリモート CI チェック名のリスト（空でない文字列の配列）。Branch Protection が未設定の `parent/**` 向け子 PR でも必要なチェックを明示指定できます。 |
+| `ci-evidence-source` | `"local"` | `orchestune agent complete` が受け入れるCI証跡ソース（`"local"`, `"remote"`, `"local-or-remote"`, `"local-fast-and-remote"`）。`"local-fast-and-remote"` はローカル `fast` 証跡を前提としつつ `orchestune agent complete` でリモート Required Checks（`full`）通過を必須検証します（オフライン・リモート未設定時はローカル `full` 必須へ Fail-Closed フォールバック。なお Branch Protection がない `parent/**` 向け子 PR では `required-ci-checks` の明示指定が必要）。 |
+| `required-ci-checks` | `[]` | `ci-evidence-source` が `"remote"` / `"local-or-remote"` / `"local-fast-and-remote"` のときに `orchestune agent complete` が必須検証するリモート CI チェック名のリスト（空でない文字列の配列）。Branch Protection が未設定の `parent/**` 向け子 PR でも必要なチェックを明示指定できます。 |
 | `child-review-gate` | `"required"` | 子タスクのレビュー合格証跡（`verdict=pass`、SHA一致）を検証するゲート（`"required"`, `"off"`）。`"off"`で検証をスキップし警告を出力。 |
 | `final-acceptance-review` | `"advisory"` | 最終PR/headごとに、そのheadのCI完了後に1件依頼。`"off"` で無効。CLI > TOML > `ORCHESTUNE_FINAL_ACCEPTANCE_REVIEW` > 既定。 |
 | `semantic-review-mode` | `"required"` | 統合PRの第2層セマンティックレビューモード（`"required"`, `"advisory"`, `"off"`）。既定値は`"required"`。 |
@@ -455,14 +455,14 @@ Orchestuneでは、子タスクから親ブランチ（`parent/issue-{N}`）へ�
 `digest` は省略可能で、CLIがpayloadから計算します。含める場合は正規化済みpayloadのSHA-256と一致する必要があります。提出例:
 
 ```bash
-orchestune complete --apply --issue 123 --pr 456 --result done --reviewer codex \
+orchestune agent complete --apply --issue 123 --pr 456 --result done --reviewer codex \
   --review-reply .orchestune/tmp/task-123/review-reply.md \
   --read-evidence .orchestune/tmp/task-123/read-evidence.json
 ```
 
 **ローカル CLI / サブエージェントレビューバックエンド（`review-backend`）**
 
-GitHub App が未導入の環境や、`review-backend` に `"local-cli"`・`"subagent"`・`"auto"`（`wait_for_review.py` の Exit 20 または Exit 21 時にフォールバック。Exit 2・11・12・30 でのフォールバックは禁止）を設定している場合は、ローカルでレビューを実行し、`orchestune complete` に `--local-review-evidence` を渡します。
+GitHub App が未導入の環境や、`review-backend` に `"local-cli"`・`"subagent"`・`"auto"`（`wait_for_review.py` の Exit 20 または Exit 21 時にフォールバック。Exit 2・11・12・30 でのフォールバックは禁止）を設定している場合は、ローカルでレビューを実行し、`orchestune agent complete` に `--local-review-evidence` を渡します。
 
 - **ローカル CLI（`local-cli`）**:
   ```bash
@@ -476,12 +476,12 @@ GitHub App が未導入の環境や、`review-backend` に `"local-cli"`・`"sub
   （入力 JSON に `reviewed_head_sha` を含めるか、`--expected-head <head_sha>` の指定が必須です。）
 - **ローカルレビュー証跡を用いた完了申告**（`--reviewer` は証跡に記録されたレビュアーと一致させる必要があります。例: `local-cli` なら `codex`、`subagent` なら `subagent`）:
   ```bash
-  orchestune complete --apply --issue 123 --pr 456 --result done --reviewer <codex|subagent> \
+  orchestune agent complete --apply --issue 123 --pr 456 --result done --reviewer <codex|subagent> \
     --review-reply .orchestune/tmp/task-123/review-reply.md \
     --local-review-evidence .orchestune/tmp/task-123/local-review-evidence.json
   ```
 
-`orchestune review local` と `orchestune review record-subagent` はいずれも `reviewed_head_sha` と `diff_digest` を PR の HEAD に拘束してローカル JSON 証跡に記録します。修正コミットで HEAD が進んだ場合は、再度レビューを実行して証跡を再生成してから `orchestune complete` を実行してください。
+`orchestune review local` と `orchestune review record-subagent` はいずれも `reviewed_head_sha` と `diff_digest` を PR の HEAD に拘束してローカル JSON 証跡に記録します。修正コミットで HEAD が進んだ場合は、再度レビューを実行して証跡を再生成してから `orchestune agent complete` を実行してください。
 
 rebaseやpushでHEADが変わった後は、古い証跡を付け替えず、新しいHEADをレビューし、そのHEADに対応するread証跡を再生成してください。`unknown` になった場合は、checkpoint、Issue Outcome、snapshotとGit objectの対応を調べます。既存parentへrequiredを導入する際は統合済み子のreceipt・Outcomeからsnapshotを復元できることを先に確認します。不足が残る場合は不足を解消するまで `advisory` のままにし、`unknown` をreadなしとみなしてはいけません。
 
@@ -495,7 +495,7 @@ rebaseやpushでHEADが変わった後は、古い証跡を付け替えず、新
 | 担当 | 責務 |
 | :--- | :--- |
 | 開発スキル（レビューループ・Step 11） | 対話モードでは着手依頼の直後（claim前）に `orchestune review resolve-bot` の結果を記録し、PR作成後はその値で子PR上のレビューを実行する。後続ラウンドは投稿済みtriggerの担当を継承し、設定の再読込では切り替えない。指摘ごとにLLMの判断（`adopt` / `decline` / `already_addressed` / `needs_information` / `duplicate`）を判断表へ記録する。 |
-| `orchestune complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> --review-reply <file>` | PRのレビュー状態を取得し直し、判断表が現在の全指摘を網羅していること、`unresolved`が残っていないこと、`needs_information`と必須指摘（`adopt`）の`deferred`は最終巡（`MAX_REVIEW_ROUNDS`＝5巡以上）に限り、`evidence`がこのリポジトリのOPENなフォローアップIssue（PR・CLOSED・別リポジトリ・タスク自身は不可）を指す場合だけ許可されること（`required_deferred`として件数を記録。参照の取得に失敗した場合は`evidence_missing`）、レビュー対象SHAがPRのheadおよびローカルHEADと一致することを確認する。`verdict`・`reviewed_head_sha`・判断表のdigestをdone Outcome Recordへ保存する。不一致の場合はcompleteを拒否し（`review_evidence_invalid`・`review_head_mismatch`・`evidence_missing`）、何も投稿しない。`skip`は`verdict=skipped`として記録され、合格にはならない。 |
+| `orchestune agent complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> --review-reply <file>` | PRのレビュー状態を取得し直し、判断表が現在の全指摘を網羅していること、`unresolved`が残っていないこと、`needs_information`と必須指摘（`adopt`）の`deferred`は最終巡（`MAX_REVIEW_ROUNDS`＝5巡以上）に限り、`evidence`がこのリポジトリのOPENなフォローアップIssue（PR・CLOSED・別リポジトリ・タスク自身は不可）を指す場合だけ許可されること（`required_deferred`として件数を記録。参照の取得に失敗した場合は`evidence_missing`）、レビュー対象SHAがPRのheadおよびローカルHEADと一致することを確認する。`verdict`・`reviewed_head_sha`・判断表のdigestをdone Outcome Recordへ保存する。不一致の場合はcompleteを拒否し（`review_evidence_invalid`・`review_head_mismatch`・`evidence_missing`）、何も投稿しない。`skip`は`verdict=skipped`として記録され、合格にはならない。 |
 | Integrator | 保存済みの証跡を検証するだけで、レビュー自体は実行しない。 |
 
 **合格条件（子ごと）**: 子Issueの最新のOutcome Recordが`result=done`かつ`verdict=pass`で、`head_sha`と`reviewed_head_sha`の両方がマージ対象のコミットSHAと一致すること。レビュー後にリベースやpushを行うとSHAが変わるため、再レビューが必要です。
@@ -508,19 +508,19 @@ rebaseやpushでHEADが変わった後は、古い証跡を付け替えず、新
 | `skipped` | レビューが明示的にスキップされた | 下記「再開」を参照 |
 | `not_pass` | `verdict`が`pass`でない、または`result`が`done`でない | 指摘を解消してレビューを合格させ、下記「再開」を参照 |
 | `sha_mismatch` | `complete`後に子のheadが動いた（リベース・push） | 新しいheadを再レビューし、下記「再開」を参照 |
-| `absent` | 子IssueにOutcome Recordがない | 子について`orchestune complete`を実行する |
+| `absent` | 子IssueにOutcome Recordがない | 子について`orchestune agent complete`を実行する |
 | `lookup_unknown` | 子Issueのコメント取得に失敗した（API障害等） | dispatchを再実行する（子側の対応は不要） |
 | `integration_evidence_missing` | 統合証跡または子との対応がない | 統合証跡を復旧して再実行する |
 
 **再開**
 
-- **完了がhandoffされる前**（`complete`が拒否され、何も投稿されていない場合）: 原因（現在のheadの再レビュー、判断表の補完）を解消して`orchestune complete`を再実行します。証跡が記録され、次のサイクルで子が統合されます。
+- **完了がhandoffされる前**（`complete`が拒否され、何も投稿されていない場合）: 原因（現在のheadの再レビュー、判断表の補完）を解消して`orchestune agent complete`を再実行します。証跡が記録され、次のサイクルで子が統合されます。
 - **証跡が不足したままcompleteがhandoff済みの場合**（`legacy`・`skipped`・`not_pass`・`sha_mismatch`）: 同じclaimで`complete`を再実行しても証跡の追加・差し替えはできません。同一リクエストは保存済みの結果を再生するだけで、レビュー引数を変えたリクエストは`request_fingerprint_mismatch`で拒否されます。進める必要がある実行に限り、ゲートを明示的にOFFにして再開します（下記）。OFFはその実行の**すべての**子で検証を行わないため、レビュー証跡なしで受け入れる子に限って使ってください。
 - **親Issueのラベルの解除（どちらの経路でも）**: ゲートは親Issueの`status:blocked-human-review`を外さないため、証跡を整えた、または受け入れた後に自分で外してください。再実行の前に外しても安全で、ゲートが再び統合を停止した場合は、同じコメントを重複投稿せずにラベルだけを復元します。再実行前に外さない場合は、統合の成功後、親Issueがクローズされる前に外してください。
 
 **設定**: `--child-review-gate {required,off}`、設定キー`child-review-gate`、環境変数`ORCHESTUNE_CHILD_REVIEW_GATE`。既定値は`required`です。`off`はその実行のすべての子で検証をスキップし、警告を出力します。明示的なオプトアウトであり、自動で選ばれることはありません。
 
-**移行**: このゲート導入前に投稿されたOutcome Recordにはレビュー証跡がなく、`legacy`として停止します。移行期間中は、(a) 進行中の子の統合が終わるまで明示的に`off`を指定する、または (b) 停止を前提に、まだhandoffされていない子は子PRで再レビューして`orchestune complete`を再実行し、すでにhandoff済みの子は (a) を使います。legacyの子の統合が済んだら`required`へ戻してください。
+**移行**: このゲート導入前に投稿されたOutcome Recordにはレビュー証跡がなく、`legacy`として停止します。移行期間中は、(a) 進行中の子の統合が終わるまで明示的に`off`を指定する、または (b) 停止を前提に、まだhandoffされていない子は子PRで再レビューして`orchestune agent complete`を再実行し、すでにhandoff済みの子は (a) を使います。legacyの子の統合が済んだら`required`へ戻してください。
 
 **第2層ゲートの移行と注意点**: 第2層セマンティックレビューは既定で `required` です。セマンティックレビューbotやワークフローが未導入のリポジトリでは、複数タスクの統合PRが `review_not_acknowledged` でエスカレーションします。未導入環境では `--semantic-review-mode advisory` または `--semantic-review-mode off` を指定して運用してください。なお、統合PRのCI検証はリポジトリの `ci-command`（ローカルCI）によって検証され、修正出力は一時ブランチ（`integration/semantic-fix/*`）へ安全に退避・昇格されます。トークン上限管理は本レイヤのスコープ外（未対応）です。
 

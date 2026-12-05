@@ -91,7 +91,7 @@ class Kind(StrEnum):
     #: not-neededの独立レビュー通過（Issueのクローズと`not-needed-review`ポリシーの
     #: applied）。ラベルは変えない。実行中（in-progress）からは起こらない。
     REVIEW_PASSED = "review_passed"
-    #: `orchestune complete`の完了ラベル調停。primary・target・force-serial以外の
+    #: `orchestune agent complete`の完了ラベル調停。primary・target・force-serial以外の
     #: `status:*`（補助・未知のラベル）を保持していれば変更前に拒否する。
     COMPLETION = "completion"
     #: `COMPLETION`のうち、本番が独立レビュー（`not-needed-review`ポリシー）を保留する

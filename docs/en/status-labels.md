@@ -402,7 +402,7 @@ conflicts require manual resolution.
   `status:manual-merge-required`), the lock and release notices say it does not
   start automatically ([#1654](https://github.com/Saltmu/orchestune/issues/1654)).
   After the lock is released the label stays `status:blocked-human-review`; a person
-  adopts an orphaned PR with `orchestune claim --apply --adopt-pr`.
+  adopts an orphaned PR with `orchestune agent claim --apply --adopt-pr`.
 
 ### 14. Parent Issue → `status:blocked-human-review` (child review gate stop)
 - Source: `AutoMergeChildIntegrationStep._handle_review_gate_block` in `orchestune/integrator/steps.py`
@@ -529,7 +529,7 @@ Recommended operations:
   cloud side and confirm; removing the label does not stop an external execution, and a slot
   whose stop is unconfirmed is kept.
 - Abandon an interactive claim: leave the label alone and use `orchestune recover` (preview by
-  default). Finish completed work with `orchestune complete`.
+  default). Finish completed work with `orchestune agent complete`.
 - Update labels without launching: set `max-launches-per-window = 0`.
 - Timeout and external executions: with `task-timeout-seconds` (default 7200) enabled, a
   dispatch-launched external execution that cannot be confirmed stopped is sent to

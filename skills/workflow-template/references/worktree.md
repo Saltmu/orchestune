@@ -12,7 +12,7 @@ Otherwise, from the repository root, claim the Issue. The command validates
 dependencies, resolves the base branch, and prepares the task worktree.
 
 ```bash
-orchestune claim <issue_number> --apply
+orchestune agent claim <issue_number> --apply
 cd <worktree_path>
 <INSTALL_COMMAND>
 ```
@@ -21,20 +21,20 @@ Replace `<INSTALL_COMMAND>` with the project's dependency/bootstrap command
 (for example, `uv sync`). Then create the unique `<session-dir>` defined by the
 parent skill, write `<session-dir>/implementation-plan.md`, implement,
 test, run local CI, commit, push, create the PR, handle review feedback, and run
-`orchestune complete` from this directory. If the claim reports an interrupted
+`orchestune agent complete` from this directory. If the claim reports an interrupted
 reservation, resume it with its reported claim ID instead of creating another
 worktree:
 
 ```bash
-orchestune claim <issue_number> --apply --resume <claim_id>
+orchestune agent claim <issue_number> --apply --resume <claim_id>
 ```
 
 If an interactively claimed task needs files outside its held file reservation,
-add them to the Issue `footprint` and run `orchestune claim <issue_number> --apply --amend-footprint`. It widens
+add them to the Issue `footprint` and run `orchestune agent claim <issue_number> --apply --amend-footprint`. It widens
 the reservation, or reports the conflicting task and changes nothing. For a local
-dispatcher-launched task, run `orchestune claim <issue_number> --apply --amend-footprint --add-path <path>...`
+dispatcher-launched task, run `orchestune agent claim <issue_number> --apply --amend-footprint --add-path <path>...`
 instead of editing the Issue body. If rejected due to conflicts, or when running in the cloud where
-local claims are unavailable, report `orchestune complete --apply --issue <issue_number>
+local claims are unavailable, report `orchestune agent complete --apply --issue <issue_number>
 --result blocked --reason footprint-expansion-required` instead.
 
 If a claim or amend succeeds with `Warning: footprint overlaps issue #<N>`, another
@@ -49,7 +49,7 @@ or recreate an existing task branch.
 
 ## Completion and retention
 
-For both dispatcher-managed and interactively claimed worktrees, run `orchestune complete`
+For both dispatcher-managed and interactively claimed worktrees, run `orchestune agent complete`
 for the task outcome. It posts to the task Issue and preserves the worktree.
 Do not remove the worktree as part of completion. Orchestune's GC phase handles
 the lifecycle transition after handoff, including dispatcher-managed cleanup.

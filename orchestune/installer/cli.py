@@ -326,13 +326,13 @@ def _print_workflow_guidance(out: Any, guidance: dict[str, Any]) -> None:
     elif action == "merge_proposed":
         out.message(
             Level.WARNING,
-            "Existing development skill / discipline doc detected without 'orchestune complete'. "
+            "Existing development skill / discipline doc detected without 'orchestune agent complete'. "
             "Preserving existing files; merge recommended:",
         )
     elif action == "already_configured":
         out.message(
             Level.SUCCESS,
-            "Existing project development workflow covers 'orchestune complete'.",
+            "Existing project development workflow covers 'orchestune agent complete'.",
         )
     elif action == "already_present":
         out.message(

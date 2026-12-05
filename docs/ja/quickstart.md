@@ -103,10 +103,10 @@ Orchestune リポジトリ自体や同等の Linux VM では、依存同期・No
 
 ```bash
 # 個別 Issue を直接引き取る場合
-orchestune claim <ISSUE_NUMBER> --apply
+orchestune agent claim <ISSUE_NUMBER> --apply
 
 # 親 EPIC から次の着手可能な子 Issue を Pull 引き取りする場合（orchestune-worker 相当）
-orchestune claim --next -p <EPIC_NUMBER> --apply --json
+orchestune agent claim --next -p <EPIC_NUMBER> --apply --json
 ```
 
 2. **確保した worktree 内で実装・対象リポジトリの CI を実行する**
@@ -128,11 +128,11 @@ git push -u origin HEAD
 gh pr create --base <BASE_BRANCH> --title "<PR_TITLE>" --body-file <SESSION_DIR>/pr-body.md
 
 # レビュー指摘への判断を <SESSION_DIR>/review-reply.md に記録・投稿後、Issue を完了報告
-orchestune complete --apply --issue <ISSUE_NUMBER> --pr <PR_NUMBER> --result done \
+orchestune agent complete --apply --issue <ISSUE_NUMBER> --pr <PR_NUMBER> --result done \
   --reviewer <claude|codex|skip> --review-reply <SESSION_DIR>/review-reply.md
 ```
 
-各コマンドの全オプションと完了条件の詳細は [利用手引き: 日常の開発フロー](usage.md#日常の開発フロー)、[`orchestune claim`](usage/claim-and-complete.md#1-タスクの着手とワークツリー準備orchestune-claim)、[`orchestune complete`](usage/claim-and-complete.md#2-ローカルci証跡の保存と完了処理-orchestune-complete) を参照してください。
+各コマンドの全オプションと完了条件の詳細は [利用手引き: 日常の開発フロー](usage.md#日常の開発フロー)、[`orchestune agent claim`](usage/claim-and-complete.md#1-タスクの着手とワークツリー準備orchestune-agent-claim)、[`orchestune agent complete`](usage/claim-and-complete.md#2-ローカルci証跡の保存と完了処理-orchestune-agent-complete) を参照してください。
 
 ---
 

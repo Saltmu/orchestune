@@ -575,7 +575,7 @@ def test_release_abandoned_in_progress_holds_on_worktree_pr_remote_and_failures(
     assert held_pr.diagnostics["open_prs"] == [42]
     assert (
         held_pr.diagnostics["next_action"]
-        == "orchestune claim 2025 --adopt-pr 42 --apply"
+        == "orchestune agent claim 2025 --adopt-pr 42 --apply"
     )
     forge.prs.clear()
 

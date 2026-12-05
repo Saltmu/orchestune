@@ -136,7 +136,7 @@ def _check_open_prs(forge: Forge, issue_number: int) -> RecoveryResult | None:
             {
                 "open_prs": matching_numbers,
                 "next_action": (
-                    f"orchestune claim {issue_number} "
+                    f"orchestune agent claim {issue_number} "
                     f"--adopt-pr {matching_numbers[0]} --apply"
                 ),
             },

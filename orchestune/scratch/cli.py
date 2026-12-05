@@ -10,7 +10,7 @@ from orchestune.session_dirs import SessionDirError, create_session_dir
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="orchestune scratch",
+        prog="orchestune agent scratch",
         description="Create scratch session directories for task artifacts",
     )
     subparsers = parser.add_subparsers(dest="subcommand", required=True)

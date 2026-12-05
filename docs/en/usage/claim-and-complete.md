@@ -2,17 +2,17 @@
 
 [English](claim-and-complete.md) | [日本語](../../ja/usage/claim-and-complete.md)
 
-Detailed reference for `orchestune claim`, `orchestune complete`, `orchestune workflow next`, `orchestune workflow check`, and `orchestune gc`. Back to [Usage & Command Reference](../usage.md).
+Detailed reference for `orchestune agent claim`, `orchestune agent complete`, `orchestune agent workflow next`, `orchestune agent workflow check`, and `orchestune gc`. Back to [Usage & Command Reference](../usage.md).
 
 ---
 
-## 1. Claiming a Task and Preparing a Worktree (`orchestune claim`)
+## 1. Claiming a Task and Preparing a Worktree (`orchestune agent claim`)
 
-To begin work on a provisioned subtask issue, use the `orchestune claim` command. It safely validates prerequisites (such as dependency completion), fetches the base branch, prepares an isolated task worktree, records the active state in the local ledger, and updates the task issue's status labels in a single atomic flow.
+To begin work on a provisioned subtask issue, use the `orchestune agent claim` command. It safely validates prerequisites (such as dependency completion), fetches the base branch, prepares an isolated task worktree, records the active state in the local ledger, and updates the task issue's status labels in a single atomic flow.
 
 ```bash
 # Claim a task by specifying its issue number
-orchestune claim --apply 123
+orchestune agent claim --apply 123
 ```
 
 The pre-claim fetch avoids updating `FETCH_HEAD`, but still needs write access to the Git metadata for refs and downloaded objects. If it fails, inspect the reported Git error; for permission or read-only errors, check the checkout and shared Git directory (`git rev-parse --git-dir --git-common-dir`). Retry the original claim command in an environment authorized to write the Git metadata. Worktree creation also requires Git metadata write access, so a standalone successful fetch does not guarantee the claim can complete.
@@ -36,11 +36,11 @@ Upon success, the command prints the issue number, claim ID, branch name, prepar
 When a worker exits without completing its claim, GC may report `completed_orphaned_pr`. To adopt the existing PR without requeueing the issue, run from the primary checkout:
 
 ```bash
-orchestune claim <issue> --adopt-pr <pr>
-orchestune claim --apply <issue> --adopt-pr <pr>
+orchestune agent claim <issue> --adopt-pr <pr>
+orchestune agent claim --apply <issue> --adopt-pr <pr>
 cd <reported-worktree>
 ./scripts/local-ci.sh
-orchestune complete --apply --issue <issue> --pr <pr> --result done --reviewer <bot> --review-reply <file>
+orchestune agent complete --apply --issue <issue> --pr <pr> --result done --reviewer <bot> --review-reply <file>
 ```
 
 The claim requires the latest trusted notice to match the current PR number and HEAD, plus a unique open same-repository PR, canonical head branch, parent base, and matching remote HEAD. An `orphaned-pr` notice requires a unique receipt for the old execution and proof that it stopped. A `duplicate-pr` notice without a corresponding orphan receipt can proceed through the normal admission gates, including checks for conflicting claims and unfinished completions. If an orphan receipt remains, it receives the same strict validation and stop check as an `orphaned-pr` adoption. Before adopting a receiptless duplicate notice, an operator must confirm that the old execution has stopped and ownership is clear; the ledger cannot prove that no unrecorded execution is running. Missing or ambiguous evidence, another claim, an unfinished completion, a fork, or a changed HEAD causes rejection. The adopted PR number and HEAD are bound to the claim; a later HEAD change prevents completion. The normal local CI and review evidence gates still apply. Manual merging bypasses the Layer-1 gate.
@@ -53,9 +53,9 @@ If a claim cannot proceed due to unmet dependencies, conflicts, or environmental
 
 When a claimed child task references a `parent/issue-<N>` base branch that does not yet exist, claim checks whether the parent is an EPIC issue and automatically creates `parent/issue-<N>` from `main` on origin before creating the worktree. If the parent issue is not an EPIC or branch creation fails, claim stops with `base_resolution_failed` without persisting reservations or altering labels. Furthermore, if `git worktree add` fails during a new claim and no worktree directory was created on disk, the initial reservation is discarded immediately so that the issue can be retried directly without requiring `--resume`.
 
-When re-running `orchestune claim <N>` for an issue you already hold, it fails with `existing_claim_unrecovered` and prints the worktree path, the `--resume` command, and the `--amend-footprint` command as next actions.
+When re-running `orchestune agent claim <N>` for an issue you already hold, it fails with `existing_claim_unrecovered` and prints the worktree path, the `--resume` command, and the `--amend-footprint` command as next actions.
 
-When GitHub GraphQL is unavailable (for example, Claude Code cloud sessions answer it with HTTP 403, and older `gh` releases reject the `parent`/`blockedBy` fields), claim reads and updates the issue through the REST API (`gh api`) instead: issue body, state, labels, native parent and blocked-by dependencies, and the repository name. Dependencies are accepted only when the REST API reports their total and the listed dependencies match it; otherwise claim stops with `forge_unavailable` (exit code `35`) rather than treating the issue as having no dependencies. Other unexpected errors still report `generic_error` without details, plus the exception class as `error_type=`. `orchestune complete` likewise reads the pull request evidence (head, base, state, merge commit, changed files and CI checks) through REST. The REST API reports neither closing-issue references nor the review decision, so the review decision is not recorded. Completing with an already merged pull request instead checks the claimed Issue's timeline for proof that the merge closed it: a closing keyword in the pull request body (such as `Closes #N`, in the same-repository `#N` form) names the Issue, GitHub cross-referenced the pull request on the Issue, the merger closed the Issue right at the merge, and it was not reopened afterwards. Without that proof (for example a link made only in the sidebar, a pull request into a non-default branch, or an Issue closed by hand well after the merge) completion is rejected; complete where GitHub GraphQL is available. The REST `closed` event does not say what closed the Issue, so a manual close by the merger right at the merge cannot be told apart from the automatic one.
+When GitHub GraphQL is unavailable (for example, Claude Code cloud sessions answer it with HTTP 403, and older `gh` releases reject the `parent`/`blockedBy` fields), claim reads and updates the issue through the REST API (`gh api`) instead: issue body, state, labels, native parent and blocked-by dependencies, and the repository name. Dependencies are accepted only when the REST API reports their total and the listed dependencies match it; otherwise claim stops with `forge_unavailable` (exit code `35`) rather than treating the issue as having no dependencies. Other unexpected errors still report `generic_error` without details, plus the exception class as `error_type=`. `orchestune agent complete` likewise reads the pull request evidence (head, base, state, merge commit, changed files and CI checks) through REST. The REST API reports neither closing-issue references nor the review decision, so the review decision is not recorded. Completing with an already merged pull request instead checks the claimed Issue's timeline for proof that the merge closed it: a closing keyword in the pull request body (such as `Closes #N`, in the same-repository `#N` form) names the Issue, GitHub cross-referenced the pull request on the Issue, the merger closed the Issue right at the merge, and it was not reopened afterwards. Without that proof (for example a link made only in the sidebar, a pull request into a non-default branch, or an Issue closed by hand well after the merge) completion is rejected; complete where GitHub GraphQL is available. The REST `closed` event does not say what closed the Issue, so a manual close by the merger right at the merge cannot be told apart from the automatic one.
 
 ### Footprint overlap warnings
 
@@ -75,10 +75,10 @@ A dispatch claim is rejected on any footprint overlap, whoever holds the other r
 If the task turns out to need files outside its held file reservation, run:
 
 ```bash
-orchestune claim <N> --amend-footprint  # preview
-orchestune claim --apply <N> --amend-footprint
+orchestune agent claim <N> --amend-footprint  # preview
+orchestune agent claim --apply <N> --amend-footprint
 # Or explicitly specify paths to add:
-orchestune claim --apply <N> --amend-footprint --add-path path/to/file.py
+orchestune agent claim --apply <N> --amend-footprint --add-path path/to/file.py
 ```
 
 The new footprint is the union of the held footprint, the Issue footprint, any paths specified via `--add-path`, and every file already changed in the worktree since the claim base (committed, uncommitted, and untracked). It never shrinks.
@@ -101,7 +101,7 @@ MCP `--validate-request` returns `request_operation: replace`, the source trigge
 
 Every online wait is finite. Exit 20 means no result within `--timeout` (default 1800 s); Exit 21 means the current round's in-progress tracker (same round and requested HEAD) kept the same signature for `--stall-grace` (default 600 s). Any change to that tracker restarts the stall grace, never the overall timeout. A tracker from an earlier round or another HEAD is not a stall, so an unanswered trigger stays Exit 20. Both budgets use a monotonic clock, so wall-clock corrections neither shorten nor extend them. Sleeps never exceed the remaining budget; the wait can be overrun only by the poll already in flight (each `gh` call is limited to 30 s) and one final 30 s HEAD lookup. Exit 30 (Completed with no review content) and Exit 11 (single-snapshot evaluation) keep their own meanings.
 
-With `--output-file`, Exit 20/21 replace the file with this run's diagnostic: `acquisition_status: unavailable`, `reason_code` (`review_timeout` / `review_stalled`), `exit_code`, repository, PR, reviewer, round, trigger ID and time, requested HEAD, a fresh `current_head_sha` (null when the lookup fails, never the requested HEAD) and `wait_diagnostics` (elapsed time, timeout and grace settings, the last current-round tracker's ID, status, update time and body SHA-256, and bot items observed since the trigger as provenance only). `reviewed_head_sha` and `review_target_sha` are null, so the record is never review evidence for `orchestune complete`. Sections are `complete` only when the last poll fetched them. If the file cannot be written, the command exits 2 and removes the old file instead of leaving an earlier success in place.
+With `--output-file`, Exit 20/21 replace the file with this run's diagnostic: `acquisition_status: unavailable`, `reason_code` (`review_timeout` / `review_stalled`), `exit_code`, repository, PR, reviewer, round, trigger ID and time, requested HEAD, a fresh `current_head_sha` (null when the lookup fails, never the requested HEAD) and `wait_diagnostics` (elapsed time, timeout and grace settings, the last current-round tracker's ID, status, update time and body SHA-256, and bot items observed since the trigger as provenance only). `reviewed_head_sha` and `review_target_sha` are null, so the record is never review evidence for `orchestune agent complete`. Sections are `complete` only when the last poll fetched them. If the file cannot be written, the command exits 2 and removes the old file instead of leaving an earlier success in place.
 
 Recovery uses the same single waiting path:
 
@@ -110,25 +110,25 @@ Recovery uses the same single waiting path:
 3. Exit 21: check the tracker's last progress and, when visible, the related workflow run/job. Codex's internal job is not visible: record it as unknown rather than assuming a GitHub Actions run exists. Then resume as in step 2.
 4. Exit 30: re-fetch with `--no-post`; the tracker table is not a review result.
 5. Change reviewers only when a human explicitly chooses it, with `--switch-reviewer` (verified replacement or the next round). Switching is not an automatic recovery default. If Claude does not start, check the workflow actor, `allowed_bots`, trigger marker and job conclusion instead of reposting.
-6. If bounded resumes still fail, stop with `orchestune complete --apply --issue <N> --result blocked --reason review-timeout` (or `review-stalled`). A timeout is never a pass or a skip.
+6. If bounded resumes still fail, stop with `orchestune agent complete --apply --issue <N> --result blocked --reason review-timeout` (or `review-stalled`). A timeout is never a pass or a skip.
 
 Keep the wait to a single `wait_for_review.py` process. Never monitor a background wait with a polling loop or use `pgrep -f` / `pkill -f` (which self-matches the caller's command line and causes an infinite loop or terminates the shell). When a tool call yields, use the same session/task ID for continuation notifications rather than launching a new process. If tool execution limits can be configured, add margin beyond `--timeout` for polling (30 s per `gh` call) and the final HEAD lookup (30 s) to prevent abrupt termination. Resume with `--no-post --round <n>` only after confirming the original wait process has terminated; never rely on internal posting controls as authorization for concurrent wait processes.
 
-### Participating Pull Workers (`orchestune claim --next` and `orchestune-worker`)
+### Participating Pull Workers (`orchestune agent claim --next` and `orchestune-worker`)
 
-To participate as an execution worker from a separate machine, clone, or interactive session, use `orchestune claim --next` to pull the next eligible task. This enables a Push / Pull hybrid workflow where a single owner runs the control/integration plane while task execution is distributed across multiple machines.
+To participate as an execution worker from a separate machine, clone, or interactive session, use `orchestune agent claim --next` to pull the next eligible task. This enables a Push / Pull hybrid workflow where a single owner runs the control/integration plane while task execution is distributed across multiple machines.
 
 ```bash
 # Preview eligible candidates and skip reasons without mutating state or leases
-orchestune claim --next -p <parent_issue_number> --json
+orchestune agent claim --next -p <parent_issue_number> --json
 
 # Claim the next eligible task, acquire its remote CAS lease, and prepare the worktree
-orchestune claim --next -p <parent_issue_number> --apply --json
+orchestune agent claim --next -p <parent_issue_number> --apply --json
 ```
 
 Key exit codes:
 
-- `0`: Claim succeeded (`issue_number`, `claim_id`, `branch`, `worktree_path`, and `base_ref` are returned). Move into `worktree_path` to run implementation, CI, PR creation, and review, then run `orchestune complete --apply` to post the Outcome Record and release the remote lease.
+- `0`: Claim succeeded (`issue_number`, `claim_id`, `branch`, `worktree_path`, and `base_ref` are returned). Move into `worktree_path` to run implementation, CI, PR creation, and review, then run `orchestune agent complete --apply` to post the Outcome Record and release the remote lease.
 - `23` (`NO_ELIGIBLE_TASK`): Normal exit when no task is currently eligible due to dependencies, 3-layer distributed Footprint conflicts, or active remote leases (see `skips` in the JSON output).
 - `24` (`REMOTE_LEASE_CONFLICT`): Safe stop when another worker won the remote CAS lease race (never mutate labels manually or force-delete leases).
 
@@ -136,11 +136,11 @@ The `skills/orchestune-worker/SKILL.md` skill provides a thin Pull-side wrapper 
 
 ---
 
-## 2. Local CI Evidence Storage and Task Completion (`orchestune complete`)
+## 2. Local CI Evidence Storage and Task Completion (`orchestune agent complete`)
 
-`orchestune complete` succeeds when it has posted the fixed Outcome Record, confirmed the corresponding Issue label (`status:done`, `status:blocked`, or `status:not-needed`), and durably saved the handoff and replay receipt in the shared ledger. Success does not mean the PR is merged, an independent not-needed review is approved, or the worktree is collected. `done` validates local CI, PR/head, child review evidence ([Dispatch & Integration §2.5](dispatch-and-integration.md#25-child-review-evidence-gate-and-layer-2-semantic-review-gate)) and token-limit evidence before publication; GC consumes that evidence. Legacy completion paths still perform their own token-limit checks.
+`orchestune agent complete` succeeds when it has posted the fixed Outcome Record, confirmed the corresponding Issue label (`status:done`, `status:blocked`, or `status:not-needed`), and durably saved the handoff and replay receipt in the shared ledger. Success does not mean the PR is merged, an independent not-needed review is approved, or the worktree is collected. `done` validates local CI, PR/head, child review evidence ([Dispatch & Integration §2.5](dispatch-and-integration.md#25-child-review-evidence-gate-and-layer-2-semantic-review-gate)) and token-limit evidence before publication; GC consumes that evidence. Legacy completion paths still perform their own token-limit checks.
 
-Run `orchestune complete --apply --issue <N> --pr <PR> --result done` from the claimed worktree; `blocked` requires `--reason`, and `not-needed` can also reserve an unclaimed Issue without creating a worktree. The command prints a completion ID before remote effects. To resume interrupted publication, repeat the same arguments with `--completion-id <ID>` using the matching claim marker, or the explicit completion ID for an unclaimed Issue. A changed request or owner/generation cannot overwrite the frozen request. After handoff, replay returns the stored result even if a later policy queued the Issue or GC removed the active entry; it does not restore old labels.
+Run `orchestune agent complete --apply --issue <N> --pr <PR> --result done` from the claimed worktree; `blocked` requires `--reason`, and `not-needed` can also reserve an unclaimed Issue without creating a worktree. The command prints a completion ID before remote effects. To resume interrupted publication, repeat the same arguments with `--completion-id <ID>` using the matching claim marker, or the explicit completion ID for an unclaimed Issue. A changed request or owner/generation cannot overwrite the frozen request. After handoff, replay returns the stored result even if a later policy queued the Issue or GC removed the active entry; it does not restore old labels.
 
 ### Evidence Storage Location and Git State
 - **Default Storage Location**: `.orchestune/ci/ci_evidence.json` inside each worktree.
@@ -165,7 +165,7 @@ Run `orchestune complete --apply --issue <N> --pr <PR> --result done` from the c
 
 ---
 
-## 3. Next workflow action (`orchestune workflow next`)
+## 3. Next workflow action (`orchestune agent workflow next`)
 
 Use `next` with the task's explicit session directory to derive its earliest
 unfinished stage and show the checks, safe suggested actions, references, and
@@ -175,8 +175,8 @@ writes workflow state. JSON status controls the exit code; a suggested command
 is display-only and is never run.
 
 ```bash
-orchestune workflow next --issue 1497 --session-dir .orchestune/tmp/task-example --json
-orchestune workflow next --issue 1497 --session-dir .orchestune/tmp/task-example --pr 42 --json
+orchestune agent workflow next --issue 1497 --session-dir .orchestune/tmp/task-example --json
+orchestune agent workflow next --issue 1497 --session-dir .orchestune/tmp/task-example --pr 42 --json
 ```
 
 When using an explicit MCP snapshot, pass `--snapshot PATH`; it is also accepted
@@ -200,7 +200,7 @@ receipt that the suggested `complete` action will create.
 
 ---
 
-## 4. Read-only workflow gates (`orchestune workflow check`)
+## 4. Read-only workflow gates (`orchestune agent workflow check`)
 
 Inspect task evidence using an explicit session directory. These advisory checks
 do not claim, fetch, run CI, request reviews, post replies, change labels or write
@@ -209,10 +209,10 @@ checks observable structure and bindings; it cannot judge the meaning or
 completeness of an impact classification.
 
 ```bash
-orchestune workflow check pre-claim --issue 1496 --session-dir .orchestune/tmp/task-example --json
-orchestune workflow check pre-edit --issue 1496 --session-dir .orchestune/tmp/task-example --json
-orchestune workflow check pre-pr --issue 1496 --session-dir .orchestune/tmp/task-example --pr-body .orchestune/tmp/task-example/pr-body.md --json
-orchestune workflow check pre-complete --issue 1496 --session-dir .orchestune/tmp/task-example --pr 42 --review-reply .orchestune/tmp/task-example/review-reply.md --json
+orchestune agent workflow check pre-claim --issue 1496 --session-dir .orchestune/tmp/task-example --json
+orchestune agent workflow check pre-edit --issue 1496 --session-dir .orchestune/tmp/task-example --json
+orchestune agent workflow check pre-pr --issue 1496 --session-dir .orchestune/tmp/task-example --pr-body .orchestune/tmp/task-example/pr-body.md --json
+orchestune agent workflow check pre-complete --issue 1496 --session-dir .orchestune/tmp/task-example --pr 42 --review-reply .orchestune/tmp/task-example/review-reply.md --json
 ```
 
 | Gate | Evidence |
@@ -271,7 +271,7 @@ it. Duplicate replies are diagnosed without repair or reposting.
 
 ## 5. Garbage Collecting Handoff-Ready Tasks (`orchestune gc`)
 
-After `orchestune complete` records an Outcome and the related PR is merged, run the dedicated GC command from the primary checkout to release the reservation. It also supports interactive tasks that have no parent Issue.
+After `orchestune agent complete` records an Outcome and the related PR is merged, run the dedicated GC command from the primary checkout to release the reservation. It also supports interactive tasks that have no parent Issue.
 
 Merge the PR from the primary checkout with the following command (it creates a merge commit and deletes the branch).
 
@@ -294,7 +294,7 @@ Replay receipts and downstream context remain after active removal. Each policy 
 
 The default preview is read-only and creates no locks. Apply mode can update Issue labels, comments and close state, and launch independent reviews. Without a running Dispatcher, rerun `orchestune gc --apply` to advance pending policies; cloud reviews require `ORCHESTUNE_ROUTINE_ID` and `ORCHESTUNE_ROUTINE_TOKEN`. With no review provider or an unknown launch result, the review remains pending. A saved launch/attempt ID is reconciled when the provider supports lookup; unknown launches are never started twice. Unresolved launches escalate to human review after the configured review timeout; the policy and dependency remain pending. Review verdict comments carry the exact policy operation marker; generic labels alone do not approve a generation.
 
-An interactive claim whose Issue or PR is already `CLOSED`/`MERGED` (for example, when `orchestune complete` never ran after an override merge) is released by both the Dispatcher GC phase and `orchestune gc --apply`, so it no longer blocks later claims with `footprint_overlap`. A claim is released only when it is interactive, no completion journal, stage or reservation owns it, the live Forge state is closed, and the same checks as `orchestune recover` pass (repository identity, marker generation, launch phase, no live process). The release removes the active entry and records a `release` recovery receipt with reason `closed-target:<CLOSED|MERGED>`; the worktree, branch and claim marker are retained, so remove them yourself after checking for uncommitted work. Preview shows `would_release` with reason `closed_target`. An open target is left alone, and a Forge error is held.
+An interactive claim whose Issue or PR is already `CLOSED`/`MERGED` (for example, when `orchestune agent complete` never ran after an override merge) is released by both the Dispatcher GC phase and `orchestune gc --apply`, so it no longer blocks later claims with `footprint_overlap`. A claim is released only when it is interactive, no completion journal, stage or reservation owns it, the live Forge state is closed, and the same checks as `orchestune recover` pass (repository identity, marker generation, launch phase, no live process). The release removes the active entry and records a `release` recovery receipt with reason `closed-target:<CLOSED|MERGED>`; the worktree, branch and claim marker are retained, so remove them yourself after checking for uncommitted work. Preview shows `would_release` with reason `closed_target`. An open target is left alone, and a Forge error is held.
 
 All writers using the same resolved state path share its reentrant ledger lock across bounded remote operations and durable saves; physical removal also holds the per-worktree claim lock. Different state paths do not share that exclusion boundary. Running/current worktrees and ownership mismatches remain protected. If GC reports `current_worktree`, rerun from the primary checkout. Old `handed_off_to_gc` records are held for explicit evidence migration rather than automatically promoted; resume a recoverable publication through `complete` with its original completion ID and matching claim marker.
 

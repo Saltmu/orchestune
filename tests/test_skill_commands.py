@@ -546,12 +546,16 @@ def test_worker_skills_document_all_outcome_record_patterns(skill_name: str):
     skill_md = skill_dir / "SKILL.md"
     skill_text = skill_md.read_text(encoding="utf-8")
 
-    assert "orchestune complete --apply --issue <N> --result not-needed" in skill_text
     assert (
-        "orchestune complete --apply --issue <N> --pr <PR> --result done" in skill_text
+        "orchestune agent complete --apply --issue <N> --result not-needed"
+        in skill_text
     )
     assert (
-        "orchestune complete --apply --issue <N> --result blocked --reason <REASON>"
+        "orchestune agent complete --apply --issue <N> --pr <PR> --result done"
+        in skill_text
+    )
+    assert (
+        "orchestune agent complete --apply --issue <N> --result blocked --reason <REASON>"
         in skill_text
     )
     assert "<!-- orchestune:outcome -->" not in skill_text
@@ -570,19 +574,19 @@ def test_workflow_skills_document_isolated_worktree_operations(skill_name: str):
     worktree_content = worktree_reference.read_text(encoding="utf-8")
 
     if skill_name == "local-ci-developer":
-        assert "orchestune claim" in worktree_content
+        assert "orchestune agent claim" in worktree_content
         assert "uv sync" in worktree_content
     else:
-        assert "orchestune claim" in worktree_content
+        assert "orchestune agent claim" in worktree_content
         assert (
-            "orchestune claim <issue_number> --apply --resume <claim_id>"
+            "orchestune agent claim <issue_number> --apply --resume <claim_id>"
             in worktree_content
         )
         assert "<worktree_path>" in worktree_content
         assert "<INSTALL_COMMAND>" in worktree_content
 
     assert "git worktree remove" not in worktree_content
-    assert "orchestune complete" in worktree_content
+    assert "orchestune agent complete" in worktree_content
 
 
 def test_all_skills_english_only():
@@ -608,8 +612,8 @@ def test_local_ci_developer_preflight_and_backend_selection():
     assert "uv lock --check" in skill_md
     assert "gitleaks version" in skill_md
     assert "gh auth status" in skill_md
-    assert "orchestune workflow next" in skill_md
-    assert "orchestune workflow --help" in skill_md
+    assert "orchestune agent workflow next" in skill_md
+    assert "orchestune agent workflow --help" in skill_md
     assert "uv lock --check" in tdd_md
     assert "uv sync" in tdd_md
 
@@ -987,8 +991,8 @@ def test_review_loop_defines_terminal_judgment_posting_contract(skill_name: str)
         "`status: deferred`",
         "`evidence`",
         "--max-rounds",
-        "orchestune complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> --review-reply <session-dir>/review-reply.md",
-        "orchestune complete --apply --issue <N> --result blocked --reason review-round-limit",
+        "orchestune agent complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> --review-reply <session-dir>/review-reply.md",
+        "orchestune agent complete --apply --issue <N> --result blocked --reason review-round-limit",
         "gh pr comment <PR_NUMBER> --body-file <session-dir>/review-reply.md",
         "`issue_comments`",
     ):
@@ -1071,4 +1075,4 @@ def test_read_evidence_completion_command_is_documented(skill_name):
         path.read_text(encoding="utf-8")
         for path in [skill / "SKILL.md", *sorted((skill / "references").glob("*.md"))]
     )
-    assert "orchestune complete" in combined and "--read-evidence" in combined
+    assert "orchestune agent complete" in combined and "--read-evidence" in combined

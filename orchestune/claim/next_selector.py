@@ -569,7 +569,7 @@ def release_lease_on_complete(
     issue_number: int,
     claim_id: str,
 ) -> None:
-    """Best-effort CAS release of a remote lease after `orchestune complete --apply`."""
+    """Best-effort CAS release of a remote lease after `orchestune agent complete --apply`."""
     if not claim_id or not has_origin_remote(repository_root):
         return
     try:

@@ -844,7 +844,7 @@ class TestEdgeCasesAndBoundaryConditions:
     ):
         """Round 3 review finding: If worktree_root is a subdirectory (e.g.
 
-        from orchestune complete invoked in a subdir), resolve_evidence_dir
+        from orchestune agent complete invoked in a subdir), resolve_evidence_dir
         must resolve to the true worktree root via git rev-parse --show-toplevel.
         """
         from orchestune.complete.ci_evidence import resolve_evidence_dir

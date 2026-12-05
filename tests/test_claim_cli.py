@@ -1,4 +1,4 @@
-"""Tests for the public ``orchestune claim`` command boundary."""
+"""Tests for the public ``orchestune agent claim`` command boundary."""
 
 from __future__ import annotations
 
@@ -109,7 +109,7 @@ def test_git_fetch_failure_renders_detail_and_recovery_actions(capsys):
         next_actions=(
             "Check the Git error above and resolve any connection, authentication, or origin configuration problem.",
             "For permission or read-only errors, check checkout and shared Git directory mount permissions; fetch, refs, objects, and later worktree creation require Git metadata write access.",
-            "Retry the original `orchestune claim 1719` command in an environment authorized to write the Git directory.",
+            "Retry the original `orchestune agent claim 1719` command in an environment authorized to write the Git directory.",
         ),
     )
     with patch.object(
@@ -123,7 +123,7 @@ def test_git_fetch_failure_renders_detail_and_recovery_actions(capsys):
     assert "reason=git_fetch_failed" in stderr
     assert "Read-only file system" in stderr
     assert "Git metadata write access" in stderr
-    assert "Retry the original `orchestune claim 1719`" in stderr
+    assert "Retry the original `orchestune agent claim 1719`" in stderr
 
 
 def test_unexpected_service_error_is_redacted_without_a_traceback(capsys):

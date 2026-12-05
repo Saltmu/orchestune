@@ -55,7 +55,6 @@ _GROUP_ORDER = (
     "Getting started",
     "Run and monitor",
     "Recovery and maintenance",
-    "Agent and advanced commands",
 )
 
 _COMMAND_SPECS: tuple[_Command, ...] = (
@@ -155,9 +154,20 @@ _COMMAND_SPECS: tuple[_Command, ...] = (
         exit_with_return=True,
     ),
     _Command(
+        "agent",
+        "Agent and skill internal commands (claim, complete, scratch, workflow, context)",
+        "Run and monitor",
+        handler=None,
+    ),
+)
+
+_COMMAND_SPEC_BY_NAME = {spec.name: spec for spec in _COMMAND_SPECS}
+
+_AGENT_COMMAND_SPECS = (
+    _Command(
         "claim",
         "Claim a task issue (--apply to claim)",
-        "Agent and advanced commands",
+        "",
         "orchestune.claim.cli",
         exit_with_return=True,
         kwargs=_claim_kwargs,
@@ -165,34 +175,51 @@ _COMMAND_SPECS: tuple[_Command, ...] = (
     _Command(
         "complete",
         "Complete a claimed task issue",
-        "Agent and advanced commands",
+        "",
         "orchestune.complete.cli",
         exit_with_return=True,
     ),
     _Command(
         "scratch",
         "Create scratch session directories for task artifacts",
-        "Agent and advanced commands",
+        "",
         "orchestune.scratch.cli",
         exit_with_return=True,
     ),
     _Command(
         "workflow",
         "Check read-only advisory workflow gates",
-        "Agent and advanced commands",
+        "",
         "orchestune.workflow.cli",
         exit_with_return=True,
     ),
     _Command(
         "context",
         "Rebuild and export the local context index",
-        "Agent and advanced commands",
+        "",
         "orchestune.context.cli",
         exit_with_return=True,
     ),
 )
 
-_COMMAND_SPEC_BY_NAME = {spec.name: spec for spec in _COMMAND_SPECS}
+
+def _run_agent(argv: list[str]) -> None:
+    if not argv or argv[0] in {"--help", "-h"}:
+        print("Usage: orchestune agent <command> [<args>]\nAgent commands:")
+        for command_spec in _AGENT_COMMAND_SPECS:
+            print(f"  {command_spec.name:<10}{command_spec.description}")
+        sys.exit(0 if argv else 1)
+    found_spec = next(
+        (item for item in _AGENT_COMMAND_SPECS if item.name == argv[0]), None
+    )
+    if found_spec is None:
+        print(f"Unknown agent command: {argv[0]}")
+        sys.exit(1)
+    assert found_spec.module is not None
+    sys.argv = [sys.argv[0]] + argv[1:]
+    function = getattr(importlib.import_module(found_spec.module), found_spec.function)
+    kwargs = found_spec.kwargs(sys.argv) if found_spec.kwargs is not None else {}
+    sys.exit(function(**kwargs))
 
 
 def _grouped_commands() -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
@@ -233,6 +260,10 @@ def main() -> None:
         sys.exit(1)
 
     cmd = sys.argv[1]
+
+    if cmd == "agent":
+        _run_agent(sys.argv[2:])
+        return
 
     if cmd in {"--help", "-h"}:
         _print_command_list()

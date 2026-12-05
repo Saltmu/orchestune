@@ -143,8 +143,8 @@ For tasks intended to use high reasoning with `Luna` or `HIGH` with Gemini Flash
 | :--- | :--- | :--- |
 | `reviewer-bot` | `"auto"` | Reviewer requested after implementation (`"auto"`, `"claude"`, `"codex"`). `auto` uses the sole review CLI on PATH when exactly one is installed; otherwise it maps Claude targets to Codex, and Codex/agy/Grok targets to Claude. Override the mapping per target with `[reviewer_by_target]` (below); an explicit `"claude"`/`"codex"` always wins. |
 | `ci-command` | `"./scripts/local-ci.sh"` | The CI command the Integrator runs on the integration branch (a shell-like string parsed with shlex or string list, e.g. `"make ci"`). Set this explicitly when the platform default script is absent; apply dispatch otherwise exits with code 2 before reserving reports. |
-| `ci-evidence-source` | `"local"` | CI evidence source accepted by `orchestune complete` (`"local"`, `"remote"`, `"local-or-remote"`, `"local-fast-and-remote"`). `"local-fast-and-remote"` accepts local `fast` evidence only when remote Required Checks (`full`) also pass during `orchestune complete` (falling back fail-closed to local `full` when offline or remote checks are unavailable; child PRs targeting `parent/**` without Branch Protection require explicit `required-ci-checks`). |
-| `required-ci-checks` | `[]` | List of non-empty remote CI check names required by `orchestune complete` when `ci-evidence-source` is `"remote"`, `"local-or-remote"`, or `"local-fast-and-remote"`. Allows explicit check enforcement even on `parent/**` child PRs without Branch Protection. |
+| `ci-evidence-source` | `"local"` | CI evidence source accepted by `orchestune agent complete` (`"local"`, `"remote"`, `"local-or-remote"`, `"local-fast-and-remote"`). `"local-fast-and-remote"` accepts local `fast` evidence only when remote Required Checks (`full`) also pass during `orchestune agent complete` (falling back fail-closed to local `full` when offline or remote checks are unavailable; child PRs targeting `parent/**` without Branch Protection require explicit `required-ci-checks`). |
+| `required-ci-checks` | `[]` | List of non-empty remote CI check names required by `orchestune agent complete` when `ci-evidence-source` is `"remote"`, `"local-or-remote"`, or `"local-fast-and-remote"`. Allows explicit check enforcement even on `parent/**` child PRs without Branch Protection. |
 | `child-review-gate` | `"required"` | Child sub-issue review gate mode (`"required"`, `"off"`). Verifies review evidence (`verdict=pass`, SHA match) before merging to parent branch. `"off"` skips verification with a warning. |
 | `final-acceptance-review` | `"advisory"` | One request per final PR/head, posted after that head's CI has finished; `"off"` disables it. CLI > TOML > `ORCHESTUNE_FINAL_ACCEPTANCE_REVIEW` > default. |
 | `semantic-review-mode` | `"required"` | Layer-2 integration-PR semantic review mode (`"required"`, `"advisory"`, `"off"`). Default is `"required"`. |
@@ -455,14 +455,14 @@ Use the `input_base_sha` from the `orchestune-read-checkpoint` recorded when the
 `digest` is optional; the CLI computes it from the payload. If supplied, it must match the SHA-256 of the canonical payload. Example:
 
 ```bash
-orchestune complete --apply --issue 123 --pr 456 --result done --reviewer codex \
+orchestune agent complete --apply --issue 123 --pr 456 --result done --reviewer codex \
   --review-reply .orchestune/tmp/task-123/review-reply.md \
   --read-evidence .orchestune/tmp/task-123/read-evidence.json
 ```
 
 **Local CLI and Subagent Review Backends (`review-backend`)**
 
-When GitHub App review is unavailable or `review-backend` is set to `"local-cli"`, `"subagent"`, or `"auto"` (falling back on `wait_for_review.py` Exit 20 or Exit 21; fallback is prohibited on Exit 2, 11, 12, or 30), run the review locally and pass `--local-review-evidence` to `orchestune complete`:
+When GitHub App review is unavailable or `review-backend` is set to `"local-cli"`, `"subagent"`, or `"auto"` (falling back on `wait_for_review.py` Exit 20 or Exit 21; fallback is prohibited on Exit 2, 11, 12, or 30), run the review locally and pass `--local-review-evidence` to `orchestune agent complete`:
 
 - **Local CLI (`local-cli`)**:
   ```bash
@@ -476,12 +476,12 @@ When GitHub App review is unavailable or `review-backend` is set to `"local-cli"
   (The input JSON must include `reviewed_head_sha`, or `--expected-head <head_sha>` must be supplied.)
 - **Completion with local review evidence** (`--reviewer` must match the reviewer recorded in the evidence, e.g. `codex` for `local-cli` or `subagent` for `subagent`):
   ```bash
-  orchestune complete --apply --issue 123 --pr 456 --result done --reviewer <codex|subagent> \
+  orchestune agent complete --apply --issue 123 --pr 456 --result done --reviewer <codex|subagent> \
     --review-reply .orchestune/tmp/task-123/review-reply.md \
     --local-review-evidence .orchestune/tmp/task-123/local-review-evidence.json
   ```
 
-Both `orchestune review local` and `orchestune review record-subagent` bind `reviewed_head_sha` and `diff_digest` to the PR HEAD in the local JSON artifact. If a fix commit advances HEAD, re-run the review and regenerate the evidence before calling `orchestune complete`.
+Both `orchestune review local` and `orchestune review record-subagent` bind `reviewed_head_sha` and `diff_digest` to the PR HEAD in the local JSON artifact. If a fix commit advances HEAD, re-run the review and regenerate the evidence before calling `orchestune agent complete`.
 
 After a rebase or push changes the HEAD, do not rebind old evidence: review the new HEAD and regenerate evidence for it. When the gate reports `unknown`, inspect the checkpoint, Issue Outcome, snapshot, and corresponding Git objects. Before enabling `required` on an existing parent, verify that snapshots can be rebuilt from receipts and Outcomes for integrated children. Keep the mode at `advisory` while history is incomplete; never treat `unknown` as no reads.
 
@@ -495,7 +495,7 @@ After a rebase or push changes the HEAD, do not rebind old evidence: review the 
 | Actor | Responsibility |
 | :--- | :--- |
 | Development skill (review loop, Step 11) | In interactive mode, runs `orchestune review resolve-bot` right after the start request (before claim) and records the printed reviewer; after the PR is created, runs the review on the child PR with that recorded value. Later rounds inherit the posted trigger and do not switch because config was reread. Records an LLM judgment (`adopt` / `decline` / `already_addressed` / `needs_information` / `duplicate`) for every finding in a judgment table. |
-| `orchestune complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> --review-reply <file>` | Re-acquires the PR's review state and checks that the table covers every current finding, that none is `unresolved`, that a `needs_information` or required (`adopt`) `deferred` row appears only in the final round (round >= `MAX_REVIEW_ROUNDS`, 5) and whose `evidence` names an OPEN follow-up Issue of this repository (never a PR, a closed Issue, another repository or the task itself; a lookup failure is `evidence_missing`), counted as `required_deferred`, and that the review target SHA equals the PR head and the local HEAD. It saves `verdict`, `reviewed_head_sha` and the judgment digest in the done Outcome Record. On any mismatch it rejects the completion (`review_evidence_invalid`, `review_head_mismatch` or `evidence_missing`) and posts nothing. `skip` is recorded as `verdict=skipped`, never as a pass. |
+| `orchestune agent complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> --review-reply <file>` | Re-acquires the PR's review state and checks that the table covers every current finding, that none is `unresolved`, that a `needs_information` or required (`adopt`) `deferred` row appears only in the final round (round >= `MAX_REVIEW_ROUNDS`, 5) and whose `evidence` names an OPEN follow-up Issue of this repository (never a PR, a closed Issue, another repository or the task itself; a lookup failure is `evidence_missing`), counted as `required_deferred`, and that the review target SHA equals the PR head and the local HEAD. It saves `verdict`, `reviewed_head_sha` and the judgment digest in the done Outcome Record. On any mismatch it rejects the completion (`review_evidence_invalid`, `review_head_mismatch` or `evidence_missing`) and posts nothing. `skip` is recorded as `verdict=skipped`, never as a pass. |
 | Integrator | Only verifies the saved evidence; it never runs a review. |
 
 **Pass condition (per child)**: the child Issue's latest Outcome Record has `result=done` and `verdict=pass`, and both its `head_sha` and `reviewed_head_sha` equal the commit SHA about to be merged. A rebase or push after the review changes that SHA, so it must be reviewed again.
@@ -508,19 +508,19 @@ After a rebase or push changes the HEAD, do not rebind old evidence: review the 
 | `skipped` | The review was explicitly skipped | See “Resuming” below |
 | `not_pass` | `verdict` is not `pass`, or `result` is not `done` | Resolve the findings so the review passes, then see “Resuming” |
 | `sha_mismatch` | The child head moved after `complete` (rebase or push) | Review the new head, then see “Resuming” |
-| `absent` | The child Issue has no Outcome Record | Run `orchestune complete` for the child |
+| `absent` | The child Issue has no Outcome Record | Run `orchestune agent complete` for the child |
 | `lookup_unknown` | Reading the child Issue's comments failed (e.g. API error) | Re-run dispatch; no action on the child |
 | `integration_evidence_missing` | The integration proof or the child mapping is missing | Restore the integration evidence and re-run |
 
 **Resuming**
 
-- **Before the completion is handed off** (`complete` was rejected, so nothing was posted): fix the cause (review the current head again, complete the judgment table), then re-run `orchestune complete`. The evidence is then recorded and the next cycle integrates the child.
+- **Before the completion is handed off** (`complete` was rejected, so nothing was posted): fix the cause (review the current head again, complete the judgment table), then re-run `orchestune agent complete`. The evidence is then recorded and the next cycle integrates the child.
 - **After a completion was already handed off with insufficient evidence** (`legacy`, `skipped`, `not_pass`, `sha_mismatch`): re-running `complete` in the same claim cannot add or replace evidence. The same request only replays the stored result, and a request with different review arguments is rejected with `request_fingerprint_mismatch`. Resume by explicitly turning the gate off (below) for the run that must proceed. This verifies nothing for **every** child in that run, so use it only for children you accept without review evidence.
 - **Clearing the parent label (both paths)**: the gate never removes the parent Issue's `status:blocked-human-review`, so remove it yourself once the evidence is corrected or accepted. Doing so before the re-run is safe: if the gate stops the integration again, it restores the label without posting the same comment twice. Otherwise remove it after the integration succeeds, before the parent Issue is closed.
 
 **Settings**: `--child-review-gate {required,off}`, the `child-review-gate` configuration key and `ORCHESTUNE_CHILD_REVIEW_GATE`; the default is `required`. `off` skips the verification for all children in the run and prints a warning. It is an explicit opt-out, never selected automatically.
 
-**Migration**: Outcome Records posted before this gate have no review evidence and stop as `legacy`. During the migration period either (a) set `off` explicitly until the in-flight children are integrated, or (b) accept the stop and, for children that have not yet been handed off, review on the child PR and run `orchestune complete` again; for children already handed off, use (a). Return to `required` once the legacy children are integrated.
+**Migration**: Outcome Records posted before this gate have no review evidence and stop as `legacy`. During the migration period either (a) set `off` explicitly until the in-flight children are integrated, or (b) accept the stop and, for children that have not yet been handed off, review on the child PR and run `orchestune agent complete` again; for children already handed off, use (a). Return to `required` once the legacy children are integrated.
 
 **Layer-2 gate migration and considerations**: Layer-2 semantic review defaults to `required`. In repositories without semantic review bots or workflows configured, multi-task integration PRs will escalate with `review_not_acknowledged`. In such environments, configure `--semantic-review-mode advisory` or `--semantic-review-mode off`. Integration PRs are verified using the repository's `ci-command` (local CI), and fixed outputs are promoted safely via temporary branches (`integration/semantic-fix/*`). Token budget management is out of scope for this layer.
 

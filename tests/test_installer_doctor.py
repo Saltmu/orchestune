@@ -58,16 +58,16 @@ def test_doctor_project_workflow_skill_states(tmp_path: Path):
     )
     assert wf_missing.status == "warning"
 
-    # 2. Existing discipline without orchestune complete -> merge warning
+    # 2. Existing discipline without orchestune agent complete -> merge warning
     (tmp_path / "AGENTS.md").write_text("# Rules\nRun pytest.\n", encoding="utf-8")
     diags_merge = run_doctor_checks([root], offline=True, project_dir=tmp_path)
     wf_merge = next(d for d in diags_merge if d.check_name == "project_workflow_skill")
     assert wf_merge.status == "warning"
-    assert "orchestune complete" in wf_merge.message
+    assert "orchestune agent complete" in wf_merge.message
 
     # 3. Covered -> ok
     (tmp_path / "AGENTS.md").write_text(
-        "# Rules\nRun `orchestune claim` and `orchestune complete`.\n",
+        "# Rules\nRun `orchestune agent claim` and `orchestune agent complete`.\n",
         encoding="utf-8",
     )
     diags_ok = run_doctor_checks([root], offline=True, project_dir=tmp_path)

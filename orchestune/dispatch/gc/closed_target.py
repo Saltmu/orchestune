@@ -1,6 +1,6 @@
 """Release interactive claims whose Issue or PR is already closed (#1526).
 
-An interactive claim is normally collected only after ``orchestune complete``
+An interactive claim is normally collected only after ``orchestune agent complete``
 hands it off. When the agent never runs ``complete`` (for example after its PR
 was merged by override), the claim stays in ``active_worktrees`` and blocks
 later claims with ``footprint_overlap``. This module releases such a claim with

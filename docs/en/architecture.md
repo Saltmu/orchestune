@@ -130,7 +130,7 @@ Between these gates, child-level integration PRs, CI verification, rebases, and 
 
 Mechanical and semantic safety are enforced by **pre-merge CI** plus a **two-tier review gate**:
 
-- **Layer 1 (child PR review-evidence gate)**: The development skill runs the child PR review loop and records per-finding judgments; `orchestune complete --apply --result done` verifies that table against freshly acquired PR review state and reviewed SHA before storing evidence in the done Outcome Record (rejecting and posting nothing on failure).
+- **Layer 1 (child PR review-evidence gate)**: The development skill runs the child PR review loop and records per-finding judgments; `orchestune agent complete --apply --result done` verifies that table against freshly acquired PR review state and reviewed SHA before storing evidence in the done Outcome Record (rejecting and posting nothing on failure).
 - **Layer 2 (integration-PR semantic review gate)**: For multi-task integration PRs, the post-cycle `SemanticReviewCycleRunner` drives the semantic review and fix loop (default `required`) and the Integrator finalizes it (single-child integrations use the Fast-Path). On local CLI targets, fix agents run in a dedicated detached worktree managed by `dispatch.local_semantic_fix` and cleaned up on termination.
 - Under the default `required` setting, any child lacking passing evidence for the exact merged commit halts integration (fail-closed) and moves the parent Issue to `status:blocked-human-review` (details: [integration.md](architecture/integration.md), operations: [Dispatch & Integration §2.5](usage/dispatch-and-integration.md#25-child-review-evidence-gate-and-layer-2-semantic-review-gate)).
 

@@ -2,7 +2,7 @@
 
 [English](../../en/usage/trial-and-context.md) | [日本語](trial-and-context.md)
 
-`orchestune trial` および `orchestune context` の詳細リファレンスです。[使用方法とコマンドリファレンス](../usage.md)へ戻る。
+`orchestune trial` および `orchestune agent context` の詳細リファレンスです。[使用方法とコマンドリファレンス](../usage.md)へ戻る。
 
 ---
 
@@ -102,16 +102,16 @@ orchestune trial result <TRIAL_ID> --decision keep --repo "<source_root>"
 
 ---
 
-## 2. 起動コンテキスト（`orchestune context`）
+## 2. 起動コンテキスト（`orchestune agent context`）
 
-`orchestune context` は、ローカル索引を再構築して JSON で書き出します。`--apply`、`--no-apply`、`--dry-run` は無いので、冒頭のプレビューと適用の早見表には入れません。対話セッションへ自動では渡しません。dispatch が worktree に書く `context.json` とは別の経路です。
+`orchestune agent context` は、ローカル索引を再構築して JSON で書き出します。`--apply`、`--no-apply`、`--dry-run` は無いので、冒頭のプレビューと適用の早見表には入れません。対話セッションへ自動では渡しません。dispatch が worktree に書く `context.json` とは別の経路です。
 
 ### 再構築と書き出し
 
 ```bash
-orchestune context rebuild --repository OWNER/REPO --issue 7
-orchestune context export
-orchestune context export --issue 7
+orchestune agent context rebuild --repository OWNER/REPO --issue 7
+orchestune agent context export
+orchestune agent context export --issue 7
 ```
 
 `--db` の既定は、どちらのサブコマンドも `.orchestune/context-index.sqlite3` です。`rebuild` には `--repository` と、`--parent-issue`、`--issue`（繰り返し可）、`--since` のいずれかが必要です。セレクタが無いときは終了コード 2 です。取得または書き込みに失敗したときは終了コード 1 です。取得に失敗したときは索引の置き換えを呼ばないので、既存ファイルは残ります。`--indexed-at` を省くと、実行時の UTC 時刻を使います。`--max-pages` は 1 以上です。
@@ -149,7 +149,7 @@ Tier 2 は対象 Issue 自身を検索前に除く。残ったヒットは絶対
 - Tier 2 の索引が無い、壊れている、または検索に失敗したときは、上の `Tier 2 missing` のとおり 0 件に縮退します。Tier 1 が予算に収まるときは `context_status` は `ready` のままです。索引が読めて該当が 0 件のときは `tier2_status` が `empty` であり、索引の欠損とは別です。
 - 予算に収めるための末尾削減は、`tier2_status` が `reduced`、`reduction_reason` が `tier2_tail_dropped`、`context_status` が `ready` です。
 
-対話実行では、実装の前に `orchestune context export --issue <issue_number>` の JSON を読みます。dispatch が書く `context.json` の代わりにはしません。`orchestune claim`、依存の完了、stale-read ゲートはこれまでどおり使います。
+対話実行では、実装の前に `orchestune agent context export --issue <issue_number>` の JSON を読みます。dispatch が書く `context.json` の代わりにはしません。`orchestune agent claim`、依存の完了、stale-read ゲートはこれまでどおり使います。
 
 ---
 
@@ -173,13 +173,13 @@ orchestune config edit
 
 ---
 
-## 4. 一時セッションディレクトリの作成（`orchestune scratch`）
+## 4. 一時セッションディレクトリの作成（`orchestune agent scratch`）
 
 実装計画・PR 本文・レビュー返信・検証ログなどの一時成果物を格納するため、`.gitignore` 対象の一意なディレクトリ（`.orchestune/tmp/<artifact>-<issue_or_task>-<UTC timestamp>-<random>/`）を作成します。
 
 ```bash
-orchestune scratch create planning my-task
-orchestune scratch create task 123 --project-dir /path/to/worktree
+orchestune agent scratch create planning my-task
+orchestune agent scratch create task 123 --project-dir /path/to/worktree
 ```
 
 - `artifact`: 成果物カテゴリ（例: `planning`, `task`, `pr`）。

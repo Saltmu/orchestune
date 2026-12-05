@@ -601,8 +601,8 @@ _DEFAULT_WORDS = {
 }
 _PREVIEW_APPLY_FLAGS = ("--no-apply", "--apply", "--dry-run")
 _QUICK_REFERENCE_COMMANDS = {
-    "claim",
-    "complete",
+    "agent claim",
+    "agent complete",
     "gc",
     "provision",
     "dispatch",

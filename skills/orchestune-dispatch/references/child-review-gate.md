@@ -4,7 +4,7 @@ Before the Integrator updates `parent/issue-{N}` during scheduled dispatch cycle
 
 ## Responsibility Split
 * **Child Agent / Development Skill (Step 11)**: Runs automated review on the child PR and records an LLM judgment (`adopt`, `decline`, etc.) for every finding.
-* **Child Completion (`orchestune complete`)**: Checks that the judgment table covers every current finding and matches HEAD SHA, saving review evidence in the done Outcome Record.
+* **Child Completion (`orchestune agent complete`)**: Checks that the judgment table covers every current finding and matches HEAD SHA, saving review evidence in the done Outcome Record.
 * **Integrator**: Verifies the saved evidence before merging into the parent branch; never runs a review itself.
 
 ## Pass Condition
@@ -17,7 +17,7 @@ The child Issue's latest Outcome Record must have `result=done` and `verdict=pas
 | `skipped` | Review was explicitly skipped | Rerun review and complete, or accept gate off |
 | `not_pass` | `verdict` is not `pass` | Resolve findings so review passes, then rerun complete |
 | `sha_mismatch` | Child HEAD moved after `complete` | Review new HEAD and rerun complete |
-| `absent` | Child Issue has no Outcome Record | Run `orchestune complete --apply` for the child |
+| `absent` | Child Issue has no Outcome Record | Run `orchestune agent complete --apply` for the child |
 | `lookup_unknown` | Reading child comments failed | Re-run dispatch; no action needed on child |
 | `integration_evidence_missing` | Missing integration proof | Restore evidence and re-run dispatch |
 

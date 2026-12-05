@@ -66,7 +66,7 @@ flowchart TD
 - **関連 Issue / PR**: 親 EPIC [#1841](https://github.com/Saltmu/orchestune/issues/1841)（`CLOSED`, PR #1865）、子 `#1851`–`#1854`、前提修正 [#1868](https://github.com/Saltmu/orchestune/issues/1868)（PR #1870）、PoC 実測 [#1869](https://github.com/Saltmu/orchestune/issues/1869)（PR #1871）、軽量改善 [#1897](https://github.com/Saltmu/orchestune/issues/1897)
 - **実装済み範囲**:
   - パッケージ: `orchestune/context/`（`contracts.py`, `extract.py`, `fetch.py`, `storage.py`, `search.py`, `budget.py`, `compose.py`, `cli.py`）
-  - CLI: `orchestune context rebuild` / `orchestune context export`
+  - CLI: `orchestune agent context rebuild` / `orchestune agent context export`
   - 起動注入: `orchestune/dispatch/launch/service.py`（`_launch_context_for` → `compose_for_dispatch`、失敗時は `None` で起動を止めない）および `orchestune/dispatch/targets.py`（ローカル target は session dir に `context.json` を書き出してプロンプト参照付与、クラウド target は本文追記）。対話モード向け読取指示は `skills/local-ci-developer/SKILL.md` に記載済み。
 - **評価結果**（正本: [`context-poc-eval.md`](context-poc-eval.md)）:
   - **判定: 継続（条件付き・Tier 1 主軸、Tier 2 は改善のうえ段階適用）**
@@ -101,12 +101,12 @@ flowchart TD
 - **関連 Issue / PR**: 親 EPIC [#1230](https://github.com/Saltmu/orchestune/issues/1230)（`CLOSED`, PR #1821）、後続設計 [#1825](https://github.com/Saltmu/orchestune/issues/1825)（`OPEN`）
 - **実装済み範囲**:
   - パッケージ: `orchestune/read_dependencies/`（`contracts.py`, `codec.py`, `detection.py`, `git.py`, `report_codec.py`, `snapshot_codec.py`, `storage.py`, `validation.py`）
-  - 統合・ライフサイクル接続: `claim` 時の `orchestune-read-checkpoint`（`input_base_sha` 記録）、`orchestune complete --result done --read-evidence <path>` での検証・凍結、`integrator/read_gate.py` での順方向・逆方向検査と親 ref・reader snapshot の原子的更新。
+  - 統合・ライフサイクル接続: `claim` 時の `orchestune-read-checkpoint`（`input_base_sha` 記録）、`orchestune agent complete --result done --read-evidence <path>` での検証・凍結、`integrator/read_gate.py` での順方向・逆方向検査と親 ref・reader snapshot の原子的更新。
   - 設定: `stale-read-gate = "advisory" | "required" | "off"`（既定値 `advisory`、`orchestune/dispatch/config/model.py`）。運用仕様は [`../ja/setup.md`](../ja/setup.md) / [`../ja/usage.md`](../ja/usage.md) に記載済み。
 - **評価結果**:
   - 単体・E2E 回帰テストは実装済みだが、実運用での自動観測ベースの効果測定はまだ未実施。
 - **未接続ギャップ・残課題（[#1825](https://github.com/Saltmu/orchestune/issues/1825) `OPEN`）**:
-  - 現在の取込口は `orchestune complete --read-evidence` のみで、中身は提出者任せ。
+  - 現在の取込口は `orchestune agent complete --read-evidence` のみで、中身は提出者任せ。
   - **計画に書かれた読み取り依存（`declared_reads`）の自動転記**と、**executor が実際に読んだファイルパスの共通形式観測（`adapter_observed`）**が未接続であり、提出がなければ stale-read 候補が検出されない。
 - **次に決めること／次アクション**:
   - `#1825` の設計本文を確認・確定し、子 Issue へ分解して `declared_reads` / `adapter_observed` 接続を実装する。
@@ -117,7 +117,7 @@ flowchart TD
 - **関連 Issue / PR**: 親 EPIC [#1417](https://github.com/Saltmu/orchestune/issues/1417)（`CLOSED`, PR #1525）、後続測定 [#1834](https://github.com/Saltmu/orchestune/issues/1834)（`OPEN`）
 - **実装済み範囲**:
   - パッケージ: `orchestune/workflow/`（`stages.toml`, `stages.py`, `contracts.py`, `readers.py`, `check.py`, `next.py`, `guidance.py`, `cli.py`）
-  - CLI: `orchestune workflow next` / `orchestune workflow check <pre-claim|pre-edit|pre-pr|pre-complete>`（読み取り専用・助言のみ。`claim`/`complete` の必須ゲートにはしていない）
+  - CLI: `orchestune agent workflow next` / `orchestune agent workflow check <pre-claim|pre-edit|pre-pr|pre-complete>`（読み取り専用・助言のみ。`claim`/`complete` の必須ゲートにはしていない）
   - スキル案内: `skills/local-ci-developer/SKILL.md` で利用案内を記載済み。
   - 設計正本・比較キット: [`local-ci-workflow-enforcement.md`](local-ci-workflow-enforcement.md)、[`workflow-adherence-eval.md`](workflow-adherence-eval.md)
 - **評価結果**:

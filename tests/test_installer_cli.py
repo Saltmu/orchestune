@@ -189,7 +189,7 @@ def test_cli_install_proposes_merge_when_existing_discipline_lacks_complete(
     assert guidance["status"] == "merge_recommended"
     assert guidance["action"] == "merge_proposed"
     assert guidance["detected_discipline_files"] == ["AGENTS.md"]
-    assert "orchestune complete" in guidance["missing_procedures"]
+    assert "orchestune agent complete" in guidance["missing_procedures"]
     assert guidance["merge_checklist"]
     assert not (tmp_path / ".agents" / "skills" / "workflow-template").exists()
     assert (tmp_path / "AGENTS.md").read_text(encoding="utf-8") == (
@@ -216,7 +216,7 @@ def test_cli_install_proposes_merge_when_existing_custom_skill_lacks_complete(
     assert skills_main(test_args) == 0
 
     out = capsys.readouterr().out
-    assert "orchestune complete" in out
+    assert "orchestune agent complete" in out
     assert ".agents/skills/repo-dev/SKILL.md" in out
     assert not (tmp_path / ".agents" / "skills" / "workflow-template").exists()
 
@@ -280,7 +280,7 @@ def test_cli_install_preserves_customized_workflow_template_on_rerun(
 
     wf_skill_md = tmp_path / ".agents" / "skills" / "workflow-template" / "SKILL.md"
     wf_skill_md.write_text(
-        "# Custom Workflow\nRun `orchestune claim 1 --apply`, pytest, `orchestune complete --apply`.\n",
+        "# Custom Workflow\nRun `orchestune agent claim 1 --apply`, pytest, `orchestune agent complete --apply`.\n",
         encoding="utf-8",
     )
 

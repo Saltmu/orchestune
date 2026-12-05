@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from typing import cast
 
 import pytest
 
+from orchestune.forge import Forge
 from orchestune.labels import StatusLabel
 from orchestune.models import IssueRecord, PrRecord
 from orchestune.recovery.cli import main
@@ -566,7 +568,7 @@ def test_orphaned_in_progress_rejects_incompatible_targets(local_claim, target: 
         res = recover_claim(
             RecoveryRequest(issue_number=99, to=target, apply=apply_flag),
             cwd=workspace.repository_root,
-            forge=forge,
+            forge=cast(Forge, forge),
         )
         assert not res.success
         assert res.action == "held"

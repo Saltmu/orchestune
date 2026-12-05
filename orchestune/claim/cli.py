@@ -1,4 +1,4 @@
-"""Command-line interface entry point for the orchestune claim command."""
+"""Command-line interface entry point for the orchestune agent claim command."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def _add_next_options(parser: argparse.ArgumentParser) -> None:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="orchestune claim",
+        prog="orchestune agent claim",
         description="Claim an Orchestune task issue.",
     )
     parser.add_argument(
