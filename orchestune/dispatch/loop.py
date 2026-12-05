@@ -98,6 +98,7 @@ class CycleExecutionOutcome:
     auth_error: bool = False
     report_path: Path | None = None
     error_message: str | None = None
+    lock_contended: bool = False
 
 
 @dataclass(frozen=True)
@@ -505,7 +506,8 @@ class _LoopSession:
 
     def record(self, outcome: CycleExecutionOutcome) -> None:
         self.cycles += 1
-        self.errors = self.errors + 1 if outcome.exit_code else 0
+        if not outcome.lock_contended:
+            self.errors = self.errors + 1 if outcome.exit_code else 0
         if outcome.report_path is not None:
             self.latest_report = outcome.report_path
 
@@ -518,7 +520,11 @@ def _wait(
     cooldown: float | None,
 ) -> None:
     result = outcome.run_result
-    counts = "selected=? completed=? promoted=?"
+    counts = (
+        "state_lock_contended"
+        if outcome.lock_contended and result is None
+        else "selected=? completed=? promoted=?"
+    )
     if result is not None:
         report = result.report
         counts = (

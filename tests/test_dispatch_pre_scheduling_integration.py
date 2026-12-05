@@ -389,3 +389,24 @@ def test_post_event_log_combines_pre_integration_and_scheduling_events(
     # Check that both completions are present in the comment
     assert "#1" in comment_body
     assert "#2" in comment_body
+
+
+def test_dispatch_state_lock_uses_configured_wait_timeout(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from pathlib import Path
+
+    from orchestune.dispatch.cycle import run as cycle_run
+
+    observed: list[tuple[Path, float]] = []
+
+    def fake_lock(lock_path: Path, *, timeout: float = 0.0, **_kwargs):
+        observed.append((lock_path, timeout))
+        return nullcontext()
+
+    monkeypatch.setattr(cycle_run, "run_state_lock", fake_lock)
+    deps = cycle_run._build_execution_dependencies()
+    target = tmp_path / "run_state.lock"
+    with deps.state_lock(target):
+        pass
+    assert observed == [(target, cycle_run.DISPATCH_STATE_LOCK_WAIT_SECONDS)]
+    assert cycle_run.DISPATCH_STATE_LOCK_WAIT_SECONDS > 0
