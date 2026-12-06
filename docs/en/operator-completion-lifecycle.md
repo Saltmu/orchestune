@@ -110,3 +110,9 @@ scope. If additional files are needed beyond a file reservation, stop editing th
   cloud where local claims are unavailable, run
   `orchestune agent complete --apply --issue <issue_number> --result blocked --reason footprint-expansion-required`
   instead.
+
+## Lifecycle boundaries between dispatcher-managed external runs and non-dispatcher runs
+
+- **Dispatcher-managed external runs (`execution_origin="dispatch_external"`)**: Preserve the #1154 safety boundary by keeping the `active_worktrees` ledger entry and concurrency slot held until provider stop confirmation (`stopped`) or an operator stop-confirmation receipt is recorded. When the Issue already has `status:done`, emit only a completion-held notice without overwriting labels.
+- **Non-dispatcher runs (`owner_kind="interactive"` / `execution_origin="external_unmanaged"`)**: Because the Dispatcher does not own external stop monitoring for these runs, once live state confirms `status:done` together with PR or `<!-- orchestune:outcome -->` evidence, the ledger entry is released without waiting for external stop confirmation and handed off to integration. For `owner_kind="interactive"` or dirty worktrees, the physical worktree, branch, and claim marker are retained while only the ledger release and `release` receipt are recorded.
+- **`orchestune status` display**: `外部セッション` is shown only for dispatcher-managed external runs, while interactive sessions and PR-recovered entries are displayed distinctly as `対話セッション` (or `対話セッション (PR#<N>)` when a PR is observed) and `外部作業 (PR#<N>)`.

@@ -12,10 +12,12 @@ are retained because uncommitted work cannot be ruled out.
 from __future__ import annotations
 
 import json
+import math
 import sys
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -34,6 +36,7 @@ from orchestune.dispatch.cycle.events import (
 from orchestune.dispatch.gc.collection import GcItemResult, _make_item
 from orchestune.infra.json_state import write_json_atomic
 from orchestune.infra.process_utils import FileLockContentionError, file_lock
+from orchestune.labels import StatusLabel
 from orchestune.ledger.completion_reservations import completion_reservation_status
 from orchestune.ledger.recovery_receipts import (
     RELEASE_OPERATION,
@@ -47,6 +50,7 @@ from orchestune.ledger.run_state import (
     save_run_state,
 )
 from orchestune.models import IssueRecord, PrRecord
+from orchestune.outcome_record import parse_from_comments
 from orchestune.worktree_ops.claim_marker import claim_lock_path
 
 CLOSED_TARGET_STATES = frozenset({"CLOSED", "MERGED"})
@@ -103,6 +107,133 @@ def closed_target_candidates(state: RunState) -> list[tuple[str, ActiveWorktree]
     )
 
 
+def _parse_iso_ts(value: str) -> float | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _pr_matches_active(pr: PrRecord, active: ActiveWorktree) -> bool:
+    state = str(pr.state).upper()
+    if state not in {"OPEN", "MERGED"}:
+        return False
+    observed = active.launch.observed_pr_number
+    if observed is not None and pr.number == observed:
+        return True
+    if (
+        not active.core.branch
+        or pr.head_ref != active.core.branch
+        or pr.is_cross_repository
+    ):
+        return False
+    if state == "MERGED":
+        since = (
+            active.launch.started_at
+            if active.launch.started_at is not None
+            else active.claim.claimed_at
+        )
+        if since is not None:
+            ts = _parse_iso_ts(pr.merged_at or pr.created_at)
+            if ts is None or ts < math.floor(since):
+                return False
+    return True
+
+
+def _find_done_pr(
+    active: ActiveWorktree,
+    forge: IssueStateReader,
+    open_prs: Sequence[PrRecord],
+) -> tuple[bool, str | None]:
+    if any(_pr_matches_active(pr, active) for pr in open_prs):
+        return True, None
+    list_prs = getattr(forge, "list_prs", None)
+    list_open_prs = getattr(forge, "list_open_prs", None)
+    try:
+        if callable(list_prs):
+            prs = list_prs(state="all")
+        elif callable(list_open_prs):
+            prs = list_open_prs()
+        else:
+            return False, None
+    except Exception as error:  # noqa: BLE001 - fail-closed on Forge error
+        return False, f"forge_error: {error}"
+    return any(_pr_matches_active(pr, active) for pr in prs), None
+
+
+def _resolve_issue_labels(
+    forge: IssueStateReader, issue_number: int, cached_issue: IssueRecord | None
+) -> tuple[tuple[str, ...] | None, str | None]:
+    if cached_issue is not None:
+        return tuple(cached_issue.labels), None
+    get_labels = getattr(forge, "get_issue_labels", None)
+    if not callable(get_labels):
+        return None, None
+    try:
+        return tuple(get_labels(issue_number)), None
+    except Exception as error:  # noqa: BLE001 - fail-closed on Forge error
+        return None, f"forge_error: {error}"
+
+
+def _has_matching_done_outcome(
+    active: ActiveWorktree, forge: IssueStateReader
+) -> tuple[bool, str | None]:
+    list_comments = getattr(forge, "list_all_issue_comments", None)
+    if not callable(list_comments):
+        return False, None
+    try:
+        comments = list_comments(active.core.issue_number)
+    except Exception as error:  # noqa: BLE001 - fail-closed on Forge error
+        return False, f"forge_error: {error}"
+    since = (
+        active.launch.started_at
+        if active.launch.started_at is not None
+        else active.claim.claimed_at
+    )
+    outcome = parse_from_comments(comments, since=since)
+    if (
+        outcome is None
+        or outcome.result != "done"
+        or outcome.issue != active.core.issue_number
+    ):
+        return False, None
+    if (
+        outcome.claim_id is not None
+        and active.claim.claim_id is not None
+        and outcome.claim_id != active.claim.claim_id
+    ):
+        return False, None
+    return True, None
+
+
+def _has_external_done_evidence(
+    active: ActiveWorktree,
+    forge: IssueStateReader,
+    open_prs: Sequence[PrRecord] = (),
+    cached_issue: IssueRecord | None = None,
+) -> tuple[bool, str | None]:
+    labels, label_err = _resolve_issue_labels(
+        forge, active.core.issue_number, cached_issue
+    )
+    if label_err is not None:
+        return False, label_err
+    if labels is None or StatusLabel.DONE not in labels:
+        return False, None
+    found_pr, pr_err = _find_done_pr(active, forge, open_prs)
+    if pr_err is not None:
+        return False, pr_err
+    if found_pr:
+        return True, None
+    found_outcome, outcome_err = _has_matching_done_outcome(active, forge)
+    if outcome_err is not None:
+        return False, outcome_err
+    if found_outcome:
+        return True, None
+    return False, "done_evidence_missing"
+
+
 def decide_closed_target(
     key: str,
     active: ActiveWorktree,
@@ -110,18 +241,36 @@ def decide_closed_target(
     workspace: ClaimWorkspace,
     forge: IssueStateReader | None,
     cwd: Path | None = None,
+    *,
+    open_prs: Sequence[PrRecord] = (),
+    cached_issue: IssueRecord | None = None,
 ) -> ClosedTargetDecision:
     """Decide from live Forge state and a fresh claim inspection; never guess."""
     if not is_closed_target_candidate(active, state):
         return ClosedTargetDecision(key, active, "skip", "not_candidate")
     if forge is None:
         return ClosedTargetDecision(key, active, "hold", "forge_unavailable")
-    try:
-        target_state = str(forge.get_issue_state(active.core.issue_number)).upper()
-    except Exception as error:  # noqa: BLE001 - an unknown state never releases
-        return ClosedTargetDecision(key, active, "hold", f"forge_error: {error}")
+    if cached_issue is not None:
+        target_state = str(cached_issue.state).upper()
+    else:
+        try:
+            target_state = str(forge.get_issue_state(active.core.issue_number)).upper()
+        except Exception as error:  # noqa: BLE001 - an unknown state never releases
+            return ClosedTargetDecision(key, active, "hold", f"forge_error: {error}")
+    decision_reason = CLOSED_TARGET_REASON
+    effective_state = target_state
     if target_state not in CLOSED_TARGET_STATES:
-        return ClosedTargetDecision(key, active, "skip", "target_open", target_state)
+        has_done, hold_reason = _has_external_done_evidence(
+            active, forge, open_prs, cached_issue=cached_issue
+        )
+        if hold_reason is not None:
+            return ClosedTargetDecision(key, active, "hold", hold_reason, target_state)
+        if not has_done:
+            return ClosedTargetDecision(
+                key, active, "skip", "target_open", target_state
+            )
+        decision_reason = "external_done"
+        effective_state = "DONE"
     _, problem = inspect_claim(
         active,
         state,
@@ -131,9 +280,9 @@ def decide_closed_target(
         allow_repo_mismatch=True,
     )
     if problem:
-        return ClosedTargetDecision(key, active, "hold", problem, target_state)
+        return ClosedTargetDecision(key, active, "hold", problem, effective_state)
     return ClosedTargetDecision(
-        key, active, "release", CLOSED_TARGET_REASON, target_state
+        key, active, "release", decision_reason, effective_state
     )
 
 
@@ -223,6 +372,45 @@ def _persist_release(
     return None
 
 
+def _should_skip_cached_issue(cached: IssueRecord | None) -> bool:
+    return (
+        cached is not None
+        and str(cached.state).upper() not in CLOSED_TARGET_STATES
+        and StatusLabel.DONE not in cached.labels
+    )
+
+
+def _process_closed_target_candidate(
+    key: str,
+    active: ActiveWorktree,
+    run_state: RunState,
+    workspace: ClaimWorkspace,
+    forge: IssueStateReader | None,
+    config: DispatcherConfig,
+    now: float | None,
+    open_prs: Sequence[PrRecord],
+    cached: IssueRecord | None,
+) -> InteractiveClosedTargetReleased | InteractiveClosedTargetHeld | None:
+    decision = decide_closed_target(
+        key,
+        active,
+        run_state,
+        workspace,
+        forge,
+        open_prs=open_prs,
+        cached_issue=cached,
+    )
+    if decision.action == "release" and config.apply:
+        failure = _persist_release(
+            run_state, decision, workspace, config, now, open_prs
+        )
+        if failure is not None:
+            decision = ClosedTargetDecision(
+                key, active, "hold", failure, decision.target_state
+            )
+    return decision_event(decision, applied=config.apply)
+
+
 def release_closed_target_claims(
     run_state: RunState,
     config: DispatcherConfig,
@@ -253,22 +441,21 @@ def release_closed_target_claims(
     events: list[InteractiveClosedTargetReleased | InteractiveClosedTargetHeld] = []
     for key, active in candidates:
         cached = (
-            issues_by_number.get(active.core.issue_number)
-            if issues_by_number is not None
-            else None
+            issues_by_number.get(active.core.issue_number) if issues_by_number else None
         )
-        if cached is not None and str(cached.state).upper() not in CLOSED_TARGET_STATES:
+        if _should_skip_cached_issue(cached):
             continue
-        decision = decide_closed_target(key, active, run_state, workspace, forge)
-        if decision.action == "release" and config.apply:
-            failure = _persist_release(
-                run_state, decision, workspace, config, now, open_prs
-            )
-            if failure is not None:
-                decision = ClosedTargetDecision(
-                    key, active, "hold", failure, decision.target_state
-                )
-        event = decision_event(decision, applied=config.apply)
+        event = _process_closed_target_candidate(
+            key,
+            active,
+            run_state,
+            workspace,
+            forge,
+            config,
+            now,
+            open_prs,
+            cached,
+        )
         if event is not None:
             events.append(event)
     return events

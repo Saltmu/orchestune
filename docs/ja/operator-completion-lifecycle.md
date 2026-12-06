@@ -41,3 +41,9 @@ Issue 本文を編集しても、すでに取得済みの予約は縮小・拡�
 
 - **対話的 claim**: 必要なファイルを Issue の `footprint` に追記し、`orchestune agent claim <issue_number> --apply --amend-footprint` を実行します（プレビューのみの場合は `--apply` を省略）。これにより、保持中の予約が Issue の footprint と worktree 内で変更済みのファイルを含む範囲へ拡張されるか、競合するタスクを報告して変更を行わずに終了します。競合時は重複する変更を元に戻すか該当タスクの完了を待ってください。別の対話的予約との重複は新規 claim 時と同様に警告のみとなります。スコープの縮小や他タスクが保持しているファイルの取得には使用しないでください。
 - **ローカルディスパッチャー起動タスク**: 予約外のファイルを変更する前に、`orchestune agent claim <issue_number> --apply --amend-footprint --add-path <path>...` を実行してください（Issue の footprint を直接編集しないでください。amend が自動更新します）。別の dispatch 予約との競合で拒否された場合、またはローカル claim を利用できないクラウド環境で実行している場合は、代わりに `orchestune agent complete --apply --issue <issue_number> --result blocked --reason footprint-expansion-required` を実行してください。
+
+## Dispatcher 管理の外部実行と Dispatcher 外実行のライフサイクル境界
+
+- **Dispatcher 管理の外部実行（`execution_origin="dispatch_external"`）**: #1154 の安全境界を維持し、provider の停止確認（`stopped`）またはオペレーターの停止確認レシートが揃うまで `active_worktrees` 台帳と並行枠を保持します。`status:done` に到達している場合は完了保持通知のみを行い、ラベルを上書きしません。
+- **Dispatcher 外実行（`owner_kind="interactive"` / `execution_origin="external_unmanaged"`）**: Dispatcher が外部停止監視の責務を持たないため、`status:done` かつ PR または `<!-- orchestune:outcome -->` の証跡が確認できれば外部停止確認を待たずに台帳から解放し、統合対象へ引き渡します。`owner_kind="interactive"` または未コミット変更（dirty）のある worktree は物理 worktree・ブランチ・claim マーカーを保持したまま台帳解放と `release` レシートのみを記録します。
+- **`orchestune status` 表示**: `外部セッション` は Dispatcher 管理の外部実行のみに表示され、対話セッションや自己修復による PR 復元エントリは `対話セッション`（PR 検出時は `対話セッション (PR#<N>)`）や `外部作業 (PR#<N>)` として区別表示されます。

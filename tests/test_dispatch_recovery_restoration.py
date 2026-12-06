@@ -216,7 +216,9 @@ class TestRestorationCandidateProjection:
             result = _project_restoration_candidates(run_state, [issue], config)
 
         active = result[0][2]
-        assert active.launch.external_id == "42"
+        assert active.launch.external_id is None
+        assert active.launch.observed_pr_number == 42
+        assert active.launch.execution_origin == "external_unmanaged"
         assert active.launch.started_at is None
 
     def test_missing_issue_base_branch_uses_own_parent_not_multiple_parent_config(
@@ -557,8 +559,10 @@ class TestRestorationCandidateProjection:
         assert key == "709"
         assert subtask_id == "guarded-repair-rollout"
         assert active.core.branch == "codex/issue-709-guarded-repair-rollout"
-        assert active.launch.external_id == "737"
-        assert active.launch.external_url == "PR#737"
+        assert active.launch.external_id is None
+        assert active.launch.external_url is None
+        assert active.launch.observed_pr_number == 737
+        assert active.launch.execution_origin == "external_unmanaged"
 
     def test_restores_open_dependency_pr_with_empty_closes_issues_as_base_branch(
         self, tmp_path, fake_forge
@@ -662,3 +666,45 @@ class TestRestorationCandidateProjection:
         assert active.claim.claim_id == "claim-101"
         assert active.launch.recompute_count == 2
         assert active.launch.forced_serial is True
+
+    def test_restorable_active_uses_observed_pr_number_and_managed_external(self):
+        from orchestune.dispatch.execution_repair import restorable_active
+        from orchestune.ledger.active_records import (
+            ActiveCompletionJournal,
+            ActiveWorktree,
+            ActiveWorktreeCore,
+            ClaimInfo,
+            LaunchInfo,
+        )
+
+        def _make_active(**launch_kwargs):
+            return ActiveWorktree.from_records(
+                core=ActiveWorktreeCore(
+                    issue_number=901,
+                    branch="task/issue-901-a",
+                    worktree_path="/tmp/wt-901",
+                    declared_footprint=(),
+                    base_branch="main",
+                ),
+                launch=LaunchInfo(**launch_kwargs),
+                claim=ClaimInfo(owner_kind="dispatch", claim_id="claim-901"),
+                completion=ActiveCompletionJournal(),
+            )
+
+        assert (
+            restorable_active(
+                _make_active(
+                    observed_pr_number=737, execution_origin="external_unmanaged"
+                )
+            )
+            is True
+        )
+        assert (
+            restorable_active(
+                _make_active(
+                    external_id="cloud-1", execution_origin="dispatch_external"
+                )
+            )
+            is True
+        )
+        assert restorable_active(_make_active()) is False

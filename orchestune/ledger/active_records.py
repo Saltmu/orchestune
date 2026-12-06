@@ -22,6 +22,9 @@ from orchestune.ownership_contracts import (
 )
 
 LAUNCH_PHASES = frozenset({"prepared", "unknown", "launching", "launched", "failed"})
+EXECUTION_ORIGINS = frozenset(
+    {"dispatch_local", "dispatch_external", "external_unmanaged"}
+)
 # Persisted strings, not proof; derived from the shared L0 vocabulary so the
 # ledger never imports the complete package.
 COMPLETION_STAGES = frozenset(stage.value for stage in CompleteStage)
@@ -70,7 +73,15 @@ def validate_launch(record: Any) -> None:
         ),
     )
     _choice("launch_phase", record.launch_phase, LAUNCH_PHASES)
+    _choice("execution_origin", record.execution_origin, EXECUTION_ORIGINS)
     _finite("started_at", record.started_at)
+    observed_pr_number = record.observed_pr_number
+    if observed_pr_number is not None and (
+        isinstance(observed_pr_number, bool)
+        or not isinstance(observed_pr_number, int)
+        or observed_pr_number <= 0
+    ):
+        raise ValueError("observed_pr_number must be a positive integer or null")
     for name in ("pid", "recompute_count", "estimated_tokens", "launch_log_offset"):
         value = getattr(record, name)
         if value is not None and (
@@ -207,6 +218,8 @@ class LaunchInfo:
     launch_target: str | None = None
     launch_log_path: str | None = None
     launch_log_offset: int | None = None
+    execution_origin: str | None = None
+    observed_pr_number: int | None = None
     _legacy: InitVar[bool] = False
 
     def __post_init__(self, _legacy: bool) -> None:
@@ -407,3 +420,23 @@ class ActiveWorktree:
                 else claim.owner_token_digest
             ),
         )
+
+
+def is_managed_external_execution(active: ActiveWorktree) -> bool:
+    """Return True iff the entry represents a Dispatcher-managed external run."""
+    if active.claim.owner_kind == "interactive":
+        return False
+    launch = active.launch
+    external_id = launch.external_id
+    if external_id is None or not external_id:
+        return False
+    if launch.execution_origin is not None:
+        return launch.execution_origin == "dispatch_external"
+    if external_id.startswith("recovered-pr:"):
+        return False
+    return not (
+        launch.launch_attempt_id is None
+        and launch.launch_target is None
+        and launch.launch_phase is None
+        and launch.external_url == f"PR#{external_id}"
+    )
