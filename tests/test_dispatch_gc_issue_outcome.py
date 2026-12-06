@@ -172,3 +172,88 @@ def test_not_needed_finalization_failure_keeps_active_entry_for_retry(
         fake_forge.close_issue.assert_not_called()
     else:
         fake_forge.close_issue.assert_called_once()
+
+
+def test_handoff_verify_outcome_bypasses_gc_cycle_cache(tmp_path):
+    from dataclasses import replace
+
+    from orchestune.dispatch.gc.completion import _resolve_active_outcome
+    from orchestune.dispatch.gc.completion_status import _GcCycleCache
+    from orchestune.ledger.active_records import ActiveWorktree
+    from orchestune.outcome_record import OutcomeLookupResult
+
+    base_active = flat_active_worktree(
+        issue_number=705,
+        branch="task/issue-705-a",
+        worktree_path=str(tmp_path / "wt"),
+        pid=4_200_123,
+        started_at=1_000.0,
+        declared_footprint=(),
+    )
+    active = ActiveWorktree.from_records(
+        core=base_active.core,
+        launch=base_active.launch,
+        claim=base_active.claim,
+        completion=replace(
+            base_active.completion,
+            completion_handoff_ready=True,
+            completion_id="claim-1",
+            completion_result="done",
+            completion_stage="handed_off",
+        ),
+    )
+    cache = _GcCycleCache(
+        issue_comments={705: []},
+        outcome_lookups={
+            (705, 1_000.0): OutcomeLookupResult(state=OutcomeLookupState.ABSENT)
+        },
+    )
+    live_record = OutcomeRecord(result="done", issue=705, pr=88)
+    forge = MagicMock()
+
+    with patch(
+        "orchestune.dispatch.gc.completion._verify_outcome",
+        return_value=(live_record, None),
+    ) as mock_verify:
+        record, err = _resolve_active_outcome(active, "sub-a", forge, gc_cache=cache)
+
+    assert err is None
+    assert record == live_record
+    mock_verify.assert_called_once()
+    forge.list_comments.assert_not_called()
+
+
+def test_gc_cycle_cache_separates_outcome_lookups_by_started_at(tmp_path):
+    from orchestune.dispatch.gc.completion_status import _GcCycleCache
+
+    active_old = flat_active_worktree(
+        issue_number=706,
+        branch="task/issue-706-a",
+        worktree_path=str(tmp_path / "wt1"),
+        pid=4_200_123,
+        started_at=1_000.0,
+        declared_footprint=(),
+    )
+    active_new = flat_active_worktree(
+        issue_number=706,
+        branch="task/issue-706-a",
+        worktree_path=str(tmp_path / "wt2"),
+        pid=4_200_124,
+        started_at=3_000.0,
+        declared_footprint=(),
+    )
+    comment = {
+        "id": 10,
+        "created_at": "1970-01-01T00:33:20Z",  # epoch 2000.0s
+        "body": OutcomeRecord(result="done", issue=706, pr=55).render(),
+    }
+    forge = MagicMock()
+    forge.list_comments.return_value = [comment]
+    cache = _GcCycleCache()
+
+    res_old = _fetch_outcome_for_active(active_old, forge, cache=cache)
+    res_new = _fetch_outcome_for_active(active_new, forge, cache=cache)
+
+    assert res_old.state is OutcomeLookupState.FOUND
+    assert res_new.state is OutcomeLookupState.ABSENT
+    assert forge.list_comments.call_count == 1
