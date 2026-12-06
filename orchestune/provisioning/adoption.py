@@ -208,27 +208,42 @@ def is_already_adopted(body: str, subtask: SubTask, parent_issue_number: int) ->
 
 
 _ACTIVE_CLAIM_TRACE_KEYS = ("claim_id", "owner_kind", "reservation_kind")
-_STANDALONE_FOOTPRINT_SECTION_PATTERN = re.compile(
-    r"(?:^|\n)## Footprint(?:[ \t]+[^\n]*)?\n+"
-    r"(?:<!--(?:(?!-->).)*-->\s*)*"
-    r"```ya?ml[ \t]*\n(.*?)\n```",
-    re.DOTALL,
-)
+_FOOTPRINT_HEADING_PATTERN = re.compile(r"(?:^|\n)## Footprint(?:[ \t]+[^\n]*)?\n+")
 
 
-def _find_standalone_footprint_section(normalized: str) -> re.Match[str] | None:
+def _skip_html_comments_and_space(text: str, pos: int) -> int:
+    length = len(text)
+    while pos < length:
+        while pos < length and text[pos].isspace():
+            pos += 1
+        if not text.startswith("<!--", pos):
+            break
+        end_comment = text.find("-->", pos + 4)
+        if end_comment == -1:
+            return -1
+        pos = end_comment + 3
+    return pos
+
+
+def _find_standalone_footprint_section(
+    normalized: str,
+) -> tuple[int, int, str, bool] | None:
     fp_matches = list(FOOTPRINT_BLOCK_PATTERN.finditer(normalized))
     if len(fp_matches) != 1:
         return None
-    sec_matches = list(_STANDALONE_FOOTPRINT_SECTION_PATTERN.finditer(normalized))
-    if len(sec_matches) != 1:
+    headings = list(_FOOTPRINT_HEADING_PATTERN.finditer(normalized))
+    if len(headings) != 1:
         return None
-    fp_match, sec_match = fp_matches[0], sec_matches[0]
-    if not (
-        sec_match.start() <= fp_match.start() and fp_match.end() <= sec_match.end()
-    ):
+    fp_match, heading = fp_matches[0], headings[0]
+    pos = _skip_html_comments_and_space(normalized, heading.end())
+    if pos != fp_match.start():
         return None
-    return sec_match
+    return (
+        heading.start(),
+        fp_match.end(),
+        fp_match.group(1),
+        heading.group(0).startswith("\n"),
+    )
 
 
 def extract_adoptable_standalone_footprint(body: str) -> dict[str, Any] | None:
@@ -239,11 +254,11 @@ def extract_adoptable_standalone_footprint(body: str) -> dict[str, Any] | None:
         return None
     if marker is not None:
         return None
-    sec_match = _find_standalone_footprint_section(normalize_newlines(body))
-    if sec_match is None:
+    section = _find_standalone_footprint_section(normalize_newlines(body))
+    if section is None:
         return None
     try:
-        data = yaml.safe_load(sec_match.group(1))
+        data = yaml.safe_load(section[2])
     except yaml.YAMLError:
         return None
     if not isinstance(data, dict) or data.get("parent_issue_number") is not None:
@@ -328,14 +343,15 @@ def upsert_adopted_subtask_metadata(
         raise ValueError(
             "existing Footprint block is not an adoptable standalone Footprint"
         )
-    sec_match = _find_standalone_footprint_section(normalized)
-    assert sec_match is not None
+    section = _find_standalone_footprint_section(normalized)
+    assert section is not None
+    sec_start, sec_end, _, has_leading_nl = section
     block = format_adopted_metadata_block(
         subtask, parent_issue_number, adopted_at=adopted_at
     ).rstrip("\n")
-    leading = "\n" if sec_match.group(0).startswith("\n") else ""
-    before = normalized[: sec_match.start()]
-    after = normalized[sec_match.end() :]
+    leading = "\n" if has_leading_nl else ""
+    before = normalized[:sec_start]
+    after = normalized[sec_end:]
     trailing = after if after else "\n"
     new_body = f"{before}{leading}{block}{trailing}"
     return _verify_adopted_body(new_body, subtask, parent_issue_number)
