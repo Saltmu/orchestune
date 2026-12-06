@@ -540,3 +540,20 @@ class TestStandaloneFootprintAdoption:
         assert "## 影響範囲\nKeep this section." in new_body
         assert "ディスパッチャー読み取り用" not in new_body
         assert is_already_adopted(new_body, subtask, 1899) is True
+
+    def test_rejects_yaml_in_later_section_after_empty_footprint_comment(self) -> None:
+        body = (
+            "## Footprint (ディスパッチャー読み取り用)\n"
+            "<!-- template comment without yaml -->\n\n"
+            "## Config Example\n"
+            "<!-- unrelated comment -->\n"
+            "```yaml\n"
+            "subtask_id: unrelated\n"
+            "footprint: [config.yml]\n"
+            "```\n"
+        )
+        assert is_adoptable_standalone_footprint(body) is False
+        with pytest.raises(ValueError, match="adoptable standalone Footprint"):
+            upsert_adopted_subtask_metadata(
+                body, _make_adopted_subtask(), 1899, adopted_at="2026-12-06T00:00:00Z"
+            )

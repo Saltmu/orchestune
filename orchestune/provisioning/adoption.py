@@ -210,7 +210,7 @@ def is_already_adopted(body: str, subtask: SubTask, parent_issue_number: int) ->
 _ACTIVE_CLAIM_TRACE_KEYS = ("claim_id", "owner_kind", "reservation_kind")
 _STANDALONE_FOOTPRINT_SECTION_PATTERN = re.compile(
     r"(?:^|\n)## Footprint(?:[ \t]+[^\n]*)?\n+"
-    r"(?:<!--.*?-->\s*)*"
+    r"(?:<!--(?:(?!-->).)*-->\s*)*"
     r"```ya?ml[ \t]*\n(.*?)\n```",
     re.DOTALL,
 )
