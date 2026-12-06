@@ -1047,32 +1047,34 @@ class TestGetActorPermissionCache:
 class TestTempBranchesIncludeFilesFalse:
     """#2226: _list_remote_temp_refs passes include_files=False to list_open_prs."""
 
-    def test_prune_calls_list_open_prs_with_include_files_false(self, fake_forge):
+    def test_prune_calls_list_open_prs_with_include_files_false(
+        self, fake_forge, monkeypatch
+    ):
         from pathlib import Path
-        from unittest.mock import patch
 
         from orchestune.models import PrRecord
-        from orchestune.worktree_ops.temp_branches import (
-            prune_stale_integration_temp_branches,
-        )
+        from orchestune.worktree_ops import temp_branches
 
-        with patch("orchestune.worktree_ops.temp_branches.run_git") as run_git:
-            run_git.return_value = subprocess.CompletedProcess(
+        monkeypatch.setattr(
+            temp_branches,
+            "run_git",
+            lambda *_args, **_kwargs: subprocess.CompletedProcess(
                 args=[],
                 returncode=0,
                 stdout="origin/integration/temp-parent-issue-1-open 100\n",
                 stderr="",
+            ),
+        )
+        fake_forge.list_open_prs.return_value = [
+            PrRecord(
+                number=1,
+                head_ref="integration/temp-parent-issue-1-open",
+                changed_files=(),
             )
-            fake_forge.list_open_prs.return_value = [
-                PrRecord(
-                    number=1,
-                    head_ref="integration/temp-parent-issue-1-open",
-                    changed_files=(),
-                )
-            ]
+        ]
 
-            prune_stale_integration_temp_branches(
-                Path("/repo"), forge=fake_forge, now=1_000, max_age_seconds=100
-            )
+        temp_branches.prune_stale_integration_temp_branches(
+            Path("/repo"), forge=fake_forge, now=1_000, max_age_seconds=100
+        )
 
         fake_forge.list_open_prs.assert_called_once_with(include_files=False)
