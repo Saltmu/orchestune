@@ -24,6 +24,7 @@ from orchestune.dispatch.cycle.events import (
 from orchestune.dispatch.cycle.records import CompletionReceipt
 from orchestune.dispatch.external_execution import (
     is_external_execution,
+    is_managed_external_execution,
     notify_completed_hold,
     send_hold_to_human_review,
 )
@@ -507,8 +508,20 @@ def _find_recovery_pr(
     active: ActiveWorktree, config: DispatcherConfig
 ) -> PrRecord | None:
     all_prs = config.resolved_forge.list_prs(state="all")
+    observed_pr_number = active.launch.observed_pr_number
+    if observed_pr_number is not None:
+        observed = next((pr for pr in all_prs if pr.number == observed_pr_number), None)
+        if observed is not None:
+            return observed
     matching_prs = [
-        pr for pr in all_prs if active.core.issue_number in pr.closes_issue_numbers
+        pr
+        for pr in all_prs
+        if active.core.issue_number in pr.closes_issue_numbers
+        or (
+            bool(active.core.branch)
+            and pr.head_ref == active.core.branch
+            and not pr.is_cross_repository
+        )
     ]
     return next(
         (pr for pr in matching_prs if pr.state.upper() in {"OPEN", "MERGED"}),
@@ -575,6 +588,34 @@ def _completion_forge_error_hold(
     return ActiveWorktreeRuleOutcome(completion_event=event, terminal=True)
 
 
+def _open_recovered_pr_ready(
+    ctx: _RuleExecutionContext,
+    active: ActiveWorktree,
+    recovery_pr: PrRecord,
+) -> CompletionResolution | None:
+    if recovery_pr.state.upper() != "OPEN" or (
+        active.launch.observed_pr_number is None
+        and active.launch.execution_origin != "external_unmanaged"
+    ):
+        return None
+    failures: list[ForgeFailure] = []
+    lookup = _fetch_outcome_for_active(active, ctx.config.resolved_forge, failures)
+    if lookup.state is OutcomeLookupState.FOUND:
+        return None
+    if lookup.state is OutcomeLookupState.UNKNOWN:
+        return CompletionResolution.resolved(
+            _completion_forge_error_hold(
+                active,
+                failed_operations(failures) or "list_comments",
+                failure_descriptions(failures),
+            )
+        )
+    root = ctx.config.worktree_root.parent if ctx.config.worktree_root else None
+    if find_orphaned_pr(active, (recovery_pr,), root, run_git):
+        return None
+    return CompletionResolution.pending()
+
+
 def _resolve_recovered_completion(
     ctx: _RuleExecutionContext,
     key: str,
@@ -598,13 +639,17 @@ def _resolve_recovered_completion(
         return CompletionResolution.resolved(
             _abandoned_worktree_outcome(ctx, key, active, active_task)
         )
+    if (open_gate := _open_recovered_pr_ready(ctx, active, recovery_pr)) is not None:
+        return open_gate
     return CompletionResolution.ready(
         with_launch(
             active.with_core(replace(active.core, branch=recovery_pr.head_ref)),
             replace(
                 active.launch,
-                external_id=f"recovered-pr:{recovery_pr.number}",
-                external_url=f"PR#{recovery_pr.number}",
+                external_id=None,
+                external_url=None,
+                execution_origin="external_unmanaged",
+                observed_pr_number=recovery_pr.number,
             ),
         )
     )
@@ -724,10 +769,14 @@ def _resolve_completion(
         return CompletionResolution.ready(active)
     if claim.owner_kind == "interactive":
         return CompletionResolution.pending()
-    if launch.started_at is None and launch.external_id is None:
-        return _resolve_recovered_completion(ctx, key, active, active_task)
-    if launch.external_id is not None:
+    if is_managed_external_execution(active):
         return _resolve_cloud_completion(ctx, key, active, active_task)
+    if (
+        launch.started_at is None
+        or launch.observed_pr_number is not None
+        or launch.execution_origin == "external_unmanaged"
+    ):
+        return _resolve_recovered_completion(ctx, key, active, active_task)
     return _resolve_local_completion(ctx, key, active, active_task)
 
 
