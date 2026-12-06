@@ -1240,3 +1240,151 @@ class TestIgnorePatternsAndLaunchBatching:
         ):
             decisions_err = _decide_duplicate_candidates([t10, t11], ctx, [cw1, cw2])
             assert all(d.is_duplicate for d in decisions_err)
+
+    def test_batch_launch_idempotent_commit_per_task_on_durable_double_commit(
+        self, tmp_path
+    ):
+        from orchestune.claim.contracts import ClaimOutcome
+        from orchestune.dispatch.execution_profiles import ExecutionSelection
+        from orchestune.dispatch.launch.service import (
+            TaskLaunchPlan,
+            _apply_task_launches,
+        )
+        from orchestune.dispatch.worktree import LaunchResult
+
+        forge = MagicMock()
+        parent_issue = IssueRecord(
+            number=1,
+            title="Parent",
+            body=f"{PARENT_MARKER}\n",
+            state="OPEN",
+            labels=(),
+            created_at="2026-01-01T00:00:00+00:00",
+        )
+        forge.get_issue.return_value = parent_issue
+        target = MagicMock()
+        target.target_name = "codex-cloud"
+        target.profile_name = "default"
+        config = DispatcherConfig(
+            parent_issue_number=1,
+            run_state_path=tmp_path / "run_state.json",
+            events_log_path=tmp_path / "events.jsonl",
+            forge=forge,
+            dispatch_target=target,
+        )
+        t1 = _task(issue_number=10, subtask_id="t10", status_labels=("status:queued",))
+        t2 = _task(issue_number=11, subtask_id="t11", status_labels=("status:queued",))
+        plans = [
+            TaskLaunchPlan(
+                task=t,
+                branch_name=f"task/issue-{t.issue_number}",
+                base_branch_for_launch="main",
+                base_branch_for_state="main",
+                execution_selection=ExecutionSelection(
+                    profile="default", model=None, reasoning_effort=None, reason="test"
+                ),
+            )
+            for t in (t1, t2)
+        ]
+        run_state = RunState()
+
+        def fake_prepare(plan, rs, now, cfg, commit):
+            if plan.task.issue_number == 10:
+                commit()  # first commit inside JournaledDispatchTarget.launch()
+            return target
+
+        def fake_launch(plan, tgt, cfg, rs, claim_fn, *, now, open_prs):
+            issue_num = plan.task.issue_number
+            if issue_num == 11:
+                return LaunchResult(
+                    issue_number=11,
+                    branch="task/issue-11",
+                    worktree_path="",
+                    pid=None,
+                    launched=False,
+                    held=True,
+                    error_message="provider busy",
+                )
+            rs.active_worktrees["10"] = _active(
+                issue_number=10, declared_footprint=("src/a.py",)
+            )
+            return LaunchResult(
+                issue_number=10,
+                branch="task/issue-10",
+                worktree_path=str(tmp_path / "wt-10"),
+                pid=1010,
+                launched=True,
+                claim_id="claim-10",
+            )
+
+        with (
+            patch(
+                "orchestune.dispatch.launch.service.prepare_journaled_target",
+                side_effect=fake_prepare,
+            ),
+            patch(
+                "orchestune.dispatch.launch.service._try_launch_with_progress",
+                side_effect=fake_launch,
+            ),
+            patch("orchestune.dispatch.launch.service.save_run_state"),
+            patch(
+                "orchestune.dispatch.launch.service._release_launch_reservations_batch"
+            ) as mock_release,
+        ):
+            launched = _apply_task_launches(
+                plans,
+                run_state,
+                1000.0,
+                config,
+                claim_fn=lambda req, base: ClaimOutcome(ok=True),
+            )
+
+        assert [t.issue_number for t in launched] == [10]
+        mock_release.assert_called_once_with(1000.0, 1, config)
+
+    def test_filter_distributed_conflicts_passes_config_dag_ignore_patterns(
+        self, tmp_path
+    ):
+        import re
+
+        from orchestune.dispatch.phase.scheduling import _filter_distributed_conflicts
+
+        patterns = (re.compile(r"(^|/)package\.json$"),)
+        config = DispatcherConfig(
+            parent_issue_number=1,
+            run_state_path=tmp_path / "run_state.json",
+            events_log_path=tmp_path / "events.jsonl",
+            forge=MagicMock(),
+            dag_ignore_patterns=patterns,
+        )
+        in_prog = _task(
+            issue_number=10,
+            subtask_id="t10",
+            footprint=("package.json",),
+            status_labels=("status:in-progress",),
+        )
+        cand = _task(
+            issue_number=11,
+            subtask_id="t11",
+            footprint=("package.json",),
+            status_labels=("status:queued",),
+        )
+        ctx = _cycle_context(
+            tasks_by_issue={10: in_prog, 11: cand},
+            config=config,
+        )
+        skips = []
+        with (
+            patch(
+                "orchestune.dispatch.phase.scheduling.resolve_dispatch_repo_root",
+                return_value=tmp_path,
+            ),
+            patch(
+                "orchestune.dispatch.phase.scheduling._read_remote_leases_safe",
+                return_value=((), None),
+            ),
+        ):
+            kept, err = _filter_distributed_conflicts(ctx, [cand], skips)
+        assert err is None
+        assert kept == [cand]
+        assert skips == []

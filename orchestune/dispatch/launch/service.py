@@ -1149,6 +1149,18 @@ def _run_single_launch_with_commit(  # noqa: PLR0913 - internal launch helper
     return task
 
 
+def _idempotent_commit(cb: Callable[[], None]) -> Callable[[], None]:
+    committed = False
+
+    def _commit() -> None:
+        nonlocal committed
+        if not committed:
+            committed = True
+            cb()
+
+    return _commit
+
+
 def _apply_single_task_launch(  # noqa: PLR0913 - preserves backward-compatible call signature
     plan: TaskLaunchPlan[TTask],
     run_state: RunState,
@@ -1175,7 +1187,9 @@ def _apply_single_task_launch(  # noqa: PLR0913 - preserves backward-compatible 
         open_prs, on_launch_committed, failure_reasons,
     )  # fmt: skip
     if batch_commit is not None:
-        return _run_single_launch_with_commit(*args, batch_commit, emit, cost_model)
+        return _run_single_launch_with_commit(
+            *args, _idempotent_commit(batch_commit), emit, cost_model
+        )
     with _launch_reservation(
         now, config, issue_number=plan.task.issue_number
     ) as commit:

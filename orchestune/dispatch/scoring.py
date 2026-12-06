@@ -673,10 +673,9 @@ _MWIS_MAX_BAND_CANDIDATES = 12
 def _priority_band_key(
     task: TaskMetadata, decision: SchedulingDecision
 ) -> tuple[bool, float]:
-    return (
-        decision.components.aging >= BOUNDED_SCORE_SPAN,
-        decision.components.base_priority,
-    )
+    if decision.components.aging >= BOUNDED_SCORE_SPAN:
+        return (True, decision.score)
+    return (False, decision.components.base_priority)
 
 
 def _has_internal_conflict(

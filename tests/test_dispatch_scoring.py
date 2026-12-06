@@ -1258,3 +1258,23 @@ class TestLocalCycleAndBandedMwis:
         )
         # Greedy picks t-1 (highest score) and then t-4 (first non-conflicting after t-2, t-3)
         assert [t.subtask_id for t in res.selected] == ["t-1", "t-4"]
+
+    def test_starvation_eligible_bands_preserve_unbounded_aging_order(self):
+        from datetime import datetime
+
+        from orchestune.dispatch.scoring import select_tasks_with_decisions
+
+        now = 1_700_000_000.0
+        low_iso = datetime.fromtimestamp(now - 100 * 3600, tz=UTC).isoformat()
+        high_iso = datetime.fromtimestamp(now - 10 * 3600, tz=UTC).isoformat()
+        t_low = _task(1, subtask_id="t-low", priority="low", created_at=low_iso)
+        t_high = _task(2, subtask_id="t-high", priority="high", created_at=high_iso)
+        res = select_tasks_with_decisions(
+            [t_high, t_low],
+            RunState(),
+            now=now,
+            max_concurrent=1,
+            max_launches_per_window=1,
+            window_seconds=3600,
+        )
+        assert [t.subtask_id for t in res.selected] == ["t-low"]
