@@ -10,7 +10,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 
 from orchestune.forge import REQUIRED_LABELS
@@ -27,6 +27,7 @@ from orchestune.infra.process_utils import default_ci_command, file_lock
 from orchestune.integrator.attempt import (
     PublishStatus,
     cleanup_attempt_fix_outputs,
+    find_open_attempts,
     handle_non_required_review,
     prepare_attempt_context,
     publish_attempt_branch,
@@ -48,7 +49,7 @@ from orchestune.integrator.finalization_retry import (
 )
 from orchestune.integrator.git_ops import IntegrationMerger
 from orchestune.integrator.pr import ensure_integration_pr
-from orchestune.integrator.proofs import TaskIntegrationProof
+from orchestune.integrator.proofs import TaskIntegrationProof, TaskMergeReceipt
 from orchestune.integrator.read_gate import (
     prepare_read_gate,
     read_gate_diagnostics,
@@ -56,7 +57,6 @@ from orchestune.integrator.read_gate import (
 )
 from orchestune.integrator.remote_ci_gate import _delete_remote_temp_branch
 from orchestune.integrator.review_gate import (
-    REASON_INTEGRATION_EVIDENCE_MISSING,
     ChildReviewGateDecision,
     ChildReviewGateFailure,
     ChildReviewGateInput,
@@ -65,6 +65,36 @@ from orchestune.integrator.review_gate import (
     fetch_child_review_gate_outcome,
     format_child_review_gate_escalation_comment,
     has_matching_review_gate_comment,
+)
+from orchestune.integrator.step_preflight import (
+    CyclePreparationState as _CyclePreparationState,
+)
+from orchestune.integrator.step_preflight import (
+    batch_delete_remote_branches_if_match as _batch_delete_remote_branches_if_match,
+)
+from orchestune.integrator.step_preflight import (
+    build_child_review_gate_inputs as _build_child_review_gate_inputs,
+)
+from orchestune.integrator.step_preflight import (
+    check_open_attempts_early_exit as _check_open_attempts_early_exit,
+)
+from orchestune.integrator.step_preflight import (
+    close_merged_child_issues as _close_merged_child_issues_impl,
+)
+from orchestune.integrator.step_preflight import (
+    comment_on_merge_failure as _comment_on_merge_failure_impl,
+)
+from orchestune.integrator.step_preflight import (
+    decide_child_review_gate_for_ctx as _decide_child_review_gate_impl,
+)
+from orchestune.integrator.step_preflight import (
+    get_cached_child_review_gate_outcome as _get_cached_child_review_gate_outcome,
+)
+from orchestune.integrator.step_preflight import (
+    record_parent_branch_staleness as _record_parent_branch_staleness_impl,
+)
+from orchestune.integrator.step_preflight import (
+    verify_already_integrated as _verify_already_integrated_impl,
 )
 from orchestune.integrator.tasks import load_integration_tasks
 from orchestune.integrator.types import (
@@ -82,7 +112,6 @@ from orchestune.ledger.escalation import (
 )
 from orchestune.ledger.status_labels import transition_status_label
 from orchestune.models import Task
-from orchestune.outcome_record import OutcomeLookupResult
 from orchestune.remote_ci_checks import normalize_required_checks
 from orchestune.task_branch_resolution import BranchCapability, TaskBranchResolver
 from orchestune.worktree_ops.temp_branches import (
@@ -184,11 +213,25 @@ class PrepareTasksStep(IntegrationComponent):
 
 
 class SetupWorktreeStep(IntegrationComponent):
+    def __init__(self, *, cycle_state: _CyclePreparationState | None = None) -> None:
+        self._cycle_state = cycle_state
+
     def execute(self, ctx: IntegrationContext) -> IntegrationReport:
         if not ctx.config.apply:
             return {"status": IntegrationStatus.SUCCESS}
+        manager = IntegrationWorktree(ctx.original_root, ctx.temp_branch)
         try:
-            self._prepare_worktree(ctx)
+            self._fetch_parent_base_if_needed(manager, ctx)
+        except (subprocess.CalledProcessError, OSError, RuntimeError) as error:
+            return {
+                "status": IntegrationStatus.FAILED_TO_CREATE_TEMP_WORKTREE,
+                "error": f"Failed to create temp worktree: {error}",
+            }
+        early = self._check_early_exit(ctx)
+        if early is not None:
+            return early
+        try:
+            self._create_worktree(manager, ctx)
         except (subprocess.CalledProcessError, OSError, RuntimeError) as error:
             return {
                 "status": IntegrationStatus.FAILED_TO_CREATE_TEMP_WORKTREE,
@@ -196,11 +239,36 @@ class SetupWorktreeStep(IntegrationComponent):
             }
         return {"status": IntegrationStatus.SUCCESS}
 
-    def _prepare_worktree(self, ctx: IntegrationContext) -> None:
-        manager = IntegrationWorktree(ctx.original_root, ctx.temp_branch)
+    def _check_early_exit(self, ctx: IntegrationContext) -> IntegrationReport | None:
+        merger = MergeAndTestStep._new_merger(ctx, cycle_state=self._cycle_state)  # noqa: SLF001
+        if self._cycle_state is not None:
+            self._cycle_state.branch_source = merger._branches  # noqa: SLF001
+        attempts = find_open_attempts(ctx.forge, ctx.config.parent_issue_number)
+        if attempts:
+            return _check_open_attempts_early_exit(ctx, merger, attempts)
+        if self._cycle_state is not None:
+            self._cycle_state.attempt_checked_no_reusable = True
+        try:
+            ctx.attempt_base_sha = run_git(
+                ["rev-parse", "--verify", ctx.base_branch],
+                cwd=ctx.original_root,
+            ).stdout.strip()
+        except (subprocess.CalledProcessError, OSError):
+            return None
+        blocked = MergeAndTestStep._preflight_child_review_gate(  # noqa: SLF001
+            ctx, merger, cycle_state=self._cycle_state
+        )
+        if blocked is not None:
+            return blocked
+        if self._cycle_state is not None:
+            self._cycle_state.preflight_checked = True
+        return None
+
+    def _create_worktree(
+        self, manager: IntegrationWorktree, ctx: IntegrationContext
+    ) -> None:
         self._run_garbage_collection(manager, ctx)
         with file_lock(manager.lock_path()):
-            self._fetch_parent_base_if_needed(manager, ctx)
             manager.reclaim(manager.temp_path())
             run_git(
                 ["worktree", "add", str(manager.temp_path()), ctx.base_branch],
@@ -241,6 +309,9 @@ class SetupWorktreeStep(IntegrationComponent):
 
 
 class MergeAndTestStep(IntegrationComponent):
+    def __init__(self, *, cycle_state: _CyclePreparationState | None = None) -> None:
+        self._cycle_state = cycle_state
+
     def execute(self, ctx: IntegrationContext) -> IntegrationReport:
         if (
             ctx.config.apply
@@ -252,21 +323,14 @@ class MergeAndTestStep(IntegrationComponent):
                 "error": "ci_evidence_source='remote' requires non-empty required_ci_checks (fail-closed)",
             }
         try:
-            merger = self._new_merger(ctx)
-            reuse, error = prepare_attempt_context(ctx, merger)
-            if reuse is not None:
-                report: IntegrationReport = {"status": IntegrationStatus(reuse)}
-                if error is not None:
-                    report["error"] = error
-                return report
-            if ctx.config.apply:
-                ctx.attempt_base_sha = run_git(
-                    ["rev-parse", "--verify", ctx.base_branch],
-                    cwd=ctx.repository_root,
-                ).stdout.strip()
-                blocked = self._preflight_child_review_gate(ctx, merger)
-                if blocked is not None:
-                    return blocked
+            merger = (
+                self._new_merger(ctx)
+                if self._cycle_state is None
+                else self._new_merger(ctx, cycle_state=self._cycle_state)
+            )
+            early = self._prepare_attempt_and_preflight(ctx, merger)
+            if early is not None:
+                return early
             if not merger.create_temp_branch(
                 ctx.temp_branch, ctx.base_branch, ctx.config.apply
             ):
@@ -291,9 +355,34 @@ class MergeAndTestStep(IntegrationComponent):
                 "error": f"Error during merge and test: {error}",
             }
 
+    def _prepare_attempt_and_preflight(
+        self, ctx: IntegrationContext, merger: IntegrationMerger
+    ) -> IntegrationReport | None:
+        state = self._cycle_state
+        if state is None or not state.attempt_checked_no_reusable:
+            reuse, error = prepare_attempt_context(ctx, merger)
+            if reuse is not None:
+                report: IntegrationReport = {"status": IntegrationStatus(reuse)}
+                if error is not None:
+                    report["error"] = error
+                return report
+        if not ctx.config.apply:
+            return None
+        if not ctx.attempt_base_sha:
+            ctx.attempt_base_sha = run_git(
+                ["rev-parse", "--verify", ctx.base_branch],
+                cwd=ctx.repository_root,
+            ).stdout.strip()
+        if state is not None and state.preflight_checked:
+            return None
+        return self._preflight_child_review_gate(ctx, merger, cycle_state=state)
+
     @staticmethod
     def _preflight_child_review_gate(
-        ctx: IntegrationContext, merger: IntegrationMerger
+        ctx: IntegrationContext,
+        merger: IntegrationMerger,
+        *,
+        cycle_state: _CyclePreparationState | None = None,
     ) -> IntegrationReport | None:
         if ctx.config.child_review_gate == "off" or not ctx.active_done_tasks:
             return None
@@ -323,7 +412,9 @@ class MergeAndTestStep(IntegrationComponent):
                     subtask_id=task.subtask_id,
                     expected_commit_oid=source_sha,
                     lookup_result=_get_cached_child_review_gate_outcome(
-                        ctx, task.issue_number
+                        ctx,
+                        task.issue_number,
+                        fetch_outcome=fetch_child_review_gate_outcome,
                     ),
                 )
             )
@@ -332,17 +423,25 @@ class MergeAndTestStep(IntegrationComponent):
         decision = decide_child_review_gate(gate_inputs)
         if decision.passed:
             return None
-        AutoMergeChildIntegrationStep().handle_review_gate_block(ctx, decision)
+        AutoMergeChildIntegrationStep(cycle_state=cycle_state).handle_review_gate_block(
+            ctx, decision
+        )
         return project_child_review_gate_report(ctx, decision)
 
     @staticmethod
-    def _new_merger(ctx: IntegrationContext) -> IntegrationMerger:
+    def _new_merger(
+        ctx: IntegrationContext,
+        *,
+        cycle_state: _CyclePreparationState | None = None,
+    ) -> IntegrationMerger:
+        branch_source = None if cycle_state is None else cycle_state.branch_source
         merger = IntegrationMerger(
             ctx.repository_root,
             ctx.original_root,
             ctx.config.ci_command or default_ci_command(),
             ctx.config.forge,
             branch_resolver=ctx.task_branch_resolver,
+            branch_source=branch_source,
             execution=ctx.execution,
             policy=ctx.config.execution_policy,
             process_runner=ctx.config.process_runner,
@@ -505,7 +604,7 @@ class SemanticReviewStep(IntegrationComponent):
         status = start_required_review(
             ctx,
             lambda _forge, issue_number: _get_cached_child_review_gate_outcome(
-                ctx, issue_number
+                ctx, issue_number, fetch_outcome=fetch_child_review_gate_outcome
             ),
         )
         return {
@@ -524,67 +623,10 @@ class LabelIncludedStep(IntegrationComponent):
         }
 
 
-def _get_cached_child_review_gate_outcome(
-    ctx: IntegrationContext, issue_number: int
-) -> OutcomeLookupResult:
-    cached = ctx.child_review_gate_cache.get(issue_number)
-    if cached is not None:
-        return cached
-    result = fetch_child_review_gate_outcome(ctx.forge, issue_number)
-    ctx.child_review_gate_cache[issue_number] = result
-    return result
-
-
-def _build_child_review_gate_inputs(
-    ctx: IntegrationContext,
-) -> tuple[list[ChildReviewGateInput], list[ChildReviewGateFailure]]:
-    tasks_by_subtask = {
-        task.subtask_id: task for task in ctx.active_done_tasks if task.subtask_id
-    }
-    gate_inputs: list[ChildReviewGateInput] = []
-    failures: list[ChildReviewGateFailure] = []
-    for subtask_id in ctx.merged_tasks:
-        task = tasks_by_subtask.get(subtask_id)
-        proof = None if task is None else ctx.merged_task_proofs.get(task.issue_number)
-        receipt = (
-            None
-            if task is None
-            else ctx.task_merge_receipts.get(
-                task.issue_number, proof.merge_receipt if proof else None
-            )
-        )
-        expected_sha = (
-            receipt.fetched_commit_oid
-            if receipt
-            else (proof.source_sha if proof else "")
-        )
-        if task is None or not expected_sha:
-            failures.append(
-                ChildReviewGateFailure(
-                    issue_number=None if task is None else task.issue_number,
-                    subtask_id=subtask_id,
-                    reason=REASON_INTEGRATION_EVIDENCE_MISSING,
-                )
-            )
-            continue
-        gate_inputs.append(
-            ChildReviewGateInput(
-                issue_number=task.issue_number,
-                subtask_id=subtask_id,
-                expected_commit_oid=expected_sha,
-                lookup_result=_get_cached_child_review_gate_outcome(
-                    ctx, task.issue_number
-                ),
-            )
-        )
-    return gate_inputs, failures
-
-
 def _decide_child_review_gate(ctx: IntegrationContext) -> ChildReviewGateDecision:
-    if ctx.config.child_review_gate == "off":
-        return ChildReviewGateDecision(passed=True)
-    inputs, failures = _build_child_review_gate_inputs(ctx)
-    return decide_child_review_gate(inputs, precomputed_failures=failures)
+    return _decide_child_review_gate_impl(
+        ctx, fetch_outcome=fetch_child_review_gate_outcome
+    )
 
 
 #: pushが拒否されたことを示すgitの標準的な文言。認証エラーやネットワーク障害等の
@@ -633,7 +675,11 @@ def _is_parent_branch_cas_rejection(error: Exception) -> bool:
     return any(marker in text for marker in _CAS_REJECTION_MARKERS)
 
 
-def clear_parent_branch_stale_marker(ctx: IntegrationContext) -> None:
+def clear_parent_branch_stale_marker(
+    ctx: IntegrationContext,
+    *,
+    known_parent_labels: Collection[str] | None = None,
+) -> None:
     """#437: `_PARENT_BRANCH_STALE_LABEL`マーカーを親Issueから除去する。
 
     #437レビュー対応: このマーカーは「サイクルが実際にCAS拒否で終わったか」
@@ -664,6 +710,11 @@ def clear_parent_branch_stale_marker(ctx: IntegrationContext) -> None:
     レース＝上記の既知の限度とは異なり、これは書き込みの単純な失敗であり、
     リトライで解消できる）。少数回・短い間隔でリトライする。
     """
+    if (
+        known_parent_labels is not None
+        and _PARENT_BRANCH_STALE_LABEL not in known_parent_labels
+    ):
+        return
     last_error: Exception | None = None
     for attempt in range(_CLEAR_STALE_MARKER_ATTEMPTS):
         try:
@@ -685,6 +736,9 @@ def clear_parent_branch_stale_marker(ctx: IntegrationContext) -> None:
 
 class AutoMergeChildIntegrationStep(IntegrationComponent):
     """non-force pushで子統合を親へ確定し、最終mainマージは人に委ねる。"""
+
+    def __init__(self, *, cycle_state: _CyclePreparationState | None = None) -> None:
+        self._cycle_state = cycle_state
 
     def execute(self, ctx: IntegrationContext) -> IntegrationReport:
         if not ctx.config.apply:
@@ -742,7 +796,9 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
     def _build_child_review_gate_inputs(
         self, ctx: IntegrationContext
     ) -> tuple[list[ChildReviewGateInput], list[ChildReviewGateFailure]]:
-        return _build_child_review_gate_inputs(ctx)
+        return _build_child_review_gate_inputs(
+            ctx, fetch_outcome=fetch_child_review_gate_outcome
+        )
 
     def _restore_blocked_label(
         self,
@@ -789,6 +845,8 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
         current_labels: tuple[str, ...] = ()
         try:
             current_labels = ctx.forge.get_issue_labels(parent_issue_number)
+            if self._cycle_state is not None:
+                self._cycle_state.observed_parent_labels = current_labels
         except Exception as error:  # noqa: BLE001 - boundary: report review-gate side-effect failures without marking work complete
             print(
                 f"Warning: Failed to get labels for parent issue #{parent_issue_number}: {error}",
@@ -884,27 +942,12 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
             "auto_merged": False,
         }
 
-    def _finalize_single_child_task(
-        self, ctx: IntegrationContext, task: Task, proof: TaskIntegrationProof
+    @staticmethod
+    def _handle_branch_deletion_outcome(
+        ctx: IntegrationContext,
+        proof: TaskIntegrationProof,
+        result: ConditionalBranchDeletionResult,
     ) -> bool:
-        if not ensure_integration_receipt(
-            ctx.forge,
-            proof,
-            ctx.base_branch,
-            integration_pr_number=ctx.integration_pr_number,
-            notice_base_branch=ctx.base_branch.removeprefix("origin/"),
-        ):
-            print(
-                f"Warning: Failed to persist integration receipt for #{proof.issue_number}",
-                file=sys.stderr,
-            )
-            return False
-        receipt = ctx.task_merge_receipts.get(task.issue_number, proof.merge_receipt)
-        if not receipt.allows(BranchCapability.DELETE):
-            return True
-        result = delete_remote_branch_if_matches(
-            ctx.repository_root, receipt.branch_name, receipt.fetched_commit_oid
-        )
         if result in {
             ConditionalBranchDeletionResult.DELETED,
             ConditionalBranchDeletionResult.ALREADY_ABSENT,
@@ -925,21 +968,64 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
             )
         return False
 
-    def _finalize_merged_child_tasks(self, ctx: IntegrationContext) -> set[str]:
-        """Finalize children after persisting proof and applying deletion policy."""
+    @staticmethod
+    def _collect_child_deletions(
+        ctx: IntegrationContext,
+    ) -> tuple[set[str], list[tuple[Task, TaskIntegrationProof, TaskMergeReceipt]]]:
         finalized: set[str] = set()
+        deletions: list[tuple[Task, TaskIntegrationProof, TaskMergeReceipt]] = []
         tasks_by_subtask = {
             task.subtask_id: task for task in ctx.active_done_tasks if task.subtask_id
         }
         for subtask_id in ctx.merged_tasks:
             task = tasks_by_subtask.get(subtask_id)
-            if task is None:
+            proof = (
+                None if task is None else ctx.merged_task_proofs.get(task.issue_number)
+            )
+            if task is None or proof is None:
                 continue
-            proof = ctx.merged_task_proofs.get(task.issue_number)
-            if proof is None:
+            if not ensure_integration_receipt(
+                ctx.forge,
+                proof,
+                ctx.base_branch,
+                integration_pr_number=ctx.integration_pr_number,
+                notice_base_branch=ctx.base_branch.removeprefix("origin/"),
+            ):
+                print(
+                    f"Warning: Failed to persist integration receipt for #{proof.issue_number}",
+                    file=sys.stderr,
+                )
                 continue
-            if self._finalize_single_child_task(ctx, task, proof):
+            receipt = ctx.task_merge_receipts.get(
+                task.issue_number, proof.merge_receipt
+            )
+            if not receipt.allows(BranchCapability.DELETE):
                 finalized.add(subtask_id)
+            else:
+                deletions.append((task, proof, receipt))
+        return finalized, deletions
+
+    def _finalize_merged_child_tasks(self, ctx: IntegrationContext) -> set[str]:
+        """Finalize children after persisting proof and applying deletion policy."""
+        finalized, deletions = self._collect_child_deletions(ctx)
+        if len(deletions) == 1:
+            task, proof, receipt = deletions[0]
+            result = delete_remote_branch_if_matches(
+                ctx.repository_root, receipt.branch_name, receipt.fetched_commit_oid
+            )
+            if self._handle_branch_deletion_outcome(ctx, proof, result):
+                finalized.add(task.subtask_id)
+        elif len(deletions) >= 2:
+            batch_results = _batch_delete_remote_branches_if_match(
+                ctx.repository_root,
+                [(r.branch_name, r.fetched_commit_oid) for _, _, r in deletions],
+            )
+            for task, proof, receipt in deletions:
+                result = batch_results.get(
+                    receipt.branch_name, ConditionalBranchDeletionResult.FAILED
+                )
+                if self._handle_branch_deletion_outcome(ctx, proof, result):
+                    finalized.add(task.subtask_id)
         return finalized
 
     @staticmethod
@@ -947,61 +1033,12 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
         _delete_remote_temp_branch(ctx)
 
     def _verify_already_integrated(self, ctx: IntegrationContext) -> bool:
-        """`ctx.merged_tasks`の全ブランチが実際に`base_branch`へ含まれている
-        ことを確認できた場合のみ`True`を返す（1件でも未検証ならfail closed）。"""
-        base_branch_name = ctx.base_branch.removeprefix("origin/")
-        task_by_subtask_id = {
-            task.subtask_id: task for task in ctx.active_done_tasks if task.subtask_id
-        }
-        for subtask_id in ctx.merged_tasks:
-            task = task_by_subtask_id.get(subtask_id)
-            if task is None:
-                return False
-            receipt = ctx.task_merge_receipts.get(task.issue_number)
-            if receipt is None or not receipt.allows(BranchCapability.VERIFY_MERGED):
-                return False
-            try:
-                if not ctx.forge.is_merge_commit_reachable_from(
-                    receipt.fetched_commit_oid, base_branch_name
-                ):
-                    return False
-            except Exception as error:  # noqa: BLE001 - boundary: report verification failure instead of accepting unverified integration
-                print(
-                    "Warning: Failed to verify whether fetched commit "
-                    f"{receipt.fetched_commit_oid} was already integrated into "
-                    f"{base_branch_name}: {error}",
-                    file=sys.stderr,
-                )
-                return False
-        return True
+        return _verify_already_integrated_impl(ctx)
 
     def _comment_on_merge_failure(
         self, ctx: IntegrationContext, error: Exception
     ) -> None:
-        task_by_subtask_id = {
-            task.subtask_id: task for task in ctx.active_done_tasks if task.subtask_id
-        }
-        for subtask_id in ctx.merged_tasks:
-            task = task_by_subtask_id.get(subtask_id)
-            if task is None:
-                continue
-            try:
-                ctx.forge.add_comment(
-                    task.issue_number,
-                    (
-                        "Integratorによる統合PR "
-                        f"#{ctx.integration_pr_number} の親ブランチ更新に失敗しました"
-                        f"（{error}）。次回のディスパッチサイクルで自動的に"
-                        "再試行されます。ブランチ保護や権限設定に起因する場合は、"
-                        "人間による確認が必要です。"
-                    ),
-                )
-            except Exception as comment_error:  # noqa: BLE001 - boundary: report a failed diagnostic comment without masking merge failure
-                print(
-                    "Warning: Failed to comment on merge failure for issue "
-                    f"#{task.issue_number}: {comment_error}",
-                    file=sys.stderr,
-                )
+        _comment_on_merge_failure_impl(ctx, error)
 
     def _handle_parent_branch_staleness(
         self, ctx: IntegrationContext, error: Exception
@@ -1021,7 +1058,9 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
         `status:blocked-human-review`へエスカレーションする。"""
         self._record_parent_branch_staleness(ctx, error)
 
-        already_stale = self._parent_is_already_stale(ctx)
+        already_stale = self._parent_is_already_stale(
+            ctx, cycle_state=self._cycle_state
+        )
         if already_stale is None:
             return
 
@@ -1074,29 +1113,20 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
     def _record_parent_branch_staleness(
         ctx: IntegrationContext, error: Exception
     ) -> None:
-        parent_issue_number = ctx.config.parent_issue_number
-        try:
-            ctx.forge.add_comment(
-                parent_issue_number,
-                (
-                    "⚠️ 親ブランチの陳腐化を検知しました（CAS拒否）\n\n"
-                    f"統合PR #{ctx.integration_pr_number} による `{ctx.base_branch.removeprefix('origin/')}` への更新が、"
-                    f"第三者による先行pushのためnon-fast-forwardで拒否されました（{error}）。親ブランチへの部分マージは残っていません。次回のディスパッチサイクルで自動的に再試行されます。"
-                ),
-            )
-        except Exception as comment_error:  # noqa: BLE001 - boundary: report failed stale-parent notice delivery
-            print(
-                f"Warning: Failed to comment on merge failure for parent issue #{ctx.config.parent_issue_number}: {comment_error}",
-                file=sys.stderr,
-            )
+        _record_parent_branch_staleness_impl(ctx, error)
 
     @staticmethod
-    def _parent_is_already_stale(ctx: IntegrationContext) -> bool | None:
+    def _parent_is_already_stale(
+        ctx: IntegrationContext,
+        *,
+        cycle_state: _CyclePreparationState | None = None,
+    ) -> bool | None:
         parent_issue_number = ctx.config.parent_issue_number
         try:
-            return _PARENT_BRANCH_STALE_LABEL in ctx.forge.get_issue_labels(
-                parent_issue_number
-            )
+            labels = ctx.forge.get_issue_labels(parent_issue_number)
+            if cycle_state is not None:
+                cycle_state.observed_parent_labels = labels
+            return _PARENT_BRANCH_STALE_LABEL in labels
         except Exception as label_error:  # noqa: BLE001 - boundary: treat failed status lookup as unknown, not as a current branch
             print(
                 f"Warning: Failed to read labels for parent issue #{ctx.config.parent_issue_number}: {label_error}",
@@ -1126,39 +1156,9 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
     def _close_merged_child_issues(
         self, ctx: IntegrationContext, subtask_ids: set[str] | None = None
     ) -> list[int]:
-        closed_issues: list[int] = []
-        task_by_subtask_id = {
-            task.subtask_id: task for task in ctx.active_done_tasks if task.subtask_id
-        }
-        base_branch = ctx.base_branch.removeprefix("origin/")
-        for subtask_id in ctx.merged_tasks:
-            if subtask_ids is not None and subtask_id not in subtask_ids:
-                continue
-            task = task_by_subtask_id.get(subtask_id)
-            if task is None:
-                continue
-
-            delivery, comment = resolve_merged_close_delivery(
-                ctx.forge, task.issue_number, ctx.integration_pr_number, base_branch
-            )
-            if not delivery.can_close:
-                print(
-                    f"Warning: Deferred closing issue #{task.issue_number}: "
-                    f"notice delivery deferred ({delivery.value})",
-                    file=sys.stderr,
-                )
-                continue
-
-            try:
-                ctx.forge.close_issue(task.issue_number, "completed", comment=comment)
-                closed_issues.append(task.issue_number)
-            except Exception as error:  # noqa: BLE001 - boundary: report child close failure while retaining integration evidence
-                print(
-                    f"Warning: Failed to close issue #{task.issue_number} after auto-merge: {error} "
-                    f"(will retry next cycle or close issue #{task.issue_number} manually)",
-                    file=sys.stderr,
-                )
-        return closed_issues
+        return _close_merged_child_issues_impl(
+            ctx, resolve_merged_close_delivery, subtask_ids
+        )
 
 
 __all__ = [

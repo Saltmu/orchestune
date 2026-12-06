@@ -308,7 +308,7 @@ def delete_attempt_fix_branches(repository_root: str | Path, attempt_id: str) ->
     if not _ATTEMPT_PREFIX_PATTERN.fullmatch(prefix):
         raise ValueError(f"attempt_id is unsafe for a branch name: {attempt_id!r}")
     wanted = f"refs/heads/{FIX_BRANCH_PREFIX}{prefix}-"
-    listed = _run(repository_root, ["ls-remote", "--heads", "origin"])
+    listed = _run(repository_root, ["ls-remote", "--heads", "origin", f"{wanted}*"])
     if listed.returncode != 0:
         raise SemanticClaimError(f"failed to list remote branches: {listed.stderr}")
     targets = [

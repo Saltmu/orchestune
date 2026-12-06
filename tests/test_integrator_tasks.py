@@ -455,3 +455,44 @@ def test_retired_replan_generation_does_not_duplicate_its_replacement(
     assert order.index("zzz-task-c") < order.index("aaa-task-d")
     assert order.index("zzz-task-c") < order.index("task-a")
     assert "Failed to build DAG" not in capsys.readouterr().err
+
+
+def test_load_integration_tasks_skips_other_labels_when_parent_has_no_open_done():
+    from orchestune.integrator.tasks import load_integration_tasks
+
+    other_parent_done = _done_issue(1, "other-task", parent={"number": 999})
+    closed_done = replace(
+        _done_issue(2, "closed-task", parent={"number": PARENT}), state="CLOSED"
+    )
+    fake_forge = _forge_listing(
+        {
+            ("status:done", "all"): [other_parent_done, closed_done],
+        }
+    )
+
+    sorted_done, unparsable, states = load_integration_tasks(PARENT, forge=fake_forge)
+
+    assert sorted_done == []
+    assert unparsable == []
+    assert states.integrated == frozenset()
+    assert states.not_integrated == {}
+    fake_forge.list_issues_by_label.assert_called_once_with("status:done", state="all")
+
+
+def test_load_integration_tasks_keeps_unparsable_open_done_for_warning():
+    from orchestune.integrator.tasks import load_integration_tasks
+
+    broken_open = IssueRecord(
+        number=42,
+        title="Broken footprint",
+        body="No footprint block here",
+        labels=("status:done",),
+        created_at="2026-07-13T00:00:00Z",
+        parent={"number": PARENT},
+    )
+    fake_forge = _forge_listing({("status:done", "all"): [broken_open]})
+
+    sorted_done, unparsable, _states = load_integration_tasks(PARENT, forge=fake_forge)
+
+    assert sorted_done == []
+    assert [task.issue_number for task in unparsable] == [42]

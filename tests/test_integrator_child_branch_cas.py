@@ -811,3 +811,138 @@ def test_a_blocked_child_whose_proof_does_not_reach_the_parent_stays_held(
     conditional_delete.assert_not_called()
     fake_forge.close_issue.assert_not_called()
     fake_forge.remove_label.assert_not_called()
+
+
+def test_batch_child_branch_deletion_partial_denied_does_not_rollback_other_deletions(
+    fake_forge, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from unittest.mock import MagicMock
+
+    from orchestune.integrator import step_preflight
+    from orchestune.integrator import steps as integrator_steps
+
+    tasks = [
+        make_task(1, subtask_id="t1", status_labels=("status:done",)),
+        make_task(2, subtask_id="t2", status_labels=("status:done",)),
+        make_task(3, subtask_id="t3", status_labels=("status:done",)),
+    ]
+    proofs = {
+        1: TaskIntegrationProof(1, "t1", "task/issue-1-t1", "1" * 40),
+        2: TaskIntegrationProof(2, "t2", "task/issue-2-t2", "2" * 40),
+        3: TaskIntegrationProof(3, "t3", "task/issue-3-t3", "3" * 40),
+    }
+    config = IntegratorConfig(apply=True, parent_issue_number=100, forge=fake_forge)
+    ctx = IntegrationContext(
+        config=config,
+        repository_root=tmp_path,
+        original_root=tmp_path,
+        base_branch="origin/parent/issue-100",
+        temp_branch="integration/temp-100",
+        merged_tasks=["t1", "t2", "t3"],
+        merged_task_proofs=proofs,
+        task_merge_receipts={k: v.merge_receipt for k, v in proofs.items()},
+        active_done_tasks=tasks,
+    )
+
+    porcelain_stdout = "\n".join(
+        [
+            "To origin",
+            "-\t:refs/heads/task/issue-1-t1\t[deleted]",
+            "!\t:refs/heads/task/issue-2-t2\t[rejected] (stale info)",
+            "!\t:refs/heads/task/issue-3-t3\t[remote rejected] (hook declined)",
+            "Done",
+        ]
+    )
+
+    push_calls: list[list[str]] = []
+
+    def fake_run_git(args, *, cwd, check=True, **kwargs):
+        if args[0] == "push":
+            push_calls.append(args)
+            return subprocess.CompletedProcess(
+                args, returncode=1, stdout=porcelain_stdout, stderr=""
+            )
+        if args[0] == "ls-remote":
+            return subprocess.CompletedProcess(
+                args,
+                returncode=0,
+                stdout=f"{'9' * 40}\trefs/heads/task/issue-2-t2\n",
+                stderr="",
+            )
+        raise AssertionError(f"Unexpected git command: {args}")
+
+    mock_denied = MagicMock()
+    monkeypatch.setattr(
+        integrator_steps, "ensure_integration_receipt", lambda *a, **kw: True
+    )
+    monkeypatch.setattr(step_preflight, "run_git", fake_run_git)
+    monkeypatch.setattr(integrator_steps, "handle_denied_deletion", mock_denied)
+
+    finalized = AutoMergeChildIntegrationStep()._finalize_merged_child_tasks(ctx)
+
+    assert finalized == {"t1"}
+    assert len(push_calls) == 1
+    assert "--atomic" not in push_calls[0]
+    assert "--porcelain" in push_calls[0]
+    mock_denied.assert_called_once()
+    assert mock_denied.call_args.args[1] == proofs[3]
+
+
+def test_batch_child_branch_deletion_already_absent_counts_as_finalized(
+    fake_forge, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from unittest.mock import MagicMock
+
+    from orchestune.integrator import step_preflight
+    from orchestune.integrator import steps as integrator_steps
+
+    tasks = [
+        make_task(1, subtask_id="t1", status_labels=("status:done",)),
+        make_task(2, subtask_id="t2", status_labels=("status:done",)),
+    ]
+    proofs = {
+        1: TaskIntegrationProof(1, "t1", "task/issue-1-t1", "1" * 40),
+        2: TaskIntegrationProof(2, "t2", "task/issue-2-t2", "2" * 40),
+    }
+    config = IntegratorConfig(apply=True, parent_issue_number=100, forge=fake_forge)
+    ctx = IntegrationContext(
+        config=config,
+        repository_root=tmp_path,
+        original_root=tmp_path,
+        base_branch="origin/parent/issue-100",
+        temp_branch="integration/temp-100",
+        merged_tasks=["t1", "t2"],
+        merged_task_proofs=proofs,
+        task_merge_receipts={k: v.merge_receipt for k, v in proofs.items()},
+        active_done_tasks=tasks,
+    )
+
+    porcelain_stdout = "\n".join(
+        [
+            "To origin",
+            "!\t:refs/heads/task/issue-1-t1\t[remote rejected] (remote ref does not exist)",
+            "!\t:refs/heads/task/issue-2-t2\t[rejected] (stale info)",
+            "Done",
+        ]
+    )
+
+    def fake_run_git(args, *, cwd, check=True, **kwargs):
+        if args[0] == "push":
+            return subprocess.CompletedProcess(
+                args, returncode=1, stdout=porcelain_stdout, stderr=""
+            )
+        if args[0] == "ls-remote":
+            return subprocess.CompletedProcess(args, returncode=0, stdout="", stderr="")
+        raise AssertionError(f"Unexpected git command: {args}")
+
+    mock_denied = MagicMock()
+    monkeypatch.setattr(
+        integrator_steps, "ensure_integration_receipt", lambda *a, **kw: True
+    )
+    monkeypatch.setattr(step_preflight, "run_git", fake_run_git)
+    monkeypatch.setattr(integrator_steps, "handle_denied_deletion", mock_denied)
+
+    finalized = AutoMergeChildIntegrationStep()._finalize_merged_child_tasks(ctx)
+
+    assert finalized == {"t1", "t2"}
+    mock_denied.assert_not_called()

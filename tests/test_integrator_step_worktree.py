@@ -182,7 +182,7 @@ class TestWorktreeSafety:
         assert res["status"] == "success"
         assert gc_conflict.__enter__.call_count == 3
         assert fetch_conflict.__enter__.call_count == 1
-        assert sleep.call_args_list == [call(0.05), call(0.1), call(0.05)]
+        assert sleep.call_args_list == [call(0.05), call(0.05), call(0.1)]
         fetch_calls = integrator_env.calls_with("fetch")
         assert any(
             "parent/issue-100" in arg
@@ -416,3 +416,131 @@ class TestHeldWorktrees:
             assert record["parent_issue_number"] == 100
             assert record["attempt_id"] == "a1"
             assert record["reason"] == "stop unconfirmed"
+
+
+class TestDeferredWorktreeAndStaleMarkerSkip:
+    def test_semantic_review_pending_skips_worktree_creation_and_removal(
+        self, integrator_env: IntegratorEnv, monkeypatch: pytest.MonkeyPatch
+    ):
+        from orchestune.integrator.attempt import OpenAttempt
+        from orchestune.review.semantic_gate import (
+            ChildSourceRef,
+            IntegrationAttemptIdentity,
+            SemanticReviewPhase,
+            SemanticReviewStateV1,
+        )
+
+        integrator_env.set_done_issues(make_done_issue(1, subtask_id="task-1"))
+        base_sha = "a" * 40
+        source_sha = "b" * 40
+        children = (ChildSourceRef(1, "task-1", source_sha),)
+        identity = IntegrationAttemptIdentity.create(100, base_sha, children)
+        state = SemanticReviewStateV1(
+            attempt_id=identity.attempt_id,
+            parent_issue_number=100,
+            pr_number=55,
+            phase=SemanticReviewPhase.NOT_STARTED,
+            round=1,
+            head_sha="c" * 40,
+            base_sha=base_sha,
+            child_sources=children,
+            ci_verified_sha="c" * 40,
+        )
+        open_attempt = OpenAttempt(
+            pr_number=55,
+            temp_branch=identity.temp_branch,
+            base_branch="parent/issue-100",
+            head_sha="c" * 40,
+            state=state,
+        )
+
+        orig_side_effect = integrator_env.run.side_effect
+
+        def git_side_effect(cmd, **kwargs):
+            if (
+                len(cmd) >= 4
+                and cmd[0] == "git"
+                and cmd[1:3] == ["rev-parse", "--verify"]
+            ):
+                ref = cmd[3]
+                sha = base_sha if "parent/issue-100" in ref else source_sha
+                return subprocess.CompletedProcess(
+                    cmd, returncode=0, stdout=f"{sha}\n", stderr=""
+                )
+            if orig_side_effect is not None:
+                return orig_side_effect(cmd, **kwargs)
+            return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+        integrator_env.run.side_effect = git_side_effect
+
+        from orchestune.integrator import steps as integrator_steps
+
+        monkeypatch.setattr(
+            integrator_steps,
+            "find_open_attempts",
+            lambda _forge, _parent: [open_attempt],
+        )
+        res = Integrator(
+            IntegratorConfig(
+                parent_issue_number=100,
+                apply=True,
+                semantic_review_mode="required",
+            )
+        ).run()
+
+        assert res["status"] == "semantic_review_pending"
+        assert integrator_env.calls_with("worktree", "add") == []
+        assert integrator_env.calls_with("worktree", "remove") == []
+        assert integrator_env.calls_with("worktree", "prune") == []
+
+    def test_review_gate_blocked_skips_worktree_creation_and_removal(
+        self, integrator_env: IntegratorEnv
+    ):
+        integrator_env.set_done_issues(make_done_issue(1, subtask_id="task-1"))
+        integrator_env.list_all_issue_comments.return_value = []
+
+        res = Integrator(
+            IntegratorConfig(
+                parent_issue_number=100,
+                apply=True,
+                child_review_gate="required",
+            )
+        ).run()
+
+        assert res["status"] == "review_gate_blocked"
+        assert integrator_env.calls_with("worktree", "add") == []
+        assert integrator_env.calls_with("worktree", "remove") == []
+
+    def test_clear_parent_branch_stale_marker_skips_when_known_labels_lack_marker(
+        self, fake_forge, tmp_path: Path
+    ):
+        from orchestune.integrator.steps import clear_parent_branch_stale_marker
+        from orchestune.integrator.types import IntegrationContext
+
+        ctx = IntegrationContext(
+            config=IntegratorConfig(
+                parent_issue_number=100, apply=True, forge=fake_forge
+            ),
+            repository_root=tmp_path,
+            original_root=tmp_path,
+            base_branch="origin/parent/issue-100",
+            temp_branch="integration/temp-100",
+        )
+
+        clear_parent_branch_stale_marker(
+            ctx, known_parent_labels=("status:in-progress",)
+        )
+        fake_forge.remove_label.assert_not_called()
+
+        clear_parent_branch_stale_marker(
+            ctx, known_parent_labels=("integration:parent-branch-stale",)
+        )
+        fake_forge.remove_label.assert_called_once_with(
+            100, "integration:parent-branch-stale"
+        )
+
+        fake_forge.remove_label.reset_mock()
+        clear_parent_branch_stale_marker(ctx, known_parent_labels=None)
+        fake_forge.remove_label.assert_called_once_with(
+            100, "integration:parent-branch-stale"
+        )

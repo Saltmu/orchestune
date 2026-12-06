@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import subprocess as subprocess  # compatibility patch surface
 import sys
+from collections.abc import Collection
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
 
@@ -35,6 +36,7 @@ from orchestune.integrator.steps import (
     RetryChildIssueCloseStep,
     SemanticReviewStep,
     SetupWorktreeStep,
+    _CyclePreparationState,
     _mark_tasks_included,
     clear_parent_branch_stale_marker,
 )
@@ -97,15 +99,26 @@ def _remove_temp_worktree(ctx: IntegrationContext) -> None:
 
 
 class IntegrationPipeline(IntegrationComponent):
-    def __init__(self, steps: list[IntegrationComponent]):
+    def __init__(
+        self,
+        steps: list[IntegrationComponent],
+        *,
+        cycle_state: _CyclePreparationState | None = None,
+    ):
         self.steps = steps
+        self._cycle_state = cycle_state
 
     def execute(self, ctx: IntegrationContext) -> IntegrationReport:
         merged_report: IntegrationReport = {}
         try:
             self._run_steps(ctx, merged_report)
         finally:
-            self._cleanup_temp_worktree(ctx)
+            known_labels = (
+                None
+                if self._cycle_state is None
+                else self._cycle_state.observed_parent_labels
+            )
+            self._cleanup_temp_worktree(ctx, known_parent_labels=known_labels)
 
         return self._build_final_report(ctx, merged_report)
 
@@ -211,7 +224,11 @@ class IntegrationPipeline(IntegrationComponent):
             execution.hold(abort.failure.detail or abort.failure.cause.value)
 
     @staticmethod
-    def _cleanup_temp_worktree(ctx: IntegrationContext) -> None:
+    def _cleanup_temp_worktree(
+        ctx: IntegrationContext,
+        *,
+        known_parent_labels: Collection[str] | None = None,
+    ) -> None:
         execution = ctx.execution
         if execution is not None and execution.holding:
             print(
@@ -236,7 +253,9 @@ class IntegrationPipeline(IntegrationComponent):
             and (scope is None or not scope.expired())
         ):
             try:
-                clear_parent_branch_stale_marker(ctx)
+                clear_parent_branch_stale_marker(
+                    ctx, known_parent_labels=known_parent_labels
+                )
             except ExecutionInterrupt as error:
                 print(
                     f"Warning: stale-marker cleanup was cut short: {error}",
@@ -514,19 +533,21 @@ class Integrator:
             base_branch=self.config.base_branch,
             temp_branch=self.config.temp_branch,
         )
+        cycle_state = _CyclePreparationState()
         pipeline = IntegrationPipeline(
             [
                 PrepareTasksStep(),
                 RetryChildIssueCloseStep(),
-                SetupWorktreeStep(),
-                MergeAndTestStep(),
+                SetupWorktreeStep(cycle_state=cycle_state),
+                MergeAndTestStep(cycle_state=cycle_state),
                 PushTempBranchStep(),
                 EnsureIntegrationPrStep(),
                 RemoteCiGateStep(),
                 SemanticReviewStep(),
-                AutoMergeChildIntegrationStep(),
+                AutoMergeChildIntegrationStep(cycle_state=cycle_state),
                 LabelIncludedStep(),
-            ]
+            ],
+            cycle_state=cycle_state,
         )
         runner = SingleIssueIntegrator(
             parent_issue=self.config.parent_issue_number,

@@ -112,8 +112,11 @@ def load_integration_tasks(
     done_issues = forge.list_issues_by_label(StatusLabel.DONE, state="all")
     if not done_issues:
         return [], [], DependencyIntegrationStates(frozenset(), {})
+    parent_done = _filter_parent_done_issues(done_issues, parent_issue_number)
+    if not _has_actionable_done_issue(parent_done):
+        return [], [], DependencyIntegrationStates(frozenset(), {})
     done_issues, all_issues = _load_integration_issues(
-        forge, done_issues, parent_issue_number
+        forge, parent_done, parent_issue_number
     )
     issue_to_subtask_id = build_issue_to_subtask_id_map(
         _unique_issues(all_issues) + done_issues
@@ -133,6 +136,25 @@ def load_integration_tasks(
     sorted_done, unparsable = _order_done_tasks(candidates, issue_to_subtask_id, order)
     states = _dependency_integration_states(all_issues, issue_to_subtask_id)
     return sorted_done, unparsable, states
+
+
+def _filter_parent_done_issues(
+    done_issues: list[IssueRecord], parent_issue_number: int
+) -> list[IssueRecord]:
+    return [
+        issue
+        for issue in done_issues
+        if effective_parent_number(issue) == parent_issue_number
+    ]
+
+
+def _has_actionable_done_issue(issues: list[IssueRecord]) -> bool:
+    return any(
+        issue.state != "CLOSED"
+        and (issue.parent is None or issue.parent.get("state") != "CLOSED")
+        and "not-needed-review:pending" not in issue.labels
+        for issue in issues
+    )
 
 
 def _dependency_integration_states(
