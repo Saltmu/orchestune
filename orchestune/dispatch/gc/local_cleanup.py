@@ -131,17 +131,17 @@ class _ForgeIndex:
         list_prs = getattr(forge, "list_prs", None)
         list_open = getattr(forge, "list_open_prs", None)
         try:
-            if callable(list_prs):
-                prs = list_prs(state="all")
-            elif callable(list_open):
-                prs = list_open()
-            else:
+            open_prs = list_open() if callable(list_open) else []
+            all_prs = list_prs(state="all") if callable(list_prs) else []
+            if not callable(list_open) and not callable(list_prs):
                 return
-            for pr in prs:
+            seen_open: set[int] = set()
+            for pr in (*open_prs, *all_prs):
                 if pr.is_cross_repository:
                     continue
                 state = str(pr.state).upper()
-                if state == "OPEN":
+                if state == "OPEN" and pr.number not in seen_open:
+                    seen_open.add(pr.number)
                     self._open_by_head.setdefault(pr.head_ref, []).append(pr)
                 elif state == "MERGED":
                     self._merged_by_head.setdefault(pr.head_ref, []).append(pr)
@@ -351,7 +351,12 @@ def _worktree_managed_target(
     managed = classify_managed_branch(entry.branch) if entry.branch else None
     if not (under_root or has_marker or managed is not None):
         return None, marker
-    if managed is None and marker and isinstance(marker.get("branch"), str):
+    if (
+        entry.branch is None
+        and managed is None
+        and marker
+        and isinstance(marker.get("branch"), str)
+    ):
         managed = classify_managed_branch(marker["branch"])
     return managed, marker
 
@@ -381,28 +386,31 @@ def _is_detached_head_safe(worktree_path: Path) -> bool:
 def _check_worktree_safety(
     entry: _WorktreeEntry,
     managed: _ManagedTarget,
-    cwd: Path,
-    holds_unreadable: bool,
-    held_paths: set[Path],
-    held_branches: set[str],
-    protected_issues: set[int],
-    forge_index: _ForgeIndex,
+    marker: dict[str, Any] | None,
+    ctx: _CleanupContext,
 ) -> tuple[bool, str]:
-    if holds_unreadable:
+    if ctx.holds_unreadable:
         return False, "holds_unreadable"
-    if entry.resolved_path in held_paths or (
-        entry.branch and entry.branch in held_branches
+    if entry.resolved_path in ctx.held_paths or (
+        entry.branch and entry.branch in ctx.held_branches
     ):
         return False, "held_record"
-    if managed.issue_number in protected_issues:
+    if _issue_is_protected(ctx, managed.issue_number):
         return False, "active_claim"
+    if (
+        entry.branch
+        and marker
+        and marker.get("branch")
+        and marker.get("branch") != entry.branch
+    ):
+        return False, "branch_mismatch"
     if entry.path.is_symlink() or entry.resolved_path != entry.path.resolve():
         return False, "symlink_mismatch"
-    if _is_under_or_equal(cwd, entry.resolved_path):
+    if _is_under_or_equal(ctx.cwd, entry.resolved_path):
         return False, "current_worktree"
     if entry.locked:
         return False, "worktree_locked"
-    closed, reason = forge_index.is_target_closed_or_merged(managed)
+    closed, reason = ctx.forge_index.is_target_closed_or_merged(managed)
     if not closed:
         return False, reason
     try:
@@ -492,17 +500,29 @@ def _process_prunable_entry(
 @dataclass(frozen=True)
 class _CleanupContext:
     workspace: ClaimWorkspace
+    state: RunState
     repo_root: Path
     forge_index: _ForgeIndex
     cwd: Path
     timeout_seconds: float
     active_paths: set[Path]
     protected_issues: set[int]
+    exclude_issues: frozenset[int]
     referenced_bases: set[str]
     holds_unreadable: bool
     held_paths: set[Path]
     held_branches: set[str]
     apply: bool
+
+
+def _issue_is_protected(ctx: _CleanupContext, issue_number: int) -> bool:
+    if issue_number in ctx.protected_issues:
+        return True
+    if issue_number not in ctx.exclude_issues and completion_mutation_blocked(
+        ctx.state, issue_number
+    ):
+        return True
+    return False
 
 
 def _resolve_primary_root(workspace: ClaimWorkspace, repo_root: Path) -> Path:
@@ -543,12 +563,14 @@ def _build_cleanup_context(
     holds_unreadable, held_paths, held_branches = _read_holds_sets(primary_root)
     return _CleanupContext(
         workspace=workspace,
+        state=state,
         repo_root=repo_root,
         forge_index=forge_index,
         cwd=cwd,
         timeout_seconds=timeout_seconds,
         active_paths=active_paths,
         protected_issues=protected_issues,
+        exclude_issues=frozenset(exclude_issues),
         referenced_bases=referenced_bases,
         holds_unreadable=holds_unreadable,
         held_paths=held_paths,
@@ -563,16 +585,7 @@ def _process_orphan_entry(
     managed, marker = _worktree_managed_target(entry, ctx.workspace)
     if managed is None:
         return None, False
-    ok, reason = _check_worktree_safety(
-        entry,
-        managed,
-        ctx.cwd,
-        ctx.holds_unreadable,
-        ctx.held_paths,
-        ctx.held_branches,
-        ctx.protected_issues,
-        ctx.forge_index,
-    )
+    ok, reason = _check_worktree_safety(entry, managed, marker, ctx)
     if not ok:
         return LocalCleanupItem(
             "worktree", entry.raw_path, managed.issue_number, "held", reason
@@ -812,15 +825,7 @@ def _process_branch_entry(
     default_base: str | None,
     checked_out: set[str],
 ) -> LocalCleanupItem:
-    hold = _branch_hold_reason(
-        managed,
-        ctx.holds_unreadable,
-        ctx.held_branches,
-        ctx.protected_issues,
-        ctx.referenced_bases,
-        checked_out,
-        ctx.forge_index,
-    )
+    hold = _branch_hold_reason(managed, ctx, checked_out)
     if hold is not None:
         return LocalCleanupItem(
             "branch", managed.branch, managed.issue_number, "held", hold
@@ -867,24 +872,20 @@ def _cleanup_local_branches(
 
 def _branch_hold_reason(
     managed: _ManagedTarget,
-    holds_unreadable: bool,
-    held_branches: set[str],
-    protected_issues: set[int],
-    referenced_bases: set[str],
+    ctx: _CleanupContext,
     checked_out: set[str],
-    forge_index: _ForgeIndex,
 ) -> str | None:
-    if holds_unreadable:
+    if ctx.holds_unreadable:
         return "holds_unreadable"
-    if managed.branch in held_branches:
+    if managed.branch in ctx.held_branches:
         return "held_record"
-    if managed.issue_number in protected_issues:
+    if _issue_is_protected(ctx, managed.issue_number):
         return "active_claim"
-    if managed.kind == "parent" and managed.branch in referenced_bases:
+    if managed.kind == "parent" and managed.branch in ctx.referenced_bases:
         return "referenced_as_base"
     if managed.branch in checked_out:
         return "checked_out"
-    closed, reason = forge_index.is_target_closed_or_merged(managed)
+    closed, reason = ctx.forge_index.is_target_closed_or_merged(managed)
     return None if closed else reason
 
 

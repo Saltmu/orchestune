@@ -797,3 +797,102 @@ def test_resolves_holds_from_primary_repo_root_with_external_worktree_root(
     assert wt.exists()
     assert _branch_exists(repo, "task/issue-320-ext")
     assert all(i.action == "held" and i.reason == "held_record" for i in items)
+
+
+def test_does_not_remove_worktree_switched_to_human_branch_despite_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _, workspace = _init_repo_with_origin(tmp_path)
+    monkeypatch.chdir(repo)
+
+    wt = workspace.worktree_root / "task-issue-330-switched"
+    run_git(["worktree", "add", "-b", "feat/manual-on-wt", str(wt), "main"], cwd=repo)
+    base = run_git(["rev-parse", "HEAD"], cwd=wt).stdout.strip()
+    write_claim_marker(
+        wt,
+        claim_id="claim-330",
+        branch="task/issue-330-old",
+        base_sha=base,
+        branch_created=True,
+    )
+    forge = _FakeGcForge(
+        issues={330: IssueRecord(330, "t330", "", (), "", state="CLOSED")}
+    )
+
+    res = run_handoff_gc(GcRequest(apply=True), forge_factory=_forge_factory(forge))
+    assert wt.exists()
+    assert res.local_cleanups == ()
+
+
+def test_honors_invalid_completion_reservation_during_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _, workspace = _init_repo_with_origin(tmp_path)
+    monkeypatch.chdir(repo)
+
+    _create_branch_with_commit(repo, "task/issue-340-inv", "inv.txt")
+    run_git(["merge", "--no-ff", "task/issue-340-inv", "-m", "merge 340"], cwd=repo)
+    run_git(["push", "origin", "main"], cwd=repo)
+
+    from orchestune.dispatch.gc import local_cleanup
+    from orchestune.ledger.completion_records import InvalidLedgerRecord
+
+    invalid_state = RunState(
+        active_worktrees={},
+        completion_reservations={
+            "repo::340": InvalidLedgerRecord(
+                record_type="completion_reservation",
+                reason="corrupt",
+                raw_json={},
+            )
+        },
+    )
+    monkeypatch.setattr(
+        local_cleanup, "load_run_state_readonly", lambda _: invalid_state
+    )
+
+    forge = _FakeGcForge(
+        issues={340: IssueRecord(340, "t340", "", (), "", state="CLOSED")}
+    )
+    items = local_cleanup.run_local_cleanup(workspace, forge, apply=True)
+    assert _branch_exists(repo, "task/issue-340-inv")
+    assert len(items) == 1
+    assert items[0].action == "held"
+    assert items[0].reason == "active_claim"
+
+
+def test_queries_open_prs_separately_from_bounded_all_prs_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _, _ = _init_repo_with_origin(tmp_path)
+    monkeypatch.chdir(repo)
+
+    _create_branch_with_commit(repo, "task/issue-350-openpr", "op.txt")
+    run_git(["merge", "--no-ff", "task/issue-350-openpr", "-m", "merge 350"], cwd=repo)
+    run_git(["push", "origin", "main"], cwd=repo)
+
+    class _BoundedForge(_FakeGcForge):
+        def list_prs(
+            self, *, state: str = "all", include_files: bool = False
+        ) -> list[PrRecord]:
+            if state == "all":
+                return []  # Simulate older open PR truncated beyond 1000-PR limit
+            return super().list_prs(state=state, include_files=include_files)
+
+        def list_open_prs(self, *, include_files: bool = False) -> list[PrRecord]:
+            return [
+                PrRecord(
+                    number=3500,
+                    head_ref="task/issue-350-openpr",
+                    changed_files=(),
+                    state="OPEN",
+                )
+            ]
+
+    forge = _BoundedForge(
+        issues={350: IssueRecord(350, "t350", "", (), "", state="CLOSED")}
+    )
+    res = run_handoff_gc(GcRequest(apply=True), forge_factory=_forge_factory(forge))
+    assert _branch_exists(repo, "task/issue-350-openpr")
+    assert res.local_cleanups[0].action == "held"
+    assert res.local_cleanups[0].reason == "open_pr"
