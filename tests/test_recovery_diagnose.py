@@ -595,3 +595,29 @@ def test_external_claim_rejects_restore_marker():
     plan = plan_recovery(obs, RecoveryRequest(issue_number=7, to="restore-marker"))
     assert plan.action == "refuse_incompatible"
     assert "restore-marker" in plan.reason
+
+
+def test_observe_recovery_finds_release_receipt_with_root_repository_id(local_claim):
+    from orchestune.ledger.recovery_receipts import ReleaseReceipt
+    from orchestune.ledger.run_state import RunState
+    from orchestune.recovery.diagnose import observe_recovery
+
+    workspace, active, _worktree = local_claim
+    root_repo_id = workspace.repository_root.as_posix()
+    key = f"{root_repo_id}::7::{active.claim.claim_id}::release"
+    receipt = ReleaseReceipt(
+        schema_version=1,
+        repository_id=root_repo_id,
+        issue_number=7,
+        claim_id=active.claim.claim_id,
+        operation="release",
+        reason="released",
+        recorded_at="2026-12-06T00:00:00+00:00",
+        worktree_action="retain",
+        active=None,
+    )
+    state = RunState(recovery_receipts={key: receipt})
+    obs = observe_recovery(7, state, workspace, workspace.repository_root)
+    assert obs.existing_release_receipt_key == key
+    plan = plan_recovery(obs, RecoveryRequest(issue_number=7))
+    assert plan.action == "already_released"

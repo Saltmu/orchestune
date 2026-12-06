@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Protocol, TypedDict
 
 from orchestune.config_schema import (
+    VALID_CI_EVIDENCE_SOURCES,
     VALID_STALE_READ_GATE_MODES,
     stale_read_gate_conflict,
 )
@@ -38,6 +39,7 @@ from orchestune.integrator.timeout_policy import (
     DEFAULT_INTEGRATION_COMMAND_TIMEOUT_SECONDS,
     DEFAULT_INTEGRATION_CYCLE_TIMEOUT_SECONDS,
     DEFAULT_INTEGRATION_DEPENDENCY_TIMEOUT_SECONDS,
+    DEFAULT_INTEGRATION_REMOTE_CI_TIMEOUT_SECONDS,
     DEFAULT_INTEGRATION_TIMEOUT_BACKOFF_SECONDS,
     DEFAULT_MAX_INTEGRATION_TIMEOUT_RETRIES,
     STATUS_EXECUTION_CLEANUP_FAILED,
@@ -50,6 +52,7 @@ from orchestune.integrator.timeout_policy import (
 from orchestune.models import Task
 from orchestune.outcome_record import VALID_CHILD_REVIEW_GATE_MODES, OutcomeLookupResult
 from orchestune.read_dependencies.contracts import ReadGateDecision, StaleReadReportV1
+from orchestune.remote_ci_checks import normalize_required_checks
 from orchestune.review.semantic_gate import (
     VALID_SEMANTIC_REVIEW_MODES,
     IntegrationAttemptIdentity,
@@ -70,6 +73,7 @@ def _default_integration_run_id() -> str:
 class IntegrationStatus(StrEnum):
     SUCCESS = "success"
     SEMANTIC_REVIEW_PENDING = "semantic_review_pending"
+    REMOTE_CI_PENDING = "remote_ci_pending"
     FAILURE = "failure"
     PARTIAL_SUCCESS = "partial_success"
     NO_DONE_TASKS = "no_done_tasks"
@@ -180,6 +184,11 @@ class IntegratorConfig:
         DEFAULT_INTEGRATION_DEPENDENCY_TIMEOUT_SECONDS
     )
     integration_ci_timeout_seconds: int = DEFAULT_INTEGRATION_CI_TIMEOUT_SECONDS
+    integration_remote_ci_timeout_seconds: int = (
+        DEFAULT_INTEGRATION_REMOTE_CI_TIMEOUT_SECONDS
+    )
+    ci_evidence_source: str = "local"
+    required_ci_checks: tuple[str, ...] = ()
     integration_cycle_timeout_seconds: int = DEFAULT_INTEGRATION_CYCLE_TIMEOUT_SECONDS
     integration_cleanup_timeout_seconds: int = (
         DEFAULT_INTEGRATION_CLEANUP_TIMEOUT_SECONDS
@@ -206,6 +215,9 @@ class IntegratorConfig:
                 f"got {self.semantic_review_mode!r}"
             )
         self._validate_stale_read_gate()
+        if self.ci_evidence_source not in VALID_CI_EVIDENCE_SOURCES:
+            raise ValueError(f"invalid ci_evidence_source: {self.ci_evidence_source!r}")
+        self.required_ci_checks = normalize_required_checks(self.required_ci_checks)
         self.build_execution_policy()  # validate the explicit settings
         self.base_branch = f"origin/parent/issue-{self.parent_issue_number}"
         self.temp_branch = (
@@ -265,6 +277,8 @@ class IntegrationContext:
     read_gate_decision: ReadGateDecision | None = None
     read_gate_error: str | None = None
     reuse_existing_temp_branch: bool = False
+    remote_ci_started_at: str | None = None
+    remote_ci_pending_recorded: bool = False
     deferred_tasks: list[str] = field(default_factory=list)
     attempt_base_sha: str = ""
     newly_included: list[str] = field(default_factory=list)

@@ -133,7 +133,9 @@ def _find_release_receipt_key(
         if key.startswith(prefix) and key.endswith(suffix):
             return key
         if isinstance(value, ReleaseReceipt) and (
-            value.repository_id == workspace.repository_identity
+            repository_identities_equal(
+                workspace.repository_identity, value.repository_id
+            )
             and value.issue_number == issue_number
         ):
             return key

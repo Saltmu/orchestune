@@ -207,6 +207,7 @@ def _integration_pending(result: Any, parent: int) -> bool:
     report, _ = select_parent_report(result.integrator_run_report, parent)
     return report is not None and report.get("status") in (
         IntegrationStatus.SEMANTIC_REVIEW_PENDING,
+        IntegrationStatus.REMOTE_CI_PENDING,
         IntegrationStatus.EXECUTION_TIMED_OUT,
     )
 

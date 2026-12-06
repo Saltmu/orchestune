@@ -129,6 +129,7 @@ POSITIVE_INT_KEYS = frozenset(
         "window_seconds",
         "integration_dependency_timeout_seconds",
         "integration_ci_timeout_seconds",
+        "integration_remote_ci_timeout_seconds",
         "integration_cycle_timeout_seconds",
         "integration_cleanup_timeout_seconds",
         "integration_command_timeout_seconds",

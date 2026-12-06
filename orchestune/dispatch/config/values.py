@@ -39,6 +39,9 @@ RUNTIME_TUNING_KEYS: tuple[str, ...] = (
     # #820: bounds on the Integrator's dependency preparation, CI and cycle.
     "integration_dependency_timeout_seconds",
     "integration_ci_timeout_seconds",
+    "integration_remote_ci_timeout_seconds",
+    "ci_evidence_source",
+    "required_ci_checks",
     "integration_cycle_timeout_seconds",
     "integration_cleanup_timeout_seconds",
     "integration_command_timeout_seconds",
