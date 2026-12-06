@@ -23,6 +23,7 @@ from orchestune.infra.cli_guidance import render_guidance
 from orchestune.infra.git_cli import run_git
 from orchestune.infra.process_utils import is_process_alive
 from orchestune.labels import StatusLabel
+from orchestune.ledger.active_records import is_managed_external_execution
 from orchestune.ledger.run_state import load_run_state
 from orchestune.operator_guidance import (
     EvidenceState,
@@ -83,15 +84,18 @@ def _derive_monitor_state(
     labels: tuple[str, ...] | None,
     alive: bool | None,
     external_id: str | None,
+    *,
+    managed_external: bool | None = None,
 ) -> MonitorState:
     """GitHubラベルを正として表示状態を導出する（decide、副作用なし）。
 
     labelsがNone（ラベル取得失敗）の場合は、従来通りPID生存ベースの分類に
     フォールバックする。
     """
+    is_ext = (external_id is not None) if managed_external is None else managed_external
     if labels is None:
         if alive is None:
-            return MonitorState.EXTERNAL
+            return MonitorState.EXTERNAL if is_ext else MonitorState.UNKNOWN
         return MonitorState.RUNNING if alive else MonitorState.PROCESS_EXITED
 
     for label, state in _LABEL_PRIORITY:
@@ -101,8 +105,10 @@ def _derive_monitor_state(
     if StatusLabel.IN_PROGRESS in labels:
         if alive:
             return MonitorState.RUNNING
-        if external_id is not None:
+        if is_ext:
             return MonitorState.EXTERNAL
+        if alive is None:
+            return MonitorState.RUNNING
         return MonitorState.PROCESS_EXITED
 
     return MonitorState.UNKNOWN
@@ -165,6 +171,10 @@ class WorktreeStatus:
     state: MonitorState
     labels_fetch_failed: bool = False
     label_evidence: str = EvidenceState.CURRENT.value
+    owner_kind: str = "dispatch"
+    execution_origin: str | None = None
+    observed_pr_number: int | None = None
+    managed_external: bool = False
 
 
 @dataclass
@@ -231,11 +241,20 @@ def _one_worktree(
 ) -> WorktreeStatus:
     core = active.core
     launch = active.launch
+    managed = is_managed_external_execution(active)
     alive: bool | None
-    if launch.pid is None and launch.external_id is not None:
+    if launch.pid is not None:
+        alive = is_process_alive(launch.pid)
+    elif (
+        managed
+        or launch.external_id is not None
+        or active.claim.owner_kind == "interactive"
+        or launch.observed_pr_number is not None
+        or launch.execution_origin == "external_unmanaged"
+    ):
         alive = None
     else:
-        alive = is_process_alive(launch.pid)
+        alive = False
     slug = core.branch.replace("/", "-")
     labels, evidence = _observe_labels(core.issue_number, label_cache, now, forge=forge)
     return WorktreeStatus(
@@ -252,9 +271,15 @@ def _one_worktree(
         external_id=launch.external_id,
         external_url=launch.external_url,
         log_tail=_read_log_tail(log_dir / f"{slug}.log", tail_lines),
-        state=_derive_monitor_state(labels, alive, launch.external_id),
+        state=_derive_monitor_state(
+            labels, alive, launch.external_id, managed_external=managed
+        ),
         labels_fetch_failed=labels is None,
         label_evidence=evidence.value,
+        owner_kind=active.claim.owner_kind,
+        execution_origin=launch.execution_origin,
+        observed_pr_number=launch.observed_pr_number,
+        managed_external=managed,
     )
 
 
@@ -288,6 +313,20 @@ def _format_last_reconciled(last_reconciled_at: float | None, now: float) -> str
     return f"最終dispatchサイクル: {_format_duration(now - last_reconciled_at)}前"
 
 
+def _format_target_label(status: WorktreeStatus) -> str:
+    if status.managed_external and status.external_id is not None:
+        return f"外部セッション: {status.external_id} ({status.external_url})"
+    if status.owner_kind == "interactive":
+        if status.observed_pr_number is not None:
+            return f"対話セッション (PR#{status.observed_pr_number})"
+        return "対話セッション"
+    if status.observed_pr_number is not None:
+        return f"外部作業 (PR#{status.observed_pr_number})"
+    if not status.managed_external and status.external_id is not None:
+        return f"外部作業 ({status.external_url or status.external_id})"
+    return f"PID: {status.pid}"
+
+
 def format_status_report(snapshot: StatusSnapshot, now: float) -> str:
     timestamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
     lines = [
@@ -301,13 +340,7 @@ def format_status_report(snapshot: StatusSnapshot, now: float) -> str:
         return "\n".join(lines)
 
     for status in snapshot.worktrees:
-        if status.external_id is not None:
-            target_label = (
-                f"外部セッション: {status.external_id} ({status.external_url})"
-            )
-        else:
-            target_label = f"PID: {status.pid}"
-
+        target_label = _format_target_label(status)
         subtask_label = status.subtask_id or "(不明)"
         lines.append(
             f"[{status.state.value}] Issue #{status.issue_number} ({subtask_label}) "
