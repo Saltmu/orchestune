@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from pathlib import Path
+from threading import Event
 from unittest.mock import MagicMock
 
 import pytest
@@ -365,23 +366,17 @@ def test_group_by_status_preserves_blocked_human_review_in_discovered() -> None:
     assert grouped.discovered == (human_only,)
 
 
-class _ClockEvent:
+class _ClockEvent(Event):
     def __init__(self) -> None:
+        super().__init__()
         self.now = 0.0
         self.waits: list[float] = []
-        self._set = False
-
-    def is_set(self) -> bool:
-        return self._set
-
-    def set(self) -> None:
-        self._set = True
 
     def wait(self, timeout: float | None = None) -> bool:
         if timeout is not None:
             self.waits.append(timeout)
             self.now += timeout
-        return self._set
+        return self.is_set()
 
 
 class TestIssue2227SnapshotAndIdleOptimizations:
@@ -457,9 +452,9 @@ class TestIssue2227SnapshotAndIdleOptimizations:
         class _PriorMerges:
             def __init__(self, events: tuple[object, ...] = ()) -> None:
                 self.events = list(events)
-                self.held_issue_numbers = frozenset()
-                self.completed_issue_numbers = frozenset()
-                self.repair_attempted_issue_numbers = frozenset()
+                self.held_issue_numbers: frozenset[int] = frozenset()
+                self.completed_issue_numbers: frozenset[int] = frozenset()
+                self.repair_attempted_issue_numbers: frozenset[int] = frozenset()
 
         ctx = make_test_cycle_context(
             state_root=tmp_path, resolve_dependencies=True, action_now=2.0
@@ -467,7 +462,7 @@ class TestIssue2227SnapshotAndIdleOptimizations:
         issues = _group_by_status([])
         run_state = RunState()
 
-        non_mutating_events = [
+        non_mutating_events: list[CompletionEvent] = [
             InteractiveExcludedCompletion(
                 issue_number=1,
                 subtask_id="t1",
@@ -578,7 +573,7 @@ class TestIssue2227SnapshotAndIdleOptimizations:
             parent_issue_number=42,
             apply=True,
             forge=forge,
-            ci_command="true",
+            ci_command=["true"],
             run_state_path=tmp_path / "state.json",
             events_log_path=tmp_path / "events.jsonl",
             report_dir=tmp_path / "reports",
@@ -661,7 +656,7 @@ class TestIssue2227SnapshotAndIdleOptimizations:
             parent_issue_number=42,
             apply=True,
             forge=forge,
-            ci_command="true",
+            ci_command=["true"],
             run_state_path=tmp_path / "state.json",
             events_log_path=tmp_path / "events.jsonl",
             report_dir=tmp_path / "reports",
@@ -703,7 +698,7 @@ class TestIssue2227SnapshotAndIdleOptimizations:
             parent_issue_number=42,
             apply=True,
             forge=MagicMock(),
-            ci_command="true",
+            ci_command=["true"],
             dispatch_target=MagicMock(target_name="claude-cli"),
             run_state_path=tmp_path / "state.json",
             events_log_path=tmp_path / "events.jsonl",
@@ -821,7 +816,7 @@ class TestIssue2227SnapshotAndIdleOptimizations:
             parent_issue_number=42,
             apply=True,
             forge=MagicMock(),
-            ci_command="true",
+            ci_command=["true"],
             dispatch_target=MagicMock(target_name="codex-cli"),
             run_state_path=tmp_path / "state.json",
             events_log_path=tmp_path / "events.jsonl",
@@ -874,7 +869,7 @@ class TestIssue2227SnapshotAndIdleOptimizations:
             parent_issue_number=42,
             apply=True,
             forge=MagicMock(),
-            ci_command="true",
+            ci_command=["true"],
             run_state_path=tmp_path / "state.json",
             events_log_path=tmp_path / "events.jsonl",
             report_dir=tmp_path / "reports",
@@ -934,7 +929,10 @@ class TestIssue2227SnapshotAndIdleOptimizations:
         from io import StringIO
 
         from orchestune.dispatch import loop
-        from orchestune.dispatch.remote_lock import DispatchLockError
+        from orchestune.dispatch.remote_lock import (
+            DispatchLockError,
+            DispatchLockStatus,
+        )
         from orchestune.infra.cli_output import make_output
         from orchestune.issue_parsing import ChildDiscoveryResult
 
@@ -942,7 +940,7 @@ class TestIssue2227SnapshotAndIdleOptimizations:
             parent_issue_number=42,
             apply=True,
             forge=MagicMock(),
-            ci_command="true",
+            ci_command=["true"],
             run_state_path=tmp_path / "state.json",
             events_log_path=tmp_path / "events.jsonl",
             report_dir=tmp_path / "reports",
@@ -956,7 +954,9 @@ class TestIssue2227SnapshotAndIdleOptimizations:
                 return None
 
             def __exit__(self, *_a: object) -> None:
-                raise DispatchLockError("lease_expired", "lease expired during wait")
+                raise DispatchLockError(
+                    DispatchLockStatus.CONFLICT, "lease expired during wait"
+                )
 
         lock_session.heartbeat.side_effect = lambda: _FailingHbCtx()
         rt = _LoopRuntime(
