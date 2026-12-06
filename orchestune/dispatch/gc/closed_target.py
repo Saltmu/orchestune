@@ -12,10 +12,12 @@ are retained because uncommitted work cannot be ruled out.
 from __future__ import annotations
 
 import json
+import math
 import sys
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -105,17 +107,39 @@ def closed_target_candidates(state: RunState) -> list[tuple[str, ActiveWorktree]
     )
 
 
+def _parse_iso_ts(value: str) -> float | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
 def _pr_matches_active(pr: PrRecord, active: ActiveWorktree) -> bool:
-    if str(pr.state).upper() not in {"OPEN", "MERGED"}:
+    state = str(pr.state).upper()
+    if state not in {"OPEN", "MERGED"}:
         return False
     observed = active.launch.observed_pr_number
     if observed is not None and pr.number == observed:
         return True
-    return (
-        bool(active.core.branch)
-        and pr.head_ref == active.core.branch
-        and not pr.is_cross_repository
-    )
+    if (
+        not active.core.branch
+        or pr.head_ref != active.core.branch
+        or pr.is_cross_repository
+    ):
+        return False
+    if state == "MERGED":
+        since = (
+            active.launch.started_at
+            if active.launch.started_at is not None
+            else active.claim.claimed_at
+        )
+        if since is not None:
+            ts = _parse_iso_ts(pr.merged_at or pr.created_at)
+            if ts is None or ts < math.floor(since):
+                return False
+    return True
 
 
 def _find_done_pr(

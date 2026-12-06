@@ -721,3 +721,29 @@ def test_open_done_ignores_outcome_comment_from_other_claim_id(local_claim):
     decision = _decide(workspace, forge)
     assert decision.action == "hold"
     assert decision.reason == "done_evidence_missing"
+
+
+def test_open_done_ignores_historical_merged_pr_before_claimed_at(local_claim):
+    from orchestune.models import PrRecord
+
+    workspace, active, _ = local_claim
+    _replace_active(workspace, claimed_at=1_787_270_400.0)
+    historical_pr = PrRecord(
+        number=12,
+        title="old merged PR",
+        head_ref=active.core.branch,
+        base_ref="main",
+        state="MERGED",
+        created_at="2026-08-19T00:00:00Z",
+        merged_at="2026-08-20T00:00:00Z",
+        changed_files=(),
+    )
+    forge = _DoneEvidenceForge(
+        "OPEN",
+        labels=("status:done",),
+        prs=[historical_pr],
+        comments=[],
+    )
+    decision = _decide(workspace, forge)
+    assert decision.action == "hold"
+    assert decision.reason == "done_evidence_missing"
