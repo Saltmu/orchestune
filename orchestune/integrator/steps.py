@@ -434,18 +434,18 @@ class MergeAndTestStep(IntegrationComponent):
         *,
         cycle_state: _CyclePreparationState | None = None,
     ) -> IntegrationMerger:
-        branch_source = None if cycle_state is None else cycle_state.branch_source
         merger = IntegrationMerger(
             ctx.repository_root,
             ctx.original_root,
             ctx.config.ci_command or default_ci_command(),
             ctx.config.forge,
             branch_resolver=ctx.task_branch_resolver,
-            branch_source=branch_source,
             execution=ctx.execution,
             policy=ctx.config.execution_policy,
             process_runner=ctx.config.process_runner,
         )
+        if cycle_state is not None and cycle_state.branch_source is not None:
+            merger.attach_branch_source(cycle_state.branch_source)
         merger.ci_evidence_source = ctx.config.ci_evidence_source
         return merger
 

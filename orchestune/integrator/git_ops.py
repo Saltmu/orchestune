@@ -106,7 +106,7 @@ def _resolve_merge_progress(
 class IntegrationMerger:
     """統合ブランチ上での git 操作（配管処理とマージループ）を担う。"""
 
-    def __init__(  # noqa: PLR0913
+    def __init__(
         self,
         repository_root: Path,
         original_root: Path,
@@ -114,7 +114,6 @@ class IntegrationMerger:
         forge: Forge | None = None,
         *,
         branch_resolver: TaskBranchResolver | None = None,
-        branch_source: TaskBranchSource | None = None,
         execution: ExecutionState | None = None,
         policy: IntegrationExecutionPolicy | None = None,
         process_runner: ProcessRunner | None = None,
@@ -140,13 +139,14 @@ class IntegrationMerger:
         # merge that times out (and never returns) can still be rolled back to it.
         self._pre_merge_sha: str | None = None
         self._workspace = MergeWorkspace(repository_root)
-        if branch_source is not None:
-            self._branches = branch_source
-            self._branches.repository_root = repository_root
-        else:
-            self._branches = TaskBranchSource(
-                repository_root, self.forge, self.branch_resolver
-            )
+        self._branches = TaskBranchSource(
+            repository_root, self.forge, self.branch_resolver
+        )
+
+    def attach_branch_source(self, branch_source: TaskBranchSource) -> None:
+        """Reuse an existing cycle-scoped TaskBranchSource synced to this worktree."""
+        self._branches = branch_source
+        self._branches.repository_root = self.repository_root
 
     def create_temp_branch(
         self, temp_branch: str, base_branch: str, apply: bool
