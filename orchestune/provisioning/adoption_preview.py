@@ -30,9 +30,11 @@ from orchestune.ledger.status_machine import lifecycle_labels
 from orchestune.models import IssueRecord
 from orchestune.provisioning.adoption import (
     GITHUB_ISSUE_BODY_LIMIT,
-    append_adopted_subtask_metadata,
     extract_adopted_subtask_marker,
+    format_adopted_metadata_block,
+    is_adoptable_standalone_footprint,
     is_already_adopted,
+    upsert_adopted_subtask_metadata,
 )
 from orchestune.provisioning.plan_manifest import (
     PROJECTED_ISSUE_NUMBER,
@@ -396,18 +398,19 @@ def _check_footprint_and_body_limit(
                 already = False
         if already:
             return True, ""
-        problems.append(
-            AdoptionProblem(
-                "footprint_conflict",
-                snapshot.number,
-                subtask.id,
-                f"issue #{snapshot.number} already contains an incompatible Footprint block",
+        if not is_adoptable_standalone_footprint(snapshot.body):
+            problems.append(
+                AdoptionProblem(
+                    "footprint_conflict",
+                    snapshot.number,
+                    subtask.id,
+                    f"issue #{snapshot.number} already contains an incompatible Footprint block",
+                )
             )
-        )
-        return False, ""
+            return False, ""
 
     try:
-        updated = append_adopted_subtask_metadata(
+        upsert_adopted_subtask_metadata(
             snapshot.body, subtask, effective_parent, adopted_at=_PREVIEW_ADOPTED_AT
         )
     except ValueError as exc:
@@ -417,8 +420,10 @@ def _check_footprint_and_body_limit(
             )
         )
         return False, ""
-    appended = updated[len(snapshot.body.rstrip("\r\n")) :].lstrip("\n")
-    return False, appended
+    preview_block = format_adopted_metadata_block(
+        subtask, effective_parent, adopted_at=_PREVIEW_ADOPTED_AT
+    )
+    return False, preview_block
 
 
 def _check_external_blockers(

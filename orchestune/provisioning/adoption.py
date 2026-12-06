@@ -12,7 +12,7 @@ import yaml
 
 from orchestune.dag.models import ISSUE_SOURCE_ADOPTED, SubTask
 from orchestune.footprint_paths import normalize_footprint_path
-from orchestune.issue_parsing import normalize_newlines
+from orchestune.issue_parsing import FOOTPRINT_BLOCK_PATTERN, normalize_newlines
 
 GITHUB_ISSUE_BODY_LIMIT = 65536
 
@@ -207,25 +207,97 @@ def is_already_adopted(body: str, subtask: SubTask, parent_issue_number: int) ->
     return actual == expected_adopted_footprint(subtask, parent_issue_number)
 
 
-def append_adopted_subtask_metadata(
-    existing_body: str,
+_ACTIVE_CLAIM_TRACE_KEYS = ("claim_id", "owner_kind", "reservation_kind")
+_FOOTPRINT_HEADING_PATTERN = re.compile(r"(?:^|\n)## Footprint(?:[ \t]+[^\n]*)?\n+")
+
+
+def _skip_html_comments_and_space(text: str, pos: int) -> int:
+    length = len(text)
+    while pos < length:
+        while pos < length and text[pos].isspace():
+            pos += 1
+        if not text.startswith("<!--", pos):
+            break
+        end_comment = text.find("-->", pos + 4)
+        if end_comment == -1:
+            return -1
+        pos = end_comment + 3
+    return pos
+
+
+def _find_standalone_footprint_section(
+    normalized: str,
+) -> tuple[int, int, str, bool] | None:
+    fp_matches = list(FOOTPRINT_BLOCK_PATTERN.finditer(normalized))
+    if len(fp_matches) != 1:
+        return None
+    headings = list(_FOOTPRINT_HEADING_PATTERN.finditer(normalized))
+    if len(headings) != 1:
+        return None
+    fp_match, heading = fp_matches[0], headings[0]
+    pos = _skip_html_comments_and_space(normalized, heading.end())
+    if pos != fp_match.start():
+        return None
+    return (
+        heading.start(),
+        fp_match.end(),
+        fp_match.group(1),
+        heading.group(0).startswith("\n"),
+    )
+
+
+def extract_adoptable_standalone_footprint(body: str) -> dict[str, Any] | None:
+    """Parse and return a standalone unadopted Footprint dict, or None fail-closed."""
+    try:
+        marker = extract_adopted_subtask_marker(body)
+    except ValueError:
+        return None
+    if marker is not None:
+        return None
+    section = _find_standalone_footprint_section(normalize_newlines(body))
+    if section is None:
+        return None
+    try:
+        data = yaml.safe_load(section[2])
+    except yaml.YAMLError:
+        return None
+    if not isinstance(data, dict) or data.get("parent_issue_number") is not None:
+        return None
+    if any(data.get(key) is not None for key in _ACTIVE_CLAIM_TRACE_KEYS):
+        return None
+    for list_key in ("footprint", "symbols", "depends_on"):
+        val = data.get(list_key)
+        if val is not None and not (
+            isinstance(val, list) and all(isinstance(item, str) for item in val)
+        ):
+            return None
+    return data
+
+
+def is_adoptable_standalone_footprint(body: str) -> bool:
+    """Return True only when body has a single unadopted, adoptable Footprint block."""
+    return extract_adoptable_standalone_footprint(body) is not None
+
+
+def format_adopted_metadata_block(
     subtask: SubTask,
     parent_issue_number: int,
     *,
     adopted_at: str | None = None,
 ) -> str:
-    """Non-destructively append Footprint YAML and adoption marker to an Issue body."""
+    """Render the canonical Footprint YAML block and adoption marker."""
     validate_adopted_subtask(subtask)
     expected = expected_adopted_footprint(subtask, parent_issue_number)
     fp_yaml = yaml.safe_dump(expected, allow_unicode=True, sort_keys=False).rstrip("\n")
     marker = format_adopted_subtask_marker(
         subtask.id, parent_issue_number, adopted_at=adopted_at
     )
-    suffix = f"## Footprint\n\n```yaml\n{fp_yaml}\n```\n\n{marker}\n"
-    normalized = normalize_newlines(existing_body)
-    new_body = (
-        f"{normalized.rstrip(chr(10))}\n\n{suffix}" if normalized.strip() else suffix
-    )
+    return f"## Footprint\n\n```yaml\n{fp_yaml}\n```\n\n{marker}\n"
+
+
+def _verify_adopted_body(
+    new_body: str, subtask: SubTask, parent_issue_number: int
+) -> str:
     if len(new_body) > GITHUB_ISSUE_BODY_LIMIT:
         raise ValueError(
             f"adopted issue body exceeds {GITHUB_ISSUE_BODY_LIMIT} character limit "
@@ -236,15 +308,68 @@ def append_adopted_subtask_metadata(
     return new_body
 
 
+def append_adopted_subtask_metadata(
+    existing_body: str,
+    subtask: SubTask,
+    parent_issue_number: int,
+    *,
+    adopted_at: str | None = None,
+) -> str:
+    """Non-destructively append Footprint YAML and adoption marker to an Issue body."""
+    suffix = format_adopted_metadata_block(
+        subtask, parent_issue_number, adopted_at=adopted_at
+    )
+    normalized = normalize_newlines(existing_body)
+    new_body = (
+        f"{normalized.rstrip(chr(10))}\n\n{suffix}" if normalized.strip() else suffix
+    )
+    return _verify_adopted_body(new_body, subtask, parent_issue_number)
+
+
+def upsert_adopted_subtask_metadata(
+    existing_body: str,
+    subtask: SubTask,
+    parent_issue_number: int,
+    *,
+    adopted_at: str | None = None,
+) -> str:
+    """Append or replace a standalone Footprint block in-place with adopted metadata."""
+    normalized = normalize_newlines(existing_body)
+    if FOOTPRINT_BLOCK_PATTERN.search(normalized) is None:
+        return append_adopted_subtask_metadata(
+            existing_body, subtask, parent_issue_number, adopted_at=adopted_at
+        )
+    if not is_adoptable_standalone_footprint(existing_body):
+        raise ValueError(
+            "existing Footprint block is not an adoptable standalone Footprint"
+        )
+    section = _find_standalone_footprint_section(normalized)
+    assert section is not None
+    sec_start, sec_end, _, has_leading_nl = section
+    block = format_adopted_metadata_block(
+        subtask, parent_issue_number, adopted_at=adopted_at
+    ).rstrip("\n")
+    leading = "\n" if has_leading_nl else ""
+    before = normalized[:sec_start]
+    after = normalized[sec_end:]
+    trailing = after if after else "\n"
+    new_body = f"{before}{leading}{block}{trailing}"
+    return _verify_adopted_body(new_body, subtask, parent_issue_number)
+
+
 __all__ = [
     "ADOPTED_SUBTASK_MARKER_PATTERN",
     "ADOPTED_SUBTASK_MARKER_PREFIX",
     "AdoptedSubtaskMarker",
     "append_adopted_subtask_metadata",
     "expected_adopted_footprint",
+    "extract_adoptable_standalone_footprint",
     "extract_adopted_footprint_yaml",
     "extract_adopted_subtask_marker",
+    "format_adopted_metadata_block",
     "format_adopted_subtask_marker",
+    "is_adoptable_standalone_footprint",
     "is_already_adopted",
+    "upsert_adopted_subtask_metadata",
     "validate_adopted_subtask",
 ]

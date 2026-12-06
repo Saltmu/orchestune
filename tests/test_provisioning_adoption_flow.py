@@ -16,6 +16,7 @@ from orchestune.models import IssueRecord
 from orchestune.provisioning.adoption import (
     ADOPTED_SUBTASK_MARKER_PREFIX,
     extract_adopted_subtask_marker,
+    is_already_adopted,
 )
 from orchestune.provisioning.adoption_preview import ADOPTION_PREVIEW_TOKEN_PREFIX
 from orchestune.provisioning.flow import init_plan_from_issues, provision_issues
@@ -577,3 +578,238 @@ class TestAdoptionPreviewAndApply:
             )
         assert forge.create_issue_calls == []
         assert forge.update_body_calls == []
+
+
+class TestStandaloneFootprintInitAndFlow:
+    @pytest.fixture(autouse=True)
+    def _no_remote_leases(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            adoption_preview_mod, "list_remote_leases", lambda *a, **kw: []
+        )
+
+    def test_init_plan_from_issues_imports_standalone_footprint_and_fallbacks(
+        self, tmp_path: Path
+    ) -> None:
+        forge = _AdoptionFakeForge()
+        forge.seed_issue(
+            10,
+            title="Core module",
+            body=(
+                "Overview\n\n## Footprint\n```yaml\n"
+                "subtask_id: core-mod\n"
+                "footprint:\n  - orchestune/core.py\n"
+                "symbols:\n  - build_core\n"
+                "depends_on:\n  - '#9999'\n  - external-task\n"
+                "shared_contract: orchestune/contracts.py\n"
+                "writes_shared_contract: true\n"
+                "execution_profile: fast-code\n"
+                "```\n"
+            ),
+        )
+        forge.seed_issue(
+            11,
+            title="Dependent module",
+            body=(
+                "Overview\n\n## Footprint\n```yaml\n"
+                "subtask_id: dep-mod\n"
+                "footprint: [orchestune/dep.py]\n"
+                "symbols: [run_dep]\n"
+                "depends_on: ['#10', 'core-mod', '#8888']\n"
+                "```\n"
+            ),
+        )
+        forge.seed_issue(
+            12,
+            title="Duplicate ID A",
+            body="## Footprint\n```yaml\nsubtask_id: dup\nfootprint: [a.py]\n```",
+        )
+        forge.seed_issue(
+            13,
+            title="Duplicate ID B",
+            body="## Footprint\n```yaml\nsubtask_id: dup\nfootprint: [b.py]\n```",
+        )
+        forge.seed_issue(
+            14,
+            title="Broken YAML",
+            body="## Footprint\n```yaml\nfootprint: [broken\n```",
+        )
+        plan_path = tmp_path / "imported_plan.md"
+
+        init_plan_from_issues(forge, [10, 11, 12, 13, 14], plan_path, parent_issue=500)
+
+        subtasks = parse_decomposition_plan(plan_path)
+        by_num = {s.issue_number: s for s in subtasks}
+        assert by_num[10].id == "core-mod"
+        assert by_num[10].footprint == ("orchestune/core.py",)
+        assert by_num[10].symbols == ("build_core",)
+        assert by_num[10].depends_on == ()
+        assert by_num[10].shared_contract == "orchestune/contracts.py"
+        assert by_num[10].writes_shared_contract is True
+        assert by_num[10].execution_profile == "fast-code"
+
+        assert by_num[11].id == "dep-mod"
+        assert by_num[11].footprint == ("orchestune/dep.py",)
+        assert by_num[11].symbols == ("run_dep",)
+        assert by_num[11].depends_on == ("core-mod",)
+
+        # Duplicate subtask_id falls back to issue-<N> while preserving footprint
+        assert by_num[12].id == "issue-12"
+        assert by_num[12].footprint == ("a.py",)
+        assert by_num[13].id == "issue-13"
+        assert by_num[13].footprint == ("b.py",)
+
+        # Malformed YAML falls back to issue-<N> with empty arrays
+        assert by_num[14].id == "issue-14"
+        assert by_num[14].footprint == ()
+        assert by_num[14].symbols == ()
+        assert by_num[14].depends_on == ()
+
+    def test_preview_apply_and_idempotent_rerun_with_standalone_footprint(
+        self, tmp_path: Path
+    ) -> None:
+        tpl = _write_template(tmp_path)
+        forge = _AdoptionFakeForge()
+        forge.seed_issue(
+            500,
+            title="[EPIC] Standalone Adoption",
+            body=f"Parent overview\n\n{PARENT_MARKER}",
+        )
+        forge.seed_issue(
+            10,
+            title="Standalone task",
+            body=(
+                "## Overview\n"
+                "Original prose.\n\n"
+                "## Footprint\n"
+                "```yaml\n"
+                "subtask_id: standalone-alpha\n"
+                "footprint:\n"
+                "  - orchestune/alpha.py\n"
+                "symbols:\n"
+                "  - alpha_fn\n"
+                "depends_on: []\n"
+                "```\n\n"
+                "## Notes\n"
+                "Trailing notes preserved.\n"
+            ),
+        )
+        plan_path = tmp_path / "standalone_plan.md"
+        init_plan_from_issues(forge, [10], plan_path, parent_issue=500)
+
+        p1 = provision_issues(
+            plan_path, forge=forge, apply=False, template_path=tpl, repo_root=tmp_path
+        )
+        assert p1.adoption_preview is not None
+        assert p1.adoption_preview.ok is True
+        assert p1.adoption_preview.token is not None
+
+        res1 = provision_issues(
+            plan_path,
+            forge=forge,
+            apply=True,
+            template_path=tpl,
+            repo_root=tmp_path,
+            confirm_preview=p1.adoption_preview.token,
+        )
+        assert res1.applied is True
+        assert res1.created["standalone-alpha"] == 10
+
+        body_after_first = forge.issues[10]["body"]
+        assert body_after_first.count("## Footprint") == 1
+        assert "## Overview\nOriginal prose." in body_after_first
+        assert "## Notes\nTrailing notes preserved." in body_after_first
+        loaded_subtasks, _ = load_plan(plan_path)
+        assert is_already_adopted(body_after_first, loaded_subtasks[0], 500) is True
+
+        updates_after_first = len(forge.update_body_calls)
+        p2 = provision_issues(
+            plan_path, forge=forge, apply=False, template_path=tpl, repo_root=tmp_path
+        )
+        assert p2.adoption_preview is not None
+        assert p2.adoption_preview.ok is True
+        assert p2.adoption_preview.targets[0].already_adopted is True
+        assert p2.adoption_preview.token is not None
+
+        res2 = provision_issues(
+            plan_path,
+            forge=forge,
+            apply=True,
+            template_path=tpl,
+            repo_root=tmp_path,
+            confirm_preview=p2.adoption_preview.token,
+        )
+        assert res2.reused["standalone-alpha"] == 10
+        assert forge.issues[10]["body"] == body_after_first
+        child_updates = [
+            n for n, _ in forge.update_body_calls[updates_after_first:] if n == 10
+        ]
+        assert child_updates == []
+
+    def test_init_plan_from_issues_resolves_cascading_fallback_id_collisions(
+        self, tmp_path: Path
+    ) -> None:
+        forge = _AdoptionFakeForge()
+        forge.seed_issue(10, title="No footprint", body="Plain issue")
+        forge.seed_issue(
+            11,
+            title="Collides with #10 fallback",
+            body=(
+                "## Footprint (ディスパッチャー読み取り用)\n"
+                "<!-- template comment -->\n\n"
+                "```yaml\n"
+                "subtask_id: issue-10\n"
+                "footprint: [orchestune/b.py]\n"
+                "```\n"
+            ),
+        )
+        forge.seed_issue(
+            12,
+            title="Collides with #11 cascading fallback",
+            body=(
+                "## Footprint\n```yaml\n"
+                "subtask_id: issue-11\n"
+                "footprint: [orchestune/c.py]\n"
+                "```\n"
+            ),
+        )
+        plan_path = tmp_path / "cascading_plan.md"
+
+        init_plan_from_issues(forge, [10, 11, 12], plan_path, parent_issue=500)
+
+        subtasks = parse_decomposition_plan(plan_path)
+        assert [s.id for s in subtasks] == ["issue-10", "issue-11", "issue-12"]
+        assert subtasks[1].footprint == ("orchestune/b.py",)
+        assert subtasks[2].footprint == ("orchestune/c.py",)
+
+    def test_init_plan_from_issues_does_not_redirect_ambiguous_renamed_depends_on(
+        self, tmp_path: Path
+    ) -> None:
+        forge = _AdoptionFakeForge()
+        forge.seed_issue(
+            10,
+            title="Declares colliding id issue-11",
+            body="## Footprint\n```yaml\nsubtask_id: issue-11\nfootprint: [a.py]\n```",
+        )
+        forge.seed_issue(11, title="No footprint", body="Plain issue")
+        forge.seed_issue(
+            12,
+            title="Depends on ambiguous issue-11 and explicit #10",
+            body=(
+                "## Footprint\n```yaml\n"
+                "subtask_id: consumer\n"
+                "footprint: [c.py]\n"
+                "depends_on: ['issue-11']\n"
+                "```"
+            ),
+        )
+        plan_path = tmp_path / "ambiguous_dep_plan.md"
+
+        init_plan_from_issues(forge, [10, 11, 12], plan_path, parent_issue=500)
+
+        subtasks = parse_decomposition_plan(plan_path)
+        by_num = {s.issue_number: s for s in subtasks}
+        assert by_num[10].id == "issue-10"
+        assert by_num[11].id == "issue-11"
+        assert by_num[12].id == "consumer"
+        # Must NOT silently redirect 'issue-11' to #11 when #10 originally declared it
+        assert by_num[12].depends_on == ()
