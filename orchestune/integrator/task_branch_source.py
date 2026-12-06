@@ -147,11 +147,14 @@ class TaskBranchSource:
             legacy = self._fetch_legacy_branch(task, canonical)
             if legacy is not None:
                 return legacy
-            merged = self._verified_already_merged_absent_branch(
-                task, canonical, base_branch
-            )
-            if merged is not None:
-                return merged
+            if not self.branch_resolver.has_verified_candidate(
+                task.issue_number, task.subtask_id
+            ):
+                merged = self._verified_already_merged_absent_branch(
+                    task, canonical, base_branch
+                )
+                if merged is not None:
+                    return merged
             return None, False, None, f"No unique verified fallback PR: {fetch_error}"
 
         rechecked = self.canonical_state(canonical)
