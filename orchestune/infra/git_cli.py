@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -317,50 +318,38 @@ def ensure_parent_branch(
     cwd: str | Path | None = None,
 ) -> None:
     parent_branch = f"parent/issue-{parent_issue_number}"
+    tracking_ref = f"+refs/heads/{parent_branch}:refs/remotes/origin/{parent_branch}"
     try:
-        result = run_git(
-            ["ls-remote", "origin", f"refs/heads/{parent_branch}"], cwd=cwd
+        fetch_res = run_git(
+            ["fetch", "origin", tracking_ref],
+            cwd=cwd,
+            check=False,
         )
-        remote_exists = bool(result.stdout.strip())
-    except (OSError, subprocess.SubprocessError):
-        remote_exists = False
+    except (OSError, subprocess.SubprocessError) as e:
+        print(
+            f"Warning: Failed to fetch parent branch '{parent_branch}': {e}",
+            file=sys.stderr,
+        )
+        return
 
-    if remote_exists:
-        try:
-            # すでにリモートに親ブランチが存在する場合、そのリモート追跡ブランチ参照を確実にローカルにフェッチする
-            run_git(
-                [
-                    "fetch",
-                    "origin",
-                    f"+refs/heads/{parent_branch}:refs/remotes/origin/{parent_branch}",
-                ],
-                cwd=cwd,
-            )
-        except (OSError, subprocess.SubprocessError) as e:
-            print(
-                f"Warning: Failed to fetch existing parent branch '{parent_branch}': {e}",
-                file=sys.stderr,
-            )
+    if fetch_res.returncode == 0:
+        return
+    if "couldn't find remote ref" not in fetch_res.stderr.lower():
+        print(
+            f"Warning: Failed to fetch existing parent branch '{parent_branch}': "
+            f"{fetch_res.stderr.strip()}",
+            file=sys.stderr,
+        )
         return
 
     print(f"Creating parent branch '{parent_branch}' from main...", file=sys.stderr)
     try:
-        # 競合やローカル変更を避けるため、checkoutを行わずにリモートmainの最新状態をfetchし、
-        # FETCH_HEADを指定して直接リモートに親ブランチをプッシュして作成する。
         run_git(["fetch", "origin", "main"], cwd=cwd)
         run_git(
             ["push", "origin", f"FETCH_HEAD:refs/heads/{parent_branch}"],
             cwd=cwd,
         )
-        # プッシュ完了後、リモート追跡ブランチ参照を確実にローカルにフェッチする
-        run_git(
-            [
-                "fetch",
-                "origin",
-                f"+refs/heads/{parent_branch}:refs/remotes/origin/{parent_branch}",
-            ],
-            cwd=cwd,
-        )
+        run_git(["fetch", "origin", tracking_ref], cwd=cwd)
     except (OSError, subprocess.SubprocessError) as e:
         print(
             f"Warning: Failed to auto-create parent branch '{parent_branch}': {e}",
@@ -737,6 +726,72 @@ def list_remote_refs(
             raise RemoteRefReadError(f"Unexpected ls-remote SHA: {sha!r}")
         refs[ref] = sha.lower()
     return refs
+
+
+def find_missing_local_commits(
+    repository_root: str | Path,
+    commit_shas: Sequence[str],
+) -> set[str]:
+    """Return the subset of `commit_shas` missing from the local object DB."""
+    if not commit_shas:
+        return set()
+    normalized: list[str] = []
+    for sha in commit_shas:
+        if not _COMMIT_SHA_PATTERN.fullmatch(sha):
+            raise ValueError(f"Invalid commit SHA: {sha!r}")
+        normalized.append(sha.lower())
+    unique_shas = list(dict.fromkeys(normalized))
+    try:
+        res = run_git(
+            ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+            cwd=repository_root,
+            input_text="\n".join(unique_shas) + "\n",
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set(unique_shas)
+    if res.returncode != 0:
+        return set(unique_shas)
+    present = {
+        parts[0].lower()
+        for line in res.stdout.splitlines()
+        if len(parts := line.split()) >= 2 and parts[1] != "missing"
+    }
+    return set(unique_shas) - present
+
+
+def fetch_remote_refs_batch(
+    repository_root: str | Path,
+    refs: Sequence[str],
+    *,
+    remote: str = "origin",
+) -> bool:
+    """Fetch multiple refs in a single git invocation without writing FETCH_HEAD."""
+    if not refs:
+        return True
+    safe_remote = _validate_remote_name(remote)
+    safe_refs = [validate_ref_name(ref) for ref in refs]
+    res = run_git(
+        ["fetch", "--no-tags", "--no-write-fetch-head", safe_remote, *safe_refs],
+        cwd=repository_root,
+        check=False,
+    )
+    return res.returncode == 0
+
+
+def read_commit_blob(
+    repository_root: str | Path,
+    commit_sha: str,
+    filename: str,
+) -> str:
+    """Read `commit_sha:filename` from local git object storage."""
+    safe_filename = _validate_blob_filename(filename)
+    if not _COMMIT_SHA_PATTERN.fullmatch(commit_sha):
+        raise ValueError(f"Invalid commit SHA: {commit_sha!r}")
+    return run_git(
+        ["show", f"{commit_sha.lower()}:{safe_filename}"],
+        cwd=repository_root,
+    ).stdout
 
 
 def fetch_remote_ref_blob(

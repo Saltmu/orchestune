@@ -6,9 +6,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
-from collections.abc import Mapping
+import time
+from collections import OrderedDict
+from collections.abc import Mapping, Sequence
 
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.locks import (
@@ -26,6 +29,7 @@ from orchestune.infra.git_cli import (
     branch_changed_files,
     ensure_parent_branch,
     list_remote_branches,
+    run_git,
 )
 from orchestune.issue_notice import post_notice_if_changed
 from orchestune.issue_parsing import is_epic_issue
@@ -36,6 +40,53 @@ from orchestune.models import PrRecord
 from orchestune.task_metadata import TaskMetadata
 
 logger = logging.getLogger(__name__)
+
+_MAX_BRANCH_DIFF_CACHE_ENTRIES = 256
+_BRANCH_CHANGED_FILES_CACHE: OrderedDict[tuple[str, str, str], tuple[str, ...]] = (
+    OrderedDict()
+)
+_EXTERNAL_LOCK_NOTICE_TTL_SECONDS = 300.0
+_EXTERNAL_LOCK_NOTICE_CACHE: dict[int, tuple[str, float]] = {}
+
+
+def _clear_branch_diff_cache() -> None:
+    _BRANCH_CHANGED_FILES_CACHE.clear()
+
+
+def _resolve_ref_shas(refs: Sequence[str]) -> dict[str, str]:
+    if not refs:
+        return {}
+    try:
+        res = run_git(["rev-parse", *refs], cwd=None, check=False)
+    except Exception:  # noqa: BLE001 - cache bypass on git failure
+        return {}
+    if res.returncode != 0:
+        return {}
+    lines = [line.strip().lower() for line in res.stdout.splitlines() if line.strip()]
+    if len(lines) != len(refs):
+        return {}
+    return dict(zip(refs, lines, strict=True))
+
+
+def _cached_branch_changed_files(
+    branch: str, origin_main_sha: str | None, branch_sha: str | None
+) -> tuple[str, ...] | None:
+    if origin_main_sha and branch_sha:
+        key = (branch, origin_main_sha, branch_sha)
+        if key in _BRANCH_CHANGED_FILES_CACHE:
+            _BRANCH_CHANGED_FILES_CACHE.move_to_end(key)
+            return _BRANCH_CHANGED_FILES_CACHE[key]
+    changed_files = branch_changed_files(branch)
+    if changed_files is None:
+        return None
+    result = tuple(changed_files)
+    if origin_main_sha and branch_sha:
+        key = (branch, origin_main_sha, branch_sha)
+        _BRANCH_CHANGED_FILES_CACHE[key] = result
+        _BRANCH_CHANGED_FILES_CACHE.move_to_end(key)
+        if len(_BRANCH_CHANGED_FILES_CACHE) > _MAX_BRANCH_DIFF_CACHE_ENTRIES:
+            _BRANCH_CHANGED_FILES_CACHE.popitem(last=False)
+    return result
 
 
 def _is_base_or_parent_branch(branch_name: str) -> bool:
@@ -109,13 +160,18 @@ def _decide_external_lock_sync(
     ]
     # #245: 差分取得不能(None)はtupleへ潰さずそのまま渡し、
     # scan_external_locks側でfail closed（lock維持・新規lock）に判定させる。
+    ref_shas = (
+        _resolve_ref_shas(["origin/main", *bare_branches]) if bare_branches else {}
+    )
+    origin_main_sha = ref_shas.get("origin/main")
     remote_branch_footprints: list[tuple[str, tuple[str, ...] | None]] = []
     for branch in bare_branches:
-        changed_files = branch_changed_files(branch)
         remote_branch_footprints.append(
             (
                 _strip_remote_prefix(branch),
-                tuple(changed_files) if changed_files is not None else None,
+                _cached_branch_changed_files(
+                    branch, origin_main_sha, ref_shas.get(branch)
+                ),
             )
         )
 
@@ -152,31 +208,50 @@ def _release_notice_targets(
     return sorted(targets - set(lock_result.conflicts))
 
 
+def _should_skip_external_lock_notice(
+    issue_number: int,
+    digest: str,
+    newly_locked: set[int],
+    now_mono: float,
+) -> bool:
+    if issue_number in newly_locked:
+        return False
+    cached = _EXTERNAL_LOCK_NOTICE_CACHE.get(issue_number)
+    return (
+        cached is not None
+        and cached[0] == digest
+        and (now_mono - cached[1]) < _EXTERNAL_LOCK_NOTICE_TTL_SECONDS
+    )
+
+
 def _notify_external_locks(
     lock_result: ExternalLockScanResult,
     config: DispatcherConfig,
     run_state: RunState | None = None,
 ) -> None:
-    """#787: ロック理由と解除をIssueコメントへ残す。
-
-    `conflicts`は新規ロックだけでなく継続ロック中のタスクも含むため、
-    ロックが続いている間に衝突相手が変わってもIssue上の理由が追随する。
-    """
+    """#787: ロック理由と解除をIssueコメントへ残す。"""
     forge = config.resolved_forge
     pending = list(run_state.pending_lock_release_notices) if run_state else []
+    newly_locked = {task.issue_number for task in lock_result.to_lock}
+    now_mono = time.monotonic()
     for issue_number, conflicts in sorted(lock_result.conflicts.items()):
-        post_notice_if_changed(
-            forge,
-            issue_number,
-            NOTICE_KIND_EXTERNAL_LOCK,
-            render_external_lock_notice(
-                conflicts, escalated=issue_number in lock_result.escalated_issues
-            ),
+        body = render_external_lock_notice(
+            conflicts, escalated=issue_number in lock_result.escalated_issues
         )
+        digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        if not _should_skip_external_lock_notice(
+            issue_number, digest, newly_locked, now_mono
+        ):
+            outcome = post_notice_if_changed(
+                forge, issue_number, NOTICE_KIND_EXTERNAL_LOCK, body
+            )
+            if outcome.settled:
+                _EXTERNAL_LOCK_NOTICE_CACHE[issue_number] = (digest, now_mono)
         if issue_number in pending:
             pending.remove(issue_number)
 
     for issue_number in _release_notice_targets(lock_result, run_state or RunState()):
+        _EXTERNAL_LOCK_NOTICE_CACHE.pop(issue_number, None)
         outcome = post_notice_if_changed(
             forge,
             issue_number,

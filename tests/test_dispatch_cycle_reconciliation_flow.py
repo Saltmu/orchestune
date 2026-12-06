@@ -67,6 +67,10 @@ def _track_forge_labels(fake_forge, *issues: IssueRecord) -> None:
     fake_forge.get_issue_state.side_effect = lambda issue_number: states.get(
         int(issue_number), "OPEN"
     )
+    fake_forge.get_issue_state_and_labels.side_effect = lambda issue_number: (
+        states.get(int(issue_number), "OPEN"),
+        tuple(labels.get(int(issue_number), ())),
+    )
     fake_forge.get_issue.side_effect = lambda issue_number: replace(
         issues_by_number[int(issue_number)],
         labels=tuple(labels[int(issue_number)]),
@@ -117,6 +121,10 @@ def _install_mutable_issue_snapshot(fake_forge, specs):
     )
     fake_forge.get_issue_state.side_effect = lambda issue_number: _issue_state(
         int(issue_number)
+    )
+    fake_forge.get_issue_state_and_labels.side_effect = lambda issue_number: (
+        _issue_state(int(issue_number)),
+        tuple(labels_by_issue[int(issue_number)]),
     )
     fake_forge.get_issue.side_effect = lambda issue_number: replace(
         _full_issue(

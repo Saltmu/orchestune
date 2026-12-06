@@ -271,6 +271,10 @@ class TestSupervisorOwnedStaleEntry:
         fake_forge.branch_exists.return_value = True
         fake_forge.get_issue_state.return_value = "OPEN"
         fake_forge.get_issue_labels.return_value = ("status:in-progress",)
+        fake_forge.get_issue_state_and_labels.return_value = (
+            "OPEN",
+            ("status:in-progress",),
+        )
         config = DispatcherConfig(
             parent_issue_number=100,
             apply=True,
@@ -307,7 +311,7 @@ class TestSupervisorOwnedStaleEntry:
         )
         assert run_state.active_worktrees == {"280": active}
         assert outcome.completion_events == ()
-        fake_forge.get_issue_labels.assert_called_with(280)
+        fake_forge.get_issue_state_and_labels.assert_called_with(280)
         kill.assert_not_called()
         remove.assert_not_called()
 
@@ -317,6 +321,9 @@ class TestSupervisorOwnedStaleEntry:
         run_state = RunState(active_worktrees={"280": active})
         fake_forge.branch_exists.return_value = True
         fake_forge.get_issue_state.side_effect = RuntimeError("Forge unavailable")
+        fake_forge.get_issue_state_and_labels.side_effect = RuntimeError(
+            "Forge unavailable"
+        )
         config = DispatcherConfig(
             parent_issue_number=100,
             apply=True,
