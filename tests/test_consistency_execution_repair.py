@@ -682,3 +682,46 @@ def test_execution_record_from_active_projection():
     assert record.claim_id == "claim-42"
     assert record.claim_stage == "active_saved"
     assert record.launch_phase == "launched"
+
+
+def test_execution_record_from_active_ignores_unmanaged_external_and_observed_pr():
+    unmanaged = ActiveWorktree.from_records(
+        core=ActiveWorktreeCore(
+            issue_number=43,
+            branch="task/issue-43",
+            worktree_path="/path/to/worktree-43",
+            declared_footprint=("a.py",),
+            base_branch="origin/main",
+        ),
+        launch=LaunchInfo(
+            pid=None,
+            started_at=None,
+            external_id=None,
+            execution_origin="external_unmanaged",
+            observed_pr_number=430,
+        ),
+        claim=ClaimInfo(
+            owner_kind="dispatch",
+            claim_id="claim-43",
+            claim_stage="active_saved",
+        ),
+        completion=ActiveCompletionJournal(),
+    )
+    record = execution_repair.execution_record_from_active(unmanaged)
+    assert record.external_id is None
+    assert record.kind is None
+
+    cloud = ActiveWorktree.from_records(
+        core=unmanaged.core,
+        launch=LaunchInfo(
+            pid=None,
+            started_at=100.0,
+            external_id="cloud-43",
+            execution_origin="dispatch_external",
+        ),
+        claim=unmanaged.claim,
+        completion=ActiveCompletionJournal(),
+    )
+    cloud_record = execution_repair.execution_record_from_active(cloud)
+    assert cloud_record.external_id == "cloud-43"
+    assert cloud_record.kind == "cloud"

@@ -98,6 +98,7 @@ from orchestune.infra.git_cli import run_git
 from orchestune.infra.process_utils import is_process_alive
 from orchestune.labels import StatusLabel
 from orchestune.ledger.active_lifecycle import ActiveWorktreeLifecycle, lifecycle
+from orchestune.ledger.active_records import is_managed_external_execution
 from orchestune.ledger.escalation import apply_human_review_escalation
 from orchestune.ledger.run_state import (
     ActiveWorktree,
@@ -124,10 +125,19 @@ from orchestune.task_metadata import TaskMetadata
 logger = logging.getLogger(__name__)
 
 
+def _is_local_execution(active: ActiveWorktree) -> bool:
+    return (
+        not is_managed_external_execution(active)
+        and active.launch.observed_pr_number is None
+        and active.launch.execution_origin != "external_unmanaged"
+    )
+
+
 def _detect_worktree_commits(
     active: ActiveWorktree, repository_root: str | Path | None
 ) -> tuple[bool | None, str | None]:
-    if active.launch.external_id is None:
+    is_local = _is_local_execution(active)
+    if is_local:
         local_result = worktree_has_new_commits(
             active.core.worktree_path, active.core.base_branch
         )
@@ -137,7 +147,7 @@ def _detect_worktree_commits(
     sha = remote_branch_commit_sha_if_ahead(
         repo_root, active.core.branch, active.core.base_branch
     )
-    if active.launch.external_id is None and sha is None:
+    if is_local and sha is None:
         return None, None
     return sha is not None, sha
 
@@ -535,7 +545,7 @@ def _apply_early_death_retry(
     """起動直後・コミットなし終了を指数バックオフ付きで再投入する。"""
     if (
         active.claim.owner_kind == "interactive"
-        or active.launch.external_id is not None
+        or not _is_local_execution(active)
         or active.launch.started_at is None
         or not 0 <= now - active.launch.started_at <= config.early_death_window_seconds
     ):
@@ -607,7 +617,7 @@ def _apply_token_limit_escalation(
 
 def _apply_done_worktree_cleanup(ctx: _CompletionContext) -> str | None:
     commit_sha = None
-    if ctx.active.launch.external_id is None:
+    if _is_local_execution(ctx.active):
         with contextlib.suppress(Exception):
             commit_sha = run_git(
                 ["rev-parse", "HEAD"], cwd=ctx.active.core.worktree_path, check=True
@@ -979,7 +989,7 @@ def _is_worktree_complete(active: ActiveWorktree, config: DispatcherConfig) -> b
         or active.claim.owner_kind == "interactive"
     ):
         return False
-    if active.launch.external_id is not None:
+    if is_managed_external_execution(active):
         assert config.dispatch_target is not None
         handle = _active_dispatch_handle(active)
         status = config.dispatch_target.completion_status(

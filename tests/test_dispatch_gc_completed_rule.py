@@ -433,3 +433,71 @@ class TestRuleCompleted:
             _rule_completed(ctx, "1", active, task)
 
         assert ctx.run_state.completed_worktrees[0].started_at is None
+
+    def test_recovered_completion_sets_observed_pr_number_without_recovered_pr_prefix(
+        self, fake_forge
+    ):
+        from orchestune.dispatch.gc.rule_chain import _resolve_recovered_completion
+
+        active = _active(pid=None, started_at=None)
+        task = _task(status_labels=("status:in-progress",))
+        open_pr = PrRecord(
+            number=312,
+            head_ref="task/issue-280-task-a",
+            changed_files=(),
+            closes_issue_numbers=(active.core.issue_number,),
+            state="OPEN",
+        )
+        fake_forge.list_prs.return_value = [open_pr]
+        ctx = _ctx(forge=fake_forge, prs=[open_pr])
+
+        resolution = _resolve_recovered_completion(ctx, "1", active, task)
+
+        assert resolution.state == "ready"
+        assert resolution.completion_active is not None
+        assert resolution.completion_active.launch.external_id is None
+        assert resolution.completion_active.launch.external_url is None
+        assert resolution.completion_active.launch.observed_pr_number == 312
+        assert (
+            resolution.completion_active.launch.execution_origin == "external_unmanaged"
+        )
+
+    def test_resolve_completion_routes_external_unmanaged_with_observed_pr_away_from_cloud(
+        self, fake_forge
+    ):
+        from dataclasses import replace
+
+        from orchestune.dispatch.gc.rule_chain import _resolve_completion
+        from orchestune.ledger.active_records import ActiveWorktree
+
+        base_active = _active(pid=None, started_at=1_000.0, external_id=None)
+        active = ActiveWorktree.from_records(
+            core=base_active.core,
+            launch=replace(
+                base_active.launch,
+                execution_origin="external_unmanaged",
+                observed_pr_number=315,
+            ),
+            claim=base_active.claim,
+            completion=base_active.completion,
+        )
+        task = _task(status_labels=("status:in-progress",))
+        open_pr = PrRecord(
+            number=315,
+            head_ref=active.core.branch,
+            changed_files=(),
+            closes_issue_numbers=(active.core.issue_number,),
+            state="OPEN",
+        )
+        fake_forge.list_prs.return_value = [open_pr]
+        ctx = _ctx(forge=fake_forge, prs=[open_pr])
+
+        from orchestune.dispatch.gc import rule_chain
+
+        with patch.object(rule_chain, "_resolve_cloud_completion") as mock_cloud:
+            resolution = _resolve_completion(ctx, "1", active, task)
+
+        mock_cloud.assert_not_called()
+        assert resolution.state == "ready"
+        assert resolution.completion_active is not None
+        assert resolution.completion_active.launch.observed_pr_number == 315

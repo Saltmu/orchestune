@@ -24,6 +24,7 @@ from orchestune.dispatch.cycle.events import (
 from orchestune.dispatch.cycle.records import CompletionReceipt
 from orchestune.dispatch.external_execution import (
     is_external_execution,
+    is_managed_external_execution,
     notify_completed_hold,
     send_hold_to_human_review,
 )
@@ -603,8 +604,10 @@ def _resolve_recovered_completion(
             active.with_core(replace(active.core, branch=recovery_pr.head_ref)),
             replace(
                 active.launch,
-                external_id=f"recovered-pr:{recovery_pr.number}",
-                external_url=f"PR#{recovery_pr.number}",
+                external_id=None,
+                external_url=None,
+                execution_origin="external_unmanaged",
+                observed_pr_number=recovery_pr.number,
             ),
         )
     )
@@ -724,10 +727,14 @@ def _resolve_completion(
         return CompletionResolution.ready(active)
     if claim.owner_kind == "interactive":
         return CompletionResolution.pending()
-    if launch.started_at is None and launch.external_id is None:
-        return _resolve_recovered_completion(ctx, key, active, active_task)
-    if launch.external_id is not None:
+    if is_managed_external_execution(active):
         return _resolve_cloud_completion(ctx, key, active, active_task)
+    if (
+        launch.started_at is None
+        or launch.observed_pr_number is not None
+        or launch.execution_origin == "external_unmanaged"
+    ):
+        return _resolve_recovered_completion(ctx, key, active, active_task)
     return _resolve_local_completion(ctx, key, active, active_task)
 
 

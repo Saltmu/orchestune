@@ -59,6 +59,7 @@ from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.external_execution import probe_runtime_status
 from orchestune.infra.process_utils import is_process_alive
 from orchestune.labels import StatusLabel
+from orchestune.ledger.active_records import is_managed_external_execution
 from orchestune.ledger.completion_reservations import completion_mutation_blocked_fresh
 from orchestune.ledger.run_state import ActiveWorktree, RunState
 from orchestune.models import IssueRecord, PrRecord
@@ -248,16 +249,17 @@ def execution_record_from_active(active: ActiveWorktree) -> ExecutionRecord:
     core = active.core
     launch = active.launch
     claim = active.claim
+    managed_external = is_managed_external_execution(active)
     return ExecutionRecord(
         issue_number=core.issue_number,
         branch=core.branch,
         worktree_path=core.worktree_path,
         pid=launch.pid,
-        external_id=launch.external_id,
+        external_id=launch.external_id if managed_external else None,
         started_at=launch.started_at,
         kind=(
             EXECUTION_KIND_CLOUD
-            if launch.external_id is not None
+            if managed_external
             else EXECUTION_KIND_LOCAL
             if launch.pid is not None
             else None
@@ -348,6 +350,7 @@ def _handleless_orphan(
         HANDLELESS_EXECUTION_ORPHAN in finding_codes
         and launch.pid is None
         and launch.external_id is None
+        and launch.observed_pr_number is None
         and launch.started_at is None
         and not os.path.exists(core.worktree_path)
         and config.zombie_gc
@@ -367,6 +370,7 @@ def _dispatch_prelaunch_orphan(
         and config.zombie_gc
         and launch.pid is None
         and launch.external_id is None
+        and launch.observed_pr_number is None
         and launch.started_at is None
         and os.path.exists(core.worktree_path)
         and claim.owner_kind == "dispatch"
@@ -502,7 +506,8 @@ def consistency_scope_order(scope: ConsistencyScope) -> int:
 
 def restorable_active(candidate: ActiveWorktree) -> bool:
     return (
-        candidate.launch.external_id is not None
+        is_managed_external_execution(candidate)
+        or candidate.launch.observed_pr_number is not None
         or candidate.claim.owner_kind == "interactive"
     )
 
