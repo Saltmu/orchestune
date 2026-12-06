@@ -229,6 +229,17 @@ class TaskBranchSource:
             or self.canonical_state(legacy) is CanonicalBranchState.ABSENT
         )
 
+    def _pr_head_branch_absent(self, task: Task, canonical: str, head_ref: str) -> bool:
+        legacy = build_task_branch_name(
+            task.issue_number,
+            task.subtask_id,
+            prefix=CLOUD_ROUTINE_TASK_BRANCH_PREFIX,
+        )
+        return (
+            head_ref in (canonical, legacy)
+            or self.canonical_state(head_ref) is CanonicalBranchState.ABSENT
+        )
+
     def _reopened_at_provider(
         self, issue_number: int
     ) -> Callable[[], tuple[str | None, bool]]:
@@ -282,6 +293,8 @@ class TaskBranchSource:
             return None
         best_pr = max(verified, key=lambda pr: (pr.merged_at, pr.number))
         if self.canonical_state(canonical) is not CanonicalBranchState.ABSENT:
+            return None
+        if not self._pr_head_branch_absent(task, canonical, best_pr.head_ref):
             return None
         resolution = TaskBranchResolution(
             issue_number=task.issue_number,

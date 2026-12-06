@@ -629,6 +629,50 @@ def test_resolve_and_fetch_absent_branch_fails_closed_when_legacy_not_absent(
     fake_forge.list_merged_prs_for_base.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("head_state", "expect_merged"),
+    [
+        (False, True),
+        (True, False),
+        (RuntimeError("indeterminate"), False),
+    ],
+)
+def test_resolve_and_fetch_absent_branch_checks_noncanonical_pr_head_absence(
+    tmp_path, fake_forge, head_state: bool | Exception, expect_merged: bool
+) -> None:
+    import subprocess
+    from unittest.mock import patch
+
+    from orchestune.integrator import task_branch_source
+
+    fake_forge.branch_exists.side_effect = [False, False, False, head_state]
+    fake_forge.get_issue.return_value = _parent_issue(42, 100)
+    fake_forge.list_merged_prs_for_base.return_value = [
+        _merged_pr(head_ref="codex/issue-42-task-a")
+    ]
+    fake_forge.is_merge_commit_reachable_from.return_value = True
+
+    src = _source(fake_forge, (), tmp_path)
+    with patch.object(
+        task_branch_source,
+        "fetch_remote_branch",
+        autospec=True,
+        side_effect=subprocess.CalledProcessError(1, ["fetch"], stderr=b"missing"),
+    ):
+        resolution, already_merged, source_sha, _error = src.resolve_and_fetch(
+            _task(), "parent/issue-100"
+        )
+
+    if expect_merged:
+        assert resolution is not None
+        assert already_merged is True
+        assert source_sha == "b" * 40
+    else:
+        assert resolution is None
+        assert already_merged is False
+        assert source_sha is None
+
+
 def test_resolve_and_fetch_present_branch_does_not_list_merged_prs(
     tmp_path, fake_forge
 ) -> None:
