@@ -867,3 +867,177 @@ def test_reconciliation_defers_close_when_merged_notice_delivery_is_deferred():
     forge.remove_label.assert_called_once_with(101, StatusLabel.QUEUED)
     forge.close_issue.assert_not_called()
     assert result.held_issue_numbers == {101}
+
+
+class TestSameCycleExternalLockSkip:
+    """#2254: prior_parent_merge で同一サイクル完了した Issue へ external-lock を誤付与しない。"""
+
+    @staticmethod
+    def _build_cycle_context(
+        tmp_path,
+        *,
+        task: Task,
+        prs: list[PrRecord],
+        prior_completed: frozenset[int],
+        forge: MagicMock,
+    ):
+        from orchestune.dispatch.config.model import DispatcherConfig
+        from orchestune.dispatch.cycle.actions import CycleActionAdapter
+        from orchestune.dispatch.rules import CycleContext
+        from orchestune.ledger.run_state import RunState
+
+        run_state = RunState(active_worktrees={})
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=tmp_path / "run_state.json",
+            worktree_root=tmp_path / "worktrees",
+            apply=True,
+            forge=forge,
+        )
+        actions = CycleActionAdapter(run_state, config, now=0.0)
+        ctx = CycleContext(
+            run_state=run_state,
+            tasks_by_issue={task.issue_number: task},
+            dependency_resolution={},
+            ci_passed_pr_issue_numbers=set(),
+            changes_requested_issue_numbers=set(),
+            branch_by_issue_number={},
+            prs=prs,
+            config=config,
+            prior_parent_merge_completed_issue_numbers=prior_completed,
+            actions=actions,
+        )
+        actions.bind_context(ctx)
+        return ctx
+
+    def test_same_cycle_completed_issue_skips_external_lock_and_comment(self, tmp_path):
+        from unittest.mock import patch
+
+        issue = _issue()
+        forge = _forge_for_reconciliation(issue)
+        forge.list_all_issue_comments.return_value = []
+        stale_task = dataclasses.replace(_task(), footprint=("src/shared.py",))
+
+        reconcile_result = reconcile_prior_parent_merges(
+            forge, {101: stale_task}, apply=True, issues_by_number={101: issue}
+        )
+        assert reconcile_result.completed_issue_numbers == {101}
+        forge.add_label.reset_mock()
+        forge.create_issue_comment.reset_mock()
+
+        conflicting_pr = PrRecord(
+            number=2246,
+            head_ref="claude/issue-999-other",
+            changed_files=("src/shared.py",),
+            state="OPEN",
+            base_ref="parent/issue-100",
+        )
+        ctx = self._build_cycle_context(
+            tmp_path,
+            task=stale_task,
+            prs=[conflicting_pr],
+            prior_completed=frozenset(reconcile_result.completed_issue_numbers),
+            forge=forge,
+        )
+        with patch(
+            "orchestune.dispatch.phase.rebase.list_remote_branches", return_value=[]
+        ):
+            lock_result = ctx.scan_external_locks()
+
+        assert lock_result.to_lock == []
+        assert lock_result.to_unlock == []
+        assert lock_result.conflicts == {}
+        forge.add_label.assert_not_called()
+        forge.create_issue_comment.assert_not_called()
+
+    def test_same_cycle_completed_issue_unlocks_existing_lock_without_requeue(
+        self, tmp_path
+    ):
+        from unittest.mock import patch
+
+        issue = dataclasses.replace(
+            _issue(), labels=(StatusLabel.QUEUED, StatusLabel.EXTERNAL_LOCK)
+        )
+        forge = _forge_for_reconciliation(issue)
+        forge.list_all_issue_comments.return_value = []
+        stale_locked_task = dataclasses.replace(
+            _task(),
+            footprint=("src/shared.py",),
+            status_labels=(StatusLabel.QUEUED, StatusLabel.EXTERNAL_LOCK),
+        )
+
+        reconcile_result = reconcile_prior_parent_merges(
+            forge, {101: stale_locked_task}, apply=True, issues_by_number={101: issue}
+        )
+        assert reconcile_result.completed_issue_numbers == {101}
+        forge.add_label.reset_mock()
+        forge.remove_label.reset_mock()
+
+        conflicting_pr = PrRecord(
+            number=2246,
+            head_ref="claude/issue-999-other",
+            changed_files=("src/shared.py",),
+            state="OPEN",
+            base_ref="parent/issue-100",
+        )
+        ctx = self._build_cycle_context(
+            tmp_path,
+            task=stale_locked_task,
+            prs=[conflicting_pr],
+            prior_completed=frozenset(reconcile_result.completed_issue_numbers),
+            forge=forge,
+        )
+        with patch(
+            "orchestune.dispatch.phase.rebase.list_remote_branches", return_value=[]
+        ):
+            lock_result = ctx.scan_external_locks()
+
+        assert lock_result.to_lock == []
+        assert [t.issue_number for t in lock_result.to_unlock] == [101]
+        assert lock_result.conflicts == {}
+        forge.remove_label.assert_called_once_with(101, StatusLabel.EXTERNAL_LOCK)
+        forge.add_label.assert_not_called()
+
+    @pytest.mark.parametrize("mode", ["indeterminate", "repair_failed"])
+    def test_non_completed_issue_is_not_excluded_from_external_lock(
+        self, tmp_path, mode
+    ):
+        from unittest.mock import patch
+
+        issue = _issue()
+        forge = _forge_for_reconciliation(issue)
+        if mode == "indeterminate":
+            forge.list_merged_prs_for_base.side_effect = RuntimeError("API failure")
+        else:
+            forge.close_issue.side_effect = RuntimeError("close failed")
+        task = dataclasses.replace(_task(), footprint=("src/shared.py",))
+
+        reconcile_result = reconcile_prior_parent_merges(
+            forge, {101: task}, apply=True, issues_by_number={101: issue}
+        )
+        assert reconcile_result.completed_issue_numbers == set()
+        forge.add_label.reset_mock()
+
+        conflicting_pr = PrRecord(
+            number=2246,
+            head_ref="claude/issue-999-other",
+            changed_files=("src/shared.py",),
+            state="OPEN",
+            base_ref="parent/issue-100",
+        )
+        ctx = self._build_cycle_context(
+            tmp_path,
+            task=task,
+            prs=[conflicting_pr],
+            prior_completed=frozenset(reconcile_result.completed_issue_numbers),
+            forge=forge,
+        )
+        with patch(
+            "orchestune.dispatch.phase.rebase.list_remote_branches", return_value=[]
+        ):
+            lock_result = ctx.scan_external_locks()
+
+        assert [t.issue_number for t in lock_result.to_lock] == [101]
+        assert set(lock_result.conflicts) == {101}
+        forge.add_label.assert_called_once_with(101, StatusLabel.EXTERNAL_LOCK)

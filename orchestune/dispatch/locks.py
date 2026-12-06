@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Protocol
 
@@ -420,6 +420,17 @@ def _scan_single_task_conflicts(
     )
 
 
+def _is_terminal_for_external_lock(
+    task: TaskMetadata,
+    completed_issue_numbers: Collection[int],
+) -> bool:
+    return (
+        StatusLabel.DONE in task.status_labels
+        or StatusLabel.NOT_NEEDED in task.status_labels
+        or task.issue_number in completed_issue_numbers
+    )
+
+
 def scan_external_locks(
     queued_tasks: list[TaskMetadata],
     remote_branches: Iterable[tuple[str, tuple[str, ...] | None]],
@@ -432,6 +443,7 @@ def scan_external_locks(
     ]
     | None = None,
     distributed_occupancies: DistributedOccupancySnapshot | None = None,
+    completed_issue_numbers: Collection[int] = (),
 ) -> ExternalLockScanResult:
     """`view`(#869)は`depends_on`の依存識別・実効状態(`DependencyAssessment`)・
     正規branchの参照に使う。実運用(`phase.rebase._decide_external_lock_sync`)
@@ -441,6 +453,7 @@ def scan_external_locks(
     SHAは観測時点のもの（検証後の同時pushを原子的に防ぐ契約ではない）。
     """
     active_set = set(active_branches)
+    completed_set = frozenset(completed_issue_numbers)
     branch_footprints, unknown_branches = _collect_branch_footprints(
         remote_branches, active_set
     )
@@ -449,10 +462,7 @@ def scan_external_locks(
     conflicts_by_issue: dict[int, tuple[ExternalLockConflict, ...]] = {}
     for task in queued_tasks:
         currently_locked = StatusLabel.EXTERNAL_LOCK in task.status_labels
-        if (
-            StatusLabel.DONE in task.status_labels
-            or StatusLabel.NOT_NEEDED in task.status_labels
-        ):
+        if _is_terminal_for_external_lock(task, completed_set):
             if currently_locked:
                 to_unlock.append(task)
             continue
