@@ -1558,7 +1558,7 @@ def test_run_attempt_cleanup_early_return_and_fail_closed(tmp_path: Path, monkey
     assert cleaner_calls == 0
     assert forge.list_notice_trusted_authors.call_count == 0
 
-    # 2. Single healthy REVIEW_PENDING attempt with matching ref -> early return
+    # 2. Single healthy REVIEW_PENDING attempt runs AttemptCleaner (successor announcement safety)
     healthy = OpenAttempt(
         pr_number=1813,
         temp_branch="integrator/parent-1230/attempt-1",
@@ -1575,7 +1575,7 @@ def test_run_attempt_cleanup_early_return_and_fail_closed(tmp_path: Path, monkey
         open_attempts=[healthy],
     )
     assert res2 == []
-    assert cleaner_calls == 0
+    assert cleaner_calls == 1
 
     # 3. Fail-closed cases: INVALIDATED, >1 attempts, orphaned ref, list_refs=None, open_attempts=None
     invalidated = OpenAttempt(

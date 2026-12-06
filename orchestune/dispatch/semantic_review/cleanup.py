@@ -23,10 +23,7 @@ from orchestune.integrator.attempt_cleanup import (
     CleanupClaims,
     RemoteRefPorts,
 )
-from orchestune.review.semantic_gate import (
-    SemanticReviewPhase,
-    SemanticReviewStateV1,
-)
+from orchestune.review.semantic_gate import SemanticReviewStateV1
 
 #: Poll answer for a finished job whose output branch can no longer be fetched.
 _ARTIFACT_GONE = "artifact_pending"
@@ -69,20 +66,12 @@ def _can_skip_attempt_cleanup(
     repository_root: Path,
     parent_issue_number: int,
 ) -> bool:
-    if open_attempts is None or len(open_attempts) > 1:
+    if open_attempts is None or len(open_attempts) != 0:
         return False
-    for attempt in open_attempts:
-        if (
-            attempt.state_error is not None
-            or attempt.state is None
-            or attempt.state.phase == SemanticReviewPhase.INVALIDATED
-        ):
-            return False
     remote_refs = ref_ports.list_refs(repository_root, parent_issue_number)
     if remote_refs is None:
         return False
-    healthy_branches = {attempt.temp_branch for attempt in open_attempts}
-    return set(remote_refs).issubset(healthy_branches)
+    return len(remote_refs) == 0
 
 
 def run_attempt_cleanup(
