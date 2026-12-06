@@ -960,6 +960,7 @@ class TestIgnorePatternsAndLaunchBatching:
     ):
         from orchestune.claim.contracts import ClaimOutcome
         from orchestune.dispatch.execution_profiles import ExecutionSelection
+        from orchestune.dispatch.launch import service as launch_service
         from orchestune.dispatch.launch.service import (
             TaskLaunchPlan,
             _apply_task_launches,
@@ -1022,24 +1023,25 @@ class TestIgnorePatternsAndLaunchBatching:
             )
 
         with (
-            patch(
-                "orchestune.dispatch.launch.service.build_cost_model",
+            patch.object(
+                launch_service,
+                "build_cost_model",
                 wraps=__import__(
                     "orchestune.dispatch.cost_model", fromlist=["build_cost_model"]
                 ).build_cost_model,
             ) as mock_cost_model,
-            patch(
-                "orchestune.dispatch.launch.service.prepare_journaled_target",
+            patch.object(
+                launch_service,
+                "prepare_journaled_target",
                 side_effect=lambda p, rs, n, c, commit: target,
             ),
-            patch(
-                "orchestune.dispatch.launch.service._try_launch_with_progress",
+            patch.object(
+                launch_service,
+                "_try_launch_with_progress",
                 side_effect=fake_launch,
             ),
-            patch(
-                "orchestune.dispatch.launch.service.transition_status_label"
-            ) as mock_transition,
-            patch("orchestune.dispatch.launch.service.save_run_state") as mock_save,
+            patch.object(launch_service, "transition_status_label") as mock_transition,
+            patch.object(launch_service, "save_run_state") as mock_save,
         ):
             launched = _apply_task_launches(
                 plans,
@@ -1062,6 +1064,7 @@ class TestIgnorePatternsAndLaunchBatching:
     ):
         from orchestune.claim.contracts import ClaimOutcome
         from orchestune.dispatch.execution_profiles import ExecutionSelection
+        from orchestune.dispatch.launch import service as launch_service
         from orchestune.dispatch.launch.service import (
             TaskLaunchPlan,
             _apply_task_launches,
@@ -1142,15 +1145,17 @@ class TestIgnorePatternsAndLaunchBatching:
             )
 
         with (
-            patch(
-                "orchestune.dispatch.launch.service.prepare_journaled_target",
+            patch.object(
+                launch_service,
+                "prepare_journaled_target",
                 side_effect=lambda p, rs, n, c, commit: target,
             ),
-            patch(
-                "orchestune.dispatch.launch.service._try_launch_with_progress",
+            patch.object(
+                launch_service,
+                "_try_launch_with_progress",
                 side_effect=fake_launch,
             ),
-            patch("orchestune.dispatch.launch.service.save_run_state") as mock_save,
+            patch.object(launch_service, "save_run_state") as mock_save,
         ):
             launched = _apply_task_launches(
                 plans,
@@ -1170,6 +1175,7 @@ class TestIgnorePatternsAndLaunchBatching:
     def test_is_pr_duplicate_update_and_batch_ls_remote(self):
         from subprocess import CompletedProcess
 
+        from orchestune.dispatch.launch import service as launch_service
         from orchestune.dispatch.launch.service import (
             _decide_duplicate_candidates,
             _is_pr_duplicate_update,
@@ -1189,7 +1195,7 @@ class TestIgnorePatternsAndLaunchBatching:
         )
         t10 = _task(issue_number=10, subtask_id="t10")
 
-        with patch("orchestune.dispatch.launch.service.run_git") as mock_git:
+        with patch.object(launch_service, "run_git") as mock_git:
             assert _is_pr_duplicate_update(pr_with_sha, t10, [cw1]) is False
             assert mock_git.call_count == 0
 
@@ -1220,8 +1226,9 @@ class TestIgnorePatternsAndLaunchBatching:
         res11.pr = pr11_no_sha
         ctx.branch_resolution = lambda num: res10 if num == 10 else res11
 
-        with patch(
-            "orchestune.dispatch.launch.service.run_git",
+        with patch.object(
+            launch_service,
+            "run_git",
             return_value=CompletedProcess(
                 args=[],
                 returncode=0,
@@ -1234,8 +1241,9 @@ class TestIgnorePatternsAndLaunchBatching:
             assert all(not d.is_duplicate for d in decisions)
 
         # ls-remote failure -> fail-closed (True)
-        with patch(
-            "orchestune.dispatch.launch.service.run_git",
+        with patch.object(
+            launch_service,
+            "run_git",
             side_effect=RuntimeError("git error"),
         ):
             decisions_err = _decide_duplicate_candidates([t10, t11], ctx, [cw1, cw2])
@@ -1246,6 +1254,7 @@ class TestIgnorePatternsAndLaunchBatching:
     ):
         from orchestune.claim.contracts import ClaimOutcome
         from orchestune.dispatch.execution_profiles import ExecutionSelection
+        from orchestune.dispatch.launch import service as launch_service
         from orchestune.dispatch.launch.service import (
             TaskLaunchPlan,
             _apply_task_launches,
@@ -1318,17 +1327,19 @@ class TestIgnorePatternsAndLaunchBatching:
             )
 
         with (
-            patch(
-                "orchestune.dispatch.launch.service.prepare_journaled_target",
+            patch.object(
+                launch_service,
+                "prepare_journaled_target",
                 side_effect=fake_prepare,
             ),
-            patch(
-                "orchestune.dispatch.launch.service._try_launch_with_progress",
+            patch.object(
+                launch_service,
+                "_try_launch_with_progress",
                 side_effect=fake_launch,
             ),
-            patch("orchestune.dispatch.launch.service.save_run_state"),
-            patch(
-                "orchestune.dispatch.launch.service._release_launch_reservations_batch"
+            patch.object(launch_service, "save_run_state"),
+            patch.object(
+                launch_service, "_release_launch_reservations_batch"
             ) as mock_release,
         ):
             launched = _apply_task_launches(
@@ -1347,6 +1358,7 @@ class TestIgnorePatternsAndLaunchBatching:
     ):
         import re
 
+        from orchestune.dispatch.phase import scheduling as scheduling_phase
         from orchestune.dispatch.phase.scheduling import _filter_distributed_conflicts
 
         patterns = (re.compile(r"(^|/)package\.json$"),)
@@ -1375,12 +1387,12 @@ class TestIgnorePatternsAndLaunchBatching:
         )
         skips = []
         with (
-            patch(
-                "orchestune.dispatch.phase.scheduling.resolve_dispatch_repo_root",
-                return_value=tmp_path,
+            patch.object(
+                scheduling_phase, "resolve_dispatch_repo_root", return_value=tmp_path
             ),
-            patch(
-                "orchestune.dispatch.phase.scheduling._read_remote_leases_safe",
+            patch.object(
+                scheduling_phase,
+                "_read_remote_leases_safe",
                 return_value=((), None),
             ),
         ):
