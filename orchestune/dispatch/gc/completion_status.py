@@ -45,6 +45,16 @@ class _GcCycleCache:
     )
     all_prs: tuple[PrRecord, ...] | None = None
 
+    def invalidate_issue(self, issue_number: int) -> None:
+        self.issue_comments.pop(issue_number, None)
+        stale_keys = [
+            key
+            for key, res in self.outcome_lookups.items()
+            if key[0] == issue_number and res.state is OutcomeLookupState.ABSENT
+        ]
+        for key in stale_keys:
+            self.outcome_lookups.pop(key, None)
+
 
 def _get_cached_all_prs(
     forge: Forge, cache: _GcCycleCache | None = None

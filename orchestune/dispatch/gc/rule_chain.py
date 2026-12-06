@@ -794,10 +794,10 @@ def _resolve_local_completion(
 ) -> CompletionResolution:
     if not _is_worktree_complete(active, ctx.config):
         return CompletionResolution.pending()
+    cache = _gc_cache_for(ctx)
+    cache.invalidate_issue(active.core.issue_number)
     failures: list[ForgeFailure] = []
-    status = _local_pr_completion_status(
-        active, ctx.config, failures, cache=_gc_cache_for(ctx)
-    )
+    status = _local_pr_completion_status(active, ctx.config, failures, cache=cache)
     if status == "abandoned":
         return CompletionResolution.resolved(
             _abandoned_worktree_outcome(ctx, key, active, active_task)
