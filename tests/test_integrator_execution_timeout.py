@@ -142,8 +142,13 @@ class TestConfirmedTimeout:
             make_done_issue(2, subtask_id="task-2", depends_on=("task-1",)),
         )
         _git(integrator_env)
-        # task-1 passes CI, task-2 times out: the whole cycle is abandoned.
-        runner = ScriptedRunner(ProcessOutcome.SUCCESS, ProcessOutcome.TIMED_OUT)
+        # Optimistic batch [task-1, task-2] fails CI, then bisect runs task-1
+        # (passes) and task-2 (times out): the whole cycle is abandoned.
+        runner = ScriptedRunner(
+            ProcessOutcome.NONZERO_EXIT,
+            ProcessOutcome.SUCCESS,
+            ProcessOutcome.TIMED_OUT,
+        )
 
         res = _integrator(tmp_path, runner).run()
 
@@ -363,12 +368,19 @@ class TestBounds:
         _git(integrator_env)
         limits: list[float] = []
 
+        def slow_ci_fail(spec: ManagedProcessSpec) -> ManagedProcessResult:
+            limits.append(spec.timeout_seconds)
+            clock[0] += 40
+            return _result(spec, ProcessOutcome.NONZERO_EXIT)
+
         def slow_ci(spec: ManagedProcessSpec) -> ManagedProcessResult:
             limits.append(spec.timeout_seconds)
             clock[0] += 40
             return _result(spec, ProcessOutcome.SUCCESS)
 
-        runner = ScriptedRunner(slow_ci, slow_ci, slow_ci)
+        # Optimistic batch fails (100s -> 60s), bisect task-1 passes (60s -> 20s),
+        # bisect [task-2, task-3] gets 20s and runs out of cycle time at push guard.
+        runner = ScriptedRunner(slow_ci_fail, slow_ci, slow_ci)
 
         res = _integrator(
             tmp_path,

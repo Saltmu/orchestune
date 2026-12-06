@@ -416,3 +416,126 @@ class TestAutoRebaseResolutionAndDeferredLockSplit:
         assert run_state.active_worktrees["1"].launch.launch_phase == "rebasing"
         mock_kill.assert_called_once_with(4_200_555, 9)
         mock_save.assert_not_called()
+
+    def test_rebasing_worktree_is_held_out_of_completion_and_rule_fallthrough(
+        self, tmp_path, fake_forge
+    ):
+        from orchestune.dispatch.config.model import DispatcherConfig
+        from orchestune.dispatch.gc.completion import _is_worktree_complete
+        from orchestune.dispatch.rebase import _rule_auto_rebase
+        from orchestune.ledger.run_state import RunState
+        from tests.dispatch_test_support import make_test_active_worktree
+
+        active = make_test_active_worktree(
+            issue_number=1,
+            pid=999_999,
+            started_at=1700000000.0,
+            launch_phase="rebasing",
+            declared_footprint=("a.py",),
+        )
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=tmp_path / "run_state.json",
+            worktree_root=tmp_path / "worktrees",
+            apply=True,
+            forge=fake_forge,
+        )
+
+        assert _is_worktree_complete(active, config) is False
+        rule_ctx = MagicMock(run_state=RunState(active_worktrees={"1": active}))
+        outcome = _rule_auto_rebase(rule_ctx, "1", active, None)
+        assert outcome is not None
+        assert outcome.terminal is True
+
+    def test_commit_auto_rebase_outcome_skips_when_execution_identity_changed(
+        self, tmp_path, fake_forge
+    ):
+        from orchestune.dispatch import rebase as rebase_mod
+        from orchestune.dispatch.config.model import DispatcherConfig
+        from orchestune.dispatch.rebase import (
+            AutoRebaseOutcome,
+            PendingAutoRebase,
+            commit_auto_rebase_outcome,
+        )
+        from orchestune.infra.process_utils import run_state_lock
+        from orchestune.ledger.run_state import RunState
+        from tests.dispatch_test_support import (
+            make_test_active_worktree,
+            make_test_task,
+        )
+
+        run_state_path = tmp_path / "run_state.json"
+        lock_path = run_state_path.with_suffix(".lock")
+        original = make_test_active_worktree(
+            issue_number=1,
+            branch="task/issue-1-old",
+            worktree_path=str(tmp_path / "wt-old"),
+            base_branch="origin/main",
+            pid=4_200_111,
+            launch_phase="rebasing",
+            claim_id="claim-old",
+            declared_footprint=("a.py",),
+        )
+        replacement = make_test_active_worktree(
+            issue_number=1,
+            branch="task/issue-1-new",
+            worktree_path=str(tmp_path / "wt-new"),
+            base_branch="origin/main",
+            pid=4_200_222,
+            launch_phase="launched",
+            claim_id="claim-new",
+            declared_footprint=("a.py",),
+        )
+        rebased = make_test_active_worktree(
+            issue_number=1,
+            branch="task/issue-1-old",
+            worktree_path=str(tmp_path / "wt-old"),
+            base_branch="parent/issue-100",
+            pid=4_200_777,
+            declared_footprint=("a.py",),
+        )
+        task = make_test_task(issue_number=1, footprint=("a.py",))
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=run_state_path,
+            worktree_root=tmp_path / "worktrees",
+            apply=True,
+            forge=fake_forge,
+        )
+        pending = PendingAutoRebase(
+            key="1",
+            issue_number=1,
+            worktree_path=original.core.worktree_path,
+            branch=original.core.branch,
+            parent_branch="parent/issue-100",
+            resolved_parent="origin/parent/issue-100",
+            active_snapshot=original,
+            active_task=task,
+            config=config,
+        )
+        run_state = RunState(active_worktrees={"1": replacement})
+
+        with (
+            patch.object(rebase_mod.os, "kill") as mock_kill,
+            patch.object(rebase_mod, "save_run_state") as mock_save,
+            run_state_lock(lock_path),
+        ):
+            # Success outcome must not overwrite replacement and must stop orphan PID.
+            commit_auto_rebase_outcome(
+                run_state, pending, AutoRebaseOutcome(succeeded=True, rebased=rebased)
+            )
+            # Failure outcome must not delete replacement or mutate labels.
+            commit_auto_rebase_outcome(
+                run_state,
+                pending,
+                AutoRebaseOutcome(succeeded=False, error=RuntimeError("boom")),
+            )
+
+        assert run_state.active_worktrees["1"] is replacement
+        assert replacement.launch.pid == 4_200_222
+        assert replacement.launch.launch_phase == "launched"
+        mock_kill.assert_called_once_with(4_200_777, 9)
+        mock_save.assert_not_called()
+        fake_forge.add_label.assert_not_called()

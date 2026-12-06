@@ -636,6 +636,23 @@ def execute_auto_rebase_unlocked(pending: PendingAutoRebase) -> AutoRebaseOutcom
             return AutoRebaseOutcome(succeeded=False, error=error)
 
 
+def _matches_pending_rebase_target(
+    current: ActiveWorktree, pending: PendingAutoRebase
+) -> bool:
+    expected = pending.active_snapshot
+    return (
+        current.core.issue_number == pending.issue_number
+        and current.core.branch == pending.branch
+        and current.core.worktree_path == pending.worktree_path
+        and current.launch.launch_phase == "rebasing"
+        and current.claim.claim_id == expected.claim.claim_id
+        and current.claim.owner_token_digest == expected.claim.owner_token_digest
+        and current.claim.claimed_at == expected.claim.claimed_at
+        and current.launch.launch_attempt_id == expected.launch.launch_attempt_id
+        and current.launch.pid == expected.launch.pid
+    )
+
+
 def commit_auto_rebase_outcome(
     run_state: RunState,
     pending: PendingAutoRebase,
@@ -645,7 +662,7 @@ def commit_auto_rebase_outcome(
     current = run_state.active_worktrees.get(pending.key)
     if (
         current is None
-        or current.core.issue_number != pending.issue_number
+        or not _matches_pending_rebase_target(current, pending)
         or _has_completion_reservation(run_state, pending.issue_number)
     ):
         logger.warning(
@@ -794,6 +811,8 @@ def _rule_auto_rebase(
     active_task: TaskMetadata | None,
 ) -> ActiveWorktreeRuleOutcome | None:
     """#201: 自動リベース判定＆実行。"""
+    if active.launch.launch_phase == "rebasing":
+        return ActiveWorktreeRuleOutcome(terminal=True)
     if not dispatch_gc.is_process_alive(active.launch.pid):
         return None
     rebase_ctx = RebaseContext(

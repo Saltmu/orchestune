@@ -998,6 +998,7 @@ def _is_worktree_complete(active: ActiveWorktree, config: DispatcherConfig) -> b
             ActiveWorktreeLifecycle.HANDOFF_READY,
         )
         or active.claim.owner_kind == "interactive"
+        or active.launch.launch_phase == "rebasing"
     ):
         return False
     if is_managed_external_execution(active):
