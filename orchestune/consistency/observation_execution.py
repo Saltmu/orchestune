@@ -123,7 +123,7 @@ def _resolve_worktree_path(view: _ExecutionView) -> _Identifier:
     return _Identifier(view.record.worktree_path)
 
 
-def _is_non_cloud_fallback(record: ExecutionRecord) -> bool:
+def _is_non_cloud_record(record: ExecutionRecord) -> bool:
     return record.owner_kind == "interactive" or (
         record.external_id is not None
         and record.external_id.startswith("recovered-pr:")
@@ -136,9 +136,13 @@ def _execution_kind(view: _ExecutionView) -> _Reading:
     record = view.record
     if record is None:
         return _Reading(EXECUTION_KIND_NONE)
+    if _is_non_cloud_record(record):
+        if record.pid is not None:
+            return _Reading(EXECUTION_KIND_LOCAL)
+        return _Reading(EXECUTION_KIND_UNKNOWN, _UNKNOWN, (_NO_EXECUTION_HANDLE,))
     if record.kind in {EXECUTION_KIND_CLOUD, EXECUTION_KIND_LOCAL}:
         return _Reading(record.kind)
-    if record.external_id is not None and not _is_non_cloud_fallback(record):
+    if record.external_id is not None:
         return _Reading(EXECUTION_KIND_CLOUD)
     if record.pid is not None:
         return _Reading(EXECUTION_KIND_LOCAL)
@@ -264,7 +268,7 @@ class ExecutionReader:
         record = view.record
         if record is None or record.external_id is None:
             return _Reading(None)
-        if record.kind != EXECUTION_KIND_CLOUD and _is_non_cloud_fallback(record):
+        if _is_non_cloud_record(record):
             return _Reading(None)
         external_id = record.external_id
         return _read_probe(

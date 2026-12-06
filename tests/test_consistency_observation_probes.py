@@ -665,6 +665,7 @@ def test_build_observed_repository_state_rejects_unexpected_kwargs() -> None:
         )
 
 
+@pytest.mark.parametrize("kind", [None, EXECUTION_KIND_CLOUD])
 @pytest.mark.parametrize(
     "owner_kind,external_id",
     [
@@ -673,6 +674,7 @@ def test_build_observed_repository_state_rejects_unexpected_kwargs() -> None:
     ],
 )
 def test_non_cloud_fallback_skips_external_probe_and_cloud_classification(
+    kind: str | None,
     owner_kind: str | None,
     external_id: str,
 ) -> None:
@@ -682,6 +684,7 @@ def test_non_cloud_fallback_skips_external_probe_and_cloud_classification(
         branch="claude/issue-703",
         worktree_path="worktrees/703",
         pid=None,
+        kind=kind,
         owner_kind=owner_kind,
         external_id=external_id,
     )
