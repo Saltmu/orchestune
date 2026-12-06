@@ -16,6 +16,7 @@ from orchestune.infra.process_utils import assert_run_state_lock_held
 from orchestune.ledger.active_codec import (
     decode_active_worktree,
     encode_active_worktree,
+    parse_execution_origin_fields,
 )
 from orchestune.ledger.active_lifecycle import (
     ActiveWorktreeLifecycle as ActiveWorktreeLifecycle,
@@ -23,12 +24,7 @@ from orchestune.ledger.active_lifecycle import (
 from orchestune.ledger.active_lifecycle import (
     lifecycle as lifecycle,
 )
-from orchestune.ledger.active_records import (
-    EXECUTION_ORIGINS,
-)
-from orchestune.ledger.active_records import (
-    ActiveWorktree as ActiveWorktree,
-)
+from orchestune.ledger.active_records import ActiveWorktree as ActiveWorktree
 from orchestune.ledger.completion_records import (
     CompletionJournalRecord,
     CompletionJournalValue,
@@ -476,11 +472,6 @@ class ActiveWorktreeRecord(_ActiveRequired, total=False):
     completion_handoff_ready: object
 
 
-class _ExecutionOriginFields(TypedDict):
-    execution_origin: str | None
-    observed_pr_number: int | None
-
-
 class _CompletionFields(TypedDict):
     completion_policy_config: object
     completion_id: str | None
@@ -496,15 +487,6 @@ class _LaunchAttribution(TypedDict):
     launch_target: str | None
     launch_log_path: str | None
     launch_log_offset: object
-
-
-class _ActiveLaunchFields(TypedDict):
-    profile: object
-    model: object
-    reasoning_effort: object
-    selection_reason: object
-    launch_attempt_id: object
-    launch_phase: object
 
 
 class _RunStateJson(TypedDict):
@@ -742,31 +724,6 @@ def _launch_attribution_fields(
     }
 
 
-def _execution_origin_fields(
-    value: ActiveWorktreeRecord, key: object
-) -> _ExecutionOriginFields:
-    origin = value.get("execution_origin")
-    if origin is not None and (
-        not isinstance(origin, str) or origin not in EXECUTION_ORIGINS
-    ):
-        raise _active_worktree_schema_error(
-            key, "execution_origin must be a known value or null"
-        )
-    observed_pr_number = value.get("observed_pr_number")
-    if observed_pr_number is not None and (
-        isinstance(observed_pr_number, bool)
-        or not isinstance(observed_pr_number, int)
-        or observed_pr_number <= 0
-    ):
-        raise _active_worktree_schema_error(
-            key, "observed_pr_number must be a positive integer or null"
-        )
-    return {
-        "execution_origin": origin,
-        "observed_pr_number": observed_pr_number,
-    }
-
-
 def _build_active_worktree(
     value: ActiveWorktreeRecord,
     *,
@@ -800,7 +757,7 @@ def _build_active_worktree(
         ),
         **_active_launch_fields(value),
         **_launch_attribution_fields(value, key),
-        **_execution_origin_fields(value, key),
+        **parse_execution_origin_fields(value, key),
         "owner_kind": owner_kind,
         "claim_id": _required_active_string(value, "claim_id", key),
         "claim_stage": claim_stage,
@@ -819,21 +776,18 @@ def _build_active_worktree(
     return active
 
 
-def _active_launch_fields(value: ActiveWorktreeRecord) -> _ActiveLaunchFields:
-    return cast(
-        _ActiveLaunchFields,
-        {
-            name: value.get(name)
-            for name in (
-                "profile",
-                "model",
-                "reasoning_effort",
-                "selection_reason",
-                "launch_attempt_id",
-                "launch_phase",
-            )
-        },
-    )
+def _active_launch_fields(value: ActiveWorktreeRecord) -> dict[str, object]:
+    return {
+        name: value.get(name)
+        for name in (
+            "profile",
+            "model",
+            "reasoning_effort",
+            "selection_reason",
+            "launch_attempt_id",
+            "launch_phase",
+        )
+    }
 
 
 def _parse_active_worktree(key: object, value: object) -> ActiveWorktree:

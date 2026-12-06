@@ -7,6 +7,7 @@ from dataclasses import fields
 from typing import Any
 
 from orchestune.ledger.active_records import (
+    EXECUTION_ORIGINS,
     ActiveCompletionJournal,
     ActiveWorktree,
     ActiveWorktreeCore,
@@ -14,6 +15,32 @@ from orchestune.ledger.active_records import (
     LaunchInfo,
     _thaw_json,
 )
+
+
+def parse_execution_origin_fields(
+    value: Mapping[str, Any], key: object
+) -> dict[str, Any]:
+    origin = value.get("execution_origin")
+    if origin is not None and (
+        not isinstance(origin, str) or origin not in EXECUTION_ORIGINS
+    ):
+        raise ValueError(
+            f"active_worktrees[{key!r}]: execution_origin must be a known value or null"
+        )
+    observed_pr_number = value.get("observed_pr_number")
+    if observed_pr_number is not None and (
+        isinstance(observed_pr_number, bool)
+        or not isinstance(observed_pr_number, int)
+        or observed_pr_number <= 0
+    ):
+        raise ValueError(
+            f"active_worktrees[{key!r}]: observed_pr_number must be a positive integer or null"
+        )
+    return {
+        "execution_origin": origin,
+        "observed_pr_number": observed_pr_number,
+    }
+
 
 # Frozen flat JSON schema order from the T01 post-#1122 compatibility baseline.
 _ACTIVE_FIELD_NAMES = (
