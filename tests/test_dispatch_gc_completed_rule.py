@@ -579,3 +579,45 @@ class TestRuleCompleted:
             resolution = _resolve_completion(ctx, "1", active, task)
 
         assert resolution.state == "pending"
+
+    def test_find_orphaned_pr_uses_remote_ls_remote_for_external_unmanaged(self):
+        from dataclasses import replace
+        from types import SimpleNamespace
+
+        from orchestune.dispatch.gc.orphaned_pr import find_orphaned_pr
+        from orchestune.ledger.active_records import ActiveWorktree
+
+        base_active = _active(pid=None, started_at=None, external_id=None)
+        active = ActiveWorktree.from_records(
+            core=base_active.core,
+            launch=replace(
+                base_active.launch,
+                execution_origin="external_unmanaged",
+                observed_pr_number=317,
+            ),
+            claim=base_active.claim,
+            completion=base_active.completion,
+        )
+        open_pr = PrRecord(
+            number=317,
+            head_ref=active.core.branch,
+            head_sha="deadbeef" * 5,
+            changed_files=(),
+            closes_issue_numbers=(active.core.issue_number,),
+            state="OPEN",
+            is_cross_repository=False,
+        )
+        recorded_args: list[list[str]] = []
+
+        def fake_git(args, **kwargs):
+            recorded_args.append(args)
+            return SimpleNamespace(
+                stdout=f"{open_pr.head_sha}\trefs/heads/{active.core.branch}\n"
+            )
+
+        found = find_orphaned_pr(active, [open_pr], None, fake_git)
+
+        assert found == open_pr
+        assert recorded_args == [
+            ["ls-remote", "--heads", "origin", f"refs/heads/{active.core.branch}"]
+        ]
