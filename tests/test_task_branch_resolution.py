@@ -577,7 +577,7 @@ def test_resolve_and_fetch_absent_branch_fails_closed_on_toctou_reappear(
 
     from orchestune.integrator import task_branch_source
 
-    fake_forge.branch_exists.side_effect = [False, recheck]
+    fake_forge.branch_exists.side_effect = [False, False, recheck]
     fake_forge.get_issue.return_value = _parent_issue(42, 100)
     fake_forge.list_merged_prs_for_base.return_value = [_merged_pr()]
     fake_forge.is_merge_commit_reachable_from.return_value = True
@@ -596,6 +596,37 @@ def test_resolve_and_fetch_absent_branch_fails_closed_on_toctou_reappear(
     assert resolution is None
     assert already_merged is False
     assert source_sha is None
+
+
+@pytest.mark.parametrize("legacy_state", [True, RuntimeError("indeterminate")])
+def test_resolve_and_fetch_absent_branch_fails_closed_when_legacy_not_absent(
+    tmp_path, fake_forge, legacy_state: bool | Exception
+) -> None:
+    import subprocess
+    from unittest.mock import patch
+
+    from orchestune.integrator import task_branch_source
+
+    fake_forge.branch_exists.side_effect = [False, legacy_state]
+    fake_forge.get_issue.return_value = _parent_issue(42, 100)
+    fake_forge.list_merged_prs_for_base.return_value = [_merged_pr()]
+    fake_forge.is_merge_commit_reachable_from.return_value = True
+
+    src = _source(fake_forge, (), tmp_path)
+    with patch.object(
+        task_branch_source,
+        "fetch_remote_branch",
+        autospec=True,
+        side_effect=subprocess.CalledProcessError(1, ["fetch"], stderr=b"missing"),
+    ):
+        resolution, already_merged, source_sha, _error = src.resolve_and_fetch(
+            _task(), "parent/issue-100"
+        )
+
+    assert resolution is None
+    assert already_merged is False
+    assert source_sha is None
+    fake_forge.list_merged_prs_for_base.assert_not_called()
 
 
 def test_resolve_and_fetch_present_branch_does_not_list_merged_prs(

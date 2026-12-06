@@ -218,9 +218,39 @@ class TaskBranchSource:
             return None, True
         return (pr, False) if reachable else (None, False)
 
+    def _legacy_branch_absent(self, task: Task, canonical: str) -> bool:
+        legacy = build_task_branch_name(
+            task.issue_number,
+            task.subtask_id,
+            prefix=CLOUD_ROUTINE_TASK_BRANCH_PREFIX,
+        )
+        return (
+            legacy == canonical
+            or self.canonical_state(legacy) is CanonicalBranchState.ABSENT
+        )
+
+    def _reopened_at_provider(
+        self, issue_number: int
+    ) -> Callable[[], tuple[str | None, bool]]:
+        cache: list[tuple[str | None, bool]] = []
+
+        def get_reopened_at() -> tuple[str | None, bool]:
+            if not cache:
+                try:
+                    cache.append(
+                        (self.forge.get_issue_last_reopened_at(issue_number), True)
+                    )
+                except Exception:  # noqa: BLE001 - boundary: fail closed on reopen lookup failure
+                    cache.append((None, False))
+            return cache[0]
+
+        return get_reopened_at
+
     def _verified_already_merged_absent_branch(
         self, task: Task, canonical: str, base_branch: str
     ) -> tuple[TaskBranchResolution, bool, str | None, str] | None:
+        if not self._legacy_branch_absent(task, canonical):
+            return None
         base_name = self._verified_parent_base(task, base_branch)
         if base_name is None:
             return None
@@ -233,17 +263,7 @@ class TaskBranchSource:
             )
             return None
 
-        reopened_cache: list[tuple[str | None, bool]] = []
-
-        def get_reopened_at() -> tuple[str | None, bool]:
-            if not reopened_cache:
-                try:
-                    reopened_cache.append(
-                        (self.forge.get_issue_last_reopened_at(task.issue_number), True)
-                    )
-                except Exception:  # noqa: BLE001 - boundary: fail closed on reopen lookup failure
-                    reopened_cache.append((None, False))
-            return reopened_cache[0]
+        get_reopened_at = self._reopened_at_provider(task.issue_number)
 
         verified: list[PrRecord] = []
         for pr in prs:
