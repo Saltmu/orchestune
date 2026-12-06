@@ -86,6 +86,9 @@ def active_from_attempt(
         external_url=attempt.external_url,
         launch_attempt_id=attempt.attempt_id,
         launch_phase=attempt.phase,
+        execution_origin=(
+            "dispatch_external" if attempt.external_id is not None else None
+        ),
     )
     if issue is not None:
         # #1280: the same max / OR rule as a normal launch and a run-state recovery.
@@ -168,6 +171,8 @@ def _resolve_restored_active_args(
             model=kwargs.pop("model", None),
             reasoning_effort=kwargs.pop("reasoning_effort", None),
             selection_reason=kwargs.pop("selection_reason", None),
+            execution_origin=kwargs.pop("execution_origin", None),
+            observed_pr_number=kwargs.pop("observed_pr_number", None),
         )
     if claim is None:
         claim = RestoredClaimIdentity(

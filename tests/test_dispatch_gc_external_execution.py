@@ -446,3 +446,188 @@ def test_stale_reclaim_hold_with_stale_snapshot_and_live_done_does_not_escalate(
     fake_forge.add_label.assert_not_called()
     fake_forge.remove_label.assert_not_called()
     fake_forge.add_comment.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        (
+            {
+                "owner_kind": "interactive",
+                "external_id": "sess-1",
+                "execution_origin": "dispatch_external",
+            },
+            False,
+        ),
+        (
+            {
+                "owner_kind": "dispatch",
+                "external_id": "sess-1",
+                "execution_origin": "dispatch_external",
+            },
+            True,
+        ),
+        (
+            {
+                "owner_kind": "dispatch",
+                "external_id": None,
+                "execution_origin": "dispatch_external",
+            },
+            False,
+        ),
+        (
+            {
+                "owner_kind": "dispatch",
+                "external_id": "2204",
+                "execution_origin": "external_unmanaged",
+            },
+            False,
+        ),
+        (
+            {
+                "owner_kind": "dispatch",
+                "external_id": "2204",
+                "execution_origin": "dispatch_local",
+            },
+            False,
+        ),
+        (
+            {
+                "owner_kind": "dispatch",
+                "external_id": "recovered-pr:2204",
+                "execution_origin": None,
+            },
+            False,
+        ),
+        (
+            {
+                "owner_kind": "dispatch",
+                "external_id": "2204",
+                "external_url": "PR#2204",
+                "execution_origin": None,
+                "launch_attempt_id": None,
+                "launch_target": None,
+                "launch_phase": None,
+            },
+            False,
+        ),
+        (
+            {
+                "owner_kind": "dispatch",
+                "external_id": "2204",
+                "external_url": "PR#2204",
+                "execution_origin": None,
+                "launch_attempt_id": "att-1",
+            },
+            True,
+        ),
+        (
+            {
+                "owner_kind": "dispatch",
+                "external_id": "cloud-run-abc",
+                "external_url": "https://example.test/runs/abc",
+                "execution_origin": None,
+            },
+            True,
+        ),
+    ],
+)
+def test_is_managed_external_execution_branches(tmp_path, overrides, expected):
+    from orchestune.dispatch.external_execution import (
+        is_external_execution,
+        is_managed_external_execution,
+    )
+    from orchestune.ledger.active_records import (
+        is_managed_external_execution as ledger_is_managed_external_execution,
+    )
+    from tests.dispatch_test_support import replace_flat
+
+    active = replace_flat(_active(worktree_path=str(tmp_path / "wt")), **overrides)
+    assert is_managed_external_execution(active) is expected
+    assert ledger_is_managed_external_execution(active) is expected
+    assert is_external_execution(active) is expected
+
+
+@pytest.mark.parametrize(
+    ("pid", "external_id", "expected_origin"),
+    [
+        (None, "cloud-sess-1", "dispatch_external"),
+        (12345, None, "dispatch_local"),
+        (None, None, None),
+    ],
+)
+def test_build_active_worktree_from_launch_sets_execution_origin(
+    tmp_path, fake_forge, pid, external_id, expected_origin
+):
+    from types import SimpleNamespace
+
+    from orchestune.dispatch.launch.service import (
+        TaskLaunchPlan,
+        _build_active_worktree_from_launch,
+    )
+
+    config = _config(tmp_path, fake_forge)
+    reservation = _active(issue_number=280, worktree_path=str(tmp_path / "wt"))
+    run_state = RunState(active_worktrees={"280": reservation})
+    task = SimpleNamespace(
+        issue_number=280,
+        subtask_id="task-a",
+        title="Test",
+        footprint=["orchestune/a.py"],
+        execution_profile=None,
+        status_labels=(),
+    )
+    plan = TaskLaunchPlan(
+        task=task,
+        branch_name="task/issue-280",
+        base_branch_for_launch="origin/main",
+        base_branch_for_state="origin/main",
+    )
+    launch = SimpleNamespace(
+        pid=pid,
+        dispatch_started_at=10.0,
+        external_id=external_id,
+        external_url="https://example.test/1" if external_id else None,
+        launch_attempt_id="att-1" if external_id else None,
+        launch_target=None,
+        launch_log_path=None,
+        launch_log_offset=None,
+        branch="task/issue-280",
+        worktree_path=str(tmp_path / "wt"),
+        base_ref="origin/main",
+    )
+
+    built = _build_active_worktree_from_launch(
+        task, plan, launch, run_state, 10.0, config
+    )
+    assert built.launch.execution_origin == expected_origin
+
+
+def test_active_from_attempt_sets_dispatch_external_origin(tmp_path, fake_forge):
+    from types import SimpleNamespace
+
+    from orchestune.dispatch.attempt_record import LaunchAttempt
+    from orchestune.dispatch.launch.attempts import active_from_attempt
+
+    config = _config(tmp_path, fake_forge)
+    fake_forge.get_issue.return_value = None
+    task = SimpleNamespace(
+        issue_number=280,
+        subtask_id="task-a",
+        title="Test",
+        footprint=["orchestune/a.py"],
+        execution_profile=None,
+        status_labels=(),
+    )
+    attempt = LaunchAttempt(
+        attempt_id="att-1",
+        target="cloud",
+        phase="launched",
+        branch="task/issue-280",
+        base_branch="origin/main",
+        started_at=10.0,
+        external_id="cloud-sess-1",
+        external_url="https://example.test/1",
+    )
+    active = active_from_attempt(attempt, task, config)
+    assert active.launch.execution_origin == "dispatch_external"

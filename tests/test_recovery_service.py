@@ -307,6 +307,8 @@ def test_release_receipt_keeps_the_flat_active_snapshot_shape(local_claim):
         "launch_log_offset",
         "adopted_pr_number",
         "adopted_pr_head_sha",
+        "execution_origin",
+        "observed_pr_number",
     }
     assert tuple(snapshot) == tuple(
         name for name in _ACTIVE_FIELD_NAMES if name not in attribution

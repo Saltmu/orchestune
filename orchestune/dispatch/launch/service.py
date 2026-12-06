@@ -480,6 +480,14 @@ def _launch_attribution(launch) -> tuple[str | None, str | None, int | None]:
     )
 
 
+def _launch_execution_origin(launch: Any) -> str | None:
+    if launch.external_id is not None:
+        return "dispatch_external"
+    if launch.pid is not None:
+        return "dispatch_local"
+    return None
+
+
 def _build_active_worktree_from_launch(
     task: TaskMetadata,
     plan: TaskLaunchPlan,
@@ -495,6 +503,7 @@ def _build_active_worktree_from_launch(
         )
 
     launch_target, launch_log_path, launch_log_offset = _launch_attribution(launch)
+    execution_origin = _launch_execution_origin(launch)
     launch_info = LaunchInfo(
         pid=launch.pid,
         started_at=launch.dispatch_started_at or now,
@@ -509,6 +518,7 @@ def _build_active_worktree_from_launch(
         launch_target=launch_target,
         launch_log_path=launch_log_path,
         launch_log_offset=launch_log_offset,
+        execution_origin=execution_origin,
     )
     launch_info = launch_info_with_selection(
         launch_info,
