@@ -123,6 +123,13 @@ def _resolve_worktree_path(view: _ExecutionView) -> _Identifier:
     return _Identifier(view.record.worktree_path)
 
 
+def _is_non_cloud_fallback(record: ExecutionRecord) -> bool:
+    return record.owner_kind == "interactive" or (
+        record.external_id is not None
+        and record.external_id.startswith("recovered-pr:")
+    )
+
+
 def _execution_kind(view: _ExecutionView) -> _Reading:
     if view.ambiguous:
         return _Reading(None, _UNKNOWN, view.ambiguity)
@@ -131,7 +138,7 @@ def _execution_kind(view: _ExecutionView) -> _Reading:
         return _Reading(EXECUTION_KIND_NONE)
     if record.kind in {EXECUTION_KIND_CLOUD, EXECUTION_KIND_LOCAL}:
         return _Reading(record.kind)
-    if record.external_id is not None:
+    if record.external_id is not None and not _is_non_cloud_fallback(record):
         return _Reading(EXECUTION_KIND_CLOUD)
     if record.pid is not None:
         return _Reading(EXECUTION_KIND_LOCAL)
@@ -242,7 +249,7 @@ class ExecutionReader:
         record = view.record
         if record is None:
             return _Reading(None)
-        if record.kind == EXECUTION_KIND_CLOUD or record.external_id is not None:
+        if _execution_kind(view).value == EXECUTION_KIND_CLOUD:
             return _Reading(None, _UNKNOWN, (_NO_LOCAL_PROCESS,))
         if record.pid is None:
             return _Reading(None, _UNKNOWN, (_NO_LOCAL_PID,))
@@ -256,6 +263,8 @@ class ExecutionReader:
             return _Reading(None, _UNKNOWN, view.ambiguity)
         record = view.record
         if record is None or record.external_id is None:
+            return _Reading(None)
+        if record.kind != EXECUTION_KIND_CLOUD and _is_non_cloud_fallback(record):
             return _Reading(None)
         external_id = record.external_id
         return _read_probe(

@@ -6,6 +6,7 @@
 テストは`test_monitor_cli.py`に残す。
 """
 
+import dataclasses
 import os
 
 import pytest
@@ -48,6 +49,10 @@ class _FakeForgeTest:
 
 
 def _active(**overrides):
+    launch_overrides = {}
+    for key in ("execution_origin", "observed_pr_number"):
+        if key in overrides:
+            launch_overrides[key] = overrides.pop(key)
     defaults = dict(
         issue_number=133,
         branch="claude/issue-133-monitor-cli",
@@ -57,7 +62,12 @@ def _active(**overrides):
         declared_footprint=("orchestune/monitor.py",),
     )
     defaults.update(overrides)
-    return make_test_active_worktree(**defaults)
+    active = make_test_active_worktree(**defaults)
+    if launch_overrides:
+        active = dataclasses.replace(
+            active, launch=dataclasses.replace(active.launch, **launch_overrides)
+        )
+    return active
 
 
 class TestExtractSubtaskId:
@@ -210,6 +220,29 @@ class TestDeriveMonitorState:
             MonitorState.EXTERNAL
         )
 
+    def test_labels_none_alive_none_non_managed_falls_back_to_unknown(self):
+        assert (
+            _derive_monitor_state(
+                None, alive=None, external_id=None, managed_external=False
+            )
+            == MonitorState.UNKNOWN
+        )
+
+    def test_in_progress_alive_none_non_managed_is_running(self):
+        labels = ("status:in-progress",)
+        assert (
+            _derive_monitor_state(
+                labels, alive=None, external_id=None, managed_external=False
+            )
+            == MonitorState.RUNNING
+        )
+        assert (
+            _derive_monitor_state(
+                labels, alive=None, external_id="2204", managed_external=False
+            )
+            == MonitorState.RUNNING
+        )
+
 
 class TestFetchLabelsCached(_FakeForgeTest):
     def test_fetches_and_caches_within_ttl(self):
@@ -342,6 +375,117 @@ class TestBuildStatusSnapshot(_FakeForgeTest):
         assert snapshot.worktrees[0].alive is None
         assert snapshot.worktrees[0].external_id == "sess_abc"
         assert snapshot.worktrees[0].state == MonitorState.EXTERNAL
+
+    def test_dispatch_external_sets_managed_external_and_formats_session(
+        self, tmp_path
+    ):
+        run_state_path = tmp_path / "run_state.json"
+        state = RunState(
+            active_worktrees={
+                "133": _active(
+                    pid=None,
+                    external_id="sess-1",
+                    external_url="https://example.com/sess-1",
+                    execution_origin="dispatch_external",
+                )
+            },
+        )
+        save_run_state(state, run_state_path)
+
+        snapshot = self.build_status_snapshot(
+            run_state_path, tmp_path / "logs", now=1_700_000_100.0
+        )
+        report = format_status_report(snapshot, now=1_700_000_100.0)
+
+        assert snapshot.worktrees[0].managed_external is True
+        assert snapshot.worktrees[0].state == MonitorState.EXTERNAL
+        assert "外部セッション: sess-1 (https://example.com/sess-1)" in report
+
+    def test_external_unmanaged_with_observed_pr_is_running_not_external(
+        self, tmp_path
+    ):
+        run_state_path = tmp_path / "run_state.json"
+        state = RunState(
+            active_worktrees={
+                "133": _active(
+                    pid=None,
+                    external_id=None,
+                    execution_origin="external_unmanaged",
+                    observed_pr_number=2204,
+                )
+            },
+        )
+        save_run_state(state, run_state_path)
+
+        snapshot = self.build_status_snapshot(
+            run_state_path, tmp_path / "logs", now=1_700_000_100.0
+        )
+        report = format_status_report(snapshot, now=1_700_000_100.0)
+
+        assert snapshot.worktrees[0].managed_external is False
+        assert snapshot.worktrees[0].alive is None
+        assert snapshot.worktrees[0].state == MonitorState.RUNNING
+        assert "外部作業 (PR#2204)" in report
+        assert "外部セッション" not in report
+
+    @pytest.mark.parametrize(
+        "observed_pr,expected_label",
+        [(2204, "対話セッション (PR#2204)"), (None, "対話セッション")],
+    )
+    def test_interactive_session_formats_without_process_exited(
+        self, tmp_path, observed_pr, expected_label
+    ):
+        run_state_path = tmp_path / "run_state.json"
+        state = RunState(
+            active_worktrees={
+                "133": _active(
+                    pid=None,
+                    external_id=None,
+                    owner_kind="interactive",
+                    observed_pr_number=observed_pr,
+                )
+            },
+        )
+        save_run_state(state, run_state_path)
+
+        snapshot = self.build_status_snapshot(
+            run_state_path, tmp_path / "logs", now=1_700_000_100.0
+        )
+        report = format_status_report(snapshot, now=1_700_000_100.0)
+
+        assert snapshot.worktrees[0].managed_external is False
+        assert snapshot.worktrees[0].alive is None
+        assert snapshot.worktrees[0].state == MonitorState.RUNNING
+        assert expected_label in report
+        assert "PROCESS_EXITED" not in report
+
+    def test_legacy_pr_pseudo_id_formats_as_external_work(self, tmp_path):
+        run_state_path = tmp_path / "run_state.json"
+        state = RunState(
+            active_worktrees={
+                "133": _active(
+                    pid=None,
+                    external_id="2204",
+                    external_url="PR#2204",
+                    execution_origin=None,
+                    launch_attempt_id=None,
+                    launch_target=None,
+                    launch_phase=None,
+                )
+            },
+        )
+        save_run_state(state, run_state_path)
+
+        snapshot = self.build_status_snapshot(
+            run_state_path, tmp_path / "logs", now=1_700_000_100.0
+        )
+        report = format_status_report(snapshot, now=1_700_000_100.0)
+
+        assert snapshot.worktrees[0].managed_external is False
+        assert snapshot.worktrees[0].alive is None
+        assert snapshot.worktrees[0].state == MonitorState.RUNNING
+        assert "外部作業 (PR#2204)" in report
+        assert "外部セッション: 2204" not in report
 
     def test_label_done_overrides_pid_alive_state(self, tmp_path):
         run_state_path = tmp_path / "run_state.json"
@@ -524,6 +668,7 @@ class TestFormatStatusReport:
             alive=None,
             external_id="sess_abc",
             external_url="https://example.com",
+            managed_external=True,
             state=MonitorState.EXTERNAL,
         )
         report = format_status_report(
@@ -664,11 +809,12 @@ class TestStatusGuidance:
 
 
 class _NestedOnlyActive:
-    """flat fieldを持たず`core`/`launch`だけを公開するactive（view経由の読取を強制）。"""
+    """flat fieldを持たず`core`/`launch`/`claim`だけを公開するactive（view経由の読取を強制）。"""
 
     def __init__(self, active):
         self.core = active.core
         self.launch = active.launch
+        self.claim = active.claim
 
 
 class TestBuildStatusSnapshotReadsNestedViews(_FakeForgeTest):

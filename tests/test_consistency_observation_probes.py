@@ -663,3 +663,36 @@ def test_build_observed_repository_state_rejects_unexpected_kwargs() -> None:
             repository_id=REPOSITORY_ID,
             invalid_kwarg=True,
         )
+
+
+@pytest.mark.parametrize(
+    "owner_kind,external_id",
+    [
+        ("interactive", "2204"),
+        (None, "recovered-pr:2204"),
+    ],
+)
+def test_non_cloud_fallback_skips_external_probe_and_cloud_classification(
+    owner_kind: str | None,
+    external_id: str,
+) -> None:
+    external = FakeExternalProbe({"2204": "running", "recovered-pr:2204": "running"})
+    execution = ExecutionRecord(
+        issue_number=703,
+        branch="claude/issue-703",
+        worktree_path="worktrees/703",
+        pid=None,
+        owner_kind=owner_kind,
+        external_id=external_id,
+    )
+
+    state = _collector(external_probe=external).collect(executions=(execution,))
+
+    assert _task_fact(state, 703, FACT_EXECUTION_KIND).value != EXECUTION_KIND_CLOUD
+    assert external.calls == []
+    ext_status = _task_fact(state, 703, FACT_EXECUTION_EXTERNAL_STATUS)
+    assert ext_status.certainty is ObservationCertainty.KNOWN
+    assert ext_status.value is None
+    alive = _task_fact(state, 703, FACT_EXECUTION_PROCESS_ALIVE)
+    assert alive.certainty is ObservationCertainty.UNKNOWN
+    assert alive.diagnostics == ("execution records no local pid",)
