@@ -752,8 +752,16 @@ def _run_cycles(
             return LoopStopReason.LOCK_CONTENDED
         if session.interrupt.is_set():
             break
-        with lock_session.heartbeat() if lock_session is not None else nullcontext():
-            reason = _after_cycle(config, options, runtime, session, outcome, deadline)
+        try:
+            with (
+                lock_session.heartbeat() if lock_session is not None else nullcontext()
+            ):
+                reason = _after_cycle(
+                    config, options, runtime, session, outcome, deadline
+                )
+        except DispatchLockError as exc:
+            session.lock_error_detail = str(exc)
+            return LoopStopReason.LOCK_CONTENDED
         if reason and not session.interrupt.is_set():
             return reason
     return LoopStopReason.INTERRUPTED
