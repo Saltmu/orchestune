@@ -402,3 +402,82 @@ def test_release_rerun_rejects_unlinked_or_invalid_release_receipt(
     result = recover_claim(applied, cwd=workspace.repository_root)
     assert not result.success and result.reason == "external_release_receipt_invalid"
     assert workspace.run_state_path.read_bytes() == before
+
+
+def test_root_repository_id_external_claim_preview_apply_and_replay(external_claim):
+    workspace, active, worktree, request = external_claim
+    root_repo_id = workspace.repository_root.as_posix()
+    assert root_repo_id != workspace.repository_identity
+    active = replace_flat(active, repository_id=root_repo_id)
+    state = load_run_state_readonly(workspace.run_state_path)
+    state.active_worktrees["7"] = active
+    with run_state_lock(workspace.lock_path):
+        save_run_state(state, workspace.run_state_path)
+
+    preview = recover_claim(request, cwd=workspace.repository_root)
+    assert preview.success and preview.action == "would_external_stop_confirm_release"
+
+    applied = recover_claim(replace(request, apply=True), cwd=workspace.repository_root)
+    assert applied.success and applied.action == "external_stop_confirmed_released"
+    saved = load_run_state_readonly(workspace.run_state_path)
+    assert not saved.active_worktrees and worktree.exists()
+    assert len(saved.recovery_receipts) == 2
+    assert claim_was_released(saved, 7, active.claim.claim_id)
+    assert attempt_was_released(saved, 7, "attempt")
+
+    before = workspace.run_state_path.read_bytes()
+    replay = recover_claim(
+        replace(request, apply=True, reason="resend"), cwd=workspace.repository_root
+    )
+    assert (
+        replay.success and replay.action == "already_external_stop_confirmed_released"
+    )
+    assert workspace.run_state_path.read_bytes() == before
+
+
+def test_root_repository_id_active_retained_then_release(external_claim):
+    workspace, active, _, request = external_claim
+    root_repo_id = workspace.repository_root.as_posix()
+    active = replace_flat(active, repository_id=root_repo_id, completion_id="comp-1")
+    state = load_run_state_readonly(workspace.run_state_path)
+    state.active_worktrees["7"] = active
+    with run_state_lock(workspace.lock_path):
+        save_run_state(state, workspace.run_state_path)
+
+    retained = recover_claim(
+        replace(request, apply=True), cwd=workspace.repository_root
+    )
+    assert retained.success
+    assert retained.action == "external_stop_confirmed_active_retained"
+
+    state = load_run_state_readonly(workspace.run_state_path)
+    state.active_worktrees["7"] = replace_flat(
+        state.active_worktrees["7"], completion_id=None
+    )
+    with run_state_lock(workspace.lock_path):
+        save_run_state(state, workspace.run_state_path)
+
+    released = recover_claim(
+        replace(request, apply=True, reason="second"), cwd=workspace.repository_root
+    )
+    assert released.success and released.action == "external_stop_confirmed_released"
+    final_state = load_run_state_readonly(workspace.run_state_path)
+    assert not final_state.active_worktrees
+    assert len(final_state.recovery_receipts) == 2
+
+
+@pytest.mark.parametrize(
+    "bad_repo",
+    ["/other/unrelated/repo", "relative/repo/path"],
+)
+def test_external_claim_rejects_mismatched_repository_id(external_claim, bad_repo):
+    workspace, active, _, request = external_claim
+    state = load_run_state_readonly(workspace.run_state_path)
+    state.active_worktrees["7"] = replace_flat(active, repository_id=bad_repo)
+    with run_state_lock(workspace.lock_path):
+        save_run_state(state, workspace.run_state_path)
+    before = workspace.run_state_path.read_bytes()
+    result = recover_claim(replace(request, apply=True), cwd=workspace.repository_root)
+    assert not result.success and result.action == "held"
+    assert "generation changed" in result.reason
+    assert workspace.run_state_path.read_bytes() == before

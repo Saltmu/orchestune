@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
-import re
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any
 
 from orchestune.config_contracts import ConfigError
 from orchestune.infra.git_cli import get_git_repository_paths, run_git
 from orchestune.infra.repository_config import find_and_load_config_file
+from orchestune.validation import (
+    normalize_repository_identity as normalize_repository_identity,
+)
+from orchestune.validation import (
+    repository_identities_equal as repository_identities_equal,
+)
 
 
 @dataclass(frozen=True)
@@ -209,37 +214,6 @@ def resolve_claim_workspace(
         worktree_root=worktree_root,
         repository_root=toplevel,
         common_dir=common_dir,
-    )
-
-
-def normalize_repository_identity(value: str | None) -> str | None:
-    """Normalize Windows path spelling and trailing separators."""
-    if value is None:
-        return None
-    if re.match(r"^[A-Za-z]:[\\/]", value) or value.startswith(r"\\"):
-        posix = PureWindowsPath(value).as_posix()
-        if len(posix) >= 2 and posix[1] == ":" and posix[0].islower():
-            posix = posix[0].upper() + posix[1:]
-        if re.fullmatch(r"[A-Z]:/", posix):
-            return posix
-        value = posix
-    return value.rstrip("/") or value[:1]
-
-
-def repository_identities_equal(expected: str, recorded: str | None) -> bool:
-    """Compare repository identities, including legacy absolute checkout paths."""
-    expected_path = normalize_repository_identity(expected)
-    recorded_path = normalize_repository_identity(recorded)
-    if expected_path is None or recorded_path is None:
-        return False
-    if expected_path == recorded_path:
-        return True
-    return any(
-        re.match(r"^(?:[A-Z]:)?/", root) and git_dir == f"{root.rstrip('/')}/.git"
-        for root, git_dir in (
-            (expected_path, recorded_path),
-            (recorded_path, expected_path),
-        )
     )
 
 

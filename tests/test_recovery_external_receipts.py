@@ -73,3 +73,15 @@ def test_snapshot_identity_and_key_are_both_verified(local_claim):
     assert not matching_confirmation(state, active, workspace.repository_identity)
     state.recovery_receipts = {"wrong-key": receipt}
     assert not matching_confirmation(state, active, workspace.repository_identity)
+
+
+def test_matching_confirmation_accepts_root_vs_git_and_rejects_mismatch(local_claim):
+    workspace, active, _ = local_claim
+    root_repo_id = workspace.repository_root.as_posix()
+    root_active = replace_flat(active, repository_id=root_repo_id, external_id="run::r")
+    receipt = confirmation_record(root_active, "stopped")
+    state = RunState(recovery_receipts={confirmation_key(root_active): receipt})
+
+    assert matching_confirmation(state, root_active, workspace.repository_identity)
+    assert not matching_confirmation(state, root_active, "/other/repo")
+    assert not matching_confirmation(state, root_active, "relative/repo")
