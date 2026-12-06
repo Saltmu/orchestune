@@ -29,6 +29,7 @@ from orchestune.consistency.supervisor import (
 )
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import (
+    CompletionEvent,
     DeviationEvent,
     PromotionEvent,
 )
@@ -345,10 +346,47 @@ def _render_integration_status_markdown(
     return lines
 
 
+def _scope_completion_events(
+    report: CycleReport,
+    parent_issue_number: int | None = None,
+) -> list[CompletionEvent]:
+    """親Issue配下のサブタスク情報がある場合は該当Issueの完了イベントのみ残す。"""
+    if report.discovered_children is None:
+        return list(report.completion_events)
+    allowed_issues = {issue.number for issue in report.discovered_children} | {
+        task.issue_number for task in report.selected
+    }
+    if (
+        isinstance(parent_issue_number, int)
+        and not isinstance(parent_issue_number, bool)
+        and parent_issue_number > 0
+    ):
+        allowed_issues.add(parent_issue_number)
+    scoped: list[CompletionEvent] = []
+    for event in report.completion_events:
+        issue_num = getattr(event, "issue_number", None)
+        if (
+            isinstance(issue_num, int)
+            and not isinstance(issue_num, bool)
+            and issue_num not in allowed_issues
+        ):
+            continue
+        scoped.append(event)
+    return scoped
+
+
 def _bullet_section_lines(header: str, items: Sequence[str]) -> list[str]:
     if not items:
         return []
     return [f"### {header}", *(f"- {item}" for item in items), ""]
+
+
+def _resolve_in_progress_tasks(
+    report: CycleReport, in_progress_tasks: Sequence[InProgressTaskSummary] | None
+) -> list[InProgressTaskSummary]:
+    if in_progress_tasks is not None:
+        return list(in_progress_tasks)
+    return _collect_in_progress_tasks(report)
 
 
 def _format_event_log_comment(
@@ -366,12 +404,11 @@ def _format_event_log_comment(
             "> **Child Review Gate is OFF**: 子タスクのレビュー合格証跡の検証は行われません。\n"
         )
     lines.append(f"Quota slots available: **{report.quota_slots_available}**\n")
-    resolved_in_progress = (
-        list(in_progress_tasks)
-        if in_progress_tasks is not None
-        else _collect_in_progress_tasks(report)
+    lines.extend(
+        render_in_progress_markdown(
+            _resolve_in_progress_tasks(report, in_progress_tasks)
+        )
     )
-    lines.extend(render_in_progress_markdown(resolved_in_progress))
     lines.extend(
         _bullet_section_lines(
             "🚀 選定タスク（Selected）",
@@ -384,7 +421,8 @@ def _format_event_log_comment(
             [f"`{event.to_dict()}`" for event in deviation_events],
         )
     )
-    lines.extend(render_completions_markdown(report.completion_events))
+    completions = _scope_completion_events(report, parent_issue_number)
+    lines.extend(render_completions_markdown(completions))
     lines.extend(
         _bullet_section_lines(
             "⬆️ 昇格イベント（Promotion）",
@@ -405,10 +443,15 @@ def _format_event_log_comment(
 
 
 def _merge_cycle_reports_for_comment(
-    report: CycleReport, pre_integration_report: CycleReport | None
+    report: CycleReport,
+    pre_integration_report: CycleReport | None,
+    parent_issue_number: int | None = None,
 ) -> CycleReport:
     if pre_integration_report is None:
-        return report
+        return replace(
+            report,
+            completion_events=_scope_completion_events(report, parent_issue_number),
+        )
 
     combined_completions = list(report.completion_events)
     seen = {getattr(e, "issue_number", None) for e in combined_completions}
@@ -425,7 +468,10 @@ def _merge_cycle_reports_for_comment(
 
     return replace(
         report,
-        completion_events=combined_completions,
+        completion_events=_scope_completion_events(
+            replace(report, completion_events=combined_completions),
+            parent_issue_number,
+        ),
         deviation_events=_merge_unique(
             report.deviation_events, pre_integration_report.deviation_events
         ),
@@ -489,7 +535,9 @@ def _post_event_log_comment_work(
     *,
     prev_cycle_idle: bool = False,
 ) -> dict:
-    eff_report = _merge_cycle_reports_for_comment(report, pre_integration_report)
+    eff_report = _merge_cycle_reports_for_comment(
+        report, pre_integration_report, config.parent_issue_number
+    )
     deviation_events = _noteworthy_deviation_events(eff_report)
     has_cycle_events = bool(
         eff_report.selected
