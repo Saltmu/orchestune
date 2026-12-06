@@ -206,6 +206,22 @@ def _repository_id() -> str:
     return os.environ.get("GITHUB_REPOSITORY") or "orchestune-repository"
 
 
+class _SharedObservationAdapter:
+    """targeted_scan と直後の full_scan 間で単一の observe() 結果を共有する。"""
+
+    def __init__(self, inner: _DispatchConsistencyAdapter) -> None:
+        self._inner = inner
+        self._snapshot: ObservedRepositoryState | None = None
+
+    def observe(self) -> ObservedRepositoryState:
+        if self._snapshot is None:
+            self._snapshot = self._inner.observe()
+        return self._snapshot
+
+    def derive(self, observed: ObservedRepositoryState) -> DesiredRepositoryState:
+        return self._inner.derive(observed)
+
+
 class _DispatchConsistencyAdapter:
     """Maps one dispatch-cycle view onto the consistency kernel contracts."""
 
@@ -739,15 +755,14 @@ def _finish_consistency_runtime(
             ConsistencyCycleReport(mode=config.consistency_mode), repair_cycle.reports
         )
         return
+    shared = _SharedObservationAdapter(runtime.fresh_adapter)
     runtime.supervisor.targeted_scan(
         "pipeline",
         _pipeline_state_changes(report, now),
-        observer=runtime.fresh_adapter,
-        deriver=runtime.fresh_adapter,
+        observer=shared,
+        deriver=shared,
     )
-    final_scan = runtime.supervisor.full_scan(
-        "end", observer=runtime.fresh_adapter, deriver=runtime.fresh_adapter
-    )
+    final_scan = runtime.supervisor.full_scan("end", observer=shared, deriver=shared)
     if config.consistency_mode is ConsistencyMode.REPAIR:
         _run_final_repair_pass(
             runtime,
@@ -981,6 +996,7 @@ def _prepare_cycle_context(
                 for active in run_state.active_worktrees.values()
             ),
         )
+    open_prs = config.resolved_forge.list_open_prs(paginate_files=True)
     with progress_phase(config.progress, "context_build"):
         actions = CycleActionAdapter(run_state, config, now)
         ctx = _build_cycle_context(
@@ -993,6 +1009,7 @@ def _prepare_cycle_context(
                 prior_merges.repair_attempted_issue_numbers
             ),
             actions=actions,
+            preloaded_prs=open_prs,
         )
         actions.bind_context(ctx)
     return issues, ctx, recovery_report, prior_merges

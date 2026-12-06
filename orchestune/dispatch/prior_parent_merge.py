@@ -336,15 +336,76 @@ def _evidence_event(
     )
 
 
+def _reverify_single_pr(
+    forge, issue_number: int, task: TaskMetadata, pr_number: int
+) -> tuple[PriorParentMergeEvidence, IssueRecord | None]:
+    """Live-reverify a previously identified PR without re-listing all merged PRs."""
+    try:
+        fresh_issue = forge.get_issue(issue_number)
+        if fresh_issue is None:
+            return (
+                PriorParentMergeEvidence(
+                    PriorParentMergeStatus.INDETERMINATE,
+                    reason="current Issue metadata was unavailable",
+                ),
+                None,
+            )
+        actual_parent, parent_error = _matching_current_parent(fresh_issue, task)
+        if parent_error:
+            return (
+                PriorParentMergeEvidence(
+                    PriorParentMergeStatus.INDETERMINATE,
+                    reason=parent_error,
+                ),
+                fresh_issue,
+            )
+        fresh_pr = forge.get_pull_request(pr_number)
+        if fresh_pr is None:
+            return (
+                PriorParentMergeEvidence(
+                    PriorParentMergeStatus.INDETERMINATE,
+                    reason="target PR metadata was unavailable",
+                ),
+                fresh_issue,
+            )
+        evidence = evaluate_prior_parent_merge(
+            issue_number=issue_number,
+            parent_issue_number=actual_parent,
+            subtask_id=task.subtask_id,
+            prs=(fresh_pr,),
+            get_last_reopened_at=lambda: forge.get_issue_last_reopened_at(issue_number),
+            merge_commit_is_reachable=lambda oid, base: (
+                forge.is_merge_commit_reachable_from(oid, base)
+            ),
+        )
+        return evidence, fresh_issue
+    except Exception as error:  # noqa: BLE001 - evidence collection fails closed
+        return (
+            PriorParentMergeEvidence(
+                PriorParentMergeStatus.INDETERMINATE,
+                reason=f"prior merge evidence lookup failed: {type(error).__name__}",
+            ),
+            None,
+        )
+
+
 def _reverify_and_apply_repair(
-    forge, issue_number: int, task: TaskMetadata
+    forge,
+    issue_number: int,
+    task: TaskMetadata,
+    initial_evidence: PriorParentMergeEvidence | None = None,
 ) -> tuple[PriorMergeEvidenceCompletion, bool, bool]:
     """Freshly verify a successful scan, then apply its idempotent repair.
 
     Returns ``(event, completed, attempted)``; ``attempted`` is true once a
     write was started, whether or not it succeeded (#1300).
     """
-    fresh, fresh_issue = inspect_prior_parent_merge(forge, issue_number, task)
+    if initial_evidence is not None and initial_evidence.pr_number is not None:
+        fresh, fresh_issue = _reverify_single_pr(
+            forge, issue_number, task, initial_evidence.pr_number
+        )
+    else:
+        fresh, fresh_issue = inspect_prior_parent_merge(forge, issue_number, task)
     event = _evidence_event(issue_number, fresh)
     if fresh.status is not PriorParentMergeStatus.ALREADY_MERGED or fresh_issue is None:
         return replace(event, action="prior_merge_changed_before_repair"), False, False
@@ -402,7 +463,7 @@ def _reconcile_prior_parent_merge(
         return evidence, event, False, False
     if apply:
         event, completed, attempted = _reverify_and_apply_repair(
-            forge, issue_number, task
+            forge, issue_number, task, initial_evidence=evidence
         )
     else:
         event = replace(event, action="already_merged_dry_run")

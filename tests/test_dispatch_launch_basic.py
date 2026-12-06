@@ -748,14 +748,9 @@ class TestApplyTaskLaunchesLabelOrdering:
                 plans, run_state, 1000.0, config, claim_fn=real_claim_fn(config)
             )
 
-        # #943: dispatch launchはclaim_task経由で一度in-progressへ遷移し
-        # （claim自体の成功境界）、agent起動が実際に成功したのを確認してから
-        # `_record_successful_launch`が#871の成功境界として同じ遷移を独立に
-        # 再確認する。両方とも個別にadd→removeの安全な順序を守るため、
-        # 重複はしても「どのstatus:*ラベルも無い」瞬間は生まれない。
+        # #2230: claim_taskが既にstatus:in-progress遷移と旧ラベル除去を完了しているため、
+        # `launch.claim_id is not None`時は`_record_successful_launch`での重複遷移を省略する。
         assert call_order == [
-            ("add", "status:in-progress"),
-            ("remove", "status:queued"),
             ("add", "status:in-progress"),
             ("remove", "status:queued"),
         ]

@@ -688,6 +688,10 @@ def test_cycle_resumes_partial_forge_failure_once_on_the_next_cycle(
     fake_forge.get_issue_labels.side_effect = lambda issue_number: tuple(
         labels[issue_number]
     )
+    fake_forge.get_issue_state_and_labels.side_effect = lambda issue_number: (
+        "CLOSED" if labels[issue_number] == ["status:done"] else "OPEN",
+        tuple(labels[issue_number]),
+    )
     fake_forge.get_label_actor.return_value = "trusted-actor"
     fake_forge.get_actor_permission.return_value = "write"
     fake_forge.add_label.side_effect = add_label
@@ -783,6 +787,10 @@ def test_user_allowlisted_status_repair_resumes_when_first_forge_write_fails(
     fake_forge.get_issue_state.return_value = "OPEN"
     fake_forge.get_issue_labels.side_effect = lambda issue_number: tuple(
         labels[issue_number]
+    )
+    fake_forge.get_issue_state_and_labels.side_effect = lambda issue_number: (
+        "CLOSED" if labels[issue_number] == ["status:done"] else "OPEN",
+        tuple(labels[issue_number]),
     )
     fake_forge.get_label_actor.return_value = "trusted-actor"
     fake_forge.get_actor_permission.return_value = "write"
@@ -891,6 +899,10 @@ def test_applied_status_intent_is_verified_next_cycle_after_read_failure(
         "CLOSED" if labels[issue_number] == ["status:done"] else "OPEN"
     )
     fake_forge.get_issue_labels.side_effect = get_issue_labels
+    fake_forge.get_issue_state_and_labels.side_effect = lambda issue_number: (
+        "CLOSED" if labels[issue_number] == ["status:done"] else "OPEN",
+        get_issue_labels(issue_number),
+    )
     fake_forge.get_label_actor.return_value = "trusted-actor"
     fake_forge.get_actor_permission.return_value = "write"
     fake_forge.add_label.side_effect = add_label

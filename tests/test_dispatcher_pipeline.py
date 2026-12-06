@@ -516,8 +516,7 @@ class TestStaleActiveEntryReconciliation:
         # で正しいため、ここでラベル操作をしてはいけない）。
         mock_add_label.assert_not_called()
         mock_remove_label.assert_not_called()
-        fake_forge.get_issue_state.assert_called_with(1)
-        fake_forge.get_issue_labels.assert_called_with(1)
+        fake_forge.get_issue_state_and_labels.assert_called_with(1)
 
         assert any(
             event.action == "stale_active_entry_discarded"

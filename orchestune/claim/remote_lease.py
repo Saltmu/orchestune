@@ -20,8 +20,11 @@ from orchestune.infra.git_cli import (
     RemoteRefReadError,
     create_orphan_blob_commit,
     fetch_remote_ref_blob,
+    fetch_remote_refs_batch,
+    find_missing_local_commits,
     list_remote_refs,
     push_remote_ref_cas,
+    read_commit_blob,
 )
 
 
@@ -255,16 +258,31 @@ def list_remote_leases(
 ) -> tuple[RemoteLeaseEntry, ...]:
     """List remote leases under `refs/orchestune/leases/`, preserving parse errors."""
     refs = list_remote_refs(repository_root, LEASE_REF_PREFIX, remote=remote)
+    valid_items = [
+        (ref, sha)
+        for ref, sha in sorted(refs.items())
+        if parse_issue_number_from_lease_ref(ref) is not None
+    ]
+    if not valid_items:
+        return ()
+    missing_shas = find_missing_local_commits(
+        repository_root, [sha for _, sha in valid_items]
+    )
+    missing_refs = [ref for ref, sha in valid_items if sha in missing_shas]
+    batch_fetched = fetch_remote_refs_batch(
+        repository_root, missing_refs, remote=remote
+    )
     entries: list[RemoteLeaseEntry] = []
-    for ref, sha in sorted(refs.items()):
-        if parse_issue_number_from_lease_ref(ref) is None:
-            continue
+    for ref, sha in valid_items:
         record: RemoteLeaseRecord | None = None
         parse_error: str | None = None
         try:
-            text = fetch_remote_ref_blob(
-                repository_root, ref, sha, LEASE_BLOB_FILENAME, remote=remote
-            )
+            if sha not in missing_shas or batch_fetched:
+                text = read_commit_blob(repository_root, sha, LEASE_BLOB_FILENAME)
+            else:
+                text = fetch_remote_ref_blob(
+                    repository_root, ref, sha, LEASE_BLOB_FILENAME, remote=remote
+                )
             record = RemoteLeaseRecord.from_json_text(text)
         except (subprocess.CalledProcessError, OSError, ValueError) as exc:
             parse_error = str(exc)
@@ -276,10 +294,7 @@ def list_remote_leases(
             continue
         entries.append(
             RemoteLeaseEntry(
-                ref=ref,
-                commit_sha=sha,
-                record=record,
-                parse_error=parse_error,
+                ref=ref, commit_sha=sha, record=record, parse_error=parse_error
             )
         )
     return tuple(entries)

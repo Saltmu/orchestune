@@ -122,9 +122,12 @@ def _live_verify_queued_transition(
     landed.
     """
     try:
-        if config.resolved_forge.get_issue_state(issue_number).upper() != "OPEN":
+        issue_state, raw_labels = config.resolved_forge.get_issue_state_and_labels(
+            issue_number
+        )
+        if issue_state.upper() != "OPEN":
             return None
-        labels = tuple(config.resolved_forge.get_issue_labels(issue_number))
+        labels = tuple(raw_labels)
     except Exception as error:  # noqa: BLE001 - fail-closed: no receipt, cycle continues
         logger.warning("swallowed broad exception: %s", error)
         return None

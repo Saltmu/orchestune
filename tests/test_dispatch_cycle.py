@@ -571,9 +571,10 @@ class TestRunDispatchCycle:
             run_dispatch_cycle(config)
         after = time.time()
 
+        # #2231: selected=()/launched=()/failure_reasons={} の空サイクルでは save_run_state をスキップする
         loaded = load_run_state(config.run_state_path)
-        assert loaded.last_reconciled_at is not None
-        assert before <= loaded.last_reconciled_at <= after
+        assert loaded.last_reconciled_at is None
+        assert before <= after
 
     def test_dry_run_does_not_update_last_reconciled_at(self, tmp_path, fake_forge):
         config = make_dispatcher_config(
@@ -960,6 +961,7 @@ class TestRunDispatchCycleActorVerification:
             is_cross_repository=False,
         )
         fake_forge.list_merged_prs_for_base.return_value = [merged_pr]
+        fake_forge.get_pull_request.return_value = merged_pr
         fake_forge.list_open_prs.return_value = []
 
         with (

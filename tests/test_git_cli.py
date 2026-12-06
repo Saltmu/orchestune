@@ -355,7 +355,10 @@ class TestEnsureParentBranch:
         with patch("orchestune.infra.git_cli.subprocess.run") as mock_run:
             mock_run.side_effect = [
                 subprocess.CompletedProcess(
-                    args=[], returncode=0, stdout="", stderr=""
+                    args=[],
+                    returncode=128,
+                    stdout="",
+                    stderr="fatal: couldn't find remote ref refs/heads/parent/issue-129",
                 ),
                 subprocess.CompletedProcess(
                     args=[], returncode=0, stdout="", stderr=""
@@ -381,9 +384,9 @@ class TestEnsureParentBranch:
             assert mock_run.call_count == 4
             assert called_commands[0] == [
                 "git",
-                "ls-remote",
+                "fetch",
                 "origin",
-                "refs/heads/parent/issue-129",
+                "+refs/heads/parent/issue-129:refs/remotes/origin/parent/issue-129",
             ]
             assert called_commands[1] == ["git", "fetch", "origin", "main"]
             assert called_commands[2] == [
@@ -401,15 +404,7 @@ class TestEnsureParentBranch:
 
     def test_ensure_parent_branch_does_nothing_if_remote_exists(self):
         with patch("orchestune.infra.git_cli.subprocess.run") as mock_run:
-            # ls-remote が結果（ハッシュ値など）を返す（存在する）
-            # fetch -> ""
             mock_run.side_effect = [
-                subprocess.CompletedProcess(
-                    args=[],
-                    returncode=0,
-                    stdout="abcdef123456... refs/heads/parent/issue-129",
-                    stderr="",
-                ),
                 subprocess.CompletedProcess(
                     args=[], returncode=0, stdout="", stderr=""
                 ),
@@ -418,14 +413,8 @@ class TestEnsureParentBranch:
             ensure_parent_branch(129)
 
             called_commands = [call.args[0] for call in mock_run.call_args_list]
-            assert len(called_commands) == 2
+            assert len(called_commands) == 1
             assert called_commands[0] == [
-                "git",
-                "ls-remote",
-                "origin",
-                "refs/heads/parent/issue-129",
-            ]
-            assert called_commands[1] == [
                 "git",
                 "fetch",
                 "origin",
@@ -433,43 +422,17 @@ class TestEnsureParentBranch:
             ]
 
     def test_ensure_parent_branch_handles_ls_remote_error(self):
-        # ls-remote が例外を投げた場合、存在しないものとみなして作成処理へ進む
+        # fetch がネットワーク等で失敗した場合は親ブランチ作成へ進まず安全に終了する
         with patch("orchestune.infra.git_cli.subprocess.run") as mock_run:
-            # 1. ls-remote -> CalledProcessError
-            # 2. fetch main -> ""
-            # 3. push -> ""
-            # 4. fetch parent -> ""
             mock_run.side_effect = [
-                subprocess.CalledProcessError(1, ["git", "ls-remote"]),
-                subprocess.CompletedProcess(
-                    args=[], returncode=0, stdout="", stderr=""
-                ),
-                subprocess.CompletedProcess(
-                    args=[], returncode=0, stdout="", stderr=""
-                ),
-                subprocess.CompletedProcess(
-                    args=[], returncode=0, stdout="", stderr=""
-                ),
+                subprocess.CalledProcessError(1, ["git", "fetch"]),
             ]
 
             ensure_parent_branch(129)
 
             called_commands = [call.args[0] for call in mock_run.call_args_list]
-            assert mock_run.call_count == 4
+            assert mock_run.call_count == 1
             assert called_commands[0] == [
-                "git",
-                "ls-remote",
-                "origin",
-                "refs/heads/parent/issue-129",
-            ]
-            assert called_commands[1] == ["git", "fetch", "origin", "main"]
-            assert called_commands[2] == [
-                "git",
-                "push",
-                "origin",
-                "FETCH_HEAD:refs/heads/parent/issue-129",
-            ]
-            assert called_commands[3] == [
                 "git",
                 "fetch",
                 "origin",
@@ -482,7 +445,10 @@ class TestEnsureParentBranch:
         with patch.object(git_cli.subprocess, "run") as mock_run:
             mock_run.side_effect = [
                 subprocess.CompletedProcess(
-                    args=[], returncode=0, stdout="", stderr=""
+                    args=[],
+                    returncode=128,
+                    stdout="",
+                    stderr="fatal: couldn't find remote ref refs/heads/parent/issue-129",
                 ),
                 subprocess.CompletedProcess(
                     args=[], returncode=0, stdout="", stderr=""
@@ -504,11 +470,12 @@ class TestEnsureParentBranch:
     def test_ensure_parent_branch_handles_push_error_without_crashing(self):
         # fetch または push が失敗しても、警告を出力してクラッシュしない
         with patch("orchestune.infra.git_cli.subprocess.run") as mock_run:
-            # 1. ls-remote -> ""
-            # 2. fetch -> Exception
             mock_run.side_effect = [
                 subprocess.CompletedProcess(
-                    args=[], returncode=0, stdout="", stderr=""
+                    args=[],
+                    returncode=128,
+                    stdout="",
+                    stderr="fatal: couldn't find remote ref refs/heads/parent/issue-129",
                 ),
                 subprocess.CalledProcessError(1, ["git", "fetch"]),
             ]
@@ -522,7 +489,11 @@ class TestEnsureParentBranch:
     def test_unexpected_parent_branch_error_is_not_hidden(self):
         with patch.object(git_cli, "run_git") as mock_run:
             mock_run.side_effect = [
-                SimpleNamespace(stdout=""),
+                SimpleNamespace(
+                    returncode=128,
+                    stdout="",
+                    stderr="fatal: couldn't find remote ref refs/heads/parent/issue-129",
+                ),
                 TypeError("unexpected git adapter bug"),
             ]
 

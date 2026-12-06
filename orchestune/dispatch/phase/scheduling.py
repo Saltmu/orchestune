@@ -412,17 +412,7 @@ def _forced_serial_detail(ctx: CycleContext, task: TaskMetadata) -> str:
 
 
 def _actor_unverified_detail(ctx: CycleContext, issue_number: int) -> str:
-    forge = None if ctx.config is None else ctx.config.forge
-    if forge is None:
-        return "status:queued actor unverified (required=triage+)"
-    actor = ""
-    try:
-        actor = forge.get_label_actor(issue_number, StatusLabel.QUEUED)
-        permission = forge.get_actor_permission(actor)
-    except Exception:  # noqa: BLE001 - diagnostic enrichment must never fail scheduling
-        permission = "unknown"
-    if actor:
-        return ascii_safe(f"actor={actor} (permission={permission}, required=triage+)")
+    del ctx, issue_number
     return "status:queued actor unverified (required=triage+)"
 
 
@@ -559,8 +549,13 @@ def _filter_deviated_candidates(
 
 def _read_remote_leases_safe(
     repo_root: Path,
+    *,
+    origin_available: bool | None = None,
 ) -> tuple[tuple[RemoteLeaseEntry, ...], str | None]:
-    if not has_origin_remote(repo_root):
+    has_origin = (
+        has_origin_remote(repo_root) if origin_available is None else origin_available
+    )
+    if not has_origin:
         return (), None
     try:
         return list_remote_leases(repo_root), None
@@ -572,9 +567,13 @@ def _filter_distributed_conflicts(
     ctx: CycleContext,
     candidates: list[TaskMetadata],
     skips: list[SkipRecord],
+    *,
+    origin_available: bool | None = None,
 ) -> tuple[list[TaskMetadata], str | None]:
     repo_root = resolve_dispatch_repo_root(ctx.config.run_state_path)
-    remote_leases, read_err = _read_remote_leases_safe(repo_root)
+    remote_leases, read_err = _read_remote_leases_safe(
+        repo_root, origin_available=origin_available
+    )
     if read_err is not None:
         return [], read_err
     run_state = getattr(ctx, "_completion_reservation_state", RunState())
@@ -586,6 +585,7 @@ def _filter_distributed_conflicts(
         remote_leases=remote_leases,
         in_progress_tasks=in_progress_tasks,
     )
+    ignore_patterns = tuple(getattr(ctx.config, "dag_ignore_patterns", ()))
     kept: list[TaskMetadata] = []
     for task in candidates:
         conflicts = find_distributed_conflicts(
@@ -593,6 +593,7 @@ def _filter_distributed_conflicts(
             snapshot,
             candidate_owner_kind=OwnerKind.DISPATCH.value,
             ignore_issue_numbers=frozenset({task.issue_number}),
+            ignore_patterns=ignore_patterns,
         )
         if conflicts:
             detail = ", ".join(f"#{c.issue_number}" for c in conflicts[:3])
@@ -606,9 +607,14 @@ def _acquire_push_leases(
     ctx: CycleContext,
     selected: Sequence[TaskMetadata],
     skips: list[SkipRecord],
+    *,
+    origin_available: bool | None = None,
 ) -> tuple[list[TaskMetadata], dict[int, str]]:
     repo_root = resolve_dispatch_repo_root(ctx.config.run_state_path)
-    if not has_origin_remote(repo_root):
+    has_origin = (
+        has_origin_remote(repo_root) if origin_available is None else origin_available
+    )
+    if not has_origin:
         return list(selected), {}
     ttl = ctx.config.remote_lease_ttl_seconds
     now = datetime.now(UTC)
@@ -664,46 +670,185 @@ def _emit_dry_run_progress(ctx: CycleContext, selected: Sequence[TaskMetadata]) 
         )
 
 
+_MAX_BACKFILL_ROUNDS = 2
+_UNKNOWN_LAUNCH_FAILURE_REASONS = frozenset(
+    {
+        "provider outcome unknown",
+        "launch procedure failed; outcome unconfirmed",
+        "launch occurred; persistence or label update failed",
+    }
+)
+
+
+def _active_issue_ids(ctx: CycleContext) -> set[int]:
+    run_state = getattr(ctx, "_completion_reservation_state", None)
+    if run_state is None:
+        return set()
+    return {wt.core.issue_number for wt in run_state.active_worktrees.values()}
+
+
+def _is_backfill_eligible_failure(
+    issue_number: int,
+    failure_reasons: Mapping[int, str],
+    active_ids: set[int],
+) -> bool:
+    if issue_number in active_ids:
+        return False
+    return failure_reasons.get(issue_number, "") not in _UNKNOWN_LAUNCH_FAILURE_REASONS
+
+
+def _finalize_push_leases(
+    ctx: CycleContext,
+    acquired_claims: dict[int, str],
+    selected: Sequence[TaskMetadata],
+) -> None:
+    if not acquired_claims:
+        return
+    retained_ids = {t.issue_number for t in selected} | _active_issue_ids(ctx)
+    _release_unlaunched_leases(
+        resolve_dispatch_repo_root(ctx.config.run_state_path),
+        acquired_claims,
+        retained_ids,
+    )
+    retained_claims = {
+        num: cid for num, cid in acquired_claims.items() if num in retained_ids
+    }
+    record_push_leases(ctx.config.run_state_path, retained_claims)
+
+
+def _stack_bases(task_to_base_branch: Mapping[int, str]) -> tuple[StackBase, ...]:
+    return tuple(
+        StackBase(issue_number, branch)
+        for issue_number, branch in sorted(task_to_base_branch.items())
+    )
+
+
+def _merge_backfill_decisions(
+    decisions: list[SchedulingDecision] | None,
+    next_decisions: Sequence[SchedulingDecision],
+    batch_ids: set[int],
+) -> None:
+    if decisions is None or not batch_ids:
+        return
+    by_issue = {
+        d.issue_number: d for d in next_decisions if d.issue_number in batch_ids
+    }
+    if not by_issue:
+        return
+    for idx, existing in enumerate(decisions):
+        if existing.issue_number in by_issue:
+            decisions[idx] = by_issue.pop(existing.issue_number)
+    decisions.extend(by_issue.values())
+
+
+@dataclass(frozen=True, slots=True)
+class _BackfillScope:
+    ctx: CycleContext
+    candidate_tasks: Sequence[TaskMetadata]
+    skips: list[SkipRecord]
+    decisions: list[SchedulingDecision] | None
+    origin_available: bool | None = None
+
+
+def _next_backfill_batch(
+    scope: _BackfillScope,
+    attempted_issues: set[int],
+    vacated: int,
+) -> list[TaskMetadata]:
+    remaining = [
+        t for t in scope.candidate_tasks if t.issue_number not in attempted_issues
+    ]
+    if not remaining:
+        return []
+    filtered, read_err = _filter_distributed_conflicts(
+        scope.ctx, remaining, scope.skips, origin_available=scope.origin_available
+    )
+    if read_err is not None or not filtered:
+        return []
+    next_scheduling = scope.ctx.select_tasks(tuple(filtered))
+    batch = list(next_scheduling.selected)[:vacated]
+    _merge_backfill_decisions(
+        scope.decisions, next_scheduling.decisions, {t.issue_number for t in batch}
+    )
+    return batch
+
+
 def _execute_scheduling_launches(
     ctx: CycleContext,
     scheduling: SchedulingResult,
     task_to_base_branch: dict[int, str],
     candidate_tasks: list[TaskMetadata],
     skips: list[SkipRecord],
+    *,
+    origin_available: bool | None = None,
+    decisions: list[SchedulingDecision] | None = None,
 ) -> tuple[list[TaskMetadata], dict[int, str], Mapping[int, str] | None]:
-    to_launch = list(scheduling.selected)
-    acquired_claims: dict[int, str] = {}
+    stack_bases = _stack_bases(task_to_base_branch)
     if not ctx.config.apply:
-        _emit_dry_run_progress(ctx, to_launch)
-    elif to_launch:
-        to_launch, acquired_claims = _acquire_push_leases(ctx, to_launch, skips)
-    launch_result = ctx.launch_tasks(
-        tuple(to_launch),
-        tuple(
-            StackBase(issue_number, branch)
-            for issue_number, branch in sorted(task_to_base_branch.items())
-        ),
-        tuple(candidate_tasks),
+        _emit_dry_run_progress(ctx, list(scheduling.selected))
+        res = ctx.launch_tasks(
+            tuple(scheduling.selected), stack_bases, tuple(candidate_tasks)
+        )
+        return list(res), {}, getattr(res, "failure_reasons", None)
+
+    attempted_issues: set[int] = set()
+    all_selected: list[TaskMetadata] = []
+    all_acquired: dict[int, str] = {}
+    all_failure_reasons: dict[int, str] = {}
+    scope = _BackfillScope(ctx, candidate_tasks, skips, decisions, origin_available)
+    batch = list(scheduling.selected)
+    for round_idx in range(_MAX_BACKFILL_ROUNDS + 1):
+        if not batch and round_idx > 0:
+            break
+        attempted_issues.update(t.issue_number for t in batch)
+        lease_ready = batch
+        if batch:
+            lease_ready, acquired = _acquire_push_leases(
+                ctx, batch, skips, origin_available=origin_available
+            )
+            all_acquired.update(acquired)
+        res = ctx.launch_tasks(tuple(lease_ready), stack_bases, tuple(candidate_tasks))
+        launched = list(res)
+        all_selected.extend(launched)
+        batch_failures = getattr(res, "failure_reasons", None) or {}
+        all_failure_reasons.update(batch_failures)
+        vacated = _count_vacated_slots(
+            batch, lease_ready, launched, skips, batch_failures, _active_issue_ids(ctx)
+        )
+        if vacated <= 0 or round_idx >= _MAX_BACKFILL_ROUNDS:
+            break
+        batch = _next_backfill_batch(scope, attempted_issues, vacated)
+        if not batch:
+            break
+    _finalize_push_leases(ctx, all_acquired, all_selected)
+    return all_selected, all_acquired, all_failure_reasons
+
+
+def _count_vacated_slots(
+    batch: Sequence[TaskMetadata],
+    lease_ready: Sequence[TaskMetadata],
+    launched: Sequence[TaskMetadata],
+    skips: Sequence[SkipRecord],
+    failure_reasons: Mapping[int, str],
+    active_ids: set[int],
+) -> int:
+    ready_ids = {t.issue_number for t in lease_ready}
+    launched_ids = {t.issue_number for t in launched}
+    conflict_ids = {
+        s.issue_number for s in skips if s.reason == "remote_lease_conflict"
+    }
+    lease_vacated = sum(
+        1
+        for t in batch
+        if t.issue_number not in ready_ids and t.issue_number in conflict_ids
     )
-    selected = list(launch_result)
-    if acquired_claims:
-        run_state = getattr(ctx, "_completion_reservation_state", None)
-        active_ids = (
-            {wt.core.issue_number for wt in run_state.active_worktrees.values()}
-            if run_state is not None
-            else set()
-        )
-        retained_ids = {t.issue_number for t in selected} | active_ids
-        _release_unlaunched_leases(
-            resolve_dispatch_repo_root(ctx.config.run_state_path),
-            acquired_claims,
-            retained_ids,
-        )
-        retained_claims = {
-            num: cid for num, cid in acquired_claims.items() if num in retained_ids
-        }
-        record_push_leases(ctx.config.run_state_path, retained_claims)
-    return selected, acquired_claims, getattr(launch_result, "failure_reasons", None)
+    launch_vacated = sum(
+        1
+        for t in lease_ready
+        if t.issue_number not in launched_ids
+        and _is_backfill_eligible_failure(t.issue_number, failure_reasons, active_ids)
+    )
+    return lease_vacated + launch_vacated
 
 
 def run_scheduling_phase(
@@ -724,20 +869,46 @@ def run_scheduling_phase(
     candidate_tasks = _filter_deviated_candidates(
         ctx, candidate_tasks, deviation_events, skips
     )
+    origin_available = has_origin_remote(
+        resolve_dispatch_repo_root(ctx.config.run_state_path)
+    )
     candidate_tasks, read_err = _filter_distributed_conflicts(
-        ctx, candidate_tasks, skips
+        ctx, candidate_tasks, skips, origin_available=origin_available
     )
     if read_err is not None:
         return SchedulingPhaseResult([], 0, [], skips=skips)
     scheduling = ctx.select_tasks(tuple(candidate_tasks))
     decisions = _collect_selection_skips(ctx, candidate_tasks, scheduling, skips)
-    raw_slots = scheduling.quota_slots_available
-    slots = raw_slots or 0
-    if raw_slots is not None and raw_slots <= 0:
-        scheduling = SchedulingResult([], scheduling.decisions, raw_slots)
+    slots = scheduling.quota_slots_available or 0
+    if (
+        scheduling.quota_slots_available is not None
+        and scheduling.quota_slots_available <= 0
+    ):
+        scheduling = SchedulingResult(
+            [], scheduling.decisions, scheduling.quota_slots_available
+        )
     selected, _, failure_reasons = _execute_scheduling_launches(
-        ctx, scheduling, task_to_base_branch, candidate_tasks, skips
+        ctx,
+        scheduling,
+        task_to_base_branch,
+        candidate_tasks,
+        skips,
+        origin_available=origin_available,
+        decisions=decisions,
     )
+    return _build_scheduling_phase_result(
+        ctx, selected, slots, decisions, failure_reasons, skips
+    )
+
+
+def _build_scheduling_phase_result(
+    ctx: CycleContext,
+    selected: list[TaskMetadata],
+    slots: int,
+    decisions: list[SchedulingDecision],
+    failure_reasons: Mapping[int, str] | None,
+    skips: list[SkipRecord],
+) -> SchedulingPhaseResult:
     execution_selections = {
         task.issue_number: resolve_task_execution_selection(task, ctx.config)
         for task in selected

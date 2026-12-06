@@ -311,6 +311,14 @@ class _LivenessForge(FaultBoundary):
         lagging = self._lagging(number)
         return lagging.state if lagging else self.forge.get_issue_state(number)
 
+    def get_issue_state_and_labels(
+        self, number: int | str
+    ) -> tuple[str, tuple[str, ...]]:
+        return (
+            self.get_issue_state(number),
+            tuple(self.get_issue_labels(number)),
+        )
+
     def list_sub_issues(self, parent: int | str) -> list[IssueRecord]:
         return self._children(self.forge.list_sub_issues(parent))
 

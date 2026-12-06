@@ -235,8 +235,8 @@ def _stale_precondition(
 ) -> tuple[tuple[str, ...], RepairResult | None]:
     """staleのまま（in-progressが復活していない）ことを直前に再確認する。"""
     forge = config.resolved_forge
-    issue_state = forge.get_issue_state(active.core.issue_number)
-    live_labels = tuple(forge.get_issue_labels(active.core.issue_number))
+    issue_state, raw_labels = forge.get_issue_state_and_labels(active.core.issue_number)
+    live_labels = tuple(raw_labels)
     if issue_state.upper() == "OPEN" and StatusLabel.IN_PROGRESS in live_labels:
         return live_labels, RepairResult(
             command=command,
