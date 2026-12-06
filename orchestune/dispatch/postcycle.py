@@ -486,6 +486,8 @@ def _post_event_log_comment_work(
     report: CycleReport,
     pre_integration_report: CycleReport | None,
     integrator_report: Any | None,
+    *,
+    prev_cycle_idle: bool = False,
 ) -> dict:
     eff_report = _merge_cycle_reports_for_comment(report, pre_integration_report)
     deviation_events = _noteworthy_deviation_events(eff_report)
@@ -501,6 +503,13 @@ def _post_event_log_comment_work(
     integration_lines = _render_integration_status_markdown(
         integrator_report, parent_issue_number=config.parent_issue_number
     )
+    if (
+        prev_cycle_idle
+        and not has_cycle_events
+        and not in_progress_tasks
+        and not integration_lines
+    ):
+        return {"posted": False, "reason": "no events in this cycle"}
     latest_body = _latest_cycle_report_body(
         config.resolved_forge, config.parent_issue_number
     )
@@ -529,13 +538,19 @@ def _post_event_log_comment(
     auth_error: ForgeAuthError | None = None,
     pre_integration_report: CycleReport | None = None,
     integrator_report: Any | None = None,
+    *,
+    prev_cycle_idle: bool = False,
 ) -> PhaseResult:
     """#396: ディスパッチサイクルの意思決定ログを親Issueへコメント投稿する。"""
     return _run_best_effort_phase(
         phase_name="post_event_log_comment",
         report_label="Event Log Comment Report",
         work=lambda: _post_event_log_comment_work(
-            config, report, pre_integration_report, integrator_report
+            config,
+            report,
+            pre_integration_report,
+            integrator_report,
+            prev_cycle_idle=prev_cycle_idle,
         ),
         auth_error=auth_error,
         auth_error_message="authentication failed while posting event log comment",

@@ -24,6 +24,7 @@ from orchestune.dispatch.retry_policy import (
     RetryPlan,
     RetryPolicy,
     RetryState,
+    deterministic_backoff_jitter,
     plan_retry,
 )
 
@@ -265,6 +266,7 @@ def plan_usage_limit_retry(
     *,
     grace_seconds: float,
     now: float,
+    issue_number: int | None = None,
 ) -> RetryPlan:
     """Plan the next session-limit retry state without mutating ``state``.
 
@@ -272,10 +274,13 @@ def plan_usage_limit_retry(
     the reset is known the retry waits for ``reset + grace``; otherwise the finite
     exponential backoff applies, so an unknown reset never retries immediately.
     """
-    plan = plan_retry(policy, state, now=now)
+    plan = plan_retry(policy, state, now=now, issue_number=issue_number)
     if plan.disposition is not RetryDisposition.NEW or reset.reset_at is None:
         return plan
+    jitter = deterministic_backoff_jitter(
+        grace_seconds, issue_number=issue_number, retry_count=state.count
+    )
     return RetryPlan(
         plan.disposition,
-        replace(plan.state, retry_at=reset.reset_at + grace_seconds),
+        replace(plan.state, retry_at=reset.reset_at + grace_seconds + jitter),
     )
