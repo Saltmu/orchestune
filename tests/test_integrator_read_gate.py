@@ -1398,7 +1398,10 @@ def test_current_identity_batch_ls_remote_and_sub_issues(tmp_path: Path, monkeyp
         SemanticReviewCycleRunner,
         SemanticReviewPorts,
     )
-    from orchestune.forge import RelationshipUnavailableError
+    from orchestune.forge import (
+        ForgeGraphQLUnavailableError,
+        RelationshipUnavailableError,
+    )
     from orchestune.review.semantic_records import ChildSourceRef
 
     base_sha = "1" * 40
@@ -1463,23 +1466,27 @@ def test_current_identity_batch_ls_remote_and_sub_issues(tmp_path: Path, monkeyp
     assert ident.base_sha == base_sha
     assert [c.source_sha for c in ident.child_sources] == [sha1, sha2, sha3]
 
-    # Fallback when list_sub_issues raises RelationshipUnavailableError
-    forge2 = MagicMock()
-    forge2.list_sub_issues.side_effect = RelationshipUnavailableError("unavailable")
-    forge2.get_issue_labels.return_value = ["status:done"]
-    runner2 = SemanticReviewCycleRunner(
-        DispatcherConfig(
-            parent_issue_number=1230,
-            forge=forge2,
-            events_log_path=tmp_path / "events.jsonl",
-        ),
-        ports=SemanticReviewPorts(forge=forge2, verify_ci_fn=lambda *_: None),
-        repository_root=tmp_path,
-        now=datetime(2026, 1, 1, tzinfo=UTC),
-        worker_id="w1",
-    )
-    runner2._current_identity(state)
-    assert forge2.get_issue_labels.call_count == 3
+    # Fallback when list_sub_issues raises RelationshipUnavailableError or ForgeGraphQLUnavailableError
+    for exc in (
+        RelationshipUnavailableError("unavailable"),
+        ForgeGraphQLUnavailableError("graphql unavailable"),
+    ):
+        forge2 = MagicMock()
+        forge2.list_sub_issues.side_effect = exc
+        forge2.get_issue_labels.return_value = ["status:done"]
+        runner2 = SemanticReviewCycleRunner(
+            DispatcherConfig(
+                parent_issue_number=1230,
+                forge=forge2,
+                events_log_path=tmp_path / "events.jsonl",
+            ),
+            ports=SemanticReviewPorts(forge=forge2, verify_ci_fn=lambda *_: None),
+            repository_root=tmp_path,
+            now=datetime(2026, 1, 1, tzinfo=UTC),
+            worker_id="w1",
+        )
+        runner2._current_identity(state)
+        assert forge2.get_issue_labels.call_count == 3
 
     # Non-zero git ls-remote fails closed with _Stop("inputs_unknown")
     monkeypatch.setattr(

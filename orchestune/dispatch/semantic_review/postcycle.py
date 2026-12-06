@@ -63,7 +63,12 @@ from orchestune.dispatch.semantic_review.triggers import (
     parse_iso,
     round_triggers,
 )
-from orchestune.forge import Forge, ForgeAuthError, RelationshipUnavailableError
+from orchestune.forge import (
+    Forge,
+    ForgeAuthError,
+    ForgeGraphQLUnavailableError,
+    RelationshipUnavailableError,
+)
 from orchestune.infra.git_cli import run_git
 from orchestune.integrator.attempt import (
     OpenAttempt,
@@ -149,7 +154,12 @@ def _child_labels_by_issue(
             cached = {issue.number: tuple(issue.labels) for issue in issues}
         except ForgeAuthError:
             raise
-        except (RelationshipUnavailableError, AttributeError, NotImplementedError):
+        except (
+            RelationshipUnavailableError,
+            ForgeGraphQLUnavailableError,
+            AttributeError,
+            NotImplementedError,
+        ):
             cached = {}
         cache[parent_issue_number] = cached
     for num in child_numbers:
