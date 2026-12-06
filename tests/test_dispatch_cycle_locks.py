@@ -846,3 +846,161 @@ class TestEscalatedExternalLockNotice:
         body = fake_forge.add_comment.call_args.args[1]
         assert "起動候補に戻ります" not in body
         assert "自動では起動しません" in body
+
+
+class TestExecuteCycleLockSplit:
+    """Issue #2235: readonly_prefetch and deferred auto-rebase run outside run_state.lock."""
+
+    @pytest.mark.uses_real_file_lock
+    def test_execute_cycle_runs_readonly_prefetch_before_acquiring_state_lock(
+        self, tmp_path, fake_forge
+    ):
+        from types import SimpleNamespace
+
+        from orchestune.dispatch.cycle import execution as cycle_execution
+
+        run_state_path = tmp_path / "run_state.json"
+        lock_path = run_state_path.with_suffix(".lock")
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            run_state_path=run_state_path,
+            events_log_path=tmp_path / "events.jsonl",
+            apply=False,
+            forge=fake_forge,
+        )
+        observed: list[tuple[str, bool]] = []
+        sentinel = SimpleNamespace(stage="full")
+
+        def prefetch() -> None:
+            observed.append(("prefetch", is_run_state_lock_held(lock_path)))
+
+        def load_state(path):
+            observed.append(("load_state", is_run_state_lock_held(lock_path)))
+            assert_run_state_lock_held(lock_path)
+            return RunState()
+
+        dependencies = SimpleNamespace(
+            state_lock=run_state_lock,
+            load_state=load_state,
+            now=lambda: 0.0,
+            reuse_context=None,
+        )
+
+        def fake_locked_cycle(
+            deps, cfg, collector=None, stage=None, pre_integration_snapshot=None
+        ):
+            deps.load_state(cfg.run_state_path)
+            return sentinel
+
+        with patch.object(
+            cycle_execution, "execute_locked_cycle", side_effect=fake_locked_cycle
+        ):
+            result = cycle_execution.execute_cycle(
+                dependencies, config, readonly_prefetch=prefetch
+            )
+
+        assert result is sentinel
+        assert observed == [("prefetch", False), ("load_state", True)]
+        assert is_run_state_lock_held(lock_path) is False
+
+    @pytest.mark.uses_real_file_lock
+    def test_execute_cycle_releases_state_lock_during_deferred_auto_rebase_ci(
+        self, tmp_path, fake_forge
+    ):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from orchestune.dispatch import rebase as rebase_mod
+        from orchestune.dispatch.cycle import execution as cycle_execution
+        from orchestune.dispatch.rebase import RebaseContext, _apply_auto_rebase
+        from orchestune.infra.process_utils import FileLock
+        from orchestune.ledger.run_state import load_run_state_readonly
+        from tests.dispatch_test_support import (
+            make_test_active_worktree,
+            make_test_task,
+        )
+
+        wt_path = tmp_path / "wt1"
+        wt_path.mkdir()
+        run_state_path = tmp_path / "run_state.json"
+        lock_path = run_state_path.with_suffix(".lock")
+        active = make_test_active_worktree(
+            issue_number=1,
+            branch="task/issue-1-t1",
+            worktree_path=str(wt_path),
+            base_branch="origin/main",
+            declared_footprint=("a.py",),
+        )
+        task = make_test_task(issue_number=1, footprint=("a.py",))
+        mock_target = MagicMock()
+        mock_target.launch.return_value = MagicMock(
+            pid=4_200_666, external_id="ext-3", external_url="url-3"
+        )
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            run_state_path=run_state_path,
+            events_log_path=tmp_path / "events.jsonl",
+            worktree_root=tmp_path / "worktrees",
+            dispatch_target=mock_target,
+            apply=True,
+            forge=fake_forge,
+        )
+        save_run_state(RunState(active_worktrees={"1": active}), run_state_path)
+        sentinel = SimpleNamespace(stage="full")
+        ci_lock_observations: list[tuple[bool, bool]] = []
+
+        def fake_ci_check(worktree_path: str, cfg: DispatcherConfig) -> None:
+            held_before = is_run_state_lock_held(lock_path)
+            ext = FileLock(lock_path, timeout=0.1)
+            acquired = ext.acquire()
+            if acquired:
+                ext.release()
+            ci_lock_observations.append((held_before, bool(acquired)))
+
+        def fake_locked_cycle(
+            deps, cfg, collector=None, stage=None, pre_integration_snapshot=None
+        ):
+            state = deps.load_state(cfg.run_state_path)
+            ctx = RebaseContext(
+                active=state.active_worktrees["1"],
+                active_task=task,
+                key="1",
+                run_state=state,
+                dependencies=MagicMock(),
+                config=cfg,
+            )
+            _apply_auto_rebase(
+                ctx, "parent/issue-100", resolved_parent="origin/parent/issue-100"
+            )
+            return sentinel
+
+        dependencies = SimpleNamespace(
+            state_lock=run_state_lock,
+            load_state=load_run_state_readonly,
+            now=lambda: 0.0,
+            reuse_context=None,
+        )
+
+        with (
+            patch.object(
+                cycle_execution, "execute_locked_cycle", side_effect=fake_locked_cycle
+            ),
+            patch.object(
+                rebase_mod, "_prepare_wip_backup_for_rebase", return_value=True
+            ),
+            patch.object(
+                rebase_mod,
+                "run_git",
+                return_value=SimpleNamespace(returncode=0, stderr=""),
+            ),
+            patch.object(rebase_mod, "_run_rebase_ci_check", side_effect=fake_ci_check),
+        ):
+            result = cycle_execution.execute_cycle(dependencies, config)
+
+        assert result is sentinel
+        assert ci_lock_observations == [(False, True)]
+        assert is_run_state_lock_held(lock_path) is False
+        final_state = load_run_state_readonly(run_state_path)
+        assert final_state.active_worktrees["1"].core.base_branch == "parent/issue-100"
+        assert final_state.active_worktrees["1"].launch.pid == 4_200_666
+        assert final_state.active_worktrees["1"].launch.launch_phase == "launched"

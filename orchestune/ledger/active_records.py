@@ -21,7 +21,9 @@ from orchestune.ownership_contracts import (
     ReservationKind,
 )
 
-LAUNCH_PHASES = frozenset({"prepared", "unknown", "launching", "launched", "failed"})
+LAUNCH_PHASES = frozenset(
+    {"prepared", "unknown", "launching", "launched", "rebasing", "failed"}
+)
 EXECUTION_ORIGINS = frozenset(
     {"dispatch_local", "dispatch_external", "external_unmanaged"}
 )

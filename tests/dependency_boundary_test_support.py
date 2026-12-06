@@ -174,6 +174,7 @@ PRODUCTION_EXCEPTIONS = frozenset(
             for function, attribute in {
                 ("_prepare_wip_backup_for_rebase", "run_state"),
                 ("_handle_rebase_failure", "run_state"),
+                ("_apply_auto_rebase", "run_state"),
                 ("_rule_auto_rebase", "run_state"),
             }
         },

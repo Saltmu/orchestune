@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import replace
 from enum import Enum
@@ -21,6 +21,13 @@ from orchestune.dispatch.cycle.execution_contracts import (
 )
 from orchestune.dispatch.cycle.report import CycleReport, PreIntegrationSnapshot
 from orchestune.dispatch.phase.scheduling import SchedulingPhaseResult
+from orchestune.dispatch.rebase import (
+    AutoRebaseOutcome,
+    PendingAutoRebase,
+    collect_deferred_auto_rebases,
+    commit_auto_rebase_outcome,
+    execute_auto_rebase_unlocked,
+)
 from orchestune.dispatch.reporting.progress import progress_phase
 from orchestune.dispatch.reporting.promotion import confirm_promotion_reports
 from orchestune.dispatch.timings import (
@@ -306,12 +313,34 @@ def record_cycle_events(
             confirm_promotion_reports(config, report.promotion_events)
 
 
+def _run_deferred_auto_rebases(
+    dependencies: CycleExecutionDependencies[RuntimeT, RepairT],
+    lock_path: Path,
+    config: DispatcherConfig,
+    pending_rebases: Sequence[PendingAutoRebase],
+) -> None:
+    for pending in pending_rebases:
+        try:
+            outcome = execute_auto_rebase_unlocked(pending)
+        except Exception as error:  # noqa: BLE001 - boundary: isolate per-task unlocked rebase failure from other tasks
+            logger.warning(
+                "Unexpected auto-rebase error for #%s: %s",
+                pending.issue_number,
+                error,
+            )
+            outcome = AutoRebaseOutcome(succeeded=False, error=error)
+        with dependencies.state_lock(lock_path):
+            latest_state = dependencies.load_state(config.run_state_path)
+            commit_auto_rebase_outcome(latest_state, pending, outcome)
+
+
 def execute_cycle(
     dependencies: CycleExecutionDependencies[RuntimeT, RepairT],
     config: DispatcherConfig,
     stage: CycleStage = CycleStage.FULL,
     *,
     pre_integration_snapshot: PreIntegrationSnapshot | None = None,
+    readonly_prefetch: Callable[[], Any] | None = None,
 ) -> CycleReport:
     collector = None
     try:
@@ -320,23 +349,30 @@ def execute_cycle(
         collector = candidate
     except Exception as error:  # noqa: BLE001 - boundary: optional timing instrumentation must not prevent cycle execution
         logger.warning("swallowed broad exception: %s", error)
-        pass
     sink = config.progress
     phase_name = (
         "pre_integration_cycle" if stage == CycleStage.PRE_INTEGRATION else "cycle"
     )
     with command_observer_scope(collector), progress_phase(sink, phase_name):
-        with ExitStack() as stack:
-            with progress_phase(sink, "state_lock"):
-                stack.enter_context(
-                    dependencies.state_lock(
-                        Path(config.run_state_path).with_suffix(".lock")
-                    )
+        lock_path = Path(config.run_state_path).with_suffix(".lock")
+        prefetch = readonly_prefetch or getattr(dependencies, "prefetch_readonly", None)
+        if pre_integration_snapshot is None and callable(prefetch):
+            with progress_phase(sink, "readonly_prefetch"):
+                prefetch()
+        with collect_deferred_auto_rebases() as pending_rebases:
+            with ExitStack() as stack:
+                with progress_phase(sink, "state_lock"):
+                    stack.enter_context(dependencies.state_lock(lock_path))
+                report = execute_locked_cycle(
+                    dependencies,
+                    config,
+                    collector,
+                    stage=stage,
+                    pre_integration_snapshot=pre_integration_snapshot,
                 )
-            return execute_locked_cycle(
-                dependencies,
-                config,
-                collector,
-                stage=stage,
-                pre_integration_snapshot=pre_integration_snapshot,
-            )
+        if pending_rebases:
+            with progress_phase(sink, "deferred_auto_rebase"):
+                _run_deferred_auto_rebases(
+                    dependencies, lock_path, config, pending_rebases
+                )
+        return report

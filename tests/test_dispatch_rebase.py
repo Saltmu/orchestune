@@ -176,3 +176,243 @@ class TestNotifyForceSerialWithFakeForge:
 
         fake_forge.add_comment.assert_called_once()
         assert fake_forge.add_comment.call_args.args[0] == 181
+
+
+class TestAutoRebaseResolutionAndDeferredLockSplit:
+    """Issue #2235: branch resolution dedup and unlocked auto-rebase split."""
+
+    def test_try_auto_rebase_resolves_parent_branch_only_once(
+        self, tmp_path, fake_forge
+    ):
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from orchestune.dispatch import rebase as rebase_mod
+        from orchestune.dispatch.config.model import DispatcherConfig
+        from orchestune.dispatch.rebase import RebaseContext, _try_auto_rebase
+        from orchestune.ledger.run_state import RunState
+        from tests.dispatch_test_support import (
+            make_test_active_worktree,
+            make_test_task,
+        )
+
+        active = make_test_active_worktree(
+            branch="task/issue-1-t1",
+            worktree_path=str(tmp_path / "wt1"),
+            declared_footprint=("a.py",),
+        )
+        task = make_test_task(issue_number=1, footprint=("a.py",))
+        run_state = RunState(active_worktrees={"1": active})
+        mock_target = MagicMock()
+        mock_target.launch.return_value = MagicMock(
+            pid=4_200_333, external_id="ext-1", external_url="url-1"
+        )
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=tmp_path / "run_state.json",
+            worktree_root=tmp_path / "worktrees",
+            dispatch_target=mock_target,
+            apply=True,
+            forge=fake_forge,
+        )
+        ctx = RebaseContext(
+            active=active,
+            active_task=task,
+            key="1",
+            run_state=run_state,
+            dependencies=MagicMock(),
+            config=config,
+        )
+
+        with (
+            patch.object(
+                rebase_mod, "_decide_rebase_target", return_value="parent/issue-100"
+            ),
+            patch.object(
+                rebase_mod,
+                "resolve_local_or_remote_branch",
+                return_value="origin/parent/issue-100",
+            ) as mock_resolve,
+            patch.object(
+                rebase_mod,
+                "run_git",
+                side_effect=[
+                    SimpleNamespace(returncode=1, stderr=""),
+                    SimpleNamespace(returncode=0, stderr=""),
+                ],
+            ),
+            patch.object(
+                rebase_mod, "_prepare_wip_backup_for_rebase", return_value=True
+            ),
+            patch.object(rebase_mod, "_run_rebase_ci_check", return_value=None),
+        ):
+            assert _try_auto_rebase(ctx) is True
+
+        assert mock_resolve.call_count == 1
+        assert Path(active.core.worktree_path) == tmp_path / "wt1"
+
+    def test_deferred_auto_rebase_marks_rebasing_and_runs_ci_outside_run_state_lock(
+        self, tmp_path, fake_forge
+    ):
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from orchestune.dispatch import rebase as rebase_mod
+        from orchestune.dispatch.config.model import DispatcherConfig
+        from orchestune.dispatch.rebase import (
+            RebaseContext,
+            _apply_auto_rebase,
+            collect_deferred_auto_rebases,
+            execute_auto_rebase_unlocked,
+        )
+        from orchestune.infra.process_utils import (
+            is_run_state_lock_held,
+            run_state_lock,
+        )
+        from orchestune.ledger.run_state import RunState, load_run_state_readonly
+        from tests.dispatch_test_support import (
+            make_test_active_worktree,
+            make_test_task,
+        )
+
+        wt_path = tmp_path / "wt1"
+        wt_path.mkdir()
+        run_state_path = tmp_path / "run_state.json"
+        lock_path = run_state_path.with_suffix(".lock")
+        active = make_test_active_worktree(
+            branch="task/issue-1-t1",
+            worktree_path=str(wt_path),
+            declared_footprint=("a.py",),
+        )
+        task = make_test_task(issue_number=1, footprint=("a.py",))
+        run_state = RunState(active_worktrees={"1": active})
+        mock_target = MagicMock()
+        mock_target.launch.return_value = MagicMock(
+            pid=4_200_444, external_id="ext-2", external_url="url-2"
+        )
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=run_state_path,
+            worktree_root=tmp_path / "worktrees",
+            dispatch_target=mock_target,
+            apply=True,
+            forge=fake_forge,
+        )
+        ctx = RebaseContext(
+            active=active,
+            active_task=task,
+            key="1",
+            run_state=run_state,
+            dependencies=MagicMock(),
+            config=config,
+        )
+
+        ci_lock_states: list[bool] = []
+
+        def fake_ci_check(worktree_path: str, cfg: DispatcherConfig) -> None:
+            ci_lock_states.append(is_run_state_lock_held(lock_path))
+
+        with (
+            patch.object(
+                rebase_mod, "_prepare_wip_backup_for_rebase", return_value=True
+            ),
+            patch.object(
+                rebase_mod,
+                "run_git",
+                return_value=SimpleNamespace(returncode=0, stderr=""),
+            ),
+            patch.object(
+                rebase_mod, "_run_rebase_ci_check", side_effect=fake_ci_check
+            ) as mock_ci,
+        ):
+            with collect_deferred_auto_rebases() as pending:
+                with run_state_lock(lock_path):
+                    _apply_auto_rebase(
+                        ctx,
+                        "parent/issue-100",
+                        resolved_parent="origin/parent/issue-100",
+                    )
+            assert mock_ci.call_count == 0
+            assert len(pending) == 1
+            persisted = load_run_state_readonly(run_state_path)
+            assert persisted.active_worktrees["1"].launch.launch_phase == "rebasing"
+
+            outcome = execute_auto_rebase_unlocked(pending[0])
+
+        assert outcome.succeeded is True
+        assert outcome.rebased is not None
+        assert ci_lock_states == [False]
+        assert Path(pending[0].worktree_path) == wt_path
+
+    def test_commit_auto_rebase_outcome_skips_when_completion_reservation_exists(
+        self, tmp_path, fake_forge
+    ):
+        from orchestune.dispatch import rebase as rebase_mod
+        from orchestune.dispatch.config.model import DispatcherConfig
+        from orchestune.dispatch.rebase import (
+            AutoRebaseOutcome,
+            PendingAutoRebase,
+            commit_auto_rebase_outcome,
+        )
+        from orchestune.infra.process_utils import run_state_lock
+        from orchestune.ledger.run_state import RunState
+        from tests.dispatch_test_support import (
+            make_test_active_worktree,
+            make_test_task,
+        )
+
+        run_state_path = tmp_path / "run_state.json"
+        lock_path = run_state_path.with_suffix(".lock")
+        active = make_test_active_worktree(
+            issue_number=1,
+            base_branch="origin/main",
+            launch_phase="rebasing",
+            declared_footprint=("a.py",),
+        )
+        rebased = make_test_active_worktree(
+            issue_number=1,
+            base_branch="parent/issue-100",
+            pid=4_200_555,
+            declared_footprint=("a.py",),
+        )
+        task = make_test_task(issue_number=1, footprint=("a.py",))
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=run_state_path,
+            worktree_root=tmp_path / "worktrees",
+            apply=True,
+            forge=fake_forge,
+        )
+        pending = PendingAutoRebase(
+            key="1",
+            issue_number=1,
+            worktree_path=active.core.worktree_path,
+            branch=active.core.branch,
+            parent_branch="parent/issue-100",
+            resolved_parent="origin/parent/issue-100",
+            active_snapshot=active,
+            active_task=task,
+            config=config,
+        )
+        outcome = AutoRebaseOutcome(succeeded=True, rebased=rebased)
+        run_state = RunState(
+            active_worktrees={"1": active},
+            completion_reservations={
+                "repo::1": {"issue_number": 1, "stage": "reserved"}
+            },
+        )
+
+        with (
+            patch.object(rebase_mod.os, "kill") as mock_kill,
+            patch.object(rebase_mod, "save_run_state") as mock_save,
+            run_state_lock(lock_path),
+        ):
+            commit_auto_rebase_outcome(run_state, pending, outcome)
+
+        assert run_state.active_worktrees["1"].core.base_branch == "origin/main"
+        assert run_state.active_worktrees["1"].launch.launch_phase == "rebasing"
+        mock_kill.assert_called_once_with(4_200_555, 9)
+        mock_save.assert_not_called()

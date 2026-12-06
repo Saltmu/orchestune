@@ -176,6 +176,8 @@ def _build_reclaim_candidate(
         return None
     if _is_completing_or_handoff(active):
         return None
+    if active.launch.launch_phase == "rebasing":
+        return None
     is_timeout = EXECUTION_TIMED_OUT in finding_codes
     reason = _resolve_reclaim_reason(finding_codes, timed_out=is_timeout)
     return ZombieOrTimeoutReclaim(
