@@ -780,9 +780,11 @@ def _resolve_cloud_completion(
             and fresh_external_hold(active, ctx.config, "completion", ctx.run_state)
             is None
         ):
+            _gc_cache_for(ctx).invalidate_issue(active.core.issue_number)
             return CompletionResolution.ready(active)
     if status != "completed":
         return CompletionResolution.pending()
+    _gc_cache_for(ctx).invalidate_issue(active.core.issue_number)
     return CompletionResolution.ready(active)
 
 

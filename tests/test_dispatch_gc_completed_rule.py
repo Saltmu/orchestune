@@ -736,6 +736,72 @@ class TestGcCycleCacheAndPriorMergeReverify:
         assert decision.outcome is not None
         assert decision.outcome.result == "done"
 
+    def test_cloud_completion_refreshes_pre_exit_absent_outcome(self, fake_forge):
+        from dataclasses import replace
+
+        from orchestune.dispatch.gc.rule_chain import _rule_not_needed
+        from orchestune.ledger.active_records import ActiveWorktree
+        from orchestune.outcome_record import OutcomeRecord
+
+        base_active = _active(pid=None, started_at=1_699_999_000.0, external_id="ext-1")
+        active = ActiveWorktree.from_records(
+            core=base_active.core,
+            launch=replace(base_active.launch, execution_origin="dispatch_external"),
+            claim=base_active.claim,
+            completion=base_active.completion,
+        )
+        task = _task(status_labels=("status:in-progress",))
+        posted_comment = {
+            "id": 78,
+            "created_at": "2024-01-01T00:00:00Z",
+            "body": OutcomeRecord(
+                result="done", issue=active.core.issue_number, pr=322
+            ).render(),
+        }
+        fake_forge.list_comments.side_effect = [[], [posted_comment]]
+        ctx = _ctx(forge=fake_forge)
+        ctx.run_state.active_worktrees["1"] = active
+
+        with (
+            patch(
+                "orchestune.dispatch.gc.rule_chain._cloud_worktree_completion_status",
+                return_value="completed",
+            ),
+            patch(
+                "orchestune.dispatch.gc.rule_chain.fresh_external_hold",
+                return_value=None,
+            ),
+            patch(
+                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
+                return_value=False,
+            ),
+            patch(
+                "orchestune.dispatch.gc.completion._prior_merge_decision",
+                return_value=None,
+            ),
+            patch(
+                "orchestune.dispatch.gc.completion._detect_worktree_commits",
+                return_value=(True, "abc1234"),
+            ),
+            patch(
+                "orchestune.dispatch.gc.completion._apply_completed_worktree_outcome",
+                return_value=WorktreeCompletion(
+                    issue_number=active.core.issue_number,
+                    worktree_path=active.core.worktree_path,
+                    action="completed",
+                    commit_sha="abc1234",
+                ),
+            ) as mock_apply,
+        ):
+            assert _rule_not_needed(ctx, "1", active, task) is None
+            outcome = _rule_completed(ctx, "1", active, task)
+
+        assert outcome is not None
+        assert fake_forge.list_comments.call_count == 2
+        decision = mock_apply.call_args.args[1]
+        assert decision.outcome is not None
+        assert decision.outcome.result == "done"
+
     def test_same_cycle_list_prs_shared_across_multiple_active_worktrees(
         self, fake_forge
     ):
