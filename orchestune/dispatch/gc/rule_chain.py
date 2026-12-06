@@ -508,8 +508,20 @@ def _find_recovery_pr(
     active: ActiveWorktree, config: DispatcherConfig
 ) -> PrRecord | None:
     all_prs = config.resolved_forge.list_prs(state="all")
+    observed_pr_number = active.launch.observed_pr_number
+    if observed_pr_number is not None:
+        observed = next((pr for pr in all_prs if pr.number == observed_pr_number), None)
+        if observed is not None:
+            return observed
     matching_prs = [
-        pr for pr in all_prs if active.core.issue_number in pr.closes_issue_numbers
+        pr
+        for pr in all_prs
+        if active.core.issue_number in pr.closes_issue_numbers
+        or (
+            bool(active.core.branch)
+            and pr.head_ref == active.core.branch
+            and not pr.is_cross_repository
+        )
     ]
     return next(
         (pr for pr in matching_prs if pr.state.upper() in {"OPEN", "MERGED"}),

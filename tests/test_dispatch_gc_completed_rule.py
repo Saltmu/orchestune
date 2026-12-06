@@ -501,3 +501,45 @@ class TestRuleCompleted:
         assert resolution.state == "ready"
         assert resolution.completion_active is not None
         assert resolution.completion_active.launch.observed_pr_number == 315
+
+    def test_recovered_completion_resolves_observed_pr_with_empty_closes_issues(
+        self, fake_forge
+    ):
+        from dataclasses import replace
+
+        from orchestune.dispatch.gc.rule_chain import _resolve_recovered_completion
+        from orchestune.ledger.active_records import ActiveWorktree
+
+        base_active = _active(pid=None, started_at=None, external_id=None)
+        active = ActiveWorktree.from_records(
+            core=replace(
+                base_active.core,
+                branch="codex/issue-280-task-a",
+                base_branch="parent/issue-200",
+            ),
+            launch=replace(
+                base_active.launch,
+                execution_origin="external_unmanaged",
+                observed_pr_number=737,
+            ),
+            claim=base_active.claim,
+            completion=base_active.completion,
+        )
+        task = _task(status_labels=("status:in-progress",))
+        merged_pr = PrRecord(
+            number=737,
+            head_ref="codex/issue-280-task-a",
+            base_ref="parent/issue-200",
+            changed_files=(),
+            closes_issue_numbers=(),
+            state="MERGED",
+        )
+        fake_forge.list_prs.return_value = [merged_pr]
+        ctx = _ctx(forge=fake_forge, prs=[])
+
+        resolution = _resolve_recovered_completion(ctx, "1", active, task)
+
+        assert resolution.state == "ready"
+        assert resolution.completion_active is not None
+        assert resolution.completion_active.launch.observed_pr_number == 737
+        assert resolution.completion_active.launch.external_id is None
