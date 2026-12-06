@@ -298,7 +298,7 @@ def test_gc_diagnostics_and_closed_target_reuse_issue_snapshot_without_n_plus_1(
         state, config, issues_by_number=snapshot
     )
 
-    assert closed_events == []
+    assert [e.reason for e in closed_events] == ["done_evidence_missing"]
     assert len(diag_events) == 2
     assert "status:done" in diag_events[0].reason
     forge.get_issue_state.assert_not_called()
