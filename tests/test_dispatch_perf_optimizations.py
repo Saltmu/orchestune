@@ -704,6 +704,7 @@ class TestIssue2227SnapshotAndIdleOptimizations:
             apply=True,
             forge=MagicMock(),
             ci_command="true",
+            dispatch_target=MagicMock(target_name="claude-cli"),
             run_state_path=tmp_path / "state.json",
             events_log_path=tmp_path / "events.jsonl",
             report_dir=tmp_path / "reports",
@@ -813,6 +814,52 @@ class TestIssue2227SnapshotAndIdleOptimizations:
             == loop.LoopStopReason.LIMIT_REACHED
         )
         assert clock3.waits == []
+
+        # Non-Claude target ignores stale usage_limit_retry_at (10000.0)
+        clock4 = _ClockEvent()
+        cfg_codex = DispatcherConfig(
+            parent_issue_number=42,
+            apply=True,
+            forge=MagicMock(),
+            ci_command="true",
+            dispatch_target=MagicMock(target_name="codex-cli"),
+            run_state_path=tmp_path / "state.json",
+            events_log_path=tmp_path / "events.jsonl",
+            report_dir=tmp_path / "reports",
+            dispatch_remote_lock="off",
+        )
+        state_switched = RunState(
+            task_reclaim_counts={
+                101: TaskReclaimRecord(
+                    early_death_retry_at=160.0, usage_limit_retry_at=10000.0
+                ),
+                102: TaskReclaimRecord(early_death_retry_at=180.0),
+            }
+        )
+        rt4 = _LoopRuntime(
+            monotonic=lambda: clock4.now,
+            wall_clock=lambda: 100.0 + clock4.now,
+            event_factory=lambda: clock4,
+            stderr=StringIO(),
+            load_run_state_readonly=lambda _p: state_switched,
+            find_children_by_parent=lambda *_a, **_kw: ChildDiscoveryResult(
+                children, True
+            ),
+        )
+        assert (
+            loop._after_cycle(
+                cfg_codex,
+                DispatchLoopOptions(interval=10, max_duration_seconds=500),
+                rt4,
+                loop._LoopSession(
+                    started=0.0, interrupt=clock4, output=make_output(StringIO())
+                ),
+                out,
+                deadline=500.0,
+            )
+            is None
+        )
+        assert clock4.waits == [60]
 
     def test_deterministic_backoff_jitter_in_retry_policy_and_usage_limit(self) -> None:
         from orchestune.dispatch.retry_policy import (

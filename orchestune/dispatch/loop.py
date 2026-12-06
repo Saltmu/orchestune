@@ -48,7 +48,11 @@ from orchestune.issue_parsing import (
 from orchestune.labels import STATUS_LABEL_PREFIX, StatusLabel
 from orchestune.ledger.active_lifecycle import ActiveWorktreeLifecycle, lifecycle
 from orchestune.ledger.active_records import ActiveWorktree
-from orchestune.ledger.run_state import RunState, load_run_state_readonly
+from orchestune.ledger.run_state import (
+    USAGE_LIMIT_TARGET,
+    RunState,
+    load_run_state_readonly,
+)
 from orchestune.models import IssueRecord
 from orchestune.operator_guidance import (
     format_integrator_warning_guidance,
@@ -624,6 +628,8 @@ def _earliest_backoff_retry_at(
     children: Sequence[IssueRecord],
     state: RunState,
     now: float,
+    *,
+    target_name: str | None = None,
 ) -> float | None:
     candidates = [
         child
@@ -637,15 +643,10 @@ def _earliest_backoff_retry_at(
         record = state.task_reclaim_counts.get(child.number)
         if record is None:
             return None
-        future_times = [
-            ts
-            for ts in (
-                record.early_death_retry_at,
-                record.review_timeout_retry_at,
-                record.usage_limit_retry_at,
-            )
-            if ts > now
-        ]
+        retry_fields = [record.early_death_retry_at, record.review_timeout_retry_at]
+        if target_name == USAGE_LIMIT_TARGET:
+            retry_fields.append(record.usage_limit_retry_at)
+        future_times = [ts for ts in retry_fields if ts > now]
         if not future_times:
             return None
         next_ready_times.append(max(future_times))
@@ -671,14 +672,15 @@ def _compute_cycle_wait(
         and not outcome.exit_code
     ):
         now = runtime.wall_clock()
-        until = state.usage_limit_cooldowns.get(
-            extract_target_name(config.dispatch_target), 0
-        )
+        target_name = extract_target_name(config.dispatch_target)
+        until = state.usage_limit_cooldowns.get(target_name, 0)
         if until > now:
             remaining = math.ceil(until - now)
             if remaining > wait:
                 wait, cooldown = remaining, until
-        earliest_retry = _earliest_backoff_retry_at(children, state, now)
+        earliest_retry = _earliest_backoff_retry_at(
+            children, state, now, target_name=target_name
+        )
         if earliest_retry is not None:
             retry_remaining = math.ceil(earliest_retry - now)
             if retry_remaining > wait:
