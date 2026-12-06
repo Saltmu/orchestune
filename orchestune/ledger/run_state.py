@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import math
+import os
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -159,6 +162,19 @@ class _CompletionLedgerMap(dict[str, object]):
     def __ior__(self, other: object) -> Self:  # type: ignore[override, misc]
         self.update(other)
         return self
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> _CompletionLedgerMap:
+        copied = _CompletionLedgerMap(
+            (),
+            decoder=self._decoder,
+            expected_type=self._expected_type,
+            record_type=self._record_type,
+            key_attribute=self._key_attribute,
+        )
+        memo[id(self)] = copied
+        for key, value in self.items():
+            dict.__setitem__(copied, key, copy.deepcopy(value, memo))
+        return copied
 
 
 class _RecoveryLedgerMap(dict[str, RecoveryReceiptValue]):
@@ -945,18 +961,123 @@ def load_run_state(path: str | Path) -> RunState:
     return _run_state_from_data(data)
 
 
+_ReadonlyStatKey = tuple[int, int, int]  # (st_ino, st_mtime_ns, st_size)
+_READONLY_CACHE_MAX_ENTRIES = 16
+_READONLY_CACHE_LOCK = threading.Lock()
+_READONLY_CACHE: dict[str, tuple[_ReadonlyStatKey, RunState]] = {}
+
+
+def _evict_readonly_cache(path_or_key: str | Path) -> None:
+    if isinstance(path_or_key, Path):
+        try:
+            key = str(path_or_key.resolve())
+        except OSError:
+            return
+    else:
+        key = path_or_key
+    with _READONLY_CACHE_LOCK:
+        _READONLY_CACHE.pop(key, None)
+
+
+def _stat_readonly_target(
+    path: Path,
+) -> tuple[str | None, _ReadonlyStatKey | None, bool]:
+    resolved_key: str | None = None
+    try:
+        resolved = path.resolve()
+        resolved_key = str(resolved)
+        st = os.stat(resolved)
+        return resolved_key, (st.st_ino, st.st_mtime_ns, st.st_size), True
+    except FileNotFoundError:
+        if resolved_key is not None:
+            _evict_readonly_cache(resolved_key)
+        return resolved_key, None, False
+    except OSError:
+        return None, None, True
+
+
+def _clone_run_state(state: RunState) -> RunState:
+    return RunState(
+        active_worktrees={
+            key: dataclasses.replace(value)
+            for key, value in state.active_worktrees.items()
+        },
+        launch_history=list(state.launch_history),
+        completed_worktrees=[
+            copy.deepcopy(value) for value in state.completed_worktrees
+        ],
+        last_reconciled_at=state.last_reconciled_at,
+        task_reclaim_counts={
+            key: dataclasses.replace(value)
+            for key, value in state.task_reclaim_counts.items()
+        },
+        task_reclaim_lookup_cursor=state.task_reclaim_lookup_cursor,
+        pending_lock_release_notices=list(state.pending_lock_release_notices),
+        completion_journal=copy.deepcopy(state.completion_journal),
+        completion_reservations=copy.deepcopy(state.completion_reservations),
+        completion_replay_receipts=copy.deepcopy(state.completion_replay_receipts),
+        recovery_receipts=copy.deepcopy(state.recovery_receipts),
+        usage_limit_cooldowns=dict(state.usage_limit_cooldowns),
+    )
+
+
+def _get_cached_readonly_state(
+    resolved_key: str, stat_key: _ReadonlyStatKey
+) -> RunState | None:
+    with _READONLY_CACHE_LOCK:
+        entry = _READONLY_CACHE.get(resolved_key)
+        if entry is not None and entry[0] == stat_key:
+            return _clone_run_state(entry[1])
+    return None
+
+
+def _store_cached_readonly_state(
+    resolved_key: str, stat_key: _ReadonlyStatKey, state: RunState
+) -> None:
+    with _READONLY_CACHE_LOCK:
+        if (
+            len(_READONLY_CACHE) >= _READONLY_CACHE_MAX_ENTRIES
+            and resolved_key not in _READONLY_CACHE
+        ):
+            oldest_key = next(iter(_READONLY_CACHE))
+            _READONLY_CACHE.pop(oldest_key, None)
+        _READONLY_CACHE[resolved_key] = (stat_key, state)
+
+
 def load_run_state_readonly(path: str | Path) -> RunState:
     """Read the ledger without corruption recovery or filesystem writes."""
     path = Path(path)
-    if not path.exists():
+    resolved_key, stat_key, exists = _stat_readonly_target(path)
+    if not exists:
         return RunState()
+    if resolved_key is not None and stat_key is not None:
+        cached = _get_cached_readonly_state(resolved_key, stat_key)
+        if cached is not None:
+            return cached
     try:
         data = json_state.read_json_readonly(path)
     except (OSError, ValueError) as error:
+        if resolved_key is not None:
+            _evict_readonly_cache(resolved_key)
         raise ValueError("run_state.json could not be read without recovery") from error
+    if data is None and not path.exists():
+        if resolved_key is not None:
+            _evict_readonly_cache(resolved_key)
+        return RunState()
     if not isinstance(data, dict):
+        if resolved_key is not None:
+            _evict_readonly_cache(resolved_key)
         raise ValueError("run_state.json root must be an object")
-    return _run_state_from_data(data)
+    try:
+        state = _run_state_from_data(data)
+    except Exception:
+        if resolved_key is not None:
+            _evict_readonly_cache(resolved_key)
+        raise
+    if resolved_key is not None and stat_key is not None:
+        _store_cached_readonly_state(resolved_key, stat_key, state)
+        return _clone_run_state(state)
+    return state
 
 
 def _run_state_from_data(data: RawJson) -> RunState:
@@ -1168,6 +1289,7 @@ def save_run_state(
     }
     data.update(_populated_optional_maps(state))
     json_state.write_json_atomic(path, data)
+    _evict_readonly_cache(path)
 
 
 def _populated_optional_maps(state: RunState) -> _OptionalRunStateMaps:

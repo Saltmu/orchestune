@@ -1,12 +1,26 @@
 import json
+import os
+from unittest.mock import patch
 
 import pytest
 
+from orchestune.infra import json_state
 from orchestune.infra.process_utils import run_state_lock
+from orchestune.ledger import run_state as run_state_module
+from orchestune.ledger.completion_records import (
+    CompleteStage,
+    CompletionJournalRecord,
+)
+from orchestune.ledger.recovery_receipts import (
+    RecoveryActiveSnapshot,
+    ReleaseReceipt,
+)
 from orchestune.ledger.run_state import (
     CompletedWorktree,
     RunState,
+    TaskReclaimRecord,
     load_run_state,
+    load_run_state_readonly,
     prune_run_state,
 )
 from orchestune.ledger.run_state import save_run_state as save_run_state_unlocked
@@ -791,3 +805,198 @@ class TestRunState:
         path.write_text(json.dumps(old_data))
         with pytest.raises(ValueError, match="missing required fields"):
             load_run_state(path)
+
+
+class TestLoadRunStateReadonlyCache:
+    @pytest.fixture(autouse=True)
+    def _clear_readonly_cache(self):
+        with run_state_module._READONLY_CACHE_LOCK:
+            run_state_module._READONLY_CACHE.clear()
+        yield
+        with run_state_module._READONLY_CACHE_LOCK:
+            run_state_module._READONLY_CACHE.clear()
+
+    def test_load_run_state_readonly_caches_unchanged_file(self, tmp_path):
+        path = tmp_path / "run_state.json"
+        save_run_state(
+            RunState(
+                active_worktrees={"10": _current_active_worktree()},
+                launch_history=[1700000000.0],
+            ),
+            path,
+            now=1700000001.0,
+        )
+
+        with patch.object(
+            json_state,
+            "read_json_readonly",
+            wraps=json_state.read_json_readonly,
+        ) as spy_read:
+            first = load_run_state_readonly(path)
+            second = load_run_state_readonly(path)
+            third = load_run_state_readonly(path)
+
+        assert spy_read.call_count == 1
+        assert first == second == third
+
+    def test_load_run_state_readonly_reloads_on_file_modification(self, tmp_path):
+        path = tmp_path / "run_state.json"
+        save_run_state(RunState(launch_history=[1700000000.0]), path, now=1700000001.0)
+        assert load_run_state_readonly(path).launch_history == [1700000000.0]
+
+        save_run_state(
+            RunState(launch_history=[1700000000.0, 1700000100.0]),
+            path,
+            now=1700000101.0,
+        )
+        assert load_run_state_readonly(path).launch_history == [
+            1700000000.0,
+            1700000100.0,
+        ]
+
+        # Direct overwrite with explicit mtime & size change
+        st_before = path.stat()
+        path.write_text(
+            json.dumps({"active_worktrees": {}, "launch_history": [1700000200.0]}),
+            encoding="utf-8",
+        )
+        os.utime(path, ns=(st_before.st_atime_ns, st_before.st_mtime_ns + 1_000_000))
+        assert load_run_state_readonly(path).launch_history == [1700000200.0]
+
+    def test_load_run_state_readonly_handles_delete_and_recreate(self, tmp_path):
+        path = tmp_path / "run_state.json"
+        save_run_state(RunState(launch_history=[1700000000.0]), path, now=1700000001.0)
+        assert load_run_state_readonly(path).launch_history == [1700000000.0]
+
+        path.unlink()
+        assert load_run_state_readonly(path) == RunState()
+
+        save_run_state(RunState(launch_history=[1700000500.0]), path, now=1700000501.0)
+        assert load_run_state_readonly(path).launch_history == [1700000500.0]
+
+    def test_load_run_state_readonly_mutation_does_not_pollute_cache(self, tmp_path):
+        path = tmp_path / "run_state.json"
+        journal_key = "Saltmu/orchestune#10:claim-10:comp-10"
+        journal_record = CompletionJournalRecord(
+            repository_id="Saltmu/orchestune",
+            issue_number=10,
+            generation_id="claim-10",
+            completion_id="comp-10",
+            owner_token_digest="a" * 64,
+            request_fingerprint="b" * 64,
+            result="done",
+            target_label="status:done",
+            outcome_payload={"result": "done", "issue": 10, "pr": 99},
+            stage=CompleteStage.RESERVED,
+        )
+        receipt_key = "recovery-10"
+        receipt = ReleaseReceipt(
+            schema_version=1,
+            repository_id="Saltmu/orchestune",
+            issue_number=10,
+            claim_id="claim-10",
+            operation="release",
+            reason="timeout",
+            recorded_at="2026-12-06T00:00:00+00:00",
+            worktree_action="retain",
+            active=RecoveryActiveSnapshot.from_json(_serialized_current_active()),
+        )
+        save_run_state(
+            RunState(
+                active_worktrees={"10": _current_active_worktree()},
+                launch_history=[1700000000.0],
+                task_reclaim_counts={10: TaskReclaimRecord(count=1)},
+                completion_journal={journal_key: journal_record},
+                recovery_receipts={receipt_key: receipt},
+                usage_limit_cooldowns={"claude-cli": 1700001000.0},
+            ),
+            path,
+            now=1700000001.0,
+        )
+
+        loaded = load_run_state_readonly(path)
+        loaded.active_worktrees.clear()
+        loaded.launch_history.append(999.0)
+        loaded.task_reclaim_counts[10].count = 99
+        loaded.completion_journal.clear()
+        loaded.recovery_receipts.clear()
+        loaded.usage_limit_cooldowns["claude-cli"] = 0.0
+
+        fresh = load_run_state_readonly(path)
+        assert "10" in fresh.active_worktrees
+        assert fresh.launch_history == [1700000000.0]
+        assert fresh.task_reclaim_counts[10].count == 1
+        assert journal_key in fresh.completion_journal
+        assert receipt_key in fresh.recovery_receipts
+        assert fresh.usage_limit_cooldowns["claude-cli"] == 1700001000.0
+
+        with pytest.raises(TypeError):
+            fresh.completion_journal["bad"] = 123  # type: ignore[assignment]
+        with pytest.raises(TypeError):
+            fresh.recovery_receipts["bad"] = 123  # type: ignore[assignment]
+
+    def test_load_run_state_readonly_stat_failure_falls_back_fail_closed(
+        self, tmp_path
+    ):
+        path = tmp_path / "run_state.json"
+        save_run_state(RunState(launch_history=[1700000000.0]), path, now=1700000001.0)
+        # Prime the cache first
+        assert load_run_state_readonly(path).launch_history == [1700000000.0]
+
+        with (
+            patch.object(
+                run_state_module.os,
+                "stat",
+                side_effect=PermissionError("stat denied"),
+            ),
+            patch.object(
+                json_state,
+                "read_json_readonly",
+                side_effect=PermissionError("read denied"),
+            ),
+        ):
+            with pytest.raises(
+                ValueError, match="run_state.json could not be read without recovery"
+            ):
+                load_run_state_readonly(path)
+
+    def test_load_run_state_readonly_corrupt_file_is_not_cached_and_evicts_old(
+        self, tmp_path
+    ):
+        path = tmp_path / "run_state.json"
+        save_run_state(RunState(launch_history=[1700000000.0]), path, now=1700000001.0)
+        assert load_run_state_readonly(path).launch_history == [1700000000.0]
+
+        st_before = path.stat()
+        path.write_text("{corrupt json", encoding="utf-8")
+        os.utime(path, ns=(st_before.st_atime_ns, st_before.st_mtime_ns + 1_000_000))
+        with pytest.raises(
+            ValueError, match="run_state.json could not be read without recovery"
+        ):
+            load_run_state_readonly(path)
+        assert str(path.resolve()) not in run_state_module._READONLY_CACHE
+
+        st_before = path.stat()
+        path.write_text("null", encoding="utf-8")
+        os.utime(path, ns=(st_before.st_atime_ns, st_before.st_mtime_ns + 2_000_000))
+        with pytest.raises(ValueError, match="run_state.json root must be an object"):
+            load_run_state_readonly(path)
+        assert str(path.resolve()) not in run_state_module._READONLY_CACHE
+
+    def test_load_run_state_readonly_cache_evicts_oldest_beyond_limit(self, tmp_path):
+        limit = run_state_module._READONLY_CACHE_MAX_ENTRIES
+        paths = []
+        for idx in range(limit + 3):
+            p = tmp_path / f"dir_{idx}" / "run_state.json"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            save_run_state(
+                RunState(launch_history=[float(1700000000 + idx)]),
+                p,
+                now=1700000001.0,
+            )
+            load_run_state_readonly(p)
+            paths.append(p)
+
+        assert len(run_state_module._READONLY_CACHE) == limit
+        assert str(paths[0].resolve()) not in run_state_module._READONLY_CACHE
+        assert str(paths[-1].resolve()) in run_state_module._READONLY_CACHE
