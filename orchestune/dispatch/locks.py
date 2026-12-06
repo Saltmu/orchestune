@@ -352,6 +352,8 @@ def _escalated_issue_numbers(tasks: Iterable[TaskMetadata]) -> frozenset[int]:
 def _distributed_conflicts(
     task: TaskMetadata,
     distributed: DistributedOccupancySnapshot | None,
+    *,
+    ignore_patterns: tuple[re.Pattern[str], ...] = (),
 ) -> tuple[ExternalLockConflict, ...]:
     if distributed is None:
         return ()
@@ -359,7 +361,10 @@ def _distributed_conflicts(
         return (ExternalLockConflict(KIND_REMOTE_LEASE, "remote-lease(read-error)"),)
     remote_only = remote_only_occupancies(distributed)
     matched = find_distributed_conflicts(
-        task, remote_only, candidate_owner_kind="dispatch"
+        task,
+        remote_only,
+        candidate_owner_kind="dispatch",
+        ignore_patterns=ignore_patterns,
     )
     task_footprint = {path for path in task.footprint if not _is_hotspot(path)}
     results: list[ExternalLockConflict] = []
@@ -404,7 +409,15 @@ def _scan_single_task_conflicts(
         dependency_branches,
         evidence,
     )
-    return (*local_conflicts, *_distributed_conflicts(task, distributed_occupancies))
+    ignore_patterns = tuple(
+        getattr(getattr(view, "config", None), "dag_ignore_patterns", ())
+    )
+    return (
+        *local_conflicts,
+        *_distributed_conflicts(
+            task, distributed_occupancies, ignore_patterns=ignore_patterns
+        ),
+    )
 
 
 def scan_external_locks(

@@ -286,7 +286,10 @@ class TestCyclicGraphsDegradeHonestly:
 
         ranks = compute_precedence_ranks(tasks, {})
 
-        assert set(ranks.bottom_level.values()) == {0.0}
+        assert {ranks.bottom_level_of(n) for n in ("p", "a", "b")} == {0.0}
+        assert ranks.is_bottom_level_exact("p") is False
+        assert ranks.is_bottom_level_exact("x") is True
+        assert ranks.bottom_level_of("x") == 1.0
         assert ranks.exact_bottom_level is False
 
     def test_a_self_contained_cycle_also_degrades(self):
