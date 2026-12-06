@@ -20,7 +20,9 @@ from orchestune.provisioning.adoption import (
     expected_adopted_footprint,
     extract_adopted_subtask_marker,
     format_adopted_subtask_marker,
+    is_adoptable_standalone_footprint,
     is_already_adopted,
+    upsert_adopted_subtask_metadata,
     validate_adopted_subtask,
 )
 from orchestune.provisioning.body_parsing import (
@@ -387,3 +389,118 @@ class TestParseAdoptedSubtaskIssueBody:
         assert parsed["subtask_id"] == "adopt-task"
         assert parsed["parent_issue_number"] == 1899
         assert parsed["footprint"] == ["orchestune/foo.py"]
+
+
+class TestStandaloneFootprintAdoption:
+    def test_upsert_replaces_end_of_body_standalone_footprint_in_place(self) -> None:
+        subtask = _make_adopted_subtask(
+            subtask_id="standalone-task",
+            footprint=("orchestune/alpha.py",),
+            symbols=("alpha_fn",),
+        )
+        existing = (
+            "## Overview\n"
+            "Standalone issue description.\n\n"
+            "## Footprint\n"
+            "```yaml\n"
+            "subtask_id: standalone-task\n"
+            "footprint:\n"
+            "  - orchestune/alpha.py\n"
+            "symbols:\n"
+            "  - alpha_fn\n"
+            "depends_on: []\n"
+            "```\n"
+        )
+        assert is_adoptable_standalone_footprint(existing) is True
+
+        new_body = upsert_adopted_subtask_metadata(
+            existing, subtask, 1899, adopted_at="2026-12-06T00:00:00Z"
+        )
+        assert new_body.startswith(
+            "## Overview\nStandalone issue description.\n\n## Footprint\n"
+        )
+        assert new_body.count("## Footprint") == 1
+        assert is_already_adopted(new_body, subtask, 1899) is True
+        parsed = parse_adopted_subtask_issue_body("Standalone Title", new_body)
+        assert parsed["subtask_id"] == "standalone-task"
+        assert parsed["parent_issue_number"] == 1899
+
+    def test_upsert_replaces_mid_body_standalone_footprint_preserving_surrounding_sections(
+        self,
+    ) -> None:
+        subtask = _make_adopted_subtask(subtask_id="mid-task")
+        existing = (
+            "## Overview\n"
+            "Top section.\n\n"
+            "## Footprint\n"
+            "```yaml\n"
+            "subtask_id: mid-task\n"
+            "footprint: [orchestune/foo.py]\n"
+            "```\n\n"
+            "## Additional Notes\n"
+            "Keep this trailing section intact.\n"
+        )
+        assert is_adoptable_standalone_footprint(existing) is True
+
+        new_body = upsert_adopted_subtask_metadata(
+            existing, subtask, 1899, adopted_at="2026-12-06T00:00:00Z"
+        )
+        assert new_body.startswith("## Overview\nTop section.\n\n## Footprint\n")
+        assert new_body.endswith(
+            "## Additional Notes\nKeep this trailing section intact.\n"
+        )
+        assert new_body.count("## Footprint") == 1
+        assert is_already_adopted(new_body, subtask, 1899) is True
+        parsed = parse_adopted_subtask_issue_body("Mid Title", new_body)
+        assert parsed["subtask_id"] == "mid-task"
+        assert parsed["parent_issue_number"] == 1899
+
+    def test_upsert_delegates_to_append_when_no_footprint_exists(self) -> None:
+        subtask = _make_adopted_subtask()
+        existing = "Plain description without footprint."
+        new_body = upsert_adopted_subtask_metadata(
+            existing, subtask, 1899, adopted_at="2026-12-06T00:00:00Z"
+        )
+        expected = append_adopted_subtask_metadata(
+            existing, subtask, 1899, adopted_at="2026-12-06T00:00:00Z"
+        )
+        assert new_body == expected
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "## Footprint\n```yaml\nsubtask_id: x\nparent_issue_number: 999\n```",
+            (
+                "## Footprint\n```yaml\nsubtask_id: a\n```\n\n"
+                "## Footprint\n```yaml\nsubtask_id: b\n```"
+            ),
+            "## Footprint\n```yaml\nfootprint: [unclosed\n```",
+            "## Footprint\n```yaml\n- just-a-list\n```",
+            "## Footprint\n```yaml\nsubtask_id: x\nclaim_id: claim-1\n```",
+            "## Footprint\n```yaml\nsubtask_id: x\nowner_kind: worker\n```",
+            "## Footprint\n```yaml\nsubtask_id: x\nreservation_kind: footprint\n```",
+            "## Footprint\n```yaml\nsubtask_id: x\nfootprint: not-a-list\n```",
+            "## Footprint\n```yaml\nsubtask_id: x\nsymbols: [1, 2]\n```",
+            "## Footprint\n```yaml\nsubtask_id: x\ndepends_on: 123\n```",
+            "```yaml\nsubtask_id: bare-yaml-no-heading\n```",
+        ],
+    )
+    def test_rejects_non_adoptable_footprint_fail_closed(self, body: str) -> None:
+        assert is_adoptable_standalone_footprint(body) is False
+        subtask = _make_adopted_subtask()
+        with pytest.raises(ValueError, match="adoptable standalone Footprint"):
+            upsert_adopted_subtask_metadata(
+                body, subtask, 1899, adopted_at="2026-12-06T00:00:00Z"
+            )
+
+    def test_rejects_already_marked_body_as_standalone(self) -> None:
+        subtask = _make_adopted_subtask()
+        adopted = append_adopted_subtask_metadata(
+            "Hello", subtask, 1899, adopted_at="2026-12-06T00:00:00Z"
+        )
+        assert is_adoptable_standalone_footprint(adopted) is False
+        malformed_marker = (
+            "## Footprint\n```yaml\nsubtask_id: x\n```\n\n"
+            "<!-- orchestune:adopted-subtask-v1 {bad} -->"
+        )
+        assert is_adoptable_standalone_footprint(malformed_marker) is False

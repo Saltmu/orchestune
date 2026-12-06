@@ -463,3 +463,63 @@ def test_malformed_adopted_footprint_yaml_is_classified_as_conflict() -> None:
     assert not res.ok
     assert res.token is None
     assert {p.code for p in res.problems} == {"footprint_conflict"}
+
+
+def test_preview_allows_unadopted_standalone_footprint_and_issues_token() -> None:
+    standalone_body = (
+        "## Overview\n"
+        "Standalone feature issue.\n\n"
+        "## Footprint\n"
+        "```yaml\n"
+        "subtask_id: adopt-a\n"
+        "footprint:\n"
+        "  - orchestune/a.py\n"
+        "symbols: []\n"
+        "depends_on: []\n"
+        "```\n"
+    )
+    forge = _StubForge(
+        {
+            1899: _issue(1899, body=PARENT_MARKER),
+            101: _issue(101, body=standalone_body),
+        }
+    )
+    res = build_adoption_preview(
+        forge, [_subtask("adopt-a", 101)], 1899, active_lease_issues=frozenset()
+    )
+    assert res.ok is True
+    assert res.problems == ()
+    assert res.token is not None
+    assert res.token.startswith(ADOPTION_PREVIEW_TOKEN_PREFIX)
+    assert res.targets[0].already_adopted is False
+    assert "## Footprint" in res.targets[0].appended_preview
+    assert "parent_issue_number: 1899" in res.targets[0].appended_preview
+
+
+@pytest.mark.parametrize(
+    "bad_body",
+    [
+        "## Footprint\n```yaml\nsubtask_id: a\nparent_issue_number: 999\n```",
+        "## Footprint\n```yaml\nsubtask_id: a\nclaim_id: claim-abc\n```",
+        "## Footprint\n```yaml\nsubtask_id: a\nowner_kind: interactive\n```",
+        "## Footprint\n```yaml\nsubtask_id: a\nreservation_kind: repository\n```",
+        (
+            "## Footprint\n```yaml\nsubtask_id: a\n```\n\n"
+            "## Footprint\n```yaml\nsubtask_id: b\n```"
+        ),
+        "## Footprint\n```yaml\nfootprint: [broken\n```",
+    ],
+)
+def test_preview_keeps_incompatible_standalone_footprint_blocked(bad_body: str) -> None:
+    forge = _StubForge(
+        {
+            1899: _issue(1899, body=PARENT_MARKER),
+            101: _issue(101, body=bad_body),
+        }
+    )
+    res = build_adoption_preview(
+        forge, [_subtask("adopt-a", 101)], 1899, active_lease_issues=frozenset()
+    )
+    assert not res.ok
+    assert res.token is None
+    assert "footprint_conflict" in {p.code for p in res.problems}

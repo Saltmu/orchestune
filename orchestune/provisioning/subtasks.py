@@ -19,8 +19,8 @@ from orchestune.ledger.status_machine import lifecycle_labels
 from orchestune.models import IssueRecord
 from orchestune.plan_writer import write_issue_numbers
 from orchestune.provisioning.adoption import (
-    append_adopted_subtask_metadata,
     is_already_adopted,
+    upsert_adopted_subtask_metadata,
 )
 from orchestune.provisioning.rendering import (
     _build_subtask_issue_body,
@@ -116,7 +116,7 @@ def _adopt_subtask(
             forge, number, desired_labels, set(fetched.labels), bool(existing_lifecycle)
         )
         return number, True, StatusLabel.DONE in forge.get_issue_labels(number), True
-    new_body = append_adopted_subtask_metadata(
+    new_body = upsert_adopted_subtask_metadata(
         fetched.body, subtask, parent_issue_number
     )
     forge.update_issue_body(number, new_body)

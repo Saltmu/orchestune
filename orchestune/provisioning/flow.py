@@ -5,11 +5,12 @@ from __future__ import annotations
 import copy
 import dataclasses
 import sys
-from collections.abc import Callable, Sequence
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import yaml
 
@@ -34,7 +35,10 @@ from orchestune.plan_writer import (
     validate_subtask_issue_number_targets,
     write_issue_numbers,
 )
-from orchestune.provisioning.adoption import validate_adopted_subtask
+from orchestune.provisioning.adoption import (
+    extract_adoptable_standalone_footprint,
+    validate_adopted_subtask,
+)
 from orchestune.provisioning.adoption_preview import (
     AdoptionPreviewResult,
     ParentSnapshot,
@@ -582,6 +586,91 @@ def _validate_init_issue_numbers(
     return validated, validated_parent
 
 
+def _resolve_init_subtask_ids(
+    validated_nums: Sequence[int],
+    parsed_fps: Mapping[int, dict[str, Any] | None],
+) -> dict[int, str]:
+    candidates: dict[int, str | None] = {}
+    for num in validated_nums:
+        fp = parsed_fps.get(num)
+        raw_id = fp.get("subtask_id") if fp is not None else None
+        candidates[num] = (
+            raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else None
+        )
+    counts = Counter(cid for cid in candidates.values() if cid is not None)
+    for num, cid in list(candidates.items()):
+        if cid is not None and counts[cid] > 1:
+            candidates[num] = None
+    fallback_ids = {f"issue-{num}" for num in validated_nums if candidates[num] is None}
+    for num, cid in list(candidates.items()):
+        if cid is not None and cid in fallback_ids:
+            candidates[num] = None
+    return {num: candidates[num] or f"issue-{num}" for num in validated_nums}
+
+
+def _resolve_init_depends_on(
+    raw_deps: object,
+    self_id: str,
+    id_by_issue_num: Mapping[int, str],
+    valid_ids: frozenset[str],
+) -> list[str]:
+    if not isinstance(raw_deps, list):
+        return []
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_deps:
+        if not isinstance(raw, str):
+            continue
+        token = raw.strip()
+        target: str | None = None
+        if token.startswith("#") and token[1:].isdigit():
+            target = id_by_issue_num.get(int(token[1:]))
+        elif token in valid_ids:
+            target = token
+        if target is not None and target != self_id and target not in seen:
+            seen.add(target)
+            resolved.append(target)
+    return resolved
+
+
+def _build_init_subtask_entry(
+    num: int,
+    issue: IssueRecord,
+    subtask_id: str,
+    fp_data: dict[str, Any] | None,
+    id_by_issue_num: Mapping[int, str],
+    valid_ids: frozenset[str],
+) -> dict[str, object]:
+    entry: dict[str, object] = {
+        "id": subtask_id,
+        "issue_source": ISSUE_SOURCE_ADOPTED,
+        "issue_number": num,
+        "description": issue.title,
+        "footprint": list(fp_data.get("footprint") or []) if fp_data else [],
+        "symbols": list(fp_data.get("symbols") or []) if fp_data else [],
+        "depends_on": (
+            _resolve_init_depends_on(
+                fp_data.get("depends_on"), subtask_id, id_by_issue_num, valid_ids
+            )
+            if fp_data
+            else []
+        ),
+        "priority": "medium",
+        "risk": False,
+    }
+    if fp_data is not None:
+        raw_sc = fp_data.get("shared_contract")
+        if isinstance(raw_sc, str) and raw_sc.strip():
+            entry["shared_contract"] = raw_sc.strip()
+        raw_wsc = fp_data.get("writes_shared_contract")
+        if isinstance(raw_wsc, bool):
+            entry["writes_shared_contract"] = raw_wsc
+        raw_prof = fp_data.get("execution_profile")
+        if isinstance(raw_prof, str) and raw_prof.strip():
+            entry["execution_profile"] = raw_prof.strip()
+    return entry
+
+
 def init_plan_from_issues(
     forge: IssueForge,
     issue_numbers: Sequence[int],
@@ -596,26 +685,29 @@ def init_plan_from_issues(
     validated_nums, validated_parent = _validate_init_issue_numbers(
         issue_numbers, parent_issue
     )
-    subtask_entries: list[dict[str, object]] = []
+    fetched_issues: dict[int, IssueRecord] = {}
+    parsed_fps: dict[int, dict[str, Any] | None] = {}
     for num in validated_nums:
         issue = forge.get_issue(num)
         if issue is None:
             raise ValueError(f"issue #{num} was not found")
         if issue.state.upper() != "OPEN":
             raise ValueError(f"issue #{num} is {issue.state}, expected OPEN")
-        subtask_entries.append(
-            {
-                "id": f"issue-{num}",
-                "issue_source": ISSUE_SOURCE_ADOPTED,
-                "issue_number": num,
-                "description": issue.title,
-                "footprint": [],
-                "symbols": [],
-                "depends_on": [],
-                "priority": "medium",
-                "risk": False,
-            }
+        fetched_issues[num] = issue
+        parsed_fps[num] = extract_adoptable_standalone_footprint(issue.body)
+    id_by_issue_num = _resolve_init_subtask_ids(validated_nums, parsed_fps)
+    valid_ids = frozenset(id_by_issue_num.values())
+    subtask_entries = [
+        _build_init_subtask_entry(
+            num,
+            fetched_issues[num],
+            id_by_issue_num[num],
+            parsed_fps[num],
+            id_by_issue_num,
+            valid_ids,
         )
+        for num in validated_nums
+    ]
     frontmatter = {
         "title": f"Adopted issues ({', '.join(f'#{n}' for n in validated_nums)})",
         "parent_issue_number": validated_parent,
