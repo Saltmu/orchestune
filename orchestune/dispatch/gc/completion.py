@@ -53,6 +53,7 @@ from orchestune.dispatch.gc.completion_status import (
     _active_dispatch_handle,
     _call_is_complete,
     _fetch_outcome_for_active,
+    _GcCycleCache,
     _prior_merge_decision,
 )
 from orchestune.dispatch.gc.external_guard import (
@@ -156,6 +157,8 @@ def _resolve_active_outcome(
     active: ActiveWorktree,
     subtask_id: str,
     forge: Forge | None,
+    *,
+    gc_cache: _GcCycleCache | None = None,
 ) -> tuple[OutcomeRecord | None, CompletedWorktreeDecision | None]:
     if _is_handoff_ready(active):
         outcome, error = (
@@ -173,7 +176,7 @@ def _resolve_active_outcome(
         return outcome, None
     if forge is not None:
         failures: list[ForgeFailure] = []
-        lookup = _fetch_outcome_for_active(active, forge, failures)
+        lookup = _fetch_outcome_for_active(active, forge, failures, cache=gc_cache)
         if lookup.state is OutcomeLookupState.UNKNOWN:
             return None, CompletedWorktreeDecision(
                 action="completion_skipped_forge_error",
@@ -196,6 +199,8 @@ def _decide_completed_worktree_outcome(
     max_review_timeout_retries: int = DEFAULT_REVIEW_TIMEOUT_MAX_ATTEMPTS,
     issue: IssueRecord | None = None,
     open_prs: Sequence[PrRecord] | None = None,
+    *,
+    gc_cache: _GcCycleCache | None = None,
 ) -> CompletedWorktreeDecision:
     subtask_id = active_task.subtask_id if active_task else ""
     is_dirty = worktree_has_uncommitted_changes(active.core.worktree_path)
@@ -204,7 +209,9 @@ def _decide_completed_worktree_outcome(
     if is_dirty:
         if not _is_handoff_ready(active):
             return CompletedWorktreeDecision(action="completion_skipped_dirty_worktree")
-        outcome, err_decision = _resolve_active_outcome(active, subtask_id, forge)
+        outcome, err_decision = _resolve_active_outcome(
+            active, subtask_id, forge, gc_cache=gc_cache
+        )
         if err_decision is not None:
             return err_decision
         if not _is_handoff_retained_dirty(active, outcome):
@@ -216,7 +223,9 @@ def _decide_completed_worktree_outcome(
             return prior_merge_decision
 
     if outcome is None:
-        outcome, err_decision = _resolve_active_outcome(active, subtask_id, forge)
+        outcome, err_decision = _resolve_active_outcome(
+            active, subtask_id, forge, gc_cache=gc_cache
+        )
         if err_decision is not None:
             return err_decision
 
@@ -888,6 +897,7 @@ def _finalize_completed_worktree(
     progress: CompletionProgress | RunState | None = None,
     *,
     issue: IssueRecord | None = None,
+    gc_cache: _GcCycleCache | None = None,
     **kwargs: Any,
 ) -> CompletionEvent:
     resolved = _resolve_completion_progress(
@@ -904,6 +914,7 @@ def _finalize_completed_worktree(
         max_review_timeout_retries=config.max_review_timeout_retries,
         issue=issue,
         open_prs=resolved.open_prs,
+        gc_cache=gc_cache,
     )
     return _apply_completed_worktree_outcome(
         active,
