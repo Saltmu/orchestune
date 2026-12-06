@@ -260,6 +260,8 @@ def _execute_stale_reclaim(
     if resolved is None:
         return None
     key, active = resolved
+    if active.claim.owner_kind == "interactive":
+        return None
     task = tasks_by_issue.get(active.core.issue_number)
     if task is None:
         return RepairResult(

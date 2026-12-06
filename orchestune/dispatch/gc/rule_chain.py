@@ -54,6 +54,7 @@ from orchestune.dispatch.gc.external_guard import fresh_external_hold
 from orchestune.dispatch.gc.git import (
     backup_wip_commit,
     remove_worktree,
+    worktree_has_uncommitted_changes,
 )
 from orchestune.dispatch.gc.orphaned_pr import find_orphaned_pr
 from orchestune.dispatch.gc.outcome_decision import _is_handoff_ready
@@ -72,10 +73,15 @@ from orchestune.ledger.completion_reservations import (
     completion_mutation_blocked_fresh,
 )
 from orchestune.ledger.escalation import apply_human_review_escalation
+from orchestune.ledger.recovery_receipts import (
+    RELEASE_OPERATION,
+    build_recovery_receipt,
+)
 from orchestune.ledger.run_state import (
     ActiveWorktree,
     RunState,
     TaskReclaimRecord,
+    recovery_repository_id,
     save_run_state,
 )
 from orchestune.models import PrRecord
@@ -378,6 +384,44 @@ def _cleanup_stale_active_worktree(
     return True
 
 
+def _should_retain_dirty_external_done(
+    active: ActiveWorktree, status_labels: tuple[str, ...]
+) -> bool:
+    if StatusLabel.DONE not in status_labels:
+        return False
+    if is_managed_external_execution(active):
+        return False
+    if (
+        active.launch.execution_origin != "external_unmanaged"
+        and active.launch.observed_pr_number is None
+    ):
+        return False
+    return os.path.exists(
+        active.core.worktree_path
+    ) and worktree_has_uncommitted_changes(active.core.worktree_path)
+
+
+def _retire_retained_dirty_entry(
+    run_state: RunState,
+    key: str,
+    active: ActiveWorktree,
+    config: DispatcherConfig,
+) -> None:
+    del run_state.active_worktrees[key]
+    record = run_state.task_reclaim_counts.get(active.core.issue_number)
+    if record is not None and record.pending:
+        record.pending = False
+    if active.claim.claim_id and active.claim.claim_id.strip():
+        receipt_key, receipt = build_recovery_receipt(
+            repository_id=recovery_repository_id(config.run_state_path),
+            issue_number=active.core.issue_number,
+            active=active,
+            operation=RELEASE_OPERATION,
+            reason="external-done:retain-dirty",
+        )
+        run_state.recovery_receipts[receipt_key] = receipt
+
+
 def _apply_stale_active_entry_discard(
     run_state: RunState,
     key: str,
@@ -407,6 +451,9 @@ def _apply_stale_active_entry_discard(
             events.append(hold.event(subtask_id=subtask_id))
         return False
     if not config.apply:
+        return True
+    if _should_retain_dirty_external_done(active, status_labels):
+        _retire_retained_dirty_entry(run_state, key, active, config)
         return True
     if not _cleanup_stale_active_worktree(active, reason, config):
         return False
