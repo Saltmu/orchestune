@@ -164,15 +164,15 @@ class TestCriticalPathPriority:
 
         result = _select([leaf, predecessor], max_concurrent=1, known_tasks=known)
 
-        assert all(decision.bottom_level == 0.0 for decision in result.decisions)
-        assert all(
-            decision.components.critical_path == 0.0 for decision in result.decisions
-        )
-        assert all(decision.components.unlock == 0.0 for decision in result.decisions)
-        assert all(
-            decision.exact_bottom_level is False for decision in result.decisions
-        )
-        assert all(decision.exact_downstream is False for decision in result.decisions)
+        by_id = {d.subtask_id: d for d in result.decisions}
+        assert by_id["p"].bottom_level == 0.0
+        assert by_id["p"].components.critical_path == 0.0
+        assert by_id["p"].components.unlock == 0.0
+        assert by_id["p"].exact_bottom_level is False
+        assert by_id["p"].exact_downstream is False
+        assert by_id["leaf"].bottom_level == by_id["leaf"].estimated_duration_seconds
+        assert by_id["leaf"].exact_bottom_level is True
+        assert by_id["leaf"].exact_downstream is True
 
 
 class TestResourceConstraints:
@@ -941,6 +941,9 @@ class TestLaunchFailureReasonPropagation:
 
         monkeypatch.setattr(
             launch_service, "_launch_reservation", lambda *a, **k: _Reserve()
+        )
+        monkeypatch.setattr(
+            launch_service, "_batch_launch_reservations", lambda *a, **k: _Reserve()
         )
         monkeypatch.setattr(
             launch_service, "prepare_journaled_target", lambda *a, **k: target

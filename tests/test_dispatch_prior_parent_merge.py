@@ -148,6 +148,7 @@ def _issue() -> IssueRecord:
 def _forge_for_reconciliation(issue: IssueRecord) -> MagicMock:
     forge = MagicMock()
     forge.list_merged_prs_for_base.return_value = [_merged_pr()]
+    forge.get_pull_request.return_value = _merged_pr()
     forge.get_issue_last_reopened_at.return_value = None
     forge.is_merge_commit_reachable_from.return_value = True
     forge.get_issue.return_value = issue
@@ -169,7 +170,8 @@ def test_reconciliation_repairs_verified_merge_and_excludes_same_cycle_launch():
     forge.add_label.assert_called_once_with(101, StatusLabel.DONE)
     forge.remove_label.assert_called_once_with(101, StatusLabel.QUEUED)
     forge.close_issue.assert_called_once_with(101, "completed")
-    assert forge.list_merged_prs_for_base.call_count == 2
+    assert forge.list_merged_prs_for_base.call_count == 1
+    forge.get_pull_request.assert_called_once_with(300)
 
 
 def test_reconciliation_dry_run_does_not_mutate_and_reports_the_repair():
@@ -381,6 +383,7 @@ def test_apply_revalidations_use_independent_reachability_caches_per_issue():
         closes_issue_numbers=(101, 102),
     )
     forge.list_merged_prs_for_base.return_value = [shared_pr]
+    forge.get_pull_request.return_value = shared_pr
     forge.get_issue.side_effect = lambda number: {101: first, 102: second}[number]
     tasks = {
         101: _task(),
@@ -812,7 +815,7 @@ def test_indeterminate_evidence_is_not_attempted():
 
 def test_evidence_that_changed_before_the_repair_is_not_attempted():
     forge = _forge_for_reconciliation(_issue())
-    forge.list_merged_prs_for_base.side_effect = [[_merged_pr()], []]
+    forge.get_pull_request.return_value = None
 
     result = _attempted(forge)
 

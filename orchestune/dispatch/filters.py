@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
 from typing import Protocol, TypeVar
 
 from orchestune.claim.contracts import ClaimStage, OwnerKind, ReservationKind
+from orchestune.dag.models import is_ignored_footprint
 from orchestune.dependencies.resolution import (
     EMPTY_DEPENDENCIES,
     TaskDependencies,
@@ -20,11 +23,39 @@ class ForcedSerialDependencyView(Protocol):
     def dependencies_of(self, issue_number: int) -> TaskDependencies | None: ...
 
 
+def _effective_footprint(
+    paths: Iterable[str],
+    ignore_patterns: tuple[re.Pattern[str], ...],
+) -> set[str]:
+    return {path for path in paths if not is_ignored_footprint(path, ignore_patterns)}
+
+
+def _is_strong_serializing_active(active: ActiveWorktree) -> bool:
+    return (
+        active.launch.forced_serial
+        or active.claim.reservation_kind == ReservationKind.REPOSITORY
+        or active.claim.claim_stage == ClaimStage.RESERVED
+        or active.claim.claim_stage == ClaimStage.RESERVED.value
+    )
+
+
+def _resolve_ignore_patterns(
+    view: ForcedSerialDependencyView,
+    ignore_patterns: Iterable[re.Pattern[str]] | None,
+) -> tuple[re.Pattern[str], ...]:
+    if ignore_patterns is not None:
+        return tuple(ignore_patterns)
+    config = getattr(view, "config", None)
+    return tuple(getattr(config, "dag_ignore_patterns", ()))
+
+
 def _candidate_conflicts_with_forced_serial_active(
     candidate: TaskMetadata,
     active: ActiveWorktree,
     active_task: TaskMetadata | None,
     view: ForcedSerialDependencyView,
+    *,
+    ignore_patterns: Iterable[re.Pattern[str]] | None = None,
 ) -> bool:
     """#799: タスク間依存判定はsubtask_idの文字列一致ではなく、親Issueで
     スコープ済みに解決されたIssue番号（`view.dependencies_of`）で行う。
@@ -33,7 +64,6 @@ def _candidate_conflicts_with_forced_serial_active(
     """
     if active.core.issue_number == candidate.issue_number:
         return True
-
     if active.claim.reservation_kind == ReservationKind.REPOSITORY:
         return True
 
@@ -41,15 +71,15 @@ def _candidate_conflicts_with_forced_serial_active(
     if active_task is not None and active_task.footprint:
         active_footprint.update(active_task.footprint)
 
+    if not _is_strong_serializing_active(active):
+        patterns = _resolve_ignore_patterns(view, ignore_patterns)
+        return bool(
+            _effective_footprint(candidate.footprint, patterns)
+            & _effective_footprint(active_footprint, patterns)
+        )
+
     if set(candidate.footprint) & active_footprint:
         return True
-
-    if not (
-        active.launch.forced_serial
-        or active.claim.claim_stage == ClaimStage.RESERVED.value
-    ):
-        return False
-
     if active_task is None:
         return False
 
@@ -64,9 +94,7 @@ def _candidate_conflicts_with_forced_serial_active(
 def _is_serializing_active(active: ActiveWorktree) -> bool:
     """他候補の起動を止める対象として扱うactiveかどうか。"""
     return (
-        active.launch.forced_serial
-        or active.claim.reservation_kind == ReservationKind.REPOSITORY
-        or active.claim.claim_stage == ClaimStage.RESERVED
+        _is_strong_serializing_active(active)
         or active.claim.owner_kind != OwnerKind.INTERACTIVE.value
     )
 
@@ -75,6 +103,8 @@ def _filter_candidates_for_forced_serial(
     candidate_tasks: list[TTask],
     run_state: RunState,
     view: ForcedSerialDependencyView,
+    *,
+    ignore_patterns: Iterable[re.Pattern[str]] | None = None,
 ) -> list[TTask]:
     serializing_actives = [
         (active, view.task(active.core.issue_number))
@@ -84,12 +114,17 @@ def _filter_candidates_for_forced_serial(
     if not serializing_actives:
         return candidate_tasks
 
+    resolved_patterns = _resolve_ignore_patterns(view, ignore_patterns)
     return [
         candidate
         for candidate in candidate_tasks
         if not any(
             _candidate_conflicts_with_forced_serial_active(
-                candidate, active, active_task, view
+                candidate,
+                active,
+                active_task,
+                view,
+                ignore_patterns=resolved_patterns,
             )
             for active, active_task in serializing_actives
         )

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
@@ -24,6 +26,7 @@ from orchestune.claim.distributed_footprint import (
     remote_only_occupancies,
 )
 from orchestune.dag.contracts import is_contract_writer
+from orchestune.dag.models import is_ignored_footprint
 from orchestune.ledger.active_lifecycle import (
     has_completion_reservation as has_completion_reservation,
 )
@@ -216,6 +219,8 @@ def _conflict_with_distributed_occupancy(
     reservation: ActiveWorktree,
     reservation_task: TaskMetadata | None,
     occ: ActiveOccupancy,
+    *,
+    ignore_patterns: tuple[re.Pattern[str], ...] = (),
 ) -> ClaimConflict | None:
     if occ.is_unparseable_lease:
         return ClaimConflict(
@@ -232,7 +237,13 @@ def _conflict_with_distributed_occupancy(
             ClaimConflictReason.REPOSITORY_RESERVATION,
             _synthetic_active_from_occupancy(occ),
         )
-    if set(reservation.core.declared_footprint) & set(occ.footprint):
+    raw_overlap = set(reservation.core.declared_footprint) & set(occ.footprint)
+    effective_overlap = (
+        {p for p in raw_overlap if not is_ignored_footprint(p, ignore_patterns)}
+        if ignore_patterns
+        else raw_overlap
+    )
+    if effective_overlap:
         return ClaimConflict(
             ClaimConflictReason.FOOTPRINT_OVERLAP,
             _synthetic_active_from_occupancy(occ),
@@ -256,6 +267,8 @@ def _check_distributed_conflicts(
     reservation_task: TaskMetadata | None,
     run_state: RunState,
     distributed: DistributedOccupancySnapshot,
+    *,
+    ignore_patterns: tuple[re.Pattern[str], ...] = (),
 ) -> ClaimConflict | None:
     del (
         run_state
@@ -277,11 +290,20 @@ def _check_distributed_conflicts(
         )
     for occ in remote_only_occupancies(distributed).occupancies:
         conflict = _conflict_with_distributed_occupancy(
-            reservation, reservation_task, occ
+            reservation, reservation_task, occ, ignore_patterns=ignore_patterns
         )
         if conflict is not None:
             return conflict
     return None
+
+
+def _is_strong_exclusion(active: ActiveWorktree) -> bool:
+    return (
+        active.launch.forced_serial
+        or _is_repository_reservation(active)
+        or active.claim.claim_stage == ClaimStage.RESERVED
+        or active.claim.claim_stage == ClaimStage.RESERVED.value
+    )
 
 
 def assess_claim_conflicts(
@@ -290,6 +312,7 @@ def assess_claim_conflicts(
     view: ClaimConflictView,
     *,
     distributed: DistributedOccupancySnapshot | None = None,
+    ignore_patterns: Iterable[re.Pattern[str]] | None = None,
 ) -> ClaimConflictAssessment:
     """Scan every active reservation for a blocking conflict and overlap warnings.
 
@@ -302,11 +325,16 @@ def assess_claim_conflicts(
     ``run_state`` are canonical POSIX paths (normalized on reservation build
     and on run state loading).
     """
+    patterns = (
+        tuple(ignore_patterns)
+        if ignore_patterns is not None
+        else tuple(getattr(getattr(view, "config", None), "dag_ignore_patterns", ()))
+    )
     reservation_task = view.task(reservation.core.issue_number)
     warnings: list[ClaimOverlapWarning] = []
     for active in run_state.active_worktrees.values():
         conflict, overlap = _conflict_with_active(
-            reservation, reservation_task, active, view
+            reservation, reservation_task, active, view, ignore_patterns=patterns
         )
         if conflict is not None:
             return ClaimConflictAssessment(conflict, tuple(warnings))
@@ -314,7 +342,11 @@ def assess_claim_conflicts(
             warnings.append(_overlap_warning(active, overlap))
     if distributed is not None:
         dist_conflict = _check_distributed_conflicts(
-            reservation, reservation_task, run_state, distributed
+            reservation,
+            reservation_task,
+            run_state,
+            distributed,
+            ignore_patterns=patterns,
         )
         if dist_conflict is not None:
             return ClaimConflictAssessment(dist_conflict, tuple(warnings))
@@ -333,30 +365,29 @@ def _conflict_with_active(
     reservation_task: TaskMetadata | None,
     active: ActiveWorktree,
     view: ClaimConflictView,
+    *,
+    ignore_patterns: tuple[re.Pattern[str], ...] = (),
 ) -> tuple[ClaimConflict | None, tuple[str, ...]]:
     """Return a blocking conflict with ``active``, else the overlap to warn about."""
     if active.core.issue_number == reservation.core.issue_number:
         return ClaimConflict(ClaimConflictReason.SAME_ISSUE, active), ()
     if _is_repository_reservation(reservation) or _is_repository_reservation(active):
         return ClaimConflict(ClaimConflictReason.REPOSITORY_RESERVATION, active), ()
-    overlap = tuple(
+    raw_overlap = tuple(
         sorted(
             set(reservation.core.declared_footprint)
             & set(active.core.declared_footprint)
         )
     )
+    overlap = (
+        raw_overlap
+        if (_is_strong_exclusion(active) or not ignore_patterns)
+        else tuple(
+            p for p in raw_overlap if not is_ignored_footprint(p, ignore_patterns)
+        )
+    )
     footprint_overlap = bool(overlap)
     if active.launch.forced_serial and footprint_overlap:
-        # #943: dispatchのlaunchはclaim_task経由に一本化されたが、dispatch自身の
-        # スケジューラ（`orchestune.dispatch.filters._candidate_conflicts_with_forced_serial_active`）
-        # は既に「force-serialは衝突範囲（footprintの重なり／依存関係）だけを
-        # 直列化し、無関係な候補の起動は妨げない」という、より精密な既存の
-        # テスト済み挙動を持つ。ここでのblanket block（footprintの重なりを
-        # 問わず、forced_serialなactiveが1件でもあれば他の全claimを拒否する）
-        # はこの既存挙動と衝突し、無関係タスクの起動を不当にブロックしていた。
-        # `claim_task`の呼び出し元は現時点でdispatchのみ（`claim/cli.py`は
-        # 未実装のスタブ）のため、この絞り込みによる既存の対話型claim挙動への
-        # 影響は無い。
         return ClaimConflict(ClaimConflictReason.FORCED_SERIAL, active), ()
     if footprint_overlap and not (
         _is_interactive(reservation) and _is_interactive(active)

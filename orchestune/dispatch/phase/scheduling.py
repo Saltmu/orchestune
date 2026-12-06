@@ -585,6 +585,7 @@ def _filter_distributed_conflicts(
         remote_leases=remote_leases,
         in_progress_tasks=in_progress_tasks,
     )
+    ignore_patterns = tuple(getattr(ctx.config, "dag_ignore_patterns", ()))
     kept: list[TaskMetadata] = []
     for task in candidates:
         conflicts = find_distributed_conflicts(
@@ -592,6 +593,7 @@ def _filter_distributed_conflicts(
             snapshot,
             candidate_owner_kind=OwnerKind.DISPATCH.value,
             ignore_issue_numbers=frozenset({task.issue_number}),
+            ignore_patterns=ignore_patterns,
         )
         if conflicts:
             detail = ", ".join(f"#{c.issue_number}" for c in conflicts[:3])

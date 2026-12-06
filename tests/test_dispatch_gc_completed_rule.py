@@ -621,3 +621,404 @@ class TestRuleCompleted:
         assert recorded_args == [
             ["ls-remote", "--heads", "origin", f"refs/heads/{active.core.branch}"]
         ]
+
+
+class TestGcCycleCacheAndPriorMergeReverify:
+    def test_same_cycle_list_comments_coalesced_across_not_needed_and_completed(
+        self, fake_forge, tmp_path
+    ):
+        from orchestune.dispatch.gc import completion, rule_chain
+        from orchestune.dispatch.gc.rule_chain import _rule_not_needed
+
+        active = _active(pid=4_200_123, started_at=1_699_999_000.0)
+        task = _task(status_labels=("status:in-progress",))
+        fake_forge.list_comments.return_value = []
+        fake_forge.list_prs.return_value = [
+            PrRecord(
+                number=320,
+                head_ref=active.core.branch,
+                changed_files=(),
+                closes_issue_numbers=(active.core.issue_number,),
+                created_at="2024-01-01T00:00:00Z",
+                state="MERGED",
+            )
+        ]
+        ctx = _ctx(forge=fake_forge, prs=list(fake_forge.list_prs.return_value))
+        ctx.run_state.active_worktrees["1"] = active
+
+        with (
+            patch.object(
+                rule_chain,
+                "_is_worktree_complete",
+                autospec=True,
+                return_value=True,
+            ),
+            patch.object(
+                completion,
+                "worktree_has_uncommitted_changes",
+                return_value=False,
+            ),
+            patch.object(
+                completion,
+                "_prior_merge_decision",
+                return_value=None,
+            ),
+            patch.object(
+                completion,
+                "_detect_worktree_commits",
+                return_value=(True, "abc1234"),
+            ),
+            patch.object(
+                completion,
+                "_apply_completed_worktree_outcome",
+                return_value=WorktreeCompletion(
+                    issue_number=active.core.issue_number,
+                    worktree_path=active.core.worktree_path,
+                    action="completed",
+                    commit_sha="abc1234",
+                ),
+            ),
+        ):
+            assert _rule_not_needed(ctx, "1", active, task) is None
+            outcome = _rule_completed(ctx, "1", active, task)
+
+        assert outcome is not None
+        # 1 pre-exit lookup in _rule_not_needed + 1 post-exit lookup shared by
+        # _local_pr_completion_status and _finalize_completed_worktree.
+        assert fake_forge.list_comments.call_count == 2
+
+    def test_post_exit_completion_refreshes_pre_exit_absent_outcome(self, fake_forge):
+        from orchestune.dispatch.gc import completion, rule_chain
+        from orchestune.dispatch.gc.rule_chain import _rule_not_needed
+        from orchestune.outcome_record import OutcomeRecord
+
+        active = _active(pid=4_200_123, started_at=1_699_999_000.0)
+        task = _task(status_labels=("status:in-progress",))
+        posted_comment = {
+            "id": 77,
+            "created_at": "2024-01-01T00:00:00Z",
+            "body": OutcomeRecord(
+                result="done", issue=active.core.issue_number, pr=321
+            ).render(),
+        }
+        fake_forge.list_comments.side_effect = [[], [posted_comment]]
+        ctx = _ctx(forge=fake_forge)
+        ctx.run_state.active_worktrees["1"] = active
+
+        with (
+            patch.object(
+                rule_chain,
+                "_is_worktree_complete",
+                autospec=True,
+                return_value=True,
+            ),
+            patch.object(
+                completion,
+                "worktree_has_uncommitted_changes",
+                return_value=False,
+            ),
+            patch.object(
+                completion,
+                "_prior_merge_decision",
+                return_value=None,
+            ),
+            patch.object(
+                completion,
+                "_detect_worktree_commits",
+                return_value=(True, "abc1234"),
+            ),
+            patch.object(
+                completion,
+                "_apply_completed_worktree_outcome",
+                return_value=WorktreeCompletion(
+                    issue_number=active.core.issue_number,
+                    worktree_path=active.core.worktree_path,
+                    action="completed",
+                    commit_sha="abc1234",
+                ),
+            ) as mock_apply,
+        ):
+            assert _rule_not_needed(ctx, "1", active, task) is None
+            outcome = _rule_completed(ctx, "1", active, task)
+
+        assert outcome is not None
+        assert fake_forge.list_comments.call_count == 2
+        fake_forge.list_prs.assert_not_called()
+        decision = mock_apply.call_args.args[1]
+        assert decision.outcome is not None
+        assert decision.outcome.result == "done"
+
+    def test_cloud_completion_refreshes_pre_exit_absent_outcome(self, fake_forge):
+        from dataclasses import replace
+
+        from orchestune.dispatch.gc import completion, rule_chain
+        from orchestune.dispatch.gc.rule_chain import _rule_not_needed
+        from orchestune.ledger.active_records import ActiveWorktree
+        from orchestune.outcome_record import OutcomeRecord
+
+        base_active = _active(pid=None, started_at=1_699_999_000.0, external_id="ext-1")
+        active = ActiveWorktree.from_records(
+            core=base_active.core,
+            launch=replace(base_active.launch, execution_origin="dispatch_external"),
+            claim=base_active.claim,
+            completion=base_active.completion,
+        )
+        task = _task(status_labels=("status:in-progress",))
+        posted_comment = {
+            "id": 78,
+            "created_at": "2024-01-01T00:00:00Z",
+            "body": OutcomeRecord(
+                result="done", issue=active.core.issue_number, pr=322
+            ).render(),
+        }
+        fake_forge.list_comments.side_effect = [[], [posted_comment]]
+        ctx = _ctx(forge=fake_forge)
+        ctx.run_state.active_worktrees["1"] = active
+
+        with (
+            patch.object(
+                rule_chain,
+                "_cloud_worktree_completion_status",
+                return_value="completed",
+            ),
+            patch.object(
+                rule_chain,
+                "fresh_external_hold",
+                return_value=None,
+            ),
+            patch.object(
+                completion,
+                "worktree_has_uncommitted_changes",
+                return_value=False,
+            ),
+            patch.object(
+                completion,
+                "_prior_merge_decision",
+                return_value=None,
+            ),
+            patch.object(
+                completion,
+                "_detect_worktree_commits",
+                return_value=(True, "abc1234"),
+            ),
+            patch.object(
+                completion,
+                "_apply_completed_worktree_outcome",
+                return_value=WorktreeCompletion(
+                    issue_number=active.core.issue_number,
+                    worktree_path=active.core.worktree_path,
+                    action="completed",
+                    commit_sha="abc1234",
+                ),
+            ) as mock_apply,
+        ):
+            assert _rule_not_needed(ctx, "1", active, task) is None
+            outcome = _rule_completed(ctx, "1", active, task)
+
+        assert outcome is not None
+        assert fake_forge.list_comments.call_count == 2
+        decision = mock_apply.call_args.args[1]
+        assert decision.outcome is not None
+        assert decision.outcome.result == "done"
+
+    def test_same_cycle_list_prs_shared_across_multiple_active_worktrees(
+        self, fake_forge
+    ):
+        from orchestune.dispatch.gc import rule_chain
+        from orchestune.dispatch.gc.rule_chain import _find_recovery_pr, _gc_cache_for
+
+        active_a = _active(issue_number=281, branch="task/issue-281-a", started_at=1.0)
+        active_b = _active(issue_number=282, branch="task/issue-282-b", started_at=1.0)
+        task_a = _task(
+            issue_number=281, subtask_id="a", status_labels=("status:in-progress",)
+        )
+        task_b = _task(
+            issue_number=282, subtask_id="b", status_labels=("status:in-progress",)
+        )
+        fake_forge.list_comments.return_value = []
+        fake_forge.list_prs.return_value = []
+        ctx = _ctx(forge=fake_forge)
+
+        with patch.object(
+            rule_chain,
+            "_is_worktree_complete",
+            autospec=True,
+            return_value=True,
+        ):
+            _rule_completed(ctx, "281", active_a, task_a)
+            _rule_completed(ctx, "282", active_b, task_b)
+            _find_recovery_pr(active_a, ctx.config, cache=_gc_cache_for(ctx))
+
+        assert fake_forge.list_prs.call_count == 1
+
+    def test_separate_cycle_contexts_do_not_share_gc_cache(self, fake_forge):
+        from orchestune.dispatch.gc.rule_chain import _rule_not_needed
+
+        active = _active(pid=4_200_123, started_at=1_699_999_000.0)
+        task = _task(status_labels=("status:in-progress",))
+        fake_forge.list_comments.return_value = []
+        ctx1 = _ctx(forge=fake_forge)
+        ctx2 = _ctx(forge=fake_forge)
+
+        assert _rule_not_needed(ctx1, "1", active, task) is None
+        assert _rule_not_needed(ctx2, "1", active, task) is None
+
+        assert fake_forge.list_comments.call_count == 2
+
+    def test_gc_cache_does_not_cache_list_comments_or_list_prs_failures(
+        self, fake_forge
+    ):
+        from orchestune.dispatch.gc.completion_status import (
+            _fetch_outcome_for_active,
+            _GcCycleCache,
+            _local_pr_completion_status,
+        )
+        from orchestune.outcome_record import OutcomeLookupState
+
+        active = _active(started_at=1_000.0)
+        cache = _GcCycleCache()
+        fake_forge.list_comments.side_effect = [RuntimeError("boom"), []]
+        fake_forge.list_prs.side_effect = [RuntimeError("boom"), []]
+        cfg = _ctx(forge=fake_forge).config
+
+        first = _fetch_outcome_for_active(active, fake_forge, cache=cache)
+        assert first.state is OutcomeLookupState.UNKNOWN
+
+        assert _local_pr_completion_status(active, cfg, cache=cache) == "unknown"
+        assert _local_pr_completion_status(active, cfg, cache=cache) == "pending"
+        assert fake_forge.list_comments.call_count == 2
+        assert fake_forge.list_prs.call_count == 2
+
+    @pytest.mark.parametrize(
+        "invalidation_mode",
+        ["valid", "reopened", "reparented", "unreachable", "reachability_error"],
+    )
+    def test_prior_parent_merge_reverify_single_pr_and_invalidation(
+        self, fake_forge, invalidation_mode
+    ):
+        from orchestune.dispatch.prior_parent_merge import reconcile_prior_parent_merges
+        from orchestune.models import IssueRecord
+
+        tasks = {
+            281: _task(
+                issue_number=281,
+                subtask_id="task-281",
+                status_labels=("status:queued",),
+                parent_number=200,
+            ),
+            282: _task(
+                issue_number=282,
+                subtask_id="task-282",
+                status_labels=("status:queued",),
+                parent_number=200,
+            ),
+        }
+        issues: dict[int, IssueRecord] = {
+            281: IssueRecord(
+                number=281,
+                title="t1",
+                body="",
+                labels=("status:queued",),
+                created_at="2026-01-01T00:00:00Z",
+                state="OPEN",
+                parent={"number": 200},
+            ),
+            282: IssueRecord(
+                number=282,
+                title="t2",
+                body="",
+                labels=("status:queued",),
+                created_at="2026-01-01T00:00:00Z",
+                state="OPEN",
+                parent={"number": 200},
+            ),
+        }
+        pr_281 = PrRecord(
+            number=501,
+            head_ref="task/issue-281-task-281",
+            base_ref="parent/issue-200",
+            changed_files=(),
+            state="MERGED",
+            is_cross_repository=False,
+            merged_at="2026-01-02T00:00:00Z",
+            merge_commit_oid="commit281",
+            closes_issue_numbers=(281,),
+        )
+        pr_282 = PrRecord(
+            number=502,
+            head_ref="task/issue-282-task-282",
+            base_ref="parent/issue-200",
+            changed_files=(),
+            state="MERGED",
+            is_cross_repository=False,
+            merged_at="2026-01-02T00:00:00Z",
+            merge_commit_oid="commit282",
+            closes_issue_numbers=(282,),
+        )
+        fake_forge.list_merged_prs_for_base.return_value = [pr_281, pr_282]
+
+        def get_issue_side_effect(num: int) -> IssueRecord:
+            if invalidation_mode == "reparented" and num == 281:
+                return IssueRecord(
+                    number=281,
+                    title="t1",
+                    body="",
+                    labels=("status:queued",),
+                    created_at="2026-01-01T00:00:00Z",
+                    state="OPEN",
+                    parent={"number": 999},
+                )
+            return issues[num]
+
+        fake_forge.get_issue.side_effect = get_issue_side_effect
+        fake_forge.get_pull_request.side_effect = lambda n: (
+            pr_281 if n == 501 else pr_282
+        )
+
+        reopen_calls = 0
+
+        def reopen_side_effect(num: int):
+            nonlocal reopen_calls
+            if num == 281:
+                reopen_calls += 1
+                if invalidation_mode == "reopened" and reopen_calls > 1:
+                    return "2026-01-03T00:00:00Z"
+            return None
+
+        fake_forge.get_issue_last_reopened_at.side_effect = reopen_side_effect
+
+        reach_calls = 0
+
+        def reach_side_effect(oid: str, base: str):
+            nonlocal reach_calls
+            if oid == "commit281":
+                reach_calls += 1
+                if reach_calls > 1:
+                    if invalidation_mode == "unreachable":
+                        return False
+                    if invalidation_mode == "reachability_error":
+                        raise RuntimeError("git failed")
+            return True
+
+        fake_forge.is_merge_commit_reachable_from.side_effect = reach_side_effect
+        fake_forge.list_comments.return_value = []
+
+        result = reconcile_prior_parent_merges(
+            fake_forge, tasks, apply=True, issues_by_number=issues
+        )
+
+        assert fake_forge.list_merged_prs_for_base.call_count == 1
+        expected_prs = [502] if invalidation_mode == "reparented" else [501, 502]
+        assert [
+            c.args[0] for c in fake_forge.get_pull_request.call_args_list
+        ] == expected_prs
+        if invalidation_mode == "valid":
+            assert result.completed_issue_numbers == frozenset({281, 282})
+        else:
+            assert 281 not in result.completed_issue_numbers
+            assert any(
+                e.issue_number == 281
+                and e.action == "prior_merge_changed_before_repair"
+                for e in result.events
+            )
+            assert 282 in result.completed_issue_numbers
