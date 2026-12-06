@@ -356,6 +356,28 @@ def _worktree_managed_target(
     return managed, marker
 
 
+def _is_detached_head_safe(worktree_path: Path) -> bool:
+    try:
+        head = run_git(
+            ["rev-parse", "--verify", "HEAD"], cwd=worktree_path, check=True
+        ).stdout.strip()
+        if not head:
+            return False
+        branches = run_git(
+            ["for-each-ref", "--contains", head, "refs/heads"],
+            cwd=worktree_path,
+            check=True,
+        ).stdout.strip()
+        if branches:
+            return True
+        default_base = _resolve_default_base_ref(worktree_path)
+        return bool(
+            default_base and _is_ancestor(worktree_path, head, default_base) is True
+        )
+    except (subprocess.CalledProcessError, OSError):
+        return False
+
+
 def _check_worktree_safety(
     entry: _WorktreeEntry,
     managed: _ManagedTarget,
@@ -389,6 +411,8 @@ def _check_worktree_safety(
         return False, "git_status_failed"
     if status.stdout.strip():
         return False, "dirty_worktree"
+    if entry.branch is None and not _is_detached_head_safe(entry.path):
+        return False, "detached_unmerged_head"
     return True, reason
 
 
@@ -481,6 +505,25 @@ class _CleanupContext:
     apply: bool
 
 
+def _resolve_primary_root(workspace: ClaimWorkspace, repo_root: Path) -> Path:
+    try:
+        wt_out = run_git(
+            ["worktree", "list", "--porcelain"], cwd=repo_root, check=True
+        ).stdout
+        entries = _parse_worktree_porcelain(wt_out, repo_root)
+        if entries:
+            return entries[0].path
+    except (subprocess.CalledProcessError, OSError):
+        pass
+    try:
+        common = workspace.common_dir
+        if common.name == ".git":
+            return common.parent
+    except AttributeError:
+        pass
+    return repo_root
+
+
 def _build_cleanup_context(
     workspace: ClaimWorkspace,
     state: RunState,
@@ -492,15 +535,15 @@ def _build_cleanup_context(
     exclude_keys: Iterable[str],
     exclude_issues: Iterable[int],
 ) -> _CleanupContext:
+    repo_root = _workspace_repo_root(workspace)
+    primary_root = _resolve_primary_root(workspace, repo_root)
     active_paths, protected_issues, referenced_bases = _load_protection_sets(
         state, workspace, exclude_keys, exclude_issues
     )
-    holds_unreadable, held_paths, held_branches = _read_holds_sets(
-        workspace.worktree_root.parent
-    )
+    holds_unreadable, held_paths, held_branches = _read_holds_sets(primary_root)
     return _CleanupContext(
         workspace=workspace,
-        repo_root=_workspace_repo_root(workspace),
+        repo_root=repo_root,
         forge_index=forge_index,
         cwd=cwd,
         timeout_seconds=timeout_seconds,
@@ -561,12 +604,24 @@ def _cleanup_orphan_worktrees(
                 str(exc),
             )
         ], set()
+    return _evaluate_orphan_worktrees(
+        ctx, _parse_worktree_porcelain(wt_out, ctx.repo_root)
+    )
+
+
+def _evaluate_orphan_worktrees(
+    ctx: _CleanupContext, entries: list[_WorktreeEntry]
+) -> tuple[list[LocalCleanupItem], set[Path]]:
     items: list[LocalCleanupItem] = []
     prunable: list[_WorktreeEntry] = []
     would_removed: set[Path] = set()
-    any_removed = False
-    for entry in _parse_worktree_porcelain(wt_out, ctx.repo_root):
-        if entry.is_primary or entry.resolved_path in ctx.active_paths:
+    has_protected_prunable = False
+    for entry in entries:
+        if entry.is_primary:
+            continue
+        if entry.resolved_path in ctx.active_paths:
+            if entry.prunable:
+                has_protected_prunable = True
             continue
         if entry.prunable:
             if item := _process_prunable_entry(
@@ -578,24 +633,42 @@ def _cleanup_orphan_worktrees(
                 apply=ctx.apply,
             ):
                 items.append(item)
+                has_protected_prunable = True
             continue
-        item, removed = _process_orphan_entry(entry, ctx, would_removed)
+        item, _ = _process_orphan_entry(entry, ctx, would_removed)
         if item is not None:
             items.append(item)
-        any_removed = any_removed or removed
     items.extend(
         _prune_worktree_metadata(
-            ctx.repo_root, prunable, any_removed=any_removed, apply=ctx.apply
+            ctx.repo_root,
+            prunable,
+            would_removed,
+            has_protected_prunable=has_protected_prunable,
+            apply=ctx.apply,
         )
     )
     return items, would_removed
 
 
 def _prune_worktree_metadata(
-    repo_root: Path, prunable: list[_WorktreeEntry], *, any_removed: bool, apply: bool
+    repo_root: Path,
+    prunable: list[_WorktreeEntry],
+    would_removed: set[Path],
+    *,
+    has_protected_prunable: bool,
+    apply: bool,
 ) -> list[LocalCleanupItem]:
-    if not prunable and not (apply and any_removed):
+    if not prunable:
         return []
+    if has_protected_prunable:
+        for e in prunable:
+            would_removed.discard(e.resolved_path)
+        return [
+            LocalCleanupItem(
+                "worktree", e.raw_path, None, "held", "protected_prunable_present"
+            )
+            for e in prunable
+        ]
     if not apply:
         return [
             LocalCleanupItem(

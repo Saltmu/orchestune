@@ -667,3 +667,133 @@ def test_ignores_manual_unrelated_worktree(
     assert res.local_cleanups == ()
     assert manual_wt.exists()
     assert _branch_exists(repo, "feat/manual")
+
+
+def test_preserves_protected_prunable_registration_during_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    repo, _, workspace = _init_repo_with_origin(tmp_path)
+    monkeypatch.chdir(repo)
+
+    # 1. Protected prunable worktree (in .holds/)
+    wt_held = workspace.worktree_root / "task-issue-301-held"
+    run_git(
+        ["worktree", "add", "-b", "task/issue-301-held", str(wt_held), "main"], cwd=repo
+    )
+    shutil.rmtree(wt_held)
+    h_dir = holds_dir(repo)
+    h_dir.mkdir(parents=True, exist_ok=True)
+    (h_dir / "hold.json").write_text(
+        json.dumps(
+            {"temp_branch": "task/issue-301-held", "worktree_path": str(wt_held)}
+        ),
+        encoding="utf-8",
+    )
+
+    # 2. Unprotected prunable worktree
+    wt_other = workspace.worktree_root / "task-issue-302-gone"
+    run_git(
+        ["worktree", "add", "-b", "task/issue-302-gone", str(wt_other), "main"],
+        cwd=repo,
+    )
+    shutil.rmtree(wt_other)
+
+    # 3. Normal removable orphan worktree
+    wt_ok = workspace.worktree_root / "task-issue-303-ok"
+    run_git(
+        ["worktree", "add", "-b", "task/issue-303-ok", str(wt_ok), "main"], cwd=repo
+    )
+
+    forge = _FakeGcForge(
+        issues={
+            301: IssueRecord(301, "t301", "", (), "", state="CLOSED"),
+            302: IssueRecord(302, "t302", "", (), "", state="CLOSED"),
+            303: IssueRecord(303, "t303", "", (), "", state="CLOSED"),
+        }
+    )
+
+    res = run_handoff_gc(GcRequest(apply=True), forge_factory=_forge_factory(forge))
+    assert not wt_ok.exists()
+    wt_list = run_git(["worktree", "list", "--porcelain"], cwd=repo).stdout
+    # Protected registration must NOT be pruned by global git worktree prune
+    assert "task-issue-301-held" in wt_list
+    reasons = {
+        Path(c.name).name: (c.action, c.reason)
+        for c in res.local_cleanups
+        if c.kind == "worktree"
+    }
+    assert reasons["task-issue-301-held"] == ("held", "held_record")
+    assert reasons["task-issue-302-gone"] == ("held", "protected_prunable_present")
+
+
+def test_holds_detached_head_worktree_with_unmerged_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _, workspace = _init_repo_with_origin(tmp_path)
+    monkeypatch.chdir(repo)
+
+    wt = workspace.worktree_root / "task-issue-310-detached"
+    run_git(
+        ["worktree", "add", "-b", "task/issue-310-detached", str(wt), "main"], cwd=repo
+    )
+    base = run_git(["rev-parse", "HEAD"], cwd=wt).stdout.strip()
+    write_claim_marker(
+        wt,
+        claim_id="claim-310",
+        branch="task/issue-310-detached",
+        base_sha=base,
+        branch_created=True,
+    )
+    run_git(["checkout", "--detach"], cwd=wt)
+    (wt / "detached.txt").write_text("unmerged detached work\n", encoding="utf-8")
+    run_git(["add", "detached.txt"], cwd=wt)
+    run_git(["commit", "-m", "detached commit"], cwd=wt)
+
+    forge = _FakeGcForge(
+        issues={310: IssueRecord(310, "t310", "", (), "", state="CLOSED")}
+    )
+
+    res = run_handoff_gc(GcRequest(apply=True), forge_factory=_forge_factory(forge))
+    assert wt.exists()
+    wt_item = next(c for c in res.local_cleanups if c.kind == "worktree")
+    assert wt_item.action == "held"
+    assert wt_item.reason == "detached_unmerged_head"
+
+
+def test_resolves_holds_from_primary_repo_root_with_external_worktree_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _, workspace = _init_repo_with_origin(tmp_path)
+    monkeypatch.chdir(repo)
+
+    external_root = tmp_path / "external_wts"
+    external_root.mkdir()
+    wt = external_root / "task-issue-320-ext"
+    run_git(["worktree", "add", "-b", "task/issue-320-ext", str(wt), "main"], cwd=repo)
+    h_dir = holds_dir(repo)
+    h_dir.mkdir(parents=True, exist_ok=True)
+    (h_dir / "hold.json").write_text(
+        json.dumps({"temp_branch": "task/issue-320-ext", "worktree_path": str(wt)}),
+        encoding="utf-8",
+    )
+
+    ext_workspace = ClaimWorkspace(
+        repository_identity=workspace.repository_identity,
+        run_state_path=workspace.run_state_path,
+        lock_path=workspace.lock_path,
+        worktree_root=external_root,
+        repository_root=repo,
+        common_dir=workspace.common_dir,
+    )
+    forge = _FakeGcForge(
+        issues={320: IssueRecord(320, "t320", "", (), "", state="CLOSED")}
+    )
+
+    from orchestune.dispatch.gc.local_cleanup import run_local_cleanup
+
+    items = run_local_cleanup(ext_workspace, forge, apply=True)
+    assert wt.exists()
+    assert _branch_exists(repo, "task/issue-320-ext")
+    assert all(i.action == "held" and i.reason == "held_record" for i in items)
