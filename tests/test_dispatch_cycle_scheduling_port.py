@@ -11,6 +11,10 @@ from unittest.mock import patch
 
 import pytest
 
+import orchestune.claim.remote_lease as remote_lease_mod
+import orchestune.dispatch.cycle.actions as cycle_actions_mod
+import orchestune.dispatch.phase.scheduling as phase_scheduling_mod
+import orchestune.infra.git_cli as git_cli_mod
 from orchestune.dispatch.cycle.action_contracts import StackBase
 from orchestune.dispatch.cycle.actions import CycleActionAdapter
 from orchestune.ledger.run_state import RunState
@@ -227,3 +231,307 @@ class TestLaunchTasks:
             ),
         ):
             adapter.launch_tasks((), (), ())
+
+
+class TestSchedulingAndLeaseBatchOptimizations:
+    """#2231: actor照会削減・save_run_state抑制・backfill・has_origin_remote・lease一括fetch。"""
+
+    def test_actor_unverified_does_not_requery_forge(self, tmp_path, fake_forge):
+        from orchestune.dispatch.cycle.actions import (
+            _filter_actor_permissions,
+            _preselection_decisions,
+        )
+        from orchestune.dispatch.phase.scheduling import _collect_selection_skips
+        from orchestune.dispatch.scoring import SchedulingResult
+        from tests.dispatch_test_factories import make_dispatcher_config
+
+        fake_forge.get_label_actor.return_value = "outsider"
+        fake_forge.get_actor_permission.return_value = "read"
+        config = make_dispatcher_config(tmp_path, apply=False, forge=fake_forge)
+        task = _task(
+            issue_number=7,
+            subtask_id="unverified-task",
+            status_labels=("status:queued",),
+        )
+        ctx = _ctx(tasks_by_issue={7: task}, config=config, forge=fake_forge)
+
+        authorized, excluded = _filter_actor_permissions([task], config)
+        assert authorized == []
+        decisions = _preselection_decisions(excluded)
+        assert (
+            decisions[0].detail == "actor=outsider (permission=read, required=triage+)"
+        )
+
+        skips = []
+        _collect_selection_skips(
+            ctx,
+            [task],
+            SchedulingResult(selected=[], decisions=decisions),
+            skips,
+        )
+        assert skips[0].detail == "actor=outsider (permission=read, required=triage+)"
+        assert fake_forge.get_label_actor.call_count == 1
+        assert fake_forge.get_actor_permission.call_count == 1
+
+    def test_launch_tasks_skips_save_run_state_when_empty_and_unchanged(
+        self, tmp_path, fake_forge
+    ):
+        from tests.dispatch_test_factories import make_dispatcher_config
+
+        run_state = RunState(active_worktrees={})
+        config = make_dispatcher_config(tmp_path, apply=True, forge=fake_forge)
+        ctx = _ctx(
+            tasks_by_issue={}, run_state=run_state, config=config, forge=fake_forge
+        )
+        adapter = CycleActionAdapter(run_state, config, now=1_800_000_000.0)
+        adapter.bind_context(ctx)
+
+        with patch.object(cycle_actions_mod, "save_run_state") as mock_save:
+            res = adapter.launch_tasks((), (), ())
+        assert tuple(res) == ()
+        mock_save.assert_not_called()
+
+    def test_scheduling_backfills_vacated_slot_but_never_on_unknown_outcome(
+        self, tmp_path, fake_forge
+    ):
+        from orchestune.claim.lease_contracts import LeaseOperationResult, LeaseOpStatus
+        from orchestune.dispatch.cycle.action_contracts import LaunchTasksResult
+        from orchestune.dispatch.cycle.context import (
+            IssuesByStatus,
+            _build_cycle_context,
+        )
+        from orchestune.dispatch.locks import ExternalLockScanResult
+        from orchestune.dispatch.phase.scheduling import run_scheduling_phase
+        from orchestune.dispatch.scoring import SchedulingResult
+        from tests.dispatch_test_factories import make_dispatcher_config
+        from tests.dispatch_test_support import make_footprint_issue
+
+        i1 = make_footprint_issue(
+            1, labels=("status:queued",), subtask_id="t1", footprint=("a.py",)
+        )
+        i2 = make_footprint_issue(
+            2, labels=("status:queued",), subtask_id="t2", footprint=("b.py",)
+        )
+        i3 = make_footprint_issue(
+            3, labels=("status:queued",), subtask_id="t3", footprint=("c.py",)
+        )
+        run_state = RunState(active_worktrees={})
+        config = make_dispatcher_config(
+            tmp_path, apply=True, max_concurrent=2, forge=fake_forge
+        )
+        issues_obj = IssuesByStatus([i1, i2, i3], [], [], [], [], [])
+        ctx = _build_cycle_context(issues_obj, run_state, config, preloaded_prs=[])
+        t2 = ctx.task(2)
+
+        select_calls = []
+
+        def fake_select(cands):
+            select_calls.append([t.issue_number for t in cands])
+            return SchedulingResult(
+                selected=list(cands[:2]), decisions=[], quota_slots_available=2
+            )
+
+        def fake_launch(selected, _bases, _cands):
+            for t in selected:
+                run_state.active_worktrees[f"wt-{t.issue_number}"] = (
+                    flat_active_worktree(
+                        t.issue_number,
+                        t.subtask_id,
+                        worktree_path=str(tmp_path / f"wt-{t.issue_number}"),
+                        declared_footprint=(),
+                    )
+                )
+            return LaunchTasksResult(selected)
+
+        ctx.select_tasks = fake_select  # type: ignore[method-assign]
+        ctx.launch_tasks = fake_launch  # type: ignore[method-assign]
+
+        # t1 hits remote_lease_conflict -> t3 is backfilled
+        with (
+            patch.object(
+                phase_scheduling_mod,
+                "resolve_dispatch_repo_root",
+                return_value=tmp_path,
+            ),
+            patch.object(
+                phase_scheduling_mod,
+                "has_origin_remote",
+                return_value=True,
+            ) as mock_origin,
+            patch.object(
+                phase_scheduling_mod,
+                "list_remote_leases",
+                return_value=(),
+            ),
+            patch.object(
+                phase_scheduling_mod,
+                "acquire_remote_lease",
+                side_effect=[
+                    LeaseOperationResult(
+                        status=LeaseOpStatus.CONFLICT,
+                        ref="refs/orchestune/leases/issue-1",
+                        detail="held",
+                    ),
+                    LeaseOperationResult(
+                        status=LeaseOpStatus.ACQUIRED,
+                        ref="refs/orchestune/leases/issue-x",
+                    ),
+                    LeaseOperationResult(
+                        status=LeaseOpStatus.ACQUIRED,
+                        ref="refs/orchestune/leases/issue-x",
+                    ),
+                ],
+            ),
+            patch.object(
+                phase_scheduling_mod,
+                "record_push_leases",
+            ),
+        ):
+            res = run_scheduling_phase(ctx, ExternalLockScanResult([], []), [])
+        assert [t.issue_number for t in res.selected] == [2, 3], f"skips={res.skips}"
+        assert mock_origin.call_count == 1
+
+        # Unknown outcome must NOT backfill
+        run_state2 = RunState(active_worktrees={})
+        ctx2 = _build_cycle_context(issues_obj, run_state2, config, preloaded_prs=[])
+        ctx2.select_tasks = (
+            lambda cands: SchedulingResult(  # type: ignore[method-assign]
+                selected=list(cands[:2]), decisions=[], quota_slots_available=2
+            )
+        )
+        ctx2.launch_tasks = lambda _sel, _b, _c: LaunchTasksResult(  # type: ignore[method-assign]
+            [t2], failure_reasons={1: "provider outcome unknown"}
+        )
+        with (
+            patch.object(
+                phase_scheduling_mod,
+                "resolve_dispatch_repo_root",
+                return_value=tmp_path,
+            ),
+            patch.object(
+                phase_scheduling_mod,
+                "has_origin_remote",
+                return_value=False,
+            ),
+        ):
+            res2 = run_scheduling_phase(ctx2, ExternalLockScanResult([], []), [])
+        assert [t.issue_number for t in res2.selected] == [2]
+
+    def test_list_remote_leases_batches_fetch_and_skips_when_known(self, tmp_path):
+        from orchestune.claim.remote_lease import list_remote_leases
+
+        sha1 = "1" * 40
+        sha2 = "2" * 40
+        sha3 = "3" * 40
+        refs = {
+            "refs/orchestune/leases/issue-1": sha1,
+            "refs/orchestune/leases/issue-2": sha2,
+            "refs/orchestune/leases/issue-3": sha3,
+        }
+        lease_json = (
+            '{"schema_version": 1, "issue_number": 1, "parent_issue_number": 100, '
+            '"owner_kind": "dispatch", "claim_id": "c1", "worker_id": "w1", '
+            '"footprint": [], "shared_contract": null, '
+            '"acquired_at": "2026-01-01T00:00:00Z", "expires_at": "2099-01-01T00:00:00Z"}'
+        )
+
+        # Case 1: all 3 missing -> 1 batch fetch, 3 read_commit_blob
+        with (
+            patch.object(
+                remote_lease_mod, "list_remote_refs", return_value=refs
+            ) as mock_ls,
+            patch.object(
+                remote_lease_mod,
+                "find_missing_local_commits",
+                return_value={sha1, sha2, sha3},
+            ),
+            patch.object(
+                remote_lease_mod,
+                "fetch_remote_refs_batch",
+                return_value=True,
+            ) as mock_batch,
+            patch.object(
+                remote_lease_mod,
+                "read_commit_blob",
+                return_value=lease_json,
+            ) as mock_read,
+        ):
+            entries = list_remote_leases(tmp_path)
+        assert len(entries) == 3
+        assert mock_ls.call_count == 1
+        assert mock_batch.call_count == 1
+        assert mock_read.call_count == 3
+
+        # Case 2: all known -> 0 fetch calls (batch called with empty or skipped)
+        with (
+            patch.object(
+                remote_lease_mod, "list_remote_refs", return_value=refs
+            ) as mock_ls2,
+            patch.object(
+                remote_lease_mod,
+                "find_missing_local_commits",
+                return_value=set(),
+            ),
+            patch.object(git_cli_mod, "run_git") as mock_run_git,
+            patch.object(
+                remote_lease_mod,
+                "read_commit_blob",
+                return_value=lease_json,
+            ) as mock_read2,
+        ):
+            entries2 = list_remote_leases(tmp_path)
+        assert len(entries2) == 3
+        assert mock_ls2.call_count == 1
+        assert mock_read2.call_count == 3
+        mock_run_git.assert_not_called()
+
+    def test_ensure_parent_branch_single_fetch_and_missing_ref_fallback(self):
+        import subprocess
+
+        from orchestune.infra.git_cli import ensure_parent_branch
+
+        # Existing remote branch: 1 fetch, 0 ls-remote
+        with patch.object(git_cli_mod, "run_git") as mock_git:
+            mock_git.return_value = subprocess.CompletedProcess(
+                args=[], returncode=0, stdout="", stderr=""
+            )
+            ensure_parent_branch(129)
+        assert mock_git.call_count == 1
+        assert mock_git.call_args_list[0].args[0] == [
+            "fetch",
+            "origin",
+            "+refs/heads/parent/issue-129:refs/remotes/origin/parent/issue-129",
+        ]
+
+        # Missing remote ref: falls back to creating parent branch
+        with patch.object(git_cli_mod, "run_git") as mock_git2:
+            mock_git2.side_effect = [
+                subprocess.CompletedProcess(
+                    args=[],
+                    returncode=128,
+                    stdout="",
+                    stderr="fatal: couldn't find remote ref refs/heads/parent/issue-129",
+                ),
+                subprocess.CompletedProcess(
+                    args=[], returncode=0, stdout="", stderr=""
+                ),
+                subprocess.CompletedProcess(
+                    args=[], returncode=0, stdout="", stderr=""
+                ),
+                subprocess.CompletedProcess(
+                    args=[], returncode=0, stdout="", stderr=""
+                ),
+            ]
+            ensure_parent_branch(129)
+        assert mock_git2.call_count == 4
+
+        # Network/auth error: does NOT create parent branch
+        with patch.object(git_cli_mod, "run_git") as mock_git3:
+            mock_git3.return_value = subprocess.CompletedProcess(
+                args=[],
+                returncode=128,
+                stdout="",
+                stderr="fatal: unable to access 'https://github.com/...': Could not resolve host",
+            )
+            ensure_parent_branch(129)
+        assert mock_git3.call_count == 1

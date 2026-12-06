@@ -395,9 +395,12 @@ def _apply_command(
 def _verified_status_labels(
     issue_number: int, expected_label: str, config: DispatcherConfig
 ) -> tuple[str, ...] | None:
-    if config.resolved_forge.get_issue_state(issue_number).upper() != "OPEN":
+    issue_state, raw_labels = config.resolved_forge.get_issue_state_and_labels(
+        issue_number
+    )
+    if issue_state.upper() != "OPEN":
         return None
-    labels = tuple(config.resolved_forge.get_issue_labels(issue_number))
+    labels = tuple(raw_labels)
     return labels if primary_status_labels(labels) == (expected_label,) else None
 
 

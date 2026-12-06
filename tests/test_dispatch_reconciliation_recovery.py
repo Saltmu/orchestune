@@ -186,6 +186,10 @@ class TestBaseBranchRedRecovery:
         fake_forge = MagicMock()
         fake_forge.get_issue_state.return_value = "OPEN"
         fake_forge.get_issue_labels.return_value = ("status:queued",)
+        fake_forge.get_issue_state_and_labels.return_value = (
+            "OPEN",
+            ("status:queued",),
+        )
         config = DispatcherConfig(
             parent_issue_number=100,
             events_log_path=tmp_path / "events.jsonl",

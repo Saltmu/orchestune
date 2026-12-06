@@ -27,6 +27,7 @@ from orchestune.dependencies.policy import DependencyPolicyView
 from orchestune.dispatch.actor_verification import (
     _apply_actor_verification,
     _decide_actor_verification,
+    format_actor_unverified_detail,
 )
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.conflicts import build_task_conflict_graph
@@ -105,6 +106,7 @@ from orchestune.dispatch.scoring import (
     select_tasks_with_decisions,
 )
 from orchestune.dispatch.status_repair import execute_status_repair_command
+from orchestune.issue_parsing import parse_task_from_issue
 from orchestune.labels import StatusLabel
 from orchestune.ledger.active_lifecycle import has_completion_reservation
 from orchestune.ledger.completion_reservations import (
@@ -233,7 +235,7 @@ def _filter_retry_backoffs(
 
 def _filter_actor_permissions(
     candidates: list[TaskMetadata], config: DispatcherConfig
-) -> tuple[list[TaskMetadata], list[tuple[TaskMetadata, str]]]:
+) -> tuple[list[TaskMetadata], list[tuple[TaskMetadata, str, str]]]:
     queued = [task for task in candidates if StatusLabel.QUEUED in task.status_labels]
     nonqueued = [
         task for task in candidates if StatusLabel.QUEUED not in task.status_labels
@@ -242,7 +244,11 @@ def _filter_actor_permissions(
     authorized = [*nonqueued, *_apply_actor_verification(decisions, config)]
     authorized_numbers = {task.issue_number for task in authorized}
     excluded = [
-        (decision.task, REASON_ACTOR_UNVERIFIED)
+        (
+            decision.task,
+            REASON_ACTOR_UNVERIFIED,
+            format_actor_unverified_detail(decision.actor, decision.permission),
+        )
         for decision in decisions
         if decision.task.issue_number not in authorized_numbers
     ]
@@ -282,19 +288,24 @@ def _filter_forced_serial_candidates(
 
 
 def _preselection_decisions(
-    excluded: list[tuple[TaskMetadata, str]],
+    excluded: Sequence[tuple[TaskMetadata, str] | tuple[TaskMetadata, str, str]],
 ) -> list[SchedulingDecision]:
-    return [
-        SchedulingDecision(
-            task.issue_number,
-            task.subtask_id,
-            SCHEDULING_MODE_CRITICAL_PATH,
-            0.0,
-            ScoreComponents(),
-            reason=reason,
+    decisions: list[SchedulingDecision] = []
+    for item in sorted(excluded, key=lambda entry: entry[0].issue_number):
+        task, reason = item[0], item[1]
+        detail = item[2] if len(item) == 3 else ""
+        decisions.append(
+            SchedulingDecision(
+                task.issue_number,
+                task.subtask_id,
+                SCHEDULING_MODE_CRITICAL_PATH,
+                0.0,
+                ScoreComponents(),
+                reason=reason,
+                detail=detail,
+            )
         )
-        for task, reason in sorted(excluded, key=lambda item: item[0].issue_number)
-    ]
+    return decisions
 
 
 def _scheduling_dag_inputs(
@@ -389,12 +400,17 @@ def _excluded_candidates(
     now: Any,
     config: DispatcherConfig,
     view: CycleContext,
-) -> tuple[list[TaskMetadata], list[tuple[TaskMetadata, str]]]:
-    eligible, excluded = _filter_retry_backoffs(
+) -> tuple[
+    list[TaskMetadata], list[tuple[TaskMetadata, str] | tuple[TaskMetadata, str, str]]
+]:
+    eligible, raw_excluded = _filter_retry_backoffs(
         candidates,
         run_state,
         now,
         getattr(config.dispatch_target, "target_name", None),
+    )
+    excluded: list[tuple[TaskMetadata, str] | tuple[TaskMetadata, str, str]] = list(
+        raw_excluded
     )
     authorized, actor_excluded = _filter_actor_permissions(eligible, config)
     excluded.extend(actor_excluded)
@@ -435,6 +451,7 @@ class CycleActionAdapter:
         self._now = now
         self._view: CycleContext | None = None
         self._completion_events: list[CompletionEvent] = []
+        self._repair_tasks_cache: dict[int, Any] | None = None
 
     def bind_context(self, view: CycleContext) -> None:
         """全portで共有する具体的な`CycleContext`を一度だけ束縛する。
@@ -583,6 +600,8 @@ class CycleActionAdapter:
                 failure_reasons=failure_reasons,
             )
         )
+        if not selected and not launched and not failure_reasons:
+            return LaunchTasksResult(launched, failure_reasons=failure_reasons)
         self._run_state.last_reconciled_at = self._now
         save_run_state(
             self._run_state,
@@ -605,58 +624,69 @@ class CycleActionAdapter:
         )
         return tuple(events)
 
-    def execute_repair(self, command: RepairCommand) -> RepairResult:
-        """repair commandを限定されたhandlerへ委譲する。
-
-        `status.*`は再取得したIssueからtask mappingだけを更新し、同一cycleの
-        completion evidenceとrecord状態は束縛済みcontextに保持する。その他の
-        commandは明示的なhandlerが無ければfail-closedとし、任意commandの実行や
-        独自retry loopは持たない。
-
-        task mappingは`cycle_context`の`_fetch_issues`と`_build_task_mappings`で
-        再構築する。`cycle.py`は`phase_reconciliation`経由でこのモジュールをimport
-        するため、そこにあるconsistency adapterを再利用すると循環importになる。
-        """
-        ctx = self._bound_view()
-        if command.code == COMMAND_RECLAIM:
+    def _repair_tasks_by_issue(self) -> dict[int, Any]:
+        if self._repair_tasks_cache is None:
             fresh_issues = _fetch_issues(self._config)
             tasks_by_issue, _, _ = _build_task_mappings(fresh_issues.all())
+            self._repair_tasks_cache = dict(tasks_by_issue)
+        return self._repair_tasks_cache
+
+    def _invalidate_repair_task(self, subject_id: str | None) -> None:
+        if self._repair_tasks_cache is None or subject_id is None:
+            return
+        try:
+            issue_number = int(subject_id)
+            issue = self._config.resolved_forge.get_issue(issue_number)
+        except Exception:  # noqa: BLE001 - fail-closed: discard cache on refresh failure
+            self._repair_tasks_cache = None
+            return
+        if issue is None:
+            self._repair_tasks_cache.pop(issue_number, None)
+            return
+        self._repair_tasks_cache[issue_number] = parse_task_from_issue(issue)
+
+    def _execute_recovery_repair(self, command: RepairCommand) -> RepairResult:
+        recovery = RecoveryBookkeepingAdapter(
+            os.environ.get("GITHUB_REPOSITORY") or "orchestune-repository",
+            self._run_state,
+            self._config,
+            now=self._now,
+        )
+        recovery.observe()
+        if command.code == COMMAND_REQUEUE:
+            return execute_recovery_requeue_command(
+                command, self._run_state, recovery.snapshot, self._config
+            )
+        return execute_bookkeeping_repair_command(
+            command, self._run_state, recovery.snapshot, self._config
+        )
+
+    def execute_repair(self, command: RepairCommand) -> RepairResult:
+        """repair commandを限定されたhandlerへ委譲する。"""
+        ctx = self._bound_view()
+        if command.code == COMMAND_RECLAIM:
             handler = build_gc_reclaim_handler(
                 self._run_state,
-                tasks_by_issue,
+                self._repair_tasks_by_issue(),
                 self._config,
                 self._completion_events,
                 ctx.pull_requests(),
                 now=self._now,
             )
-            return handler(command)
+            result = handler(command)
+            if result.status in {RepairStatus.APPLIED, RepairStatus.FAILED}:
+                self._invalidate_repair_task(command.subject_id)
+            return result
         if command.code in {COMMAND_REQUEUE, COMMAND_BOOKKEEPING}:
-            recovery = RecoveryBookkeepingAdapter(
-                os.environ.get("GITHUB_REPOSITORY") or "orchestune-repository",
-                self._run_state,
-                self._config,
-                now=self._now,
-            )
-            recovery.observe()
-            if command.code == COMMAND_REQUEUE:
-                return execute_recovery_requeue_command(
-                    command, self._run_state, recovery.snapshot, self._config
-                )
-            return execute_bookkeeping_repair_command(
-                command, self._run_state, recovery.snapshot, self._config
-            )
+            return self._execute_recovery_repair(command)
         if not command.code.startswith("status."):
             return DispatchRepairExecutorAdapter({}).execute(command)
-
         skipped = _skip_after_prior_merge_repair(ctx, command)
         if skipped is not None:
             return skipped
-
-        fresh_issues = _fetch_issues(self._config)
-        tasks_by_issue, _, _ = _build_task_mappings(fresh_issues.all())
-        return execute_status_repair_command(
+        result = execute_status_repair_command(
             command,
-            tasks_by_issue,
+            self._repair_tasks_by_issue(),
             completion_evidence=ctx,
             config=self._config,
             on_verified=_on_status_transition_verified(
@@ -667,6 +697,9 @@ class CycleActionAdapter:
                 ),
             ),
         )
+        if result.status in {RepairStatus.APPLIED, RepairStatus.FAILED}:
+            self._invalidate_repair_task(command.subject_id)
+        return result
 
 
 __all__ = [

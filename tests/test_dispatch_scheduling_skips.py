@@ -627,6 +627,7 @@ class TestPreselectionSkipDetails:
                     0.0,
                     ScoreComponents(),
                     reason=REASON_ACTOR_UNVERIFIED,
+                    detail="actor=outsider (permission=read, required=triage+)",
                 )
             ],
         )
@@ -635,6 +636,8 @@ class TestPreselectionSkipDetails:
         _collect_selection_skips(ctx, [CycleTask.from_task(task)], scheduling, skips)
 
         assert skips[0].detail == "actor=outsider (permission=read, required=triage+)"
+        fake_forge.get_label_actor.assert_not_called()
+        fake_forge.get_actor_permission.assert_not_called()
 
     @pytest.mark.parametrize(
         ("reason", "reclaim_kwargs"),

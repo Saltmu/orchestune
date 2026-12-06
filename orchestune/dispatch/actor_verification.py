@@ -83,3 +83,10 @@ def _apply_actor_verification(
                 forge=config.resolved_forge,
             )
     return authorized_tasks
+
+
+def format_actor_unverified_detail(actor: str, permission: str) -> str:
+    """未認可 actor 判定の診断詳細文字列を生成する（API 呼び出しなし）。"""
+    if actor:
+        return f"actor={actor} (permission={permission}, required=triage+)"
+    return "status:queued actor unverified (required=triage+)"

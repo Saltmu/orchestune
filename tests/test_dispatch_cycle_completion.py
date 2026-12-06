@@ -964,6 +964,10 @@ class TestRunDispatchCycleNotNeeded:
             ("status:not-needed",),
             ("status:queued",),
         )
+        fake_forge.get_issue_state_and_labels.return_value = (
+            "OPEN",
+            ("status:queued",),
+        )
         with (
             patch(
                 "orchestune.dispatch.phase.rebase.list_remote_branches",
