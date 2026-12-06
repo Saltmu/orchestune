@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import re
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -13,6 +14,7 @@ from orchestune.claim.lease_contracts import (
     parse_issue_number_from_lease_ref,
 )
 from orchestune.dag.contracts import is_contract_writer
+from orchestune.dag.models import is_ignored_footprint
 from orchestune.footprint_paths import canonicalize_footprint
 from orchestune.ledger.run_state import ActiveWorktree, RunState
 from orchestune.task_metadata import TaskMetadata
@@ -210,6 +212,7 @@ def _occupancy_conflicts_with_candidate(
     candidate_owner_kind: str,
     candidate_footprint: set[str],
     candidate_is_writer: bool,
+    ignore_patterns: tuple[re.Pattern[str], ...] = (),
 ) -> bool:
     if occ.is_unparseable_lease:
         return True
@@ -224,7 +227,13 @@ def _occupancy_conflicts_with_candidate(
         and candidate.shared_contract in occ.all_shared_contracts()
     ):
         return True
-    if not (candidate_footprint & set(occ.footprint)):
+    effective_candidate = {
+        p for p in candidate_footprint if not is_ignored_footprint(p, ignore_patterns)
+    }
+    effective_occ = {
+        p for p in occ.footprint if not is_ignored_footprint(p, ignore_patterns)
+    }
+    if not (effective_candidate & effective_occ):
         return False
     return not (
         occ.source is OccupancySource.LOCAL_ACTIVE
@@ -239,10 +248,12 @@ def find_distributed_conflicts(
     *,
     candidate_owner_kind: str,
     ignore_issue_numbers: frozenset[int] = frozenset(),
+    ignore_patterns: Iterable[re.Pattern[str]] = (),
 ) -> tuple[ActiveOccupancy, ...]:
     """Return all occupancies in `snapshot` that conflict with `candidate`."""
     candidate_footprint = set(canonicalize_footprint(candidate.footprint))
     candidate_is_writer = is_contract_writer(candidate)
+    patterns = tuple(ignore_patterns)
     conflicts: list[ActiveOccupancy] = []
     for occ in snapshot.occupancies:
         if not occ.is_unparseable_lease and occ.issue_number in ignore_issue_numbers:
@@ -253,6 +264,7 @@ def find_distributed_conflicts(
             candidate_owner_kind=candidate_owner_kind,
             candidate_footprint=candidate_footprint,
             candidate_is_writer=candidate_is_writer,
+            ignore_patterns=patterns,
         ):
             conflicts.append(occ)
     return tuple(conflicts)

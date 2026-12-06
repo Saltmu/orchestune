@@ -26,6 +26,7 @@ from orchestune.dispatch.cost_model import (
     build_cost_model,
 )
 from orchestune.dispatch.critical_path import (
+    MAX_TRANSITIVE_CLOSURE_NODES,
     PrecedenceRanks,
     compute_precedence_ranks,
     pending_tasks,
@@ -400,24 +401,23 @@ def _build_scoring_inputs(
             for subtask_id, estimate in estimates.items()
         },
     )
+    clean_eligible = [t for t in eligible if ranks.is_bottom_level_exact(t.subtask_id)]
     token_values = [
-        estimate.tokens
-        for estimate in (estimates.get(task.subtask_id) for task in eligible)
-        if estimate is not None and estimate.tokens is not None
+        est.tokens
+        for t in eligible
+        if (est := estimates.get(t.subtask_id)) is not None and est.tokens is not None
     ]
     return _ScoringInputs(
         ranks=ranks,
         cost_model=cost_model,
         estimates=estimates,
-        min_wait=min(
-            (_wait_seconds(task, run_state, now) for task in eligible), default=0.0
-        ),
+        min_wait=min((_wait_seconds(t, run_state, now) for t in eligible), default=0.0),
         max_bottom_level=max(
-            (ranks.bottom_level_of(task.subtask_id) for task in eligible), default=0.0
+            (ranks.bottom_level_of(t.subtask_id) for t in clean_eligible), default=0.0
         ),
         max_downstream=float(
             max(
-                (ranks.downstream_count(task.subtask_id) for task in eligible),
+                (ranks.downstream_count(t.subtask_id) for t in clean_eligible),
                 default=0,
             )
         ),
@@ -452,7 +452,11 @@ def _critical_path_decision(
     bottom_level = inputs.ranks.bottom_level_of(task.subtask_id)
     downstream = inputs.ranks.downstream_count(task.subtask_id)
     wait = _wait_seconds(task, run_state, now)
-    rank_bonus_enabled = inputs.ranks.exact_bottom_level
+    rank_bonus_enabled = inputs.ranks.is_bottom_level_exact(task.subtask_id)
+    clean_nodes = len(inputs.ranks.bottom_level) - len(inputs.ranks.tainted_nodes)
+    exact_downstream = rank_bonus_enabled and (
+        inputs.ranks.exact_downstream or clean_nodes <= MAX_TRANSITIVE_CLOSURE_NODES
+    )
     components = ScoreComponents(
         base_priority=BASE_PRIORITY.get(task.priority, BASE_PRIORITY["medium"]),
         aging=AGING_WEIGHT * (wait - inputs.min_wait) / inputs.window_seconds,
@@ -483,8 +487,8 @@ def _critical_path_decision(
         estimated_tokens=estimate.tokens,
         estimated_duration_seconds=estimate.duration_seconds,
         estimate_source=estimate.source,
-        exact_bottom_level=inputs.ranks.exact_bottom_level,
-        exact_downstream=inputs.ranks.exact_downstream,
+        exact_bottom_level=rank_bonus_enabled,
+        exact_downstream=exact_downstream,
     )
 
 
@@ -663,6 +667,237 @@ def _slot_exhausted_detail_for(
     return quota_detail
 
 
+_MWIS_MAX_BAND_CANDIDATES = 12
+
+
+def _priority_band_key(
+    task: TaskMetadata, decision: SchedulingDecision
+) -> tuple[bool, float]:
+    return (
+        decision.components.aging >= BOUNDED_SCORE_SPAN,
+        decision.components.base_priority,
+    )
+
+
+def _has_internal_conflict(
+    band_eligible: Sequence[tuple[TaskMetadata, SchedulingDecision]],
+    conflict_graph: ConflictGraph,
+) -> bool:
+    for i, (task_a, _) in enumerate(band_eligible):
+        for task_b, _ in band_eligible[i + 1 :]:
+            if conflict_graph.has_conflict(task_a.subtask_id, task_b.subtask_id):
+                return True
+    return False
+
+
+def _mwis_conflict_masks(
+    band_eligible: Sequence[tuple[TaskMetadata, SchedulingDecision]],
+    conflict_graph: ConflictGraph,
+) -> list[int]:
+    n = len(band_eligible)
+    masks = [0] * n
+    for i in range(n):
+        for j in range(i + 1, n):
+            if conflict_graph.has_conflict(
+                band_eligible[i][0].subtask_id, band_eligible[j][0].subtask_id
+            ):
+                masks[i] |= 1 << j
+                masks[j] |= 1 << i
+    return masks
+
+
+def _select_band_mwis(
+    band_eligible: Sequence[tuple[TaskMetadata, SchedulingDecision]],
+    rem_slots: int,
+    token_budget: _TokenBudget,
+    has_selected: bool,
+    projected_tokens: int,
+    conflict_graph: ConflictGraph,
+) -> list[tuple[TaskMetadata, SchedulingDecision]]:
+    n = len(band_eligible)
+    conflict_mask = _mwis_conflict_masks(band_eligible, conflict_graph)
+    scores = [dec.score for _, dec in band_eligible]
+    suffix_max = [0.0] * (n + 1)
+    for i in range(n - 1, -1, -1):
+        suffix_max[i] = suffix_max[i + 1] + max(0.0, scores[i])
+    best_key: tuple[float, int, tuple[int, ...]] | None = None
+    best_indices: tuple[int, ...] = ()
+
+    def _dfs(idx: int, mask: int, chosen: list[int], s: float, tok: int) -> None:
+        nonlocal best_key, best_indices
+        if chosen:
+            key = (
+                round(s, 12),
+                len(chosen),
+                tuple(-band_eligible[k][0].issue_number for k in chosen),
+            )
+            if best_key is None or key > best_key:
+                best_key, best_indices = key, tuple(chosen)
+        if idx >= n or len(chosen) >= rem_slots:
+            return
+        if best_key is not None and round(s + suffix_max[idx], 12) < best_key[0]:
+            return
+        if not (conflict_mask[idx] & mask):
+            cost = band_eligible[idx][1].estimated_tokens
+            if not _token_budget_exceeded_detail(
+                token_budget, has_selected or bool(chosen), cost, tok
+            ):
+                chosen.append(idx)
+                _dfs(
+                    idx + 1,
+                    mask | (1 << idx),
+                    chosen,
+                    s + scores[idx],
+                    tok + (cost or 0),
+                )
+                chosen.pop()
+        _dfs(idx + 1, mask, chosen, s, tok)
+
+    _dfs(0, 0, [], 0.0, projected_tokens)
+    return [band_eligible[i] for i in best_indices]
+
+
+def _select_band_greedy(
+    band_eligible: Sequence[tuple[TaskMetadata, SchedulingDecision]],
+    rem_slots: int,
+    token_budget: _TokenBudget,
+    has_selected: bool,
+    projected_tokens: int,
+    conflict_graph: ConflictGraph | None,
+) -> list[tuple[TaskMetadata, SchedulingDecision]]:
+    chosen: list[tuple[TaskMetadata, SchedulingDecision]] = []
+    chosen_ids: set[str] = set()
+    cur_tokens = projected_tokens
+    for task, decision in band_eligible:
+        if len(chosen) >= rem_slots:
+            break
+        if conflict_graph is not None and any(
+            conflict_graph.has_conflict(task.subtask_id, other) for other in chosen_ids
+        ):
+            continue
+        cost = decision.estimated_tokens
+        if _token_budget_exceeded_detail(
+            token_budget, has_selected or bool(chosen), cost, cur_tokens
+        ):
+            continue
+        chosen.append((task, decision))
+        chosen_ids.add(task.subtask_id)
+        cur_tokens += cost or 0
+    return chosen
+
+
+@dataclass(frozen=True)
+class _ConstraintCtx:
+    selected_count: int
+    selected_ids: set[str]
+    unavailable: set[str]
+    projected_tokens: int
+    slots: int
+    token_budget: _TokenBudget
+    conflict_graph: ConflictGraph | None
+    slot_exhausted_reason: str
+    issue_numbers: Mapping[str, int]
+    slot_exhausted_detail: str
+
+
+def _unselected_decision(
+    task: TaskMetadata, decision: SchedulingDecision, ctx: _ConstraintCtx
+) -> SchedulingDecision:
+    if ctx.selected_count >= ctx.slots:
+        if ctx.slots > 0 and (
+            detail := _conflict_detail_for_task(
+                task.subtask_id, ctx.selected_ids, ctx.conflict_graph, ctx.issue_numbers
+            )
+        ):
+            return replace(decision, reason=REASON_CONFLICT, detail=detail)
+        slot_detail = _slot_exhausted_detail_for(
+            ctx.slot_exhausted_reason, decision, ctx.slot_exhausted_detail
+        )
+        return replace(decision, reason=ctx.slot_exhausted_reason, detail=slot_detail)
+    if detail := _conflict_detail_for_task(
+        task.subtask_id, ctx.unavailable, ctx.conflict_graph, ctx.issue_numbers
+    ):
+        return replace(decision, reason=REASON_CONFLICT, detail=detail)
+    if detail := _token_budget_exceeded_detail(
+        ctx.token_budget,
+        ctx.selected_count > 0,
+        decision.estimated_tokens,
+        ctx.projected_tokens,
+    ):
+        return replace(decision, reason=REASON_TOKEN_BUDGET, detail=detail)
+    slot_detail = _slot_exhausted_detail_for(
+        ctx.slot_exhausted_reason, decision, ctx.slot_exhausted_detail
+    )
+    return replace(decision, reason=ctx.slot_exhausted_reason, detail=slot_detail)
+
+
+def _finalize_constraint_decisions(
+    ranked: list[tuple[TaskMetadata, SchedulingDecision]],
+    selected: list[TaskMetadata],
+    ctx: _ConstraintCtx,
+) -> list[SchedulingDecision]:
+    selected_issues = {t.issue_number for t in selected}
+    return [
+        replace(decision, selected=True, reason=REASON_SELECTED)
+        if task.issue_number in selected_issues
+        else _unselected_decision(task, decision, ctx)
+        for task, decision in ranked
+    ]
+
+
+def _select_band_candidates(
+    band: Sequence[tuple[TaskMetadata, SchedulingDecision]],
+    rem_slots: int,
+    unavailable: set[str],
+    has_selected: bool,
+    projected_tokens: int,
+    token_budget: _TokenBudget,
+    conflict_graph: ConflictGraph | None,
+    issue_numbers: Mapping[str, int],
+) -> list[tuple[TaskMetadata, SchedulingDecision]]:
+    band_eligible = [
+        (task, dec)
+        for task, dec in band
+        if not _conflict_detail_for_task(
+            task.subtask_id, unavailable, conflict_graph, issue_numbers
+        )
+        and not _token_budget_exceeded_detail(
+            token_budget, has_selected, dec.estimated_tokens, projected_tokens
+        )
+    ]
+    if (
+        rem_slots >= 2
+        and conflict_graph is not None
+        and 2 <= len(band_eligible) <= _MWIS_MAX_BAND_CANDIDATES
+        and _has_internal_conflict(band_eligible, conflict_graph)
+    ):
+        return _select_band_mwis(
+            band_eligible,
+            rem_slots,
+            token_budget,
+            has_selected,
+            projected_tokens,
+            conflict_graph,
+        )
+    return _select_band_greedy(
+        band_eligible,
+        rem_slots,
+        token_budget,
+        has_selected,
+        projected_tokens,
+        conflict_graph,
+    )
+
+
+def _group_priority_bands(
+    ranked: list[tuple[TaskMetadata, SchedulingDecision]],
+) -> dict[tuple[bool, float], list[tuple[TaskMetadata, SchedulingDecision]]]:
+    bands: dict[tuple[bool, float], list[tuple[TaskMetadata, SchedulingDecision]]] = {}
+    for pair in ranked:
+        bands.setdefault(_priority_band_key(*pair), []).append(pair)
+    return bands
+
+
 def _apply_resource_constraints(
     ranked: list[tuple[TaskMetadata, SchedulingDecision]],
     slots: int,
@@ -673,47 +908,41 @@ def _apply_resource_constraints(
     subtask_issue_numbers: Mapping[str, int] | None = None,
     slot_exhausted_detail: str = "",
 ) -> SchedulingResult:
-    """クオータ・競合・トークン予算の順に制約を当てて貪欲に選ぶ。"""
+    """クオータ・競合・トークン予算の順に制約を当て、同一帯はMWISで最適化する。"""
     unavailable = set(active_subtask_ids or ())
     issue_numbers = {
-        **{task.subtask_id: task.issue_number for task, _ in ranked if task.subtask_id},
+        **{t.subtask_id: t.issue_number for t, _ in ranked if t.subtask_id},
         **(subtask_issue_numbers or {}),
     }
     selected: list[TaskMetadata] = []
-    decisions: list[SchedulingDecision] = []
     projected_tokens = 0
-
-    for task, decision in ranked:
-        if len(selected) >= slots:
-            slot_detail = _slot_exhausted_detail_for(
-                slot_exhausted_reason, decision, slot_exhausted_detail
-            )
-            decisions.append(
-                replace(decision, reason=slot_exhausted_reason, detail=slot_detail)
-            )
-            continue
-        if conflict_detail := _conflict_detail_for_task(
-            task.subtask_id, unavailable, conflict_graph, issue_numbers
-        ):
-            decisions.append(
-                replace(decision, reason=REASON_CONFLICT, detail=conflict_detail)
-            )
-            continue
-        cost = decision.estimated_tokens
-        if budget_detail := _token_budget_exceeded_detail(
-            token_budget, bool(selected), cost, projected_tokens
-        ):
-            decisions.append(
-                replace(decision, reason=REASON_TOKEN_BUDGET, detail=budget_detail)
-            )
-            continue
-        selected.append(task)
-        unavailable.add(task.subtask_id)
-        projected_tokens += cost or 0
-        decisions.append(replace(decision, selected=True, reason=REASON_SELECTED))
-
+    bands = _group_priority_bands(ranked)
+    for key in sorted(bands, reverse=True):
+        if (rem_slots := slots - len(selected)) <= 0:
+            break
+        chosen = _select_band_candidates(
+            bands[key],
+            rem_slots,
+            unavailable,
+            bool(selected),
+            projected_tokens,
+            token_budget,
+            conflict_graph,
+            issue_numbers,
+        )
+        for task, dec in chosen:
+            selected.append(task)
+            unavailable.add(task.subtask_id)
+            projected_tokens += dec.estimated_tokens or 0
+    ctx = _ConstraintCtx(
+        len(selected), {t.subtask_id for t in selected}, unavailable, projected_tokens,
+        slots, token_budget, conflict_graph, slot_exhausted_reason,
+        issue_numbers, slot_exhausted_detail,
+    )  # fmt: skip
     return SchedulingResult(
-        selected=selected, decisions=decisions, quota_slots_available=slots
+        selected=selected,
+        decisions=_finalize_constraint_decisions(ranked, selected, ctx),
+        quota_slots_available=slots,
     )
 
 

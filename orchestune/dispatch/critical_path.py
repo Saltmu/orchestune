@@ -78,6 +78,7 @@ class PrecedenceRanks:
     # 不正確になるため、bottom levelを0へ中立化して両フラグを`False`にする。
     exact_bottom_level: bool = True
     exact_downstream: bool = True
+    tainted_nodes: frozenset[str] = frozenset()
 
     def bottom_level_of(self, subtask_id: str) -> float:
         return self.bottom_level.get(subtask_id, 0.0)
@@ -87,6 +88,10 @@ class PrecedenceRanks:
 
     def downstream_count(self, subtask_id: str) -> int:
         return self.downstream.get(subtask_id, 0)
+
+    def is_bottom_level_exact(self, subtask_id: str) -> bool:
+        """対象ノード自身の bottom_level / downstream が閉路の影響を受けていないか。"""
+        return subtask_id not in self.tainted_nodes
 
 
 def _successor_map_from_subtasks(
@@ -178,6 +183,80 @@ def _downstream_counts(
     return {node: len(reach) for node, reach in reachable.items()}
 
 
+def _find_cycle_nodes(
+    node_ids: list[str], successors: Mapping[str, list[str]]
+) -> set[str]:
+    """反復 Tarjan SCC で長さ2以上の強連結成分に属する全ノードを返す。"""
+    index_by_node: dict[str, int] = {}
+    lowlink: dict[str, int] = {}
+    on_stack: set[str] = set()
+    scc_stack: list[str] = []
+    cycle_nodes: set[str] = set()
+    next_index = 0
+
+    for start in node_ids:
+        if start in index_by_node:
+            continue
+        call_stack: list[tuple[str, int]] = [(start, 0)]
+        index_by_node[start] = lowlink[start] = next_index
+        next_index += 1
+        scc_stack.append(start)
+        on_stack.add(start)
+        while call_stack:
+            node, edge_idx = call_stack[-1]
+            targets = successors[node]
+            if edge_idx < len(targets):
+                call_stack[-1] = (node, edge_idx + 1)
+                target = targets[edge_idx]
+                if target not in index_by_node:
+                    index_by_node[target] = lowlink[target] = next_index
+                    next_index += 1
+                    scc_stack.append(target)
+                    on_stack.add(target)
+                    call_stack.append((target, 0))
+                elif target in on_stack:
+                    lowlink[node] = min(lowlink[node], index_by_node[target])
+            else:
+                call_stack.pop()
+                if call_stack:
+                    parent = call_stack[-1][0]
+                    lowlink[parent] = min(lowlink[parent], lowlink[node])
+                if lowlink[node] == index_by_node[node]:
+                    component: list[str] = []
+                    while True:
+                        member = scc_stack.pop()
+                        on_stack.discard(member)
+                        component.append(member)
+                        if member == node:
+                            break
+                    if len(component) >= 2:
+                        cycle_nodes.update(component)
+    return cycle_nodes
+
+
+def _collect_tainted_nodes(
+    node_ids: list[str],
+    successors: Mapping[str, list[str]],
+    cycle_nodes: set[str],
+) -> frozenset[str]:
+    """閉路ノードおよび閉路へ到達可能な全上流ノードを収集する。"""
+    if not cycle_nodes:
+        return frozenset()
+    predecessors: dict[str, list[str]] = {node: [] for node in node_ids}
+    for node in node_ids:
+        for target in successors[node]:
+            predecessors[target].append(node)
+    tainted = set(cycle_nodes)
+    queue = list(cycle_nodes)
+    while queue:
+        current = queue.pop()
+        for pred in predecessors[current]:
+            if pred not in tainted:
+                tainted.add(pred)
+                queue.append(pred)
+    return frozenset(tainted)
+
+
 def compute_precedence_ranks(
     derived_inputs: tuple[SubTask, ...],
     durations: Mapping[str, float] | None = None,
@@ -192,15 +271,37 @@ def compute_precedence_ranks(
     """
     node_ids, successors = _successor_map_from_subtasks(derived_inputs)
     order, has_cycle = _topological_order(node_ids, successors)
-    exact = len(node_ids) <= MAX_TRANSITIVE_CLOSURE_NODES and not has_cycle
+    unlocked = {node: len(targets) for node, targets in successors.items()}
+    if not has_cycle:
+        exact = len(node_ids) <= MAX_TRANSITIVE_CLOSURE_NODES
+        return PrecedenceRanks(
+            bottom_level=_bottom_levels(order, successors, durations or {}),
+            unlocked=unlocked,
+            downstream=_downstream_counts(order, successors, exact),
+            exact_bottom_level=True,
+            exact_downstream=exact,
+            tainted_nodes=frozenset(),
+        )
+
+    cycle_nodes = _find_cycle_nodes(node_ids, successors)
+    tainted = _collect_tainted_nodes(node_ids, successors, cycle_nodes)
+    clean_ids = [n for n in node_ids if n not in tainted]
+    clean_set = set(clean_ids)
+    clean_successors = {
+        n: [t for t in successors[n] if t in clean_set] for n in clean_ids
+    }
+    clean_order, _ = _topological_order(clean_ids, clean_successors)
+    clean_bottom = _bottom_levels(clean_order, clean_successors, durations or {})
+    clean_exact_ds = len(clean_ids) <= MAX_TRANSITIVE_CLOSURE_NODES
+    clean_downstream = _downstream_counts(clean_order, clean_successors, clean_exact_ds)
     return PrecedenceRanks(
-        bottom_level=(
-            dict.fromkeys(node_ids, 0.0)
-            if has_cycle
-            else _bottom_levels(order, successors, durations or {})
-        ),
-        unlocked={node: len(targets) for node, targets in successors.items()},
-        downstream=_downstream_counts(order, successors, exact),
-        exact_bottom_level=not has_cycle,
-        exact_downstream=exact,
+        bottom_level={n: (0.0 if n in tainted else clean_bottom[n]) for n in node_ids},
+        unlocked=unlocked,
+        downstream={
+            n: (len(successors[n]) if n in tainted else clean_downstream[n])
+            for n in node_ids
+        },
+        exact_bottom_level=False,
+        exact_downstream=False,
+        tainted_nodes=tainted,
     )

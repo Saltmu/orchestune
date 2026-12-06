@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
@@ -29,7 +29,7 @@ from orchestune.dependencies.policy import (
     StackDecision,
     decide_stack_target,
 )
-from orchestune.dispatch.cost_model import build_cost_model
+from orchestune.dispatch.cost_model import CostModel, build_cost_model
 from orchestune.dispatch.cycle.action_contracts import CycleQueries
 from orchestune.dispatch.execution_profiles import (
     ExecutionSelection,
@@ -134,33 +134,54 @@ def _find_existing_pr_for_task(
     return resolution.pr
 
 
+def _fetch_remote_head_shas(ref_names: Sequence[str]) -> tuple[dict[str, str], bool]:
+    if not ref_names:
+        return {}, False
+    try:
+        res = run_git(["ls-remote", "origin", *ref_names], cwd=None, check=True)
+    except Exception:  # noqa: BLE001 - boundary: Git/Forge and launch-state persistence failures preserve the safe launch decision
+        return {}, True
+    refs_map: dict[str, str] = {}
+    for line in res.stdout.splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2:
+            refs_map[parts[1]] = parts[0]
+    return refs_map, False
+
+
 def _is_pr_duplicate_update(
     existing_pr: PrRecord,
     task: TaskMetadata,
     completed_worktrees: list[CompletedWorktree],
+    *,
+    remote_refs: Mapping[str, str] | None = None,
+    remote_refs_failed: bool = False,
 ) -> bool:
-    last_completed = None
-    for cw in reversed(completed_worktrees):
-        if cw.issue_number == task.issue_number:
-            last_completed = cw
-            break
-
+    last_completed = next(
+        (
+            cw
+            for cw in reversed(completed_worktrees)
+            if cw.issue_number == task.issue_number
+        ),
+        None,
+    )
     if not last_completed:
         return True
 
-    remote_sha = None
-    ls_remote_failed = False
-    try:
-        ref_name = f"refs/heads/{existing_pr.head_ref}"
-        res = run_git(["ls-remote", "origin", ref_name], cwd=None, check=True)
-        output = res.stdout.strip()
-        if output:
-            remote_sha = output.split()[0]
-    except Exception:  # noqa: BLE001 - boundary: Git/Forge and launch-state persistence failures preserve the safe launch decision
-        ls_remote_failed = True
-
-    if ls_remote_failed:
+    if existing_pr.head_sha:
+        remote_sha: str | None = existing_pr.head_sha
+    elif remote_refs_failed:
         return True
+    elif remote_refs is not None:
+        remote_sha = remote_refs.get(f"refs/heads/{existing_pr.head_ref}")
+    else:
+        refs_map, failed = _fetch_remote_head_shas(
+            [f"refs/heads/{existing_pr.head_ref}"]
+        )
+        if failed:
+            return True
+        remote_sha = refs_map.get(f"refs/heads/{existing_pr.head_ref}")
+
     if last_completed.commit_sha and remote_sha:
         if last_completed.commit_sha != remote_sha:
             return True
@@ -172,13 +193,31 @@ def _decide_duplicate_candidates(
     view: CycleQueries,
     completed_worktrees: list[CompletedWorktree] | None = None,
 ) -> list[DuplicateCandidateDecision[TTask]]:
+    completed = completed_worktrees or []
+    completed_issues = {cw.issue_number for cw in completed}
+    prs_by_task = [
+        (task, _find_existing_pr_for_task(task, view)) for task in candidate_tasks
+    ]
+    missing_refs = list(
+        dict.fromkeys(
+            f"refs/heads/{pr.head_ref}"
+            for task, pr in prs_by_task
+            if pr is not None
+            and not pr.head_sha
+            and task.issue_number in completed_issues
+        )
+    )
+    refs_map, refs_failed = _fetch_remote_head_shas(missing_refs)
     decisions = []
-    for task in candidate_tasks:
-        existing_pr = _find_existing_pr_for_task(task, view)
+    for task, existing_pr in prs_by_task:
         is_duplicate = False
-        if existing_pr:
+        if existing_pr is not None:
             is_duplicate = _is_pr_duplicate_update(
-                existing_pr, task, completed_worktrees or []
+                existing_pr,
+                task,
+                completed,
+                remote_refs=refs_map,
+                remote_refs_failed=refs_failed,
             )
         decisions.append(
             DuplicateCandidateDecision(
@@ -403,6 +442,83 @@ def _launch_reservation(
             _release_launch_reservation(now, config)
 
 
+def _persist_launch_history_batch(
+    now: float, count: int, config: DispatcherConfig
+) -> None:
+    if count <= 0:
+        return
+    issue = config.resolved_forge.get_issue(config.parent_issue_number)
+    if issue is None:
+        return
+    merged = launch_history_in_window(
+        launch_history_from_body(issue.body), now, config.window_seconds
+    )
+    merged.extend([now] * count)
+    patched_body = backfill_launch_history(issue.body, sorted(merged))
+    if patched_body is not None:
+        config.resolved_forge.update_issue_body(
+            config.parent_issue_number, patched_body
+        )
+
+
+def _release_launch_reservations_batch(
+    now: float, count: int, config: DispatcherConfig
+) -> None:
+    if count <= 0:
+        return
+    try:
+        issue = config.resolved_forge.get_issue(config.parent_issue_number)
+        if issue is None:
+            return
+        remaining = launch_history_from_body(issue.body)
+        removed = 0
+        while removed < count and now in remaining:
+            remaining.remove(now)
+            removed += 1
+        if removed == 0:
+            return
+        patched_body = backfill_launch_history(issue.body, sorted(remaining))
+        if patched_body is not None:
+            config.resolved_forge.update_issue_body(
+                config.parent_issue_number, patched_body
+            )
+    except Exception as e:  # noqa: BLE001 - boundary: Git/Forge and launch-state persistence failures preserve the safe launch decision
+        print(
+            f"Warning: failed to release the launch reservation in parent issue "
+            f"#{config.parent_issue_number}: {e}",
+            file=sys.stderr,
+        )
+
+
+@contextmanager
+def _batch_launch_reservations(
+    now: float, count: int, config: DispatcherConfig
+) -> Iterator[Callable[[], None] | None]:
+    try:
+        _persist_launch_history_batch(now, count, config)
+    except Exception as e:  # noqa: BLE001 - boundary: Git/Forge and launch-state persistence failures preserve the safe launch decision
+        print(
+            f"Warning: skipping batch launch: failed to reserve {count} launch "
+            f"slot(s) in parent issue #{config.parent_issue_number}: {e}",
+            file=sys.stderr,
+        )
+        yield None
+        return
+
+    committed_count = 0
+
+    def commit_one() -> None:
+        nonlocal committed_count
+        committed_count += 1
+
+    try:
+        yield commit_one
+    finally:
+        uncommitted = count - committed_count
+        if uncommitted > 0:
+            _release_launch_reservations_batch(now, uncommitted, config)
+
+
 def _handle_launch_failure(
     task: TaskMetadata, launch, config: DispatcherConfig
 ) -> None:
@@ -495,6 +611,8 @@ def _build_active_worktree_from_launch(
     run_state: RunState,
     now: float,
     config: DispatcherConfig,
+    *,
+    cost_model: CostModel | None = None,
 ) -> ActiveWorktree:
     reservation = run_state.active_worktrees.get(str(task.issue_number))
     if reservation is None:
@@ -503,12 +621,9 @@ def _build_active_worktree_from_launch(
         )
 
     launch_target, launch_log_path, launch_log_offset = _launch_attribution(launch)
-    execution_origin = _launch_execution_origin(launch)
     launch_info = LaunchInfo(
         pid=launch.pid,
         started_at=launch.dispatch_started_at or now,
-        # #1280: the Issue-body counters were saved on the reservation before the
-        # provider ran; a relaunch continues the persistent budget.
         recompute_count=reservation.launch.recompute_count,
         forced_serial=reservation.launch.forced_serial,
         external_id=launch.external_id,
@@ -518,15 +633,14 @@ def _build_active_worktree_from_launch(
         launch_target=launch_target,
         launch_log_path=launch_log_path,
         launch_log_offset=launch_log_offset,
-        execution_origin=execution_origin,
+        execution_origin=_launch_execution_origin(launch),
     )
     launch_info = launch_info_with_selection(
-        launch_info,
-        plan.execution_selection,
-        fallback_profile=task.execution_profile,
+        launch_info, plan.execution_selection, fallback_profile=task.execution_profile
     )
+    resolved_cost_model = cost_model or build_cost_model(run_state)
     launch_info = launch_info_with_token_estimate(
-        launch_info, build_cost_model(run_state).tokens_for_issue(task.issue_number)
+        launch_info, resolved_cost_model.tokens_for_issue(task.issue_number)
     )
     return build_launch_record(
         core=ActiveWorktreeCore(
@@ -554,9 +668,11 @@ def _record_successful_launch(
     config: DispatcherConfig,
     open_prs: Sequence[PrRecord] | None,
     on_launch_committed: LaunchCommitted | None = None,
+    *,
+    cost_model: CostModel | None = None,
 ) -> None:
     active = _build_active_worktree_from_launch(
-        task, plan, launch, run_state, now, config
+        task, plan, launch, run_state, now, config, cost_model=cost_model
     )
     run_state.active_worktrees[str(task.issue_number)] = active
     run_state.launch_history.append(now)
@@ -576,16 +692,17 @@ def _record_successful_launch(
     )
     if on_launch_committed is not None:
         on_launch_committed(active)
-    transition_status_label(
-        config.resolved_forge,
-        task.issue_number,
-        StatusLabel.IN_PROGRESS,
-        (
-            label
-            for label in (StatusLabel.QUEUED, StatusLabel.BLOCKED)
-            if label in task.status_labels
-        ),
-    )
+    if getattr(launch, "claim_id", None) is None:
+        transition_status_label(
+            config.resolved_forge,
+            task.issue_number,
+            StatusLabel.IN_PROGRESS,
+            (
+                label
+                for label in (StatusLabel.QUEUED, StatusLabel.BLOCKED)
+                if label in task.status_labels
+            ),
+        )
 
 
 def _resolve_claim_failure_launch_result(
@@ -945,7 +1062,7 @@ def _record_failure_reason(
         failure_reasons[issue_number] = reason
 
 
-def _record_launched_task(
+def _record_launched_task(  # noqa: PLR0913 - internal launch helper preserves positional signature
     plan: TaskLaunchPlan[TTask],
     launch: LaunchResult | None,
     run_state: RunState,
@@ -955,6 +1072,8 @@ def _record_launched_task(
     on_launch_committed: LaunchCommitted | None,
     commit: Callable[[], None],
     emit: Callable[..., None],
+    *,
+    cost_model: CostModel | None = None,
 ) -> tuple[TTask | None, str | None]:
     assert config.dispatch_target is not None
     if launch is None:
@@ -977,13 +1096,60 @@ def _record_launched_task(
         )
     commit()
     _commit_task_launch(
-        plan, launch, run_state, now, config, open_prs, on_launch_committed
+        plan,
+        launch,
+        run_state,
+        now,
+        config,
+        open_prs,
+        on_launch_committed,
+        cost_model=cost_model,
     )
     emit("launched", reason=f"target={config.dispatch_target.target_name}")
     return plan.task, None
 
 
-def _apply_single_task_launch(
+def _run_single_launch_with_commit(  # noqa: PLR0913 - internal launch helper
+    plan: TaskLaunchPlan[TTask],
+    run_state: RunState,
+    now: float,
+    config: DispatcherConfig,
+    claim_fn: ClaimFn,
+    open_prs: Sequence[PrRecord] | None,
+    on_launch_committed: LaunchCommitted | None,
+    failure_reasons: dict[int, str] | None,
+    commit: Callable[[], None],
+    emit: Callable[..., None],
+    cost_model: CostModel | None,
+) -> TTask | None:
+    target = prepare_journaled_target(plan, run_state, now, config, commit)
+    if target is None:
+        emit("held", reason="durable attempt recovery hold")
+        _record_failure_reason(
+            failure_reasons, plan.task.issue_number, "durable attempt recovery hold"
+        )
+        return None
+    launch = _try_launch_with_progress(
+        plan, target, config, run_state, claim_fn, now=now, open_prs=open_prs
+    )
+    task, reason = _record_launched_task(
+        plan,
+        launch,
+        run_state,
+        now,
+        config,
+        open_prs,
+        on_launch_committed,
+        commit,
+        emit,
+        cost_model=cost_model,
+    )
+    if reason is not None:
+        _record_failure_reason(failure_reasons, plan.task.issue_number, reason)
+    return task
+
+
+def _apply_single_task_launch(  # noqa: PLR0913 - preserves backward-compatible call signature
     plan: TaskLaunchPlan[TTask],
     run_state: RunState,
     now: float,
@@ -992,47 +1158,34 @@ def _apply_single_task_launch(
     open_prs: Sequence[PrRecord] | None,
     on_launch_committed: LaunchCommitted | None,
     failure_reasons: dict[int, str] | None = None,
+    *,
+    batch_commit: Callable[[], None] | None = None,
+    cost_model: CostModel | None = None,
 ) -> TTask | None:
     assert config.dispatch_target is not None
     emit = partial(
         config.progress.emit, "task_launch", task_issue=plan.task.issue_number
     )
-
-    def _hold(reason: str) -> None:
-        emit("held", reason=reason)
-        _record_failure_reason(failure_reasons, plan.task.issue_number, reason)
-
-    emit("started")
     if _waits_for_usage_limit(plan, run_state, now, config):
-        _hold("session usage limit wait")
+        _emit_batch_hold(plan, config, "session usage limit wait", failure_reasons)
         return None
+    emit("started")
+    args = (
+        plan, run_state, now, config, claim_fn,
+        open_prs, on_launch_committed, failure_reasons,
+    )  # fmt: skip
+    if batch_commit is not None:
+        return _run_single_launch_with_commit(*args, batch_commit, emit, cost_model)
     with _launch_reservation(
         now, config, issue_number=plan.task.issue_number
     ) as commit:
         if commit is None:
-            _hold("launch reservation failed")
+            emit("held", reason="launch reservation failed")
+            _record_failure_reason(
+                failure_reasons, plan.task.issue_number, "launch reservation failed"
+            )
             return None
-        target = prepare_journaled_target(plan, run_state, now, config, commit)
-        if target is None:
-            _hold("durable attempt recovery hold")
-            return None
-        launch = _try_launch_with_progress(
-            plan, target, config, run_state, claim_fn, now=now, open_prs=open_prs
-        )
-        task, reason = _record_launched_task(
-            plan,
-            launch,
-            run_state,
-            now,
-            config,
-            open_prs,
-            on_launch_committed,
-            commit,
-            emit,
-        )
-        if reason is not None:
-            _record_failure_reason(failure_reasons, plan.task.issue_number, reason)
-        return task
+        return _run_single_launch_with_commit(*args, commit, emit, cost_model)
 
 
 def _try_launch_with_progress(
@@ -1053,7 +1206,15 @@ def _try_launch_with_progress(
 
 
 def _commit_task_launch(
-    plan, launch, run_state, now, config, open_prs, on_launch_committed
+    plan,
+    launch,
+    run_state,
+    now,
+    config,
+    open_prs,
+    on_launch_committed,
+    *,
+    cost_model: CostModel | None = None,
 ):
     try:
         _record_successful_launch(
@@ -1065,6 +1226,7 @@ def _commit_task_launch(
             config,
             open_prs,
             on_launch_committed,
+            cost_model=cost_model,
         )
     except Exception:
         config.progress.emit(
@@ -1074,6 +1236,54 @@ def _commit_task_launch(
             reason="launch occurred; persistence or label update failed",
         )
         raise
+
+
+def _emit_batch_hold(
+    plan: TaskLaunchPlan[TTask],
+    config: DispatcherConfig,
+    reason: str,
+    failure_reasons: dict[int, str] | None,
+) -> None:
+    config.progress.emit("task_launch", "started", task_issue=plan.task.issue_number)
+    config.progress.emit(
+        "task_launch", "held", task_issue=plan.task.issue_number, reason=reason
+    )
+    _record_failure_reason(failure_reasons, plan.task.issue_number, reason)
+
+
+def _run_batch_launch_loop(  # noqa: PLR0913 - internal batch helper
+    launchable: Sequence[TaskLaunchPlan[TTask]],
+    run_state: RunState,
+    now: float,
+    config: DispatcherConfig,
+    claim_fn: ClaimFn,
+    open_prs: Sequence[PrRecord] | None,
+    on_launch_committed: LaunchCommitted | None,
+    failure_reasons: dict[int, str] | None,
+    commit_one: Callable[[], None],
+    cost_model: CostModel,
+) -> tuple[list[TTask], bool]:
+    actually_selected: list[TTask] = []
+    needs_final_save = False
+    for plan in launchable:
+        prev_len = len(run_state.launch_history)
+        task = _apply_single_task_launch(
+            plan,
+            run_state,
+            now,
+            config,
+            claim_fn,
+            open_prs,
+            on_launch_committed,
+            failure_reasons,
+            batch_commit=commit_one,
+            cost_model=cost_model,
+        )
+        if task is not None:
+            actually_selected.append(task)
+        elif len(run_state.launch_history) > prev_len:
+            needs_final_save = True
+    return actually_selected, needs_final_save
 
 
 def _apply_task_launches(
@@ -1087,31 +1297,44 @@ def _apply_task_launches(
     claim_fn: ClaimFn,
     failure_reasons: dict[int, str] | None = None,
 ) -> list[TTask]:
-    actually_selected = [
-        task
-        for plan in plans
-        if (
-            task := _apply_single_task_launch(
-                plan,
-                run_state,
-                now,
-                config,
-                claim_fn,
-                open_prs,
-                on_launch_committed,
-                failure_reasons,
-            )
-        )
-        is not None
+    if not plans:
+        return []
+    cost_model = build_cost_model(run_state)
+    launchable = [
+        p for p in plans if not _waits_for_usage_limit(p, run_state, now, config)
     ]
-
-    save_run_state(
-        run_state,
-        config.run_state_path,
-        now=now,
-        launch_window_seconds=config.window_seconds,
-        open_prs=open_prs,
-    )
+    for plan in plans:
+        if plan not in launchable:
+            _emit_batch_hold(plan, config, "session usage limit wait", failure_reasons)
+    if not launchable:
+        return []
+    with _batch_launch_reservations(now, len(launchable), config) as commit_one:
+        if commit_one is None:
+            for plan in launchable:
+                _emit_batch_hold(
+                    plan, config, "launch reservation failed", failure_reasons
+                )
+            return []
+        actually_selected, needs_final_save = _run_batch_launch_loop(
+            launchable,
+            run_state,
+            now,
+            config,
+            claim_fn,
+            open_prs,
+            on_launch_committed,
+            failure_reasons,
+            commit_one,
+            cost_model,
+        )
+    if needs_final_save:
+        save_run_state(
+            run_state,
+            config.run_state_path,
+            now=now,
+            launch_window_seconds=config.window_seconds,
+            open_prs=open_prs,
+        )
     return actually_selected
 
 
