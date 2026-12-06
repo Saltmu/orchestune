@@ -16,6 +16,14 @@ from orchestune.validation import (
 from .graphql_fallback import GhRunner
 
 
+def _actor_permission_cache(instance: object) -> dict[str, str]:
+    cache = getattr(instance, "_actor_permission_cache", None)
+    if not isinstance(cache, dict):
+        cache = {}
+        setattr(instance, "_actor_permission_cache", cache)  # noqa: B010
+    return cache
+
+
 def _extract_trusted_collaborator(item: Any) -> str | None:
     if not isinstance(item, dict):
         raise ValueError("invalid collaborator schema: item is not a dict")
@@ -156,9 +164,13 @@ class GitHubIssueCommentMixin:
 
     def get_authenticated_user(self) -> str:
         """Return the GitHub identity that will author Forge writes."""
+        cached = getattr(self, "_authenticated_user_cache", None)
+        if isinstance(cached, str) and cached:
+            return cached
         login = self._run(["gh", "api", "user", "--jq", ".login"]).strip()
         if not login:
             raise ValueError("GitHub returned an empty authenticated user")
+        setattr(self, "_authenticated_user_cache", login)  # noqa: B010
         return login
 
     def get_label_actor(self, issue_number: int | str, label: str) -> str:
@@ -191,6 +203,9 @@ class GitHubIssueCommentMixin:
         if not username:
             return "none"
         login = validate_username(username)
+        cache = _actor_permission_cache(self)
+        if login in cache:
+            return cache[login]
         try:
             stdout = self._run(
                 [
@@ -201,7 +216,9 @@ class GitHubIssueCommentMixin:
             )
         except subprocess.CalledProcessError:
             return "none"
-        return str(json.loads(stdout).get("permission", "none"))
+        permission = str(json.loads(stdout).get("permission", "none"))
+        cache[login] = permission
+        return permission
 
     def get_issue_last_reopened_at(self, issue_number: int | str) -> str | None:
         number = validate_issue_number(issue_number)

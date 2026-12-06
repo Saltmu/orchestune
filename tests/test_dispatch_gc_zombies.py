@@ -749,6 +749,7 @@ class TestInteractiveOwnershipGcExclusion:
         """owner_kind=interactive は started_at=None や external_id の有無に関わらず、
         completion のあらゆるルーティング（クラウド判定・PR復元判定・ローカル判定）から除外され pending となる。
         """
+        from orchestune.dispatch.external_execution import is_external_execution
         from orchestune.dispatch.gc.rule_chain import _resolve_completion
         from orchestune.dispatch.rules import _RuleExecutionContext
         from orchestune.models import PrRecord
@@ -802,6 +803,33 @@ class TestInteractiveOwnershipGcExclusion:
         )
         res2 = _resolve_completion(ctx, "302", active_recovered_pr, None)
         assert res2.state == "pending"
+
+        # ケース3: observed_pr_number=999 + execution_origin="external_unmanaged" は
+        # 非外部実行として扱われ、interactive でも cloud completion に進まない
+        from dataclasses import replace
+
+        from orchestune.ledger.active_records import ActiveWorktree
+
+        base_observed_pr = _active(
+            issue_number=303,
+            started_at=None,
+            external_id=None,
+            owner_kind="interactive",
+            claim_id="claim-guard-3",
+        )
+        active_observed_pr = ActiveWorktree.from_records(
+            core=base_observed_pr.core,
+            launch=replace(
+                base_observed_pr.launch,
+                execution_origin="external_unmanaged",
+                observed_pr_number=999,
+            ),
+            claim=base_observed_pr.claim,
+            completion=base_observed_pr.completion,
+        )
+        res3 = _resolve_completion(ctx, "303", active_observed_pr, None)
+        assert res3.state == "pending"
+        assert is_external_execution(active_observed_pr) is False
 
 
 class TestLegacyCompletionGcExclusion:

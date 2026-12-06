@@ -17,6 +17,7 @@ from orchestune.ledger import readonly_cache
 from orchestune.ledger.active_codec import (
     decode_active_worktree,
     encode_active_worktree,
+    parse_execution_origin_fields,
 )
 from orchestune.ledger.active_lifecycle import (
     ActiveWorktreeLifecycle as ActiveWorktreeLifecycle,
@@ -460,6 +461,8 @@ class ActiveWorktreeRecord(_ActiveRequired, total=False):
     launch_log_offset: object
     adopted_pr_number: object
     adopted_pr_head_sha: object
+    execution_origin: object
+    observed_pr_number: object
     completion_policy_config: object
     completion_id: object
     completion_result: object
@@ -485,15 +488,6 @@ class _LaunchAttribution(TypedDict):
     launch_target: str | None
     launch_log_path: str | None
     launch_log_offset: object
-
-
-class _ActiveLaunchFields(TypedDict):
-    profile: object
-    model: object
-    reasoning_effort: object
-    selection_reason: object
-    launch_attempt_id: object
-    launch_phase: object
 
 
 class _RunStateJson(TypedDict):
@@ -764,6 +758,7 @@ def _build_active_worktree(
         ),
         **_active_launch_fields(value),
         **_launch_attribution_fields(value, key),
+        **parse_execution_origin_fields(value, key),
         "owner_kind": owner_kind,
         "claim_id": _required_active_string(value, "claim_id", key),
         "claim_stage": claim_stage,
@@ -782,21 +777,18 @@ def _build_active_worktree(
     return active
 
 
-def _active_launch_fields(value: ActiveWorktreeRecord) -> _ActiveLaunchFields:
-    return cast(
-        _ActiveLaunchFields,
-        {
-            name: value.get(name)
-            for name in (
-                "profile",
-                "model",
-                "reasoning_effort",
-                "selection_reason",
-                "launch_attempt_id",
-                "launch_phase",
-            )
-        },
-    )
+def _active_launch_fields(value: ActiveWorktreeRecord) -> dict[str, object]:
+    return {
+        name: value.get(name)
+        for name in (
+            "profile",
+            "model",
+            "reasoning_effort",
+            "selection_reason",
+            "launch_attempt_id",
+            "launch_phase",
+        )
+    }
 
 
 def _parse_active_worktree(key: object, value: object) -> ActiveWorktree:

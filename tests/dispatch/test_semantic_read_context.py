@@ -390,6 +390,7 @@ def test_report_change_does_not_invalidate_unstopped_job(tmp_path):
     world = read_world(tmp_path)
     start_job(world)
     old_digest = world.state.read_report_digest
+    world.refs[f"parent/issue-{world.state.parent_issue_number}"] = "9" * 40
     world.read_context_builder = lambda s, h: replace(
         build_inputs(s, h), inputs=replace(build_inputs(s, h).inputs, writers=())
     )

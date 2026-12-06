@@ -37,7 +37,7 @@ def test_codec_field_order_covers_every_subrecord_field_exactly_once() -> None:
         for item in fields(record_type)
     ]
 
-    assert len(_ACTIVE_FIELD_NAMES) == len(set(_ACTIVE_FIELD_NAMES)) == 41
+    assert len(_ACTIVE_FIELD_NAMES) == len(set(_ACTIVE_FIELD_NAMES)) == 43
     assert sorted(_ACTIVE_FIELD_NAMES) == sorted(record_names)
     assert _ACTIVE_FIELD_NAMES[:6] == (
         "issue_number",

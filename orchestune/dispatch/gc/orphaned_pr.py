@@ -32,9 +32,14 @@ def find_orphaned_pr(
     if len(candidates) != 1:
         return None
     ref = f"refs/heads/{active.core.branch}"
+    verify_remote = bool(
+        active.launch.external_id
+        or active.launch.observed_pr_number is not None
+        or active.launch.execution_origin == "external_unmanaged"
+    )
     args = (
         ["ls-remote", "--heads", "origin", ref]
-        if active.launch.external_id
+        if verify_remote
         else ["rev-parse", "--verify", ref]
     )
     try:
@@ -46,9 +51,7 @@ def find_orphaned_pr(
     except (subprocess.CalledProcessError, OSError):
         return None
     expected = (
-        [candidates[0].head_sha, ref]
-        if active.launch.external_id
-        else [candidates[0].head_sha]
+        [candidates[0].head_sha, ref] if verify_remote else [candidates[0].head_sha]
     )
     return candidates[0] if result.stdout.strip().split() == expected else None
 

@@ -545,3 +545,205 @@ def test_dispatcher_release_with_a_worktree_root_outside_the_repository(
     ]
     persisted = load_run_state_readonly(workspace.run_state_path)
     assert claim_was_released(persisted, 7, active.claim.claim_id)
+
+
+class _DoneEvidenceForge(_StateForge):
+    def __init__(
+        self,
+        state: str | Exception,
+        *,
+        labels: tuple[str, ...] = (),
+        prs: list[Any] | None = None,
+        comments: list[dict[str, Any]] | None = None,
+    ) -> None:
+        super().__init__(state)
+        self.labels = labels
+        self.prs = prs or []
+        self.comments = comments or []
+
+    def get_issue_labels(self, issue_number: int | str) -> tuple[str, ...]:
+        return self.labels
+
+    def list_prs(self, state: str = "all") -> list[Any]:
+        return self.prs
+
+    def list_all_issue_comments(self, issue_number: int | str) -> list[dict[str, Any]]:
+        return self.comments
+
+
+def test_open_done_with_open_pr_releases_and_retains_worktree(local_claim):
+    from orchestune.models import PrRecord
+
+    workspace, active, worktree = local_claim
+    (worktree / "dirty.txt").write_text("keep me")
+    forge = _DoneEvidenceForge("OPEN", labels=("status:done",))
+    open_prs = [
+        PrRecord(
+            number=99,
+            title="feat: done",
+            head_ref=active.core.branch,
+            base_ref="main",
+            state="OPEN",
+            changed_files=(),
+        )
+    ]
+    config = _config(workspace, forge)
+    state = load_run_state_readonly(workspace.run_state_path)
+
+    with run_state_lock(workspace.lock_path):
+        events = release_closed_target_claims(state, config, open_prs=open_prs)
+
+    assert [event.to_dict() for event in events] == [
+        {
+            "issue_number": 7,
+            "claim_id": active.claim.claim_id,
+            "action": "gc_released_interactive_closed_target",
+            "target_state": "DONE",
+            "reason": "closed-target:DONE",
+        }
+    ]
+    assert "7" not in state.active_worktrees
+    persisted = load_run_state_readonly(workspace.run_state_path)
+    assert claim_was_released(persisted, 7, active.claim.claim_id)
+    assert (worktree / "dirty.txt").read_text() == "keep me"
+    assert claim_marker_path(worktree).exists()
+
+
+def test_open_done_with_outcome_comment_and_empty_prs_releases(local_claim):
+    from orchestune.outcome_record import OutcomeRecord
+
+    workspace, _, _ = local_claim
+    forge = _DoneEvidenceForge(
+        "OPEN",
+        labels=("status:done",),
+        prs=[],
+        comments=[{"body": OutcomeRecord(result="done", issue=7).render()}],
+    )
+    decision = _decide(workspace, forge)
+    assert decision.action == "release"
+    assert decision.target_state == "DONE"
+    assert decision.receipt_reason == "closed-target:DONE"
+
+
+def test_open_done_without_pr_or_outcome_holds_fail_closed(local_claim):
+    workspace, _, _ = local_claim
+    forge = _DoneEvidenceForge("OPEN", labels=("status:done",), prs=[], comments=[])
+    decision = _decide(workspace, forge)
+    assert decision.action == "hold"
+    assert decision.reason == "done_evidence_missing"
+
+
+def test_open_in_progress_with_labels_is_skipped(local_claim):
+    workspace, _, _ = local_claim
+    forge = _DoneEvidenceForge("OPEN", labels=("status:in-progress",))
+    decision = _decide(workspace, forge)
+    assert (decision.action, decision.reason) == ("skip", "target_open")
+
+
+def test_release_closed_target_claims_evaluates_cached_open_done_issue(local_claim):
+    from orchestune.models import IssueRecord, PrRecord
+
+    workspace, active, _ = local_claim
+    forge = _DoneEvidenceForge("OPEN", labels=("status:done",))
+    open_prs = [
+        PrRecord(
+            number=99,
+            title="feat: done",
+            head_ref=active.core.branch,
+            base_ref="main",
+            state="OPEN",
+            changed_files=(),
+        )
+    ]
+    cached_issues = {
+        7: IssueRecord(
+            number=7,
+            title="open done issue",
+            body="",
+            state="OPEN",
+            labels=("status:done",),
+            created_at="2026-12-01T00:00:00Z",
+        )
+    }
+    config = _config(workspace, forge)
+    state = load_run_state_readonly(workspace.run_state_path)
+
+    with run_state_lock(workspace.lock_path):
+        events = release_closed_target_claims(
+            state,
+            config,
+            open_prs=open_prs,
+            issues_by_number=cached_issues,
+        )
+
+    assert [event.action for event in events] == [
+        "gc_released_interactive_closed_target"
+    ]
+
+
+def test_open_done_ignores_stale_outcome_comment_before_claimed_at(local_claim):
+    from orchestune.outcome_record import OutcomeRecord
+
+    workspace, _, _ = local_claim
+    _replace_active(workspace, claimed_at=1_787_270_400.0)
+    forge = _DoneEvidenceForge(
+        "OPEN",
+        labels=("status:done",),
+        prs=[],
+        comments=[
+            {
+                "body": OutcomeRecord(result="done", issue=7).render(),
+                "created_at": "2026-08-20T00:00:00Z",
+            }
+        ],
+    )
+    decision = _decide(workspace, forge)
+    assert decision.action == "hold"
+    assert decision.reason == "done_evidence_missing"
+
+
+def test_open_done_ignores_outcome_comment_from_other_claim_id(local_claim):
+    from orchestune.outcome_record import OutcomeRecord
+
+    workspace, _, _ = local_claim
+    forge = _DoneEvidenceForge(
+        "OPEN",
+        labels=("status:done",),
+        prs=[],
+        comments=[
+            {
+                "body": OutcomeRecord(
+                    result="done", issue=7, claim_id="claim-other-generation"
+                ).render(),
+            }
+        ],
+    )
+    decision = _decide(workspace, forge)
+    assert decision.action == "hold"
+    assert decision.reason == "done_evidence_missing"
+
+
+def test_open_done_ignores_historical_merged_pr_before_claimed_at(local_claim):
+    from orchestune.models import PrRecord
+
+    workspace, active, _ = local_claim
+    _replace_active(workspace, claimed_at=1_787_270_400.0)
+    historical_pr = PrRecord(
+        number=12,
+        title="old merged PR",
+        head_ref=active.core.branch,
+        base_ref="main",
+        state="MERGED",
+        created_at="2026-08-19T00:00:00Z",
+        merged_at="2026-08-20T00:00:00Z",
+        changed_files=(),
+    )
+    forge = _DoneEvidenceForge(
+        "OPEN",
+        labels=("status:done",),
+        prs=[historical_pr],
+        comments=[],
+    )
+    decision = _decide(workspace, forge)
+    assert decision.action == "hold"
+    assert decision.reason == "done_evidence_missing"

@@ -24,6 +24,7 @@ from orchestune.dispatch.cycle.events import (
 from orchestune.dispatch.cycle.records import CompletionReceipt
 from orchestune.dispatch.external_execution import (
     is_external_execution,
+    is_managed_external_execution,
     notify_completed_hold,
     send_hold_to_human_review,
 )
@@ -53,6 +54,7 @@ from orchestune.dispatch.gc.external_guard import fresh_external_hold
 from orchestune.dispatch.gc.git import (
     backup_wip_commit,
     remove_worktree,
+    worktree_has_uncommitted_changes,
 )
 from orchestune.dispatch.gc.orphaned_pr import find_orphaned_pr
 from orchestune.dispatch.gc.outcome_decision import _is_handoff_ready
@@ -71,10 +73,15 @@ from orchestune.ledger.completion_reservations import (
     completion_mutation_blocked_fresh,
 )
 from orchestune.ledger.escalation import apply_human_review_escalation
+from orchestune.ledger.recovery_receipts import (
+    RELEASE_OPERATION,
+    build_recovery_receipt,
+)
 from orchestune.ledger.run_state import (
     ActiveWorktree,
     RunState,
     TaskReclaimRecord,
+    recovery_repository_id,
     save_run_state,
 )
 from orchestune.models import PrRecord
@@ -377,6 +384,44 @@ def _cleanup_stale_active_worktree(
     return True
 
 
+def _should_retain_dirty_external_done(
+    active: ActiveWorktree, status_labels: tuple[str, ...]
+) -> bool:
+    if StatusLabel.DONE not in status_labels:
+        return False
+    if is_managed_external_execution(active):
+        return False
+    if (
+        active.launch.execution_origin != "external_unmanaged"
+        and active.launch.observed_pr_number is None
+    ):
+        return False
+    return os.path.exists(
+        active.core.worktree_path
+    ) and worktree_has_uncommitted_changes(active.core.worktree_path)
+
+
+def _retire_retained_dirty_entry(
+    run_state: RunState,
+    key: str,
+    active: ActiveWorktree,
+    config: DispatcherConfig,
+) -> None:
+    del run_state.active_worktrees[key]
+    record = run_state.task_reclaim_counts.get(active.core.issue_number)
+    if record is not None and record.pending:
+        record.pending = False
+    if active.claim.claim_id and active.claim.claim_id.strip():
+        receipt_key, receipt = build_recovery_receipt(
+            repository_id=recovery_repository_id(config.run_state_path),
+            issue_number=active.core.issue_number,
+            active=active,
+            operation=RELEASE_OPERATION,
+            reason="external-done:retain-dirty",
+        )
+        run_state.recovery_receipts[receipt_key] = receipt
+
+
 def _apply_stale_active_entry_discard(
     run_state: RunState,
     key: str,
@@ -406,6 +451,9 @@ def _apply_stale_active_entry_discard(
             events.append(hold.event(subtask_id=subtask_id))
         return False
     if not config.apply:
+        return True
+    if _should_retain_dirty_external_done(active, status_labels):
+        _retire_retained_dirty_entry(run_state, key, active, config)
         return True
     if not _cleanup_stale_active_worktree(active, reason, config):
         return False
@@ -507,8 +555,20 @@ def _find_recovery_pr(
     active: ActiveWorktree, config: DispatcherConfig
 ) -> PrRecord | None:
     all_prs = config.resolved_forge.list_prs(state="all")
+    observed_pr_number = active.launch.observed_pr_number
+    if observed_pr_number is not None:
+        observed = next((pr for pr in all_prs if pr.number == observed_pr_number), None)
+        if observed is not None:
+            return observed
     matching_prs = [
-        pr for pr in all_prs if active.core.issue_number in pr.closes_issue_numbers
+        pr
+        for pr in all_prs
+        if active.core.issue_number in pr.closes_issue_numbers
+        or (
+            bool(active.core.branch)
+            and pr.head_ref == active.core.branch
+            and not pr.is_cross_repository
+        )
     ]
     return next(
         (pr for pr in matching_prs if pr.state.upper() in {"OPEN", "MERGED"}),
@@ -575,6 +635,34 @@ def _completion_forge_error_hold(
     return ActiveWorktreeRuleOutcome(completion_event=event, terminal=True)
 
 
+def _open_recovered_pr_ready(
+    ctx: _RuleExecutionContext,
+    active: ActiveWorktree,
+    recovery_pr: PrRecord,
+) -> CompletionResolution | None:
+    if recovery_pr.state.upper() != "OPEN" or (
+        active.launch.observed_pr_number is None
+        and active.launch.execution_origin != "external_unmanaged"
+    ):
+        return None
+    failures: list[ForgeFailure] = []
+    lookup = _fetch_outcome_for_active(active, ctx.config.resolved_forge, failures)
+    if lookup.state is OutcomeLookupState.FOUND:
+        return None
+    if lookup.state is OutcomeLookupState.UNKNOWN:
+        return CompletionResolution.resolved(
+            _completion_forge_error_hold(
+                active,
+                failed_operations(failures) or "list_comments",
+                failure_descriptions(failures),
+            )
+        )
+    root = ctx.config.worktree_root.parent if ctx.config.worktree_root else None
+    if find_orphaned_pr(active, (recovery_pr,), root, run_git):
+        return None
+    return CompletionResolution.pending()
+
+
 def _resolve_recovered_completion(
     ctx: _RuleExecutionContext,
     key: str,
@@ -598,13 +686,17 @@ def _resolve_recovered_completion(
         return CompletionResolution.resolved(
             _abandoned_worktree_outcome(ctx, key, active, active_task)
         )
+    if (open_gate := _open_recovered_pr_ready(ctx, active, recovery_pr)) is not None:
+        return open_gate
     return CompletionResolution.ready(
         with_launch(
             active.with_core(replace(active.core, branch=recovery_pr.head_ref)),
             replace(
                 active.launch,
-                external_id=f"recovered-pr:{recovery_pr.number}",
-                external_url=f"PR#{recovery_pr.number}",
+                external_id=None,
+                external_url=None,
+                execution_origin="external_unmanaged",
+                observed_pr_number=recovery_pr.number,
             ),
         )
     )
@@ -724,10 +816,14 @@ def _resolve_completion(
         return CompletionResolution.ready(active)
     if claim.owner_kind == "interactive":
         return CompletionResolution.pending()
-    if launch.started_at is None and launch.external_id is None:
-        return _resolve_recovered_completion(ctx, key, active, active_task)
-    if launch.external_id is not None:
+    if is_managed_external_execution(active):
         return _resolve_cloud_completion(ctx, key, active, active_task)
+    if (
+        launch.started_at is None
+        or launch.observed_pr_number is not None
+        or launch.execution_origin == "external_unmanaged"
+    ):
+        return _resolve_recovered_completion(ctx, key, active, active_task)
     return _resolve_local_completion(ctx, key, active, active_task)
 
 

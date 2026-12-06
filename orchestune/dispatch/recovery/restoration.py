@@ -232,17 +232,13 @@ def _resolve_recovery_pr_and_branch(
     resolver: TaskBranchResolver,
     resolutions: dict[int, TaskBranchResolution],
     config: DispatcherConfig,
-) -> tuple[str, str | None, str | None]:
+) -> tuple[str, int | None]:
     canonical = build_task_branch_name(issue.number, subtask_id)
     resolution = _resolve_recovery_branch(
         issue.number, subtask_id, resolver, resolutions, config
     )
     if resolution.allows(BranchCapability.LINK_PR) and resolution.pr is not None:
-        return (
-            resolution.branch_name,
-            str(resolution.pr.number),
-            f"PR#{resolution.pr.number}",
-        )
+        return resolution.branch_name, resolution.pr.number
     # #2065: 既定prefix変更前にclaimされたワークスペースがディスク上に
     # 残っている場合は、新しい既定名を合成せず実在する旧ワークスペースを
     # 指す（PRが無いケースではPRフォールバックが効かないため）。ただし
@@ -259,8 +255,8 @@ def _resolve_recovery_pr_and_branch(
         and not _retained_marker_exists(root, canonical)
         and _retained_marker_exists(root, legacy)
     ):
-        return legacy, None, None
-    return canonical, None, None
+        return legacy, None
+    return canonical, None
 
 
 def _retained_marker_exists(worktree_root: Path, branch: str) -> bool:
@@ -327,13 +323,13 @@ def _restored_worktree_workspace(
     resolver: TaskBranchResolver,
     resolutions: dict[int, TaskBranchResolution],
     config: DispatcherConfig,
-) -> tuple[str, str, str | None, str | None]:
-    branch_name, external_id, external_url = _resolve_recovery_pr_and_branch(
+) -> tuple[str, str, int | None]:
+    branch_name, observed_pr_number = _resolve_recovery_pr_and_branch(
         issue, subtask_id, resolver, resolutions, config
     )
     slug = branch_name.replace("/", "-")
     worktree_path = Path(config.worktree_root) / slug
-    return branch_name, str(worktree_path), external_id, external_url
+    return branch_name, str(worktree_path), observed_pr_number
 
 
 def _counters_from_claim_or_issue(
@@ -381,7 +377,7 @@ def _build_restored_standard_worktree(
 ) -> ActiveWorktree:
     if claim_info.owner_kind == "interactive" and subtask_id == f"issue-{issue.number}":
         subtask_id = resolve_claim_subtask_id(issue)
-    branch, worktree_path, external_id, external_url = _restored_worktree_workspace(
+    branch, worktree_path, observed_pr_number = _restored_worktree_workspace(
         issue, subtask_id, resolution.resolver, resolution.resolutions, config
     )
     restored_base = _restored_base_branch(
@@ -407,8 +403,10 @@ def _build_restored_standard_worktree(
         launch=LaunchInfo(
             recompute_count=rc,
             forced_serial=fs,
-            external_id=external_id,
-            external_url=external_url,
+            external_id=None,
+            external_url=None,
+            execution_origin="external_unmanaged",
+            observed_pr_number=observed_pr_number,
             profile=selection.profile,
             model=selection.model,
             reasoning_effort=selection.reasoning_effort,

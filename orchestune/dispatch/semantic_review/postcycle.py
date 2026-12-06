@@ -11,7 +11,7 @@ same post-cycle.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +31,7 @@ from orchestune.dispatch.semantic_review.ci import (
     remote_branch_sha,
     verify_semantic_ci,
 )
+from orchestune.dispatch.semantic_review.cleanup import run_attempt_cleanup
 from orchestune.dispatch.semantic_review.diagnostics import (
     ReviewDiagnostics,
     build_review_diagnostics,
@@ -55,7 +56,6 @@ from orchestune.dispatch.semantic_review.lease import (
 )
 from orchestune.dispatch.semantic_review.postcycle_support import (
     default_worker_id,
-    run_cycle_cleanup,
     semantic_ci_verifier,
 )
 from orchestune.dispatch.semantic_review.read_context import SemanticReadContext
@@ -63,7 +63,13 @@ from orchestune.dispatch.semantic_review.triggers import (
     parse_iso,
     round_triggers,
 )
-from orchestune.forge import Forge, ForgeAuthError
+from orchestune.forge import (
+    Forge,
+    ForgeAuthError,
+    ForgeGraphQLUnavailableError,
+    RelationshipUnavailableError,
+)
+from orchestune.infra.git_cli import run_git
 from orchestune.integrator.attempt import (
     OpenAttempt,
     find_open_attempts,
@@ -98,6 +104,121 @@ from orchestune.review.semantic_gate import (
 )
 
 _P = SemanticReviewPhase
+_POLL_REUSE_PHASES = frozenset({_P.REVIEW_PENDING, _P.FIX_IN_PROGRESS, _P.ESCALATED})
+
+
+def _can_reuse_restored_read_report(
+    state: SemanticReviewStateV1,
+    identity: IntegrationAttemptIdentity,
+    observed_head_sha: str,
+) -> bool:
+    return (
+        state.phase in _POLL_REUSE_PHASES
+        and bool(state.read_report_digest)
+        and observed_head_sha == state.head_sha
+        and identity.base_sha == state.base_sha
+        and identity.child_sources == state.child_sources
+    )
+
+
+def _batch_remote_branch_shas(
+    repository_root: Path, branches: Sequence[str]
+) -> dict[str, str]:
+    unique_branches = list(dict.fromkeys(branches))
+    if not unique_branches:
+        return {}
+    ref_specs = [f"refs/heads/{branch}" for branch in unique_branches]
+    result = run_git(
+        ["ls-remote", "origin", *ref_specs], cwd=repository_root, check=False
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"failed to batch-read remote refs: {result.stderr}")
+    shas: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        sha, _, ref = line.strip().partition("\t")
+        if sha and ref.startswith("refs/heads/"):
+            shas[ref.removeprefix("refs/heads/")] = sha.lower()
+    return shas
+
+
+def _child_labels_by_issue(
+    forge: Forge,
+    cache: dict[int, dict[int, tuple[str, ...]]],
+    parent_issue_number: int,
+    child_numbers: Sequence[int],
+) -> dict[int, tuple[str, ...]]:
+    cached = cache.get(parent_issue_number)
+    if cached is None:
+        try:
+            issues = forge.list_sub_issues(parent_issue_number)
+            cached = {issue.number: tuple(issue.labels) for issue in issues}
+        except ForgeAuthError:
+            raise
+        except (
+            RelationshipUnavailableError,
+            ForgeGraphQLUnavailableError,
+            AttributeError,
+            NotImplementedError,
+        ):
+            cached = {}
+        cache[parent_issue_number] = cached
+    for num in child_numbers:
+        if num not in cached:
+            cached[num] = tuple(forge.get_issue_labels(num))
+    return cached
+
+
+def _resolve_done_child_branches(
+    child_sources: Sequence[Any],
+    labels_by_issue: dict[int, tuple[str, ...]],
+) -> list[tuple[Any, str, str | None]]:
+    done_candidates: list[tuple[Any, str, str | None]] = []
+    for child in child_sources:
+        if StatusLabel.DONE.value not in labels_by_issue[child.issue_number]:
+            continue
+        branch = build_task_branch_name(child.issue_number, child.subtask_id)
+        # #2065: legacy cloud-routine prefix fallback if canonical is missing.
+        legacy = build_task_branch_name(
+            child.issue_number,
+            child.subtask_id,
+            prefix=CLOUD_ROUTINE_TASK_BRANCH_PREFIX,
+        )
+        done_candidates.append((child, branch, legacy if legacy != branch else None))
+    return done_candidates
+
+
+def _resolve_remote_shas(
+    repository_root: Path,
+    parent_branch: str,
+    done_candidates: Sequence[tuple[Any, str, str | None]],
+    custom_remote_head: RemoteHeadFn | None,
+) -> tuple[str | None, list[Any]]:
+    if custom_remote_head is not None:
+        base = custom_remote_head(parent_branch)
+        children = []
+        for child, branch, legacy_branch in done_candidates:
+            sha: str | None = custom_remote_head(branch)
+            if sha is None and legacy_branch is not None:
+                sha = custom_remote_head(legacy_branch)
+            children.append(replace(child, source_sha=sha) if sha else child)
+        return base, children
+    all_branches = [parent_branch]
+    for _, branch, legacy_branch in done_candidates:
+        all_branches.append(branch)
+        if legacy_branch is not None:
+            all_branches.append(legacy_branch)
+    shas = _batch_remote_branch_shas(repository_root, all_branches)
+    base = shas.get(parent_branch)
+    children = [
+        replace(child, source_sha=resolved) if resolved else child
+        for child, branch, legacy_branch in done_candidates
+        for resolved in [
+            shas.get(branch) or (shas.get(legacy_branch) if legacy_branch else None)
+        ]
+    ]
+    return base, children
+
+
 _TARGET_PHASES = ACTIVE_PENDING_PHASES | {_P.ESCALATED}
 _REVIEW_PHASES = frozenset({_P.REVIEW_PENDING, _P.FIX_IN_PROGRESS, _P.CI_VERIFICATION})
 _UNSETTLED_OPERATIONS = IN_FLIGHT_OPERATION_STATUSES | {
@@ -244,20 +365,20 @@ class SemanticReviewCycleRunner:
         so a long CI run cannot leave a lease that expired before it began."""
         if now.tzinfo is None:
             raise ValueError("now must be timezone-aware")
-        resolved_ports = _resolve_semantic_review_ports(ports, kwargs)
-        self._config = config
-        self._forge = resolved_ports.forge
-        self._evidence = SemanticReviewEvidence(resolved_ports.forge)
-        self._root = repository_root
-        self._now = now.astimezone(UTC)
-        self._worker = worker_id
-        self._clock = resolved_ports.clock or (lambda: datetime.now(UTC))
-        self._verify_ci = resolved_ports.verify_ci_fn
-        self._ops = resolved_ports.operations or SemanticReviewOperations()
-        self._claims = resolved_ports.claims or SemanticClaimClient()
-        self._remote_head = resolved_ports.remote_head_fn or (
+        rp = _resolve_semantic_review_ports(ports, kwargs)
+        self._config, self._forge, self._root = config, rp.forge, repository_root
+        self._evidence = SemanticReviewEvidence(rp.forge)
+        self._now, self._worker = now.astimezone(UTC), worker_id
+        self._clock = rp.clock or (lambda: datetime.now(UTC))
+        self._verify_ci = rp.verify_ci_fn
+        self._ops = rp.operations or SemanticReviewOperations()
+        self._claims = rp.claims or SemanticClaimClient()
+        self._custom_remote_head_fn = rp.remote_head_fn
+        self._remote_head = rp.remote_head_fn or (
             lambda name: remote_branch_sha(repository_root, name)
         )
+        self._sub_issue_labels_cache: dict[int, dict[int, tuple[str, ...]]] = {}
+        self.last_open_attempts: tuple[OpenAttempt, ...] | None = None
         self._mode = SemanticReviewMode(config.semantic_review_mode)
         builder = self._ops.read_context_builder
         if builder is None and config.stale_read_gate != "off":
@@ -288,13 +409,11 @@ class SemanticReviewCycleRunner:
         return self._now.isoformat().replace("+00:00", "Z")
 
     def run(self) -> list[SemanticReviewCycleReport]:
-        attempts = [
-            attempt
-            for attempt in find_open_attempts(
-                self._forge, self._config.parent_issue_number
-            )
-            if _is_target(attempt)
-        ]
+        all_open = tuple(
+            find_open_attempts(self._forge, self._config.parent_issue_number)
+        )
+        self.last_open_attempts = all_open
+        attempts = [attempt for attempt in all_open if _is_target(attempt)]
         if not attempts:
             return [SemanticReviewCycleReport("no_pending_attempt")]
         return [self._advance_attempt(attempt) for attempt in attempts]
@@ -347,27 +466,22 @@ class SemanticReviewCycleRunner:
     ) -> IntegrationAttemptIdentity:
         """Identity of the current base and frozen children; dropped ones fall out."""
         try:
-            base = self._remote_head(f"parent/issue-{state.parent_issue_number}")
-            children = []
-            for child in state.child_sources:
-                labels = self._forge.get_issue_labels(child.issue_number)
-                if StatusLabel.DONE.value not in labels:
-                    continue
-                branch = build_task_branch_name(child.issue_number, child.subtask_id)
-                sha = self._remote_head(branch)
-                if sha is None:
-                    # #2065: 既定prefix変更前の子やcloud-routineの子の実ブランチ
-                    # は旧名のまま残る。canonicalで見つからない場合に旧名も
-                    # 探さないと、実ブランチへのpushが凍結SHAのまま検知
-                    # できなくなる。
-                    legacy = build_task_branch_name(
-                        child.issue_number,
-                        child.subtask_id,
-                        prefix=CLOUD_ROUTINE_TASK_BRANCH_PREFIX,
-                    )
-                    if legacy != branch:
-                        sha = self._remote_head(legacy)
-                children.append(replace(child, source_sha=sha) if sha else child)
+            labels_by_issue = _child_labels_by_issue(
+                self._forge,
+                self._sub_issue_labels_cache,
+                state.parent_issue_number,
+                [child.issue_number for child in state.child_sources],
+            )
+            done_candidates = _resolve_done_child_branches(
+                state.child_sources, labels_by_issue
+            )
+            parent_branch = f"parent/issue-{state.parent_issue_number}"
+            base, children = _resolve_remote_shas(
+                self._root,
+                parent_branch,
+                done_candidates,
+                self._custom_remote_head_fn,
+            )
         except Exception as error:  # an unreadable input is never "unchanged"
             raise _Stop("inputs_unknown", error=str(error)) from error
         if base is None:
@@ -378,7 +492,14 @@ class SemanticReviewCycleRunner:
 
     def _observe(self, ctx: _Attempt) -> SemanticTransitionObservation:
         state = ctx.state
-        ctx.read_context = self._read_context.restore(state, ctx.pr.head_sha)
+        identity = self._current_identity(state)
+        ctx.read_context = self._read_context.restore(
+            state,
+            ctx.pr.head_sha,
+            trust_restored=_can_reuse_restored_read_report(
+                state, identity, ctx.pr.head_sha
+            ),
+        )
         if state.phase in _REVIEW_PHASES and state.round > 0:
             ctx.review = self._acquire_review(ctx)
         operation = self._poll(ctx) if self._needs_poll(state) else None
@@ -389,7 +510,7 @@ class SemanticReviewCycleRunner:
         ):
             judgments = self._evidence.judgments(ctx)
         obs = SemanticTransitionObservation(
-            identity=self._current_identity(state),
+            identity=identity,
             observed_head_sha=ctx.pr.head_sha,
             now=self._now,
             mode=self._mode,
@@ -782,13 +903,15 @@ def advance_pending_semantic_reviews(
     )
     reports = runner.run()
     statuses = sorted({report.status for report in reports})
-    cleanup = run_cycle_cleanup(
+    cleanup = run_attempt_cleanup(
         config,
+        forge=config.resolved_forge,
         repository_root=root,
         worker_id=resolved_worker_id,
         claims=claims,
         poll=operations.poll if operations else None,
         refs=cleanup_refs,
+        open_attempts=runner.last_open_attempts,
     )
     return {
         "status": statuses[0] if len(statuses) == 1 else "mixed",

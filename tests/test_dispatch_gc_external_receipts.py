@@ -24,7 +24,7 @@ pytest_plugins = ["tests.test_local_claim_identity"]
 )
 def test_only_unknown_uses_operator_receipt(local_claim, fake_forge, runtime, held):
     workspace, active, _ = local_claim
-    active = replace_flat(active, external_id="run")
+    active = replace_flat(active, owner_kind="dispatch", external_id="run")
     state = RunState(
         recovery_receipts={
             confirmation_key(active): confirmation_record(active, "stopped")
@@ -60,7 +60,7 @@ def test_direct_collection_without_config_holds_external(local_claim, monkeypatc
     from orchestune.dispatch.gc.collection import _inspect_or_hold
 
     workspace, active, _ = local_claim
-    active = replace_flat(active, external_id="run")
+    active = replace_flat(active, owner_kind="dispatch", external_id="run")
     monkeypatch.setattr(
         external_execution,
         "read_runtime",
@@ -78,7 +78,7 @@ def test_final_guard_reads_new_receipts_and_rejects_changed_identity(
 
     workspace, active, _ = local_claim
     monkeypatch.chdir(workspace.repository_root)
-    active = replace_flat(active, external_id="run")
+    active = replace_flat(active, owner_kind="dispatch", external_id="run")
     saved = RunState(
         active_worktrees={"7": active},
         recovery_receipts={
@@ -113,7 +113,10 @@ def completed_external(tmp_path, monkeypatch):
     repo, worktree, branch = _create_repo(tmp_path)
     active, comment = _make_active(repo, worktree, branch)
     active = replace_flat(
-        active, external_id="run", launch_attempt_id="attempt", launch_phase="launched"
+        active,
+        external_id="run",
+        launch_attempt_id="attempt",
+        launch_phase="launched",
     )
     from orchestune.claim.workspace import resolve_claim_workspace
 
@@ -177,6 +180,11 @@ def test_direct_collection_without_confirmation_never_removes(
     from orchestune.dispatch.gc.handoff import GcRequest
 
     workspace, active, worktree, forge = completed_external
+    active = replace_flat(active, owner_kind="dispatch")
+    with run_state_lock(workspace.lock_path):
+        save_run_state(
+            RunState(active_worktrees={"250": active}), workspace.run_state_path
+        )
     monkeypatch.setattr(
         external_execution, "read_runtime", lambda *_: (runtime, "observed")
     )
@@ -196,10 +204,16 @@ def test_provider_running_at_physical_boundary_wins_over_receipt(
     from orchestune.dispatch import runtime_reader as external_execution
     from orchestune.dispatch.gc.collection import _apply_candidate
     from orchestune.dispatch.gc.handoff import GcRequest
+    from orchestune.ledger.run_state import load_run_state_readonly
     from orchestune.recovery.contracts import RecoveryRequest
     from orchestune.recovery.service import recover_claim
 
     workspace, active, worktree, forge = completed_external
+    active = replace_flat(active, owner_kind="dispatch")
+    with run_state_lock(workspace.lock_path):
+        state = load_run_state_readonly(workspace.run_state_path)
+        state.active_worktrees["250"] = active
+        save_run_state(state, workspace.run_state_path)
     request = RecoveryRequest(
         250,
         reason="stopped",

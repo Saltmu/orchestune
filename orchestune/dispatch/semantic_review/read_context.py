@@ -164,14 +164,18 @@ class SemanticReadContext:
         self._builder = builder
 
     def restore(
-        self, state: SemanticReviewStateV1, head_sha: str | None = None
+        self,
+        state: SemanticReviewStateV1,
+        head_sha: str | None = None,
+        *,
+        trust_restored: bool = False,
     ) -> ReadReviewContext:
         required = self._mode is StaleReadGate.REQUIRED
         if self._mode is StaleReadGate.OFF:
             return ReadReviewContext(None, False)
         head = head_sha or state.head_sha
         try:
-            report = self._restore_report(state, head)
+            report = self._restore_report(state, head, trust_restored=trust_restored)
             if report is None:
                 return ReadReviewContext(None, required, "read report is unavailable")
             report = normalize_report(report)
@@ -191,7 +195,11 @@ class SemanticReadContext:
             return ReadReviewContext(None, required, str(error))
 
     def _restore_report(
-        self, state: SemanticReviewStateV1, head: str
+        self,
+        state: SemanticReviewStateV1,
+        head: str,
+        *,
+        trust_restored: bool = False,
     ) -> StaleReadReportV1 | None:
         restored = None
         if head == state.head_sha and state.read_report_digest:
@@ -205,6 +213,8 @@ class SemanticReadContext:
             if result.report is None:
                 raise ReadContextError(result.reason)
             restored = result.report
+        if restored is not None and trust_restored:
+            return restored
         if self._builder is None:
             return restored
         built = self._builder(state, head)

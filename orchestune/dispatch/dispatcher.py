@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -134,6 +135,8 @@ def _post_cycle_steps(
     auth_error: ForgeAuthError | None,
     pre_integration_report: Any | None = None,
     integrator_report: Any | None = None,
+    *,
+    prev_cycle_idle: bool = False,
 ) -> list[tuple[str, Callable[[], PhaseResult], bool]]:
     return [
         (
@@ -149,6 +152,7 @@ def _post_cycle_steps(
                 auth_error=auth_error,
                 pre_integration_report=pre_integration_report,
                 integrator_report=integrator_report,
+                prev_cycle_idle=prev_cycle_idle,
             ),
             True,
         ),
@@ -191,15 +195,19 @@ def _run_post_cycle_step(
 
 
 def _prepare_integration_boundary(
-    config: DispatcherConfig, decide_review_fn: Callable[[], bool]
+    config: DispatcherConfig,
+    decide_review_fn: Callable[[], bool],
+    *,
+    skip_auth_check: bool = False,
 ) -> tuple[bool, ForgeAuthError | None, PhaseResult | None]:
     auth_error = None
     try:
         with progress_phase(config.progress, "integration_preparation"):
-            try:
-                config.resolved_forge.check_auth()
-            except ForgeAuthError as exc:
-                auth_error = exc
+            if not skip_auth_check:
+                try:
+                    config.resolved_forge.check_auth()
+                except ForgeAuthError as exc:
+                    auth_error = exc
             semantic_review_enabled = decide_review_fn()
         return semantic_review_enabled, auth_error, None
     except Exception as exc:  # noqa: BLE001 - boundary: normalize phase, execution, and report callback failures into existing status/exit results
@@ -214,10 +222,13 @@ def _prepare_integration_boundary(
 
 
 def _run_integration_boundary(
-    config: DispatcherConfig, decide_review_fn: Callable[[], bool]
+    config: DispatcherConfig,
+    decide_review_fn: Callable[[], bool],
+    *,
+    skip_auth_check: bool = False,
 ) -> tuple[list[PhaseResult], Any | None, bool, ForgeAuthError | None, bool, bool]:
     semantic_review_enabled, auth_error, prep_failure = _prepare_integration_boundary(
-        config, decide_review_fn
+        config, decide_review_fn, skip_auth_check=skip_auth_check
     )
     integration_results: list[PhaseResult] = (
         [prep_failure] if prep_failure is not None else []
@@ -256,6 +267,28 @@ def _run_integration_boundary(
     )
 
 
+_NON_MUTATING_SEMANTIC_ATTEMPT_STATUSES = frozenset(
+    {"no_pending_attempt", "held", "not_pending", "claimed_by_other"}
+)
+
+
+def _semantic_review_report_changed_state(rep: dict[str, Any]) -> bool:
+    if rep.get("cleanup"):
+        return True
+    attempts = rep.get("attempts")
+    if not attempts:
+        return False
+    if not isinstance(attempts, list):
+        return True
+    return any(
+        not (
+            isinstance(item, dict)
+            and item.get("status") in _NON_MUTATING_SEMANTIC_ATTEMPT_STATUSES
+        )
+        for item in attempts
+    )
+
+
 def _integration_boundary_changed_state(
     integration_results: Sequence[PhaseResult],
     integrator_report: Any | None,
@@ -267,7 +300,7 @@ def _integration_boundary_changed_state(
             return True
         rep = result.report or {}
         if result.phase_name == "advance_pending_semantic_reviews":
-            if rep.get("attempts") or rep.get("cleanup"):
+            if _semantic_review_report_changed_state(rep):
                 return True
         elif result.phase_name == "poll_pending_not_needed_reviews":
             if any(
@@ -304,9 +337,19 @@ _INTEGRATOR_MUTATION_KEYS = (
     "escalated_issues",
 )
 
+_NON_MUTATING_INTEGRATOR_STATUSES = frozenset(
+    {
+        IntegrationStatus.NO_DONE_TASKS,
+        IntegrationStatus.SEMANTIC_REVIEW_PENDING,
+        IntegrationStatus.REVIEW_GATE_BLOCKED,
+    }
+)
+
 
 def _integrator_entry_changed_state(entry: dict[str, Any]) -> bool:
-    if entry.get("status") != IntegrationStatus.NO_DONE_TASKS:
+    if entry.get("status") not in _NON_MUTATING_INTEGRATOR_STATUSES:
+        return True
+    if entry.get("semantic_review_dispatched"):
         return True
     return any(bool(entry.get(key)) for key in _INTEGRATOR_MUTATION_KEYS)
 
@@ -333,7 +376,11 @@ def _run_scheduling_cycle_stage(
         else None
     )
     try:
-        if snapshot is not None:
+        if (
+            snapshot is not None
+            and "pre_integration_snapshot"
+            in inspect.signature(run_dispatch_fn).parameters
+        ):
             return (
                 run_dispatch_cycle(config, pre_integration_snapshot=snapshot),
                 None,
@@ -355,16 +402,23 @@ def _run_post_cycle_phases(
     pre_integration_report: Any,
     post_stopped: bool,
     integrator_report: Any | None = None,
+    *,
+    prev_cycle_idle: bool = False,
 ) -> tuple[list[PhaseResult], bool]:
     post_results: list[PhaseResult] = []
     phase_auth_error = False
+    step_kwargs: dict[str, Any] = {
+        "pre_integration_report": pre_integration_report,
+        "integrator_report": integrator_report,
+    }
+    if prev_cycle_idle:
+        step_kwargs["prev_cycle_idle"] = True
     for name, call, enabled in _post_cycle_steps(
         config,
         scheduling_report,
         semantic_review_enabled,
         auth_error,
-        pre_integration_report=pre_integration_report,
-        integrator_report=integrator_report,
+        **step_kwargs,
     ):
         if post_stopped or not enabled:
             reason = "prior_failure" if post_stopped else "disabled"
@@ -396,48 +450,29 @@ def _run_dry_run_dispatcher(config: DispatcherConfig) -> _DispatcherRunResult:
     )
 
 
-def _run_dispatcher(
+def _run_integration_with_heartbeat(
     config: DispatcherConfig,
+    lock_session: DispatchLockSession | None,
     *,
-    lock_session: DispatchLockSession | None = None,
-) -> _DispatcherRunResult:
-    if not config.apply:
-        return _run_dry_run_dispatcher(config)
-
-    pre_integration_report = run_pre_integration_cycle(config)
-    _renew_lock(lock_session)
+    skip_auth_check: bool,
+) -> tuple[list[PhaseResult], Any | None, bool, ForgeAuthError | None, bool, bool]:
+    boundary_kwargs = {"skip_auth_check": True} if skip_auth_check else {}
     with lock_session.heartbeat() if lock_session is not None else nullcontext():
-        (
-            integration_results,
-            integrator_report,
-            semantic_review_enabled,
-            auth_error,
-            stopped,
-            integration_auth_error,
-        ) = _run_integration_boundary(config, _decide_semantic_review_enabled)
-    _renew_lock(lock_session)
+        return _run_integration_boundary(
+            config, _decide_semantic_review_enabled, **boundary_kwargs
+        )
 
-    scheduling_report, deferred_reason, lock_contended = _run_scheduling_cycle_stage(
-        config,
-        run_dispatch_cycle,
-        pre_integration_report,
-        stopped,
-        auth_error,
-        integration_results=integration_results,
-        integrator_report=integrator_report,
-    )
-    _renew_lock(lock_session)
 
-    post_results, post_auth_error = _run_post_cycle_phases(
-        config,
-        scheduling_report,
-        semantic_review_enabled,
-        auth_error,
-        pre_integration_report,
-        post_stopped=stopped,
-        integrator_report=integrator_report,
-    )
-
+def _build_dispatcher_run_result(
+    scheduling_report: Any,
+    integration_results: list[PhaseResult],
+    post_results: list[PhaseResult],
+    integrator_report: Any | None,
+    pre_integration_report: Any,
+    deferred_reason: str | None,
+    lock_contended: bool,
+    auth_error_flag: bool,
+) -> _DispatcherRunResult:
     return _DispatcherRunResult(
         report=scheduling_report,
         post_cycle_results=[*integration_results, *post_results],
@@ -446,7 +481,72 @@ def _run_dispatcher(
         integration_results=integration_results,
         scheduling_deferred_reason=deferred_reason,
         lock_contended=lock_contended,
-        auth_error=auth_error is not None or integration_auth_error or post_auth_error,
+        auth_error=auth_error_flag,
+    )
+
+
+def _run_dispatcher(
+    config: DispatcherConfig,
+    *,
+    lock_session: DispatchLockSession | None = None,
+    skip_auth_check: bool = False,
+    prev_cycle_idle: bool = False,
+) -> _DispatcherRunResult:
+    if not config.apply:
+        return _run_dry_run_dispatcher(config)
+    return _run_dispatcher_apply(
+        config,
+        lock_session=lock_session,
+        skip_auth_check=skip_auth_check,
+        prev_cycle_idle=prev_cycle_idle,
+    )
+
+
+def _run_dispatcher_apply(
+    config: DispatcherConfig,
+    *,
+    lock_session: DispatchLockSession | None,
+    skip_auth_check: bool,
+    prev_cycle_idle: bool,
+) -> _DispatcherRunResult:
+    pre_report = run_pre_integration_cycle(config)
+    _renew_lock(lock_session)
+    int_res, int_rep, sem_en, auth_err, stopped, int_auth = (
+        _run_integration_with_heartbeat(
+            config, lock_session, skip_auth_check=skip_auth_check
+        )
+    )
+    _renew_lock(lock_session)
+    sched_rep, def_reason, contended = _run_scheduling_cycle_stage(
+        config,
+        run_dispatch_cycle,
+        pre_report,
+        stopped,
+        auth_err,
+        integration_results=int_res,
+        integrator_report=int_rep,
+    )
+    _renew_lock(lock_session)
+    post_kwargs = {"prev_cycle_idle": True} if prev_cycle_idle else {}
+    post_res, post_auth = _run_post_cycle_phases(
+        config,
+        sched_rep,
+        sem_en,
+        auth_err,
+        pre_report,
+        post_stopped=stopped,
+        integrator_report=int_rep,
+        **post_kwargs,
+    )
+    return _build_dispatcher_run_result(
+        sched_rep,
+        int_res,
+        post_res,
+        int_rep,
+        pre_report,
+        def_reason,
+        contended,
+        auth_err is not None or int_auth or post_auth,
     )
 
 
@@ -574,7 +674,9 @@ def _run_loop_apply(
         None if config.dispatch_remote_lock == "off" else _resolve_lock_repo_root(cwd)
     )
     with active_lock_repo_root(repo_root):
-        return run_dispatch_loop(config, loop_options, run_cycle=_run_loop_cycle)
+        return run_dispatch_loop(
+            config, loop_options, run_cycle=_make_loop_cycle_runner()
+        )
 
 
 def _resolve_lock_repo_root(cwd: Path | None) -> Path | None:
@@ -614,7 +716,35 @@ def _cycle_output(
         yield output
 
 
-def _run_loop_cycle(config: DispatcherConfig) -> CycleExecutionOutcome:
+def _is_idle_cycle_outcome(outcome: CycleExecutionOutcome) -> bool:
+    if outcome.exit_code != 0 or outcome.run_result is None:
+        return False
+    for phase in outcome.run_result.post_cycle_results:
+        if phase.phase_name == "post_event_log_comment":
+            return bool(
+                phase.report == {"posted": False, "reason": "no events in this cycle"}
+            )
+    return False
+
+
+def _cycle_auth_verified(outcome: CycleExecutionOutcome) -> bool:
+    if outcome.auth_error or outcome.run_result is None:
+        return False
+    for phase in outcome.run_result.integration_results:
+        if (
+            phase.phase_name == "integration_preparation"
+            and phase.status == PhaseStatus.FATAL_FAILURE
+        ):
+            return False
+    return True
+
+
+def _run_loop_cycle(
+    config: DispatcherConfig,
+    *,
+    skip_auth_check: bool = False,
+    prev_cycle_idle: bool = False,
+) -> CycleExecutionOutcome:
     sink = select_progress_sink(new_run_id())
     try:
         sink.parent_issue = config.parent_issue_number
@@ -622,13 +752,36 @@ def _run_loop_cycle(config: DispatcherConfig) -> CycleExecutionOutcome:
         config.progress = sink
         with _cycle_output(config, sink) as output:
             return _execute_and_save_with_outcome(
-                config, output, lock_session=current_lock_session()
+                config,
+                output,
+                lock_session=current_lock_session(),
+                skip_auth_check=skip_auth_check,
+                prev_cycle_idle=prev_cycle_idle,
             )
     except Exception as exc:  # noqa: BLE001 - report reservation failures count as cycle errors
         safe_stderr(f"Error: {exc}")
         return CycleExecutionOutcome(1, error_message=str(exc))
     finally:
         sink.close()
+
+
+def _make_loop_cycle_runner() -> Callable[[DispatcherConfig], CycleExecutionOutcome]:
+    auth_verified = False
+    prev_cycle_idle = False
+
+    def _run_cycle(config: DispatcherConfig) -> CycleExecutionOutcome:
+        nonlocal auth_verified, prev_cycle_idle
+        kwargs: dict[str, Any] = {}
+        if auth_verified:
+            kwargs["skip_auth_check"] = True
+        if prev_cycle_idle:
+            kwargs["prev_cycle_idle"] = True
+        outcome = _run_loop_cycle(config, **kwargs)
+        auth_verified = False if outcome.auth_error else _cycle_auth_verified(outcome)
+        prev_cycle_idle = _is_idle_cycle_outcome(outcome)
+        return outcome
+
+    return _run_cycle
 
 
 _EXECUTION_FIELDS = (
@@ -830,18 +983,32 @@ def _failed_cycle(
     )
 
 
+def _dispatcher_run_kwargs(
+    lock_session: DispatchLockSession | None,
+    skip_auth_check: bool,
+    prev_cycle_idle: bool,
+) -> dict[str, Any]:
+    run_kwargs: dict[str, Any] = {}
+    if lock_session is not None:
+        run_kwargs["lock_session"] = lock_session
+    if skip_auth_check:
+        run_kwargs["skip_auth_check"] = True
+    if prev_cycle_idle:
+        run_kwargs["prev_cycle_idle"] = True
+    return run_kwargs
+
+
 def _execute_and_save_with_outcome(
     config: DispatcherConfig,
     output: ReportOutput,
     *,
     lock_session: DispatchLockSession | None = None,
+    skip_auth_check: bool = False,
+    prev_cycle_idle: bool = False,
 ) -> CycleExecutionOutcome:
+    run_kwargs = _dispatcher_run_kwargs(lock_session, skip_auth_check, prev_cycle_idle)
     try:
-        result = (
-            _run_dispatcher(config)
-            if lock_session is None
-            else _run_dispatcher(config, lock_session=lock_session)
-        )
+        result = _run_dispatcher(config, **run_kwargs)
     except Exception as exc:  # noqa: BLE001 - preserve auth errors and normalize other cycle failures
         return _failed_cycle(config, output, exc)
     code = _post_cycle_exit_code(
