@@ -949,9 +949,11 @@ class TestLoadRunStateReadonlyCache:
         # Prime the cache first
         assert load_run_state_readonly(path).launch_history == [1700000000.0]
 
+        from orchestune.ledger import readonly_cache
+
         with (
             patch.object(
-                run_state_module.os,
+                readonly_cache.os,
                 "stat",
                 side_effect=PermissionError("stat denied"),
             ),

@@ -292,6 +292,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "ledger.completion_reservations",
             "ledger.completion_records",
             "ledger.preserved_json",
+            "ledger.readonly_cache",
             "ledger.external_stop_receipts",
             "ledger.recovery_receipts",
             "ledger.escalation",
