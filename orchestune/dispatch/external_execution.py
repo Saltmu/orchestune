@@ -21,7 +21,12 @@ from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import ExternalExecutionHeldCompletion
 from orchestune.issue_notice import post_notice_if_changed
 from orchestune.labels import StatusLabel
-from orchestune.ledger.active_records import ActiveWorktree
+from orchestune.ledger.active_records import (
+    ActiveWorktree,
+)
+from orchestune.ledger.active_records import (
+    is_managed_external_execution as is_managed_external_execution,
+)
 from orchestune.ledger.escalation import apply_human_review_escalation
 from orchestune.ledger.external_stop_receipts import matching_confirmation
 from orchestune.ledger.run_state import RunState
@@ -59,8 +64,7 @@ class ExternalExecutionHold:
 
 
 def is_external_execution(active: ActiveWorktree) -> bool:
-    external_id = active.launch.external_id
-    return external_id is not None and not external_id.startswith("recovered-pr:")
+    return is_managed_external_execution(active)
 
 
 def _attempt_matches_provider(

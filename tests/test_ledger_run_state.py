@@ -791,3 +791,68 @@ class TestRunState:
         path.write_text(json.dumps(old_data))
         with pytest.raises(ValueError, match="missing required fields"):
             load_run_state(path)
+
+
+class TestExecutionOriginAndObservedPrNumber:
+    @pytest.mark.parametrize(
+        ("origin", "pr_num"),
+        [
+            ("dispatch_local", None),
+            ("dispatch_external", 2204),
+            ("external_unmanaged", 42),
+            (None, None),
+        ],
+    )
+    def test_roundtrip_execution_origin_and_observed_pr_number(
+        self, tmp_path, origin, pr_num
+    ):
+        from orchestune.ledger.active_codec import encode_active_worktree
+        from tests.dispatch_test_support import replace_flat
+
+        path = tmp_path / "run_state.json"
+        active = replace_flat(
+            _current_active_worktree(),
+            execution_origin=origin,
+            observed_pr_number=pr_num,
+        )
+        save_run_state(RunState(active_worktrees={"10": active}), path)
+        loaded = load_run_state(path).active_worktrees["10"]
+        assert loaded.launch.execution_origin == origin
+        assert loaded.launch.observed_pr_number == pr_num
+
+        encoded = encode_active_worktree(loaded)
+        if origin is None:
+            assert "execution_origin" not in encoded
+        else:
+            assert encoded["execution_origin"] == origin
+        if pr_num is None:
+            assert "observed_pr_number" not in encoded
+        else:
+            assert encoded["observed_pr_number"] == pr_num
+
+    @pytest.mark.parametrize(
+        ("field_name", "bad_value"),
+        [
+            ("execution_origin", "invalid"),
+            ("execution_origin", 123),
+            ("observed_pr_number", 0),
+            ("observed_pr_number", -1),
+            ("observed_pr_number", True),
+            ("observed_pr_number", "123"),
+        ],
+    )
+    def test_invalid_values_rejected_on_launch_info_and_load(
+        self, tmp_path, field_name, bad_value
+    ):
+        from orchestune.ledger.active_records import LaunchInfo
+
+        with pytest.raises(ValueError):
+            LaunchInfo(**{field_name: bad_value})
+
+        path = tmp_path / "run_state.json"
+        record = _serialized_current_active(**{field_name: bad_value})
+        path.write_text(
+            json.dumps({"active_worktrees": {"10": record}, "launch_history": []})
+        )
+        with pytest.raises(ValueError):
+            load_run_state(path)
