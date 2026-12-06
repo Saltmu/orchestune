@@ -358,7 +358,7 @@ class TestSchedulingAndLeaseBatchOptimizations:
                         t.issue_number,
                         t.subtask_id,
                         worktree_path=str(tmp_path / f"wt-{t.issue_number}"),
-                        declared_footprint=(),
+                        declared_footprint=tuple(t.footprint),
                     )
                 )
             return LaunchTasksResult(selected)
@@ -558,3 +558,168 @@ class TestSchedulingAndLeaseBatchOptimizations:
             )
             ensure_parent_branch(129)
         assert mock_git3.call_count == 1
+
+    def test_backfill_refreshes_distributed_conflicts_and_fails_closed(
+        self, tmp_path, fake_forge
+    ):
+        from datetime import UTC, datetime, timedelta
+
+        from orchestune.claim.lease_contracts import LeaseOperationResult, LeaseOpStatus
+        from orchestune.claim.remote_lease import RemoteLeaseEntry, RemoteRefReadError
+        from orchestune.dispatch.cycle.action_contracts import LaunchTasksResult
+        from orchestune.dispatch.cycle.context import (
+            IssuesByStatus,
+            _build_cycle_context,
+        )
+        from orchestune.dispatch.locks import ExternalLockScanResult
+        from orchestune.dispatch.phase.scheduling import run_scheduling_phase
+        from orchestune.dispatch.scoring import (
+            SCHEDULING_MODE_CRITICAL_PATH,
+            SchedulingDecision,
+            SchedulingResult,
+            ScoreComponents,
+        )
+        from tests.dispatch_test_factories import make_dispatcher_config
+        from tests.dispatch_test_support import make_footprint_issue
+
+        i1 = make_footprint_issue(
+            1, labels=("status:queued",), subtask_id="t1", footprint=("a.py",)
+        )
+        i2 = make_footprint_issue(
+            2, labels=("status:queued",), subtask_id="t2", footprint=("b.py",)
+        )
+        i3 = make_footprint_issue(
+            3, labels=("status:queued",), subtask_id="t3", footprint=("c.py",)
+        )
+        config = make_dispatcher_config(
+            tmp_path, apply=True, max_concurrent=2, forge=fake_forge
+        )
+        issues_obj = IssuesByStatus([i1, i2, i3], [], [], [], [], [])
+
+        def _make_ctx():
+            rs = RunState(active_worktrees={})
+            c = _build_cycle_context(issues_obj, rs, config, preloaded_prs=[])
+
+            def fake_select(cands):
+                selected_cands = list(cands[:2])
+                selected_ids = {t.issue_number for t in selected_cands}
+                decs = [
+                    SchedulingDecision(
+                        t.issue_number,
+                        t.subtask_id,
+                        SCHEDULING_MODE_CRITICAL_PATH,
+                        1.0 if t.issue_number in selected_ids else 0.0,
+                        ScoreComponents(),
+                        selected=t.issue_number in selected_ids,
+                        reason=""
+                        if t.issue_number in selected_ids
+                        else "quota-exhausted",
+                    )
+                    for t in cands
+                ]
+                return SchedulingResult(
+                    selected=selected_cands, decisions=decs, quota_slots_available=2
+                )
+
+            def fake_launch(selected, _bases, _cands):
+                for t in selected:
+                    rs.active_worktrees[f"wt-{t.issue_number}"] = flat_active_worktree(
+                        t.issue_number,
+                        t.subtask_id,
+                        worktree_path=str(tmp_path / f"wt-{t.issue_number}"),
+                        declared_footprint=tuple(t.footprint),
+                    )
+                return LaunchTasksResult(selected)
+
+            c.select_tasks = fake_select  # type: ignore[method-assign]
+            c.launch_tasks = fake_launch  # type: ignore[method-assign]
+            return c
+
+        now = datetime.now(UTC)
+        from orchestune.claim.lease_contracts import RemoteLeaseRecord
+
+        fresh_overlapping_lease = RemoteLeaseEntry(
+            ref="refs/orchestune/leases/issue-99",
+            commit_sha="a" * 40,
+            record=RemoteLeaseRecord(
+                schema_version=1,
+                issue_number=99,
+                parent_issue_number=1,
+                owner_kind="dispatch",
+                claim_id="other-claim",
+                worker_id="w-other",
+                footprint=("c.py",),
+                shared_contract="none",
+                acquired_at=now.isoformat(),
+                expires_at=(now + timedelta(minutes=10)).isoformat(),
+            ),
+        )
+        ctx1 = _make_ctx()
+        with (
+            patch.object(
+                phase_scheduling_mod,
+                "resolve_dispatch_repo_root",
+                return_value=tmp_path,
+            ),
+            patch.object(phase_scheduling_mod, "has_origin_remote", return_value=True),
+            patch.object(
+                phase_scheduling_mod,
+                "list_remote_leases",
+                side_effect=[(), (fresh_overlapping_lease,)],
+            ),
+            patch.object(
+                phase_scheduling_mod,
+                "acquire_remote_lease",
+                side_effect=[
+                    LeaseOperationResult(
+                        status=LeaseOpStatus.CONFLICT,
+                        ref="refs/orchestune/leases/issue-1",
+                        detail="held",
+                    ),
+                    LeaseOperationResult(
+                        status=LeaseOpStatus.ACQUIRED,
+                        ref="refs/orchestune/leases/issue-2",
+                    ),
+                ],
+            ),
+            patch.object(phase_scheduling_mod, "record_push_leases"),
+        ):
+            res = run_scheduling_phase(ctx1, ExternalLockScanResult([], []), [])
+        assert [t.issue_number for t in res.selected] == [2]
+        assert any(
+            s.issue_number == 3 and s.reason == "footprint_conflict" for s in res.skips
+        )
+
+        # Refresh failure during backfill fails closed (no backfill launch)
+        ctx2 = _make_ctx()
+        with (
+            patch.object(
+                phase_scheduling_mod,
+                "resolve_dispatch_repo_root",
+                return_value=tmp_path,
+            ),
+            patch.object(phase_scheduling_mod, "has_origin_remote", return_value=True),
+            patch.object(
+                phase_scheduling_mod,
+                "list_remote_leases",
+                side_effect=[(), RemoteRefReadError("network down")],
+            ),
+            patch.object(
+                phase_scheduling_mod,
+                "acquire_remote_lease",
+                side_effect=[
+                    LeaseOperationResult(
+                        status=LeaseOpStatus.CONFLICT,
+                        ref="refs/orchestune/leases/issue-1",
+                        detail="held",
+                    ),
+                    LeaseOperationResult(
+                        status=LeaseOpStatus.ACQUIRED,
+                        ref="refs/orchestune/leases/issue-2",
+                    ),
+                ],
+            ),
+            patch.object(phase_scheduling_mod, "record_push_leases"),
+        ):
+            res2 = run_scheduling_phase(ctx2, ExternalLockScanResult([], []), [])
+        assert [t.issue_number for t in res2.selected] == [2]

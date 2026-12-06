@@ -741,20 +741,34 @@ def _merge_backfill_decisions(
     decisions.extend(by_issue.values())
 
 
+@dataclass(frozen=True, slots=True)
+class _BackfillScope:
+    ctx: CycleContext
+    candidate_tasks: Sequence[TaskMetadata]
+    skips: list[SkipRecord]
+    decisions: list[SchedulingDecision] | None
+    origin_available: bool | None = None
+
+
 def _next_backfill_batch(
-    ctx: CycleContext,
-    candidate_tasks: Sequence[TaskMetadata],
+    scope: _BackfillScope,
     attempted_issues: set[int],
     vacated: int,
-    decisions: list[SchedulingDecision] | None,
 ) -> list[TaskMetadata]:
-    remaining = [t for t in candidate_tasks if t.issue_number not in attempted_issues]
+    remaining = [
+        t for t in scope.candidate_tasks if t.issue_number not in attempted_issues
+    ]
     if not remaining:
         return []
-    next_scheduling = ctx.select_tasks(tuple(remaining))
+    filtered, read_err = _filter_distributed_conflicts(
+        scope.ctx, remaining, scope.skips, origin_available=scope.origin_available
+    )
+    if read_err is not None or not filtered:
+        return []
+    next_scheduling = scope.ctx.select_tasks(tuple(filtered))
     batch = list(next_scheduling.selected)[:vacated]
     _merge_backfill_decisions(
-        decisions, next_scheduling.decisions, {t.issue_number for t in batch}
+        scope.decisions, next_scheduling.decisions, {t.issue_number for t in batch}
     )
     return batch
 
@@ -781,6 +795,7 @@ def _execute_scheduling_launches(
     all_selected: list[TaskMetadata] = []
     all_acquired: dict[int, str] = {}
     all_failure_reasons: dict[int, str] = {}
+    scope = _BackfillScope(ctx, candidate_tasks, skips, decisions, origin_available)
     batch = list(scheduling.selected)
     for round_idx in range(_MAX_BACKFILL_ROUNDS + 1):
         if not batch and round_idx > 0:
@@ -802,9 +817,7 @@ def _execute_scheduling_launches(
         )
         if vacated <= 0 or round_idx >= _MAX_BACKFILL_ROUNDS:
             break
-        batch = _next_backfill_batch(
-            ctx, candidate_tasks, attempted_issues, vacated, decisions
-        )
+        batch = _next_backfill_batch(scope, attempted_issues, vacated)
         if not batch:
             break
     _finalize_push_leases(ctx, all_acquired, all_selected)
