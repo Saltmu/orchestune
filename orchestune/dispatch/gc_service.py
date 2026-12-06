@@ -31,6 +31,7 @@ from orchestune.dispatch.gc.handoff import (
     GcRequest,
     HandoffForge,
 )
+from orchestune.dispatch.gc.local_cleanup import run_local_cleanup
 from orchestune.dispatch.gc.outcome_decision import _is_handoff_ready
 from orchestune.dispatch.gc.policies import standalone_policies
 from orchestune.dispatch.gc.policy_discovery import (
@@ -165,7 +166,20 @@ def _preview(
             _make_item(key, item, action, plan.reason, plan.worktree_action, workspace)
         )
     items.extend(_remote_lease_gc_items(workspace, forge, forge_factory, apply=False))
-    return GcRunResult(tuple(items), skipped, (), 0)
+    released_keys = [i.key for i in items if i.action == "would_release"]
+    released_issues = [i.issue_number for i in items if i.action == "would_release"]
+    local_cleanups = tuple(
+        run_local_cleanup(
+            workspace,
+            forge,
+            forge_factory=forge_factory,
+            cwd=Path.cwd(),
+            apply=False,
+            exclude_keys=released_keys,
+            exclude_issues=released_issues,
+        )
+    )
+    return GcRunResult(tuple(items), skipped, (), 0, local_cleanups=local_cleanups)
 
 
 def _remote_lease_gc_items(
@@ -238,9 +252,35 @@ def _apply_locked(
     result = _run_candidates(
         candidates, held_issues, request, workspace, forge, items, receipts, skipped
     )
-    if result.exit_code == 0 and any(i.action == "failed" for i in closed_items):
-        return replace(result, exit_code=1)
-    return result
+    return _finalize_apply_result(
+        result, closed_items, request, workspace, forge, forge_factory
+    )
+
+
+def _finalize_apply_result(
+    result: GcRunResult,
+    closed_items: list[GcItemResult],
+    request: GcRequest,
+    workspace: ClaimWorkspace,
+    forge: HandoffForge | None,
+    forge_factory: Callable[[], HandoffForge],
+) -> GcRunResult:
+    if result.exit_code != 0:
+        return result
+    local_cleanups = tuple(
+        run_local_cleanup(
+            workspace,
+            forge,
+            forge_factory=forge_factory,
+            cwd=Path.cwd(),
+            timeout_seconds=request.timeout_seconds,
+            apply=True,
+        )
+    )
+    failed = any(i.action == "failed" for i in closed_items) or any(
+        c.action == "failed" for c in local_cleanups
+    )
+    return replace(result, exit_code=1 if failed else 0, local_cleanups=local_cleanups)
 
 
 def _run_candidates(

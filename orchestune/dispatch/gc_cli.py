@@ -9,11 +9,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from orchestune.dispatch.gc.handoff import GcRequest
+from orchestune.dispatch.gc.local_cleanup import LocalCleanupItem
 from orchestune.dispatch.gc_service import GcItemResult, run_handoff_gc
 from orchestune.infra.apply_mode import add_apply_switch
 from orchestune.infra.cli_output import Block, CliOutput, make_output
 
 _TABLE_HEADERS = ("ISSUE", "RESULT", "ACTION", "REASON", "WORKTREE")
+_LOCAL_HEADERS = ("KIND", "ISSUE", "ACTION", "REASON", "TARGET")
 
 
 def _timeout_value(value: str) -> float:
@@ -108,6 +110,42 @@ def _print_summary(
     _write_lines(make_output(sys.stdout), lines)
 
 
+def _print_local_cleanups(items: Sequence[LocalCleanupItem], preview: bool) -> None:
+    output = make_output(sys.stdout)
+    output.emit(output.text_block("Local cleanup:"))
+    plain = ["KIND      ISSUE   ACTION         REASON                    TARGET"]
+    rows: list[tuple[str, str, str, str, str]] = []
+    for item in items:
+        issue = f"#{item.issue_number}" if item.issue_number is not None else "-"
+        plain.append(
+            f"{item.kind:<9} {issue:<7} {item.action:<14} {item.reason:<25} {item.name}"
+        )
+        rows.append((item.kind, issue, item.action, item.reason, item.name))
+    table = output.table_block(_LOCAL_HEADERS, rows)
+    text = output.text_block("\n".join(plain))
+    output.emit(Block(text.plain, table.rich, table.soft_wrap))
+    wt_verb = "would remove" if preview else "removed"
+    br_verb = "would delete" if preview else "deleted"
+    wt_count = sum(
+        1
+        for i in items
+        if i.kind == "worktree"
+        and i.action in {"would_remove", "removed", "would_prune", "pruned"}
+    )
+    br_count = sum(
+        1
+        for i in items
+        if i.kind == "branch" and i.action in {"would_delete", "deleted"}
+    )
+    held = sum(1 for i in items if i.action == "held")
+    failed = sum(1 for i in items if i.action == "failed")
+    output.emit(
+        output.text_block(
+            f"Local cleanup summary: {wt_count} worktrees {wt_verb}, {br_count} branches {br_verb}, {held} held, {failed} failed"
+        )
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     request = GcRequest(
@@ -124,4 +162,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if result.items:
         _print_items(result.items, not args.apply)
     _print_summary(result.items, result.skipped, result.exit_code, not args.apply)
+    try:
+        local_cleanups = result.local_cleanups
+    except AttributeError:
+        local_cleanups = ()
+    if local_cleanups:
+        _print_local_cleanups(local_cleanups, not args.apply)
     return result.exit_code
