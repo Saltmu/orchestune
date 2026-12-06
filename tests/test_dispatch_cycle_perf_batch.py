@@ -28,6 +28,7 @@ class TestCycleFetchAndBatchOptimizations:
             _DispatchConsistencyAdapter,
             _finish_consistency_runtime,
             _RepairCycleState,
+            _repository_id,
         )
 
         config = make_dispatcher_config(
@@ -57,7 +58,7 @@ class TestCycleFetchAndBatchOptimizations:
         from orchestune.consistency.engine import ConsistencyEngine
 
         supervisor = ConsistencySupervisor(
-            repository_id="orchestune-repository",
+            repository_id=_repository_id(),
             engine=ConsistencyEngine(()),
         )
         runtime = _ConsistencyRuntime(
@@ -110,6 +111,7 @@ class TestCycleFetchAndBatchOptimizations:
             _DispatchConsistencyAdapter,
             _finish_consistency_runtime,
             _RepairCycleState,
+            _repository_id,
         )
 
         config = make_dispatcher_config(
@@ -180,7 +182,7 @@ class TestCycleFetchAndBatchOptimizations:
             )
 
         supervisor = ConsistencySupervisor(
-            repository_id="orchestune-repository",
+            repository_id=_repository_id(),
             engine=ConsistencyEngine((_FakeInvariant(),)),
             repair_planners=(FunctionRepairPlanner(_planner),),
         )
