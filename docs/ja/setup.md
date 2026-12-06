@@ -362,10 +362,13 @@ task-timeout-seconds = 0
 - 「単一実行者」は**制御・統合プレーン（`dispatch` / `gc` / Integrator）**の契約です。複数マシンからの同時 `dispatch` は引き続き非サポートです。一方、**実行ワーカー**は複数マシン・別 clone からの **Pull 参加（`orchestune agent claim --next`）** を公式サポートしており、Git ref の CAS リース（`refs/orchestune/leases/issue-<N>`）と 3 層分散 Footprint 照合（ローカル `active_worktrees`・リモートリース・オープン PR / `status:in-progress` フォールバック）で保護されます。通常の `claim`／`complete` も各所有権・状態ロック契約に従って併用できます。
 - 定期実行する `orchestune gc --apply`は、dispatchと同じ直列化スコープ（Actionsでは同じgroup）へ入れます。`orchestune recover --apply` などの一回限りの操作は、制御実行者の停止を確認してから行います。
 - 契約外の構成（独立した状態からの同時実行）では、起動予約の上書きや同一タスクの重複選出が起こり得ます。
-- run-stateロックは `execute_cycle` のサイクル部分だけを覆い、その後のnot-needed reviewのポーリング・Integrator（Semantic Reviewを含む）・親Issue完了・報告は覆いません。CLI全体の直列化は、単一所有者またはActionsのgroupという運用で担保します。ローカルロックがCLI全体を保護しているわけではありません。
-- ローカル継続運転（`orchestune dispatch --apply --loop`）時は、既存のサイクル内ロック `run_state.lock` に加えて、ループ全期間を保持する排他ロック `.dispatch-loop.lock`（`run_state_path` から導出され、linked worktree からも primary checkout の同一ファイルへ解決）が取得されます。
-  - **保護範囲**: 同一ローカル clone（linked worktree を含む）内での二重 `orchestune dispatch --apply --loop` 起動を終了コード `2` で即座に拒否します。サイクル間の待機中は `run_state.lock` を保持しないため、`orchestune agent claim` / `orchestune agent complete` / `orchestune status` を阻害しません。
-  - **非保護範囲**: GitHub Actions ランナー、別 clone、別マシン、外部 cron との同時実行は `.dispatch-loop.lock` では防げません。**ローカル `--loop` 運用時は GitHub Actions の定期 dispatch workflow を無効化してください**（同時併用禁止）。
+- **ロック責務境界（3 層構成）**:
+
+  | ロック層 | 保護対象・スコープ | 使用条件と役割 |
+  | --- | --- | --- |
+  | **Git ref リモート排他ロック**（`refs/orchestune/dispatch-locks/parent-issue-{N}`） | 複数ホスト（Cloud Run Jobs / GitHub Actions / ローカル PC）間および単発 `dispatch --apply` / `--loop` 間 | `origin` あり環境での多重起動防止の正本（`dispatch-remote-lock = "auto"` または `"required"`）。Git ref CAS で取得・TTL 延長・終了時解放を行います（dry-run 時は取得しません）。 |
+  | **`.dispatch-loop.lock`**（`run_state_path` から導出され、linked worktree からも primary checkout の同一ファイルへ解決） | 同一ローカル clone 内での `orchestune dispatch --apply --loop` の二重起動 | `origin` あり環境ではリモートロックへ統合されます。`dispatch-remote-lock = "off"` または `"auto"` かつ `origin` なしのオフライン／ローカル専用環境のみ**フォールバックとして使用**します（二重 `--loop` を終了コード `2` で拒否しますが、別 clone・別マシン・CI ランナーとの同時実行は防げません）。 |
+  | **`run_state.lock`** | 同一ホスト上の `run_state.json` 同時書込 | 同一ホスト上の `dispatch` / `claim` / `complete` / `gc` による `run_state.json` 同時書込を防ぐローカル mutex であり、リモートロックでは代替できないため維持されます。`--loop` のサイクル間待機中は保持しないため、`orchestune agent claim` / `orchestune agent complete` / `orchestune status` を阻害しません。 |
 
 ### 6.2 所有者の単位と移管
 
@@ -417,6 +420,23 @@ concurrency:
 - 対象の親はリポジトリ変数 `ORCHESTUNE_PARENT_ISSUES`（空白区切りの正整数）へ登録し、完了した親は外します。手動の `parent_issue` input だけで指定した親は、待機runが置き換えられると再実行されません。不正値・重複はdispatchを開始せずrunが失敗し、空なら成功終了します。1つの親が失敗しても残りを処理し、最後に非0で終了します。
 - Actions外の実行（ローカルCLI・Cloud Routine・外部cron）はこの設定では止められません。併用しないか、所有者を移管してください（6.2参照）。
 - 本リポジトリ自身ではこの例を有効化していません。
+
+#### 6.3.2 リモート排他ロックの運用手順（Cloud Run Jobs / GitHub Actions）
+
+Cloud Run Jobs・GitHub Actions や複数ホスト環境で `orchestune dispatch --apply`（単発・`--loop` 双方）を運用する場合は、`orchestune.toml` で Git ref CAS リモート排他ロック（`refs/orchestune/dispatch-locks/parent-issue-{N}`）を明示設定します。
+
+```toml
+dispatch-remote-lock = "required"   # 既定値: "auto"
+dispatch-lock-ttl-seconds = 900     # 下限: 60（秒）
+```
+
+- **推奨構成**: Cloud Run Jobs や GitHub Actions では `dispatch-remote-lock = "required"` を指定し、`origin` 欠落やリモート障害時にローカルロックへフォールバックしないようにします。`dispatch-lock-ttl-seconds = 900`（下限 60 秒）を基準とし、実行中は残り TTL が `ttl_seconds / 2` を下回るとフェーズ境界・サイクル開始時・長時間フェーズ中のバックグラウンド heartbeat で自動延長されます。
+- **OOM / 強制終了時の自動回収**: コンテナ OOM や強制終了により解放処理が走らず終了した場合でも、TTL（`expires_at`）経過後に次サイクルが Git ref CAS 奪取で自動回収します。
+- **Fail-Closed 停止**: 競合（`CONFLICT`）、通信失敗・権限不足（`DENIED` / `FAILED`）、破損ペイロード（`CORRUPT`）、延長時の他者奪取検知（`OWNER_MISMATCH` / `ALREADY_ABSENT`）が発生した場合、ローカルロック（`.dispatch-loop.lock`）へ黙ってフォールバックせず**終了コード `2` で Fail-Closed 停止**します。
+- **`holder_id` 解決順**: 診断用にロックペイロードへ記録される保持者識別子（機密情報は含まない）は、以下の優先順で解決されます。
+  1. `CLOUD_RUN_EXECUTION`
+  2. `GITHUB_RUN_ID` + `GITHUB_RUN_ATTEMPT`（`gha-<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>`、`GITHUB_RUN_ATTEMPT` 未設定時は `gha-<GITHUB_RUN_ID>`）
+  3. `<hostname>-<PID>`
 
 ### 6.4 既存導入先の移行
 

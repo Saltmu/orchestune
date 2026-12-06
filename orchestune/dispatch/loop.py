@@ -19,6 +19,13 @@ from typing import Any, TextIO
 
 from orchestune.config_contracts import ConfigError
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.remote_lock import (
+    DispatchLockError,
+    DispatchLockSession,
+    active_lock_session,
+    current_lock_repo_root,
+    resolve_lock_repo_root,
+)
 from orchestune.dispatch.reporting.summary import (
     REASON_EARLY_DEATH_BACKOFF,
     REASON_REVIEW_TIMEOUT_BACKOFF,
@@ -100,6 +107,7 @@ class CycleExecutionOutcome:
     report_path: Path | None = None
     error_message: str | None = None
     lock_contended: bool = False
+    remote_lock_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -113,6 +121,7 @@ class _LoopRuntime:
     find_children_by_parent: Callable[[Forge, int], ChildDiscoveryResult] = (
         find_children_by_parent
     )
+    open_lock: Callable[[DispatcherConfig], DispatchLockSession | None] | None = None
 
 
 def resolve_loop_options(
@@ -539,6 +548,7 @@ class _LoopSession:
     latest_report: Path | None = None
     invalid_parent_detail: str | None = None
     announced_final_pr: int | None = None
+    lock_error_detail: str | None = None
 
     def record(self, outcome: CycleExecutionOutcome) -> None:
         self.cycles += 1
@@ -664,13 +674,25 @@ def _run_cycles(
     run_cycle: Callable[[DispatcherConfig], CycleExecutionOutcome],
     runtime: _LoopRuntime,
     session: _LoopSession,
+    *,
+    lock_session: DispatchLockSession | None = None,
 ) -> LoopStopReason:
     deadline = session.started + options.max_duration_seconds
     while not session.interrupt.is_set():
         if runtime.monotonic() >= deadline:
             return LoopStopReason.LIMIT_REACHED
-        outcome = run_cycle(config)
+        if lock_session is not None:
+            try:
+                lock_session.renew_if_needed()
+            except DispatchLockError as exc:
+                session.lock_error_detail = str(exc)
+                return LoopStopReason.LOCK_CONTENDED
+        with active_lock_session(lock_session):
+            outcome = run_cycle(config)
         session.record(outcome)
+        if outcome.remote_lock_error is not None:
+            session.lock_error_detail = outcome.remote_lock_error
+            return LoopStopReason.LOCK_CONTENDED
         if session.interrupt.is_set():
             break
         reason = _after_cycle(config, options, runtime, session, outcome, deadline)
@@ -697,11 +719,15 @@ def _summary(
             or f"Issue #{parent} has no child issues; specify a parent Issue with -p <N>"
         )
     elif reason == LoopStopReason.LOCK_CONTENDED:
-        lock_file = Path(config.run_state_path).with_suffix(".dispatch-loop.lock")
-        action = (
-            "Another orchestune dispatch --loop is running in this repository "
-            f"(lock: {lock_file}; wait for the active process or verify it exited)"
-        )
+        lock_detail = getattr(session, "lock_error_detail", None)
+        if lock_detail:
+            action = lock_detail
+        else:
+            lock_file = Path(config.run_state_path).with_suffix(".dispatch-loop.lock")
+            action = (
+                "Another orchestune dispatch --loop is running in this repository "
+                f"(lock: {lock_file}; wait for the active process or verify it exited)"
+            )
     elif reason == LoopStopReason.AUTH_ERROR:
         action = "Check forge credentials before restarting (run: gh auth status)"
     line = (
@@ -785,6 +811,72 @@ def _validate_parent_issue(
     return reason
 
 
+def _resolve_loop_lock_session(
+    config: DispatcherConfig, runtime: _LoopRuntime
+) -> DispatchLockSession:
+    if runtime.open_lock is not None:
+        provided = runtime.open_lock(config)
+        if provided is not None:
+            return provided
+    repo_root = current_lock_repo_root()
+    if repo_root is None:
+        repo_root = resolve_lock_repo_root(Path(config.run_state_path).parent)
+    policy = getattr(config, "dispatch_remote_lock", "auto")
+    ttl_seconds = getattr(config, "dispatch_lock_ttl_seconds", 900)
+    return DispatchLockSession(
+        repository_root=repo_root,
+        parent_issue_number=config.parent_issue_number,
+        mode="loop",
+        policy=policy if isinstance(policy, str) else "auto",
+        ttl_seconds=ttl_seconds if isinstance(ttl_seconds, int) else 900,
+    )
+
+
+def _execute_loop_body(
+    config: DispatcherConfig,
+    options: DispatchLoopOptions,
+    run_cycle: Callable[[DispatcherConfig], CycleExecutionOutcome],
+    runtime: _LoopRuntime,
+    session: _LoopSession,
+    *,
+    lock_session: DispatchLockSession | None,
+) -> LoopStopReason:
+    with _interrupt_handlers(session.interrupt, runtime.stderr):
+        preflight = _validate_parent_issue(config, runtime, session)
+        if preflight is not None:
+            return preflight
+        return _run_cycles(
+            config,
+            options,
+            run_cycle,
+            runtime,
+            session,
+            lock_session=lock_session,
+        )
+
+
+def _run_with_local_lock(
+    config: DispatcherConfig,
+    options: DispatchLoopOptions,
+    run_cycle: Callable[[DispatcherConfig], CycleExecutionOutcome],
+    runtime: _LoopRuntime,
+    session: _LoopSession,
+) -> LoopStopReason:
+    lock = FileLock(
+        Path(config.run_state_path).with_suffix(".dispatch-loop.lock"), timeout=0.0
+    )
+    try:
+        lock.acquire()
+    except FileLockContentionError:
+        return LoopStopReason.LOCK_CONTENDED
+    try:
+        return _execute_loop_body(
+            config, options, run_cycle, runtime, session, lock_session=None
+        )
+    finally:
+        lock.release()
+
+
 def run_dispatch_loop(
     config: DispatcherConfig,
     options: DispatchLoopOptions,
@@ -798,24 +890,29 @@ def run_dispatch_loop(
         runtime.event_factory(),
         runtime.make_output(runtime.stderr),
     )
-    lock = FileLock(
-        Path(config.run_state_path).with_suffix(".dispatch-loop.lock"), timeout=0.0
-    )
+    lock_session = _resolve_loop_lock_session(config, runtime)
     try:
-        lock.acquire()
-    except FileLockContentionError:
+        use_remote = lock_session.acquire()
+    except DispatchLockError as exc:
+        session.lock_error_detail = str(exc)
         reason = LoopStopReason.LOCK_CONTENDED
     else:
-        try:
-            with _interrupt_handlers(session.interrupt, runtime.stderr):
-                preflight = _validate_parent_issue(config, runtime, session)
-                reason = (
-                    preflight
-                    if preflight is not None
-                    else _run_cycles(config, options, run_cycle, runtime, session)
+        if use_remote:
+            try:
+                reason = _execute_loop_body(
+                    config,
+                    options,
+                    run_cycle,
+                    runtime,
+                    session,
+                    lock_session=lock_session,
                 )
-        finally:
-            lock.release()
+            finally:
+                lock_session.release(
+                    warn_fn=lambda msg: print(msg, file=runtime.stderr, flush=True)
+                )
+        else:
+            reason = _run_with_local_lock(config, options, run_cycle, runtime, session)
     _summary(config, reason, session, runtime.monotonic() - session.started)
     if options.bell and session.output.policy.rich and runtime.stderr.isatty():
         print("\a", file=runtime.stderr, end="", flush=True)

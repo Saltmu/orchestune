@@ -45,6 +45,8 @@ RUNTIME_TUNING_KEYS: tuple[str, ...] = (
     "max_integration_timeout_retries",
     "integration_timeout_backoff_seconds",
     "remote_lease_ttl_seconds",
+    "dispatch_remote_lock",
+    "dispatch_lock_ttl_seconds",
     "integrate_only",
 )
 

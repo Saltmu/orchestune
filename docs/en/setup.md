@@ -362,10 +362,13 @@ The standard supported configuration is **one control executor at a time per tar
 - "Single executor" is a contract for the **control and integration plane (`dispatch` / `gc` / Integrator)**. Concurrent `dispatch` from multiple machines remains unsupported. In contrast, **execution workers** officially support **Pull participation from multiple machines or separate clones (`orchestune agent claim --next`)**, protected by Git ref CAS leases (`refs/orchestune/leases/issue-<N>`) and 3-layer distributed Footprint checks (local `active_worktrees`, remote leases, and open PR / `status:in-progress` fallback). Ordinary `claim`/`complete` also follow their existing ownership and state-lock contracts.
 - A periodically run `orchestune gc --apply` must be placed in the same serialization scope as dispatch (the same group on Actions). One-off operations such as `orchestune recover --apply` must be performed only after confirming that the control executor has stopped.
 - In configurations outside the contract (concurrent runs with independent state), launch reservations may be overwritten and the same task may be selected twice.
-- The run-state lock covers only the cycle part of `execute_cycle`. It does not cover the subsequent not-needed review polling, Integrator (including Semantic Review), parent Issue completion, or reporting. Serialization of the whole CLI is guaranteed operationally, by a single owner or an Actions group. The local lock does not protect the whole CLI.
-- During local continuous operation (`orchestune dispatch --apply --loop`), in addition to the existing per-cycle `run_state.lock`, an exclusive lock `.dispatch-loop.lock` (derived from `run_state_path` and resolved to the same file in the primary checkout even from a linked worktree) is held for the entire duration of the loop.
-  - **Protected scope**: A duplicate `orchestune dispatch --apply --loop` launch within the same local clone (including linked worktrees) is rejected immediately with exit code `2`. Because `run_state.lock` is not held while waiting between cycles, it does not block `orchestune agent claim` / `orchestune agent complete` / `orchestune status`.
-  - **Unprotected scope**: `.dispatch-loop.lock` cannot prevent concurrent execution with a GitHub Actions runner, a different clone, a different machine, or an external cron. **Disable the scheduled GitHub Actions dispatch workflow when running local `--loop`** (concurrent use is prohibited).
+- **Lock responsibility boundaries (3 layers)**:
+
+  | Lock layer | Target / scope | When used and role |
+  | --- | --- | --- |
+  | **Git ref remote exclusive lock** (`refs/orchestune/dispatch-locks/parent-issue-{N}`) | Across hosts (Cloud Run Jobs / GitHub Actions / local PCs) and between single-run `dispatch --apply` and `--loop` | Primary source of truth for preventing duplicate Dispatcher launches when `origin` is configured (`dispatch-remote-lock = "auto"` or `"required"`). Held via Git ref CAS with TTL renewal and released on exit (dry-run does not acquire it). |
+  | **`.dispatch-loop.lock`** (derived from `run_state_path`, resolved to the primary checkout even from linked worktrees) | Duplicate `orchestune dispatch --apply --loop` within the same local clone | Consolidated into the remote lock when `origin` is configured. Used **only as a local fallback** when `dispatch-remote-lock = "off"`, or when `dispatch-remote-lock = "auto"` in an offline / local-only repository without `origin` (rejects duplicate `--loop` with exit code `2`; cannot prevent concurrent runs with another clone, machine, or CI runner). |
+  | **`run_state.lock`** | Local `run_state.json` mutations on the same host | Local mutex preventing concurrent writes to `run_state.json` by `dispatch` / `claim` / `complete` / `gc` on the same host. Cannot be replaced by the remote lock and is therefore always retained. Because it is not held while `--loop` sleeps between cycles, it does not block `orchestune agent claim` / `orchestune agent complete` / `orchestune status`. |
 
 ### 6.2 Ownership Unit and Transfer
 
@@ -417,6 +420,23 @@ concurrency:
 - Register the target parents in the repository variable `ORCHESTUNE_PARENT_ISSUES` (whitespace-separated positive integers) and remove parents that are done. A parent given only through the manual `parent_issue` input is not re-run if its pending run is replaced. An invalid or duplicate value fails the run without starting any dispatch; an empty value ends successfully; a failure of one parent does not stop the remaining ones, and the run exits non-zero at the end.
 - Runs outside Actions (local CLI, Cloud Routine, external cron) cannot be stopped by this setup. Do not combine them, or transfer ownership first (see 6.2).
 - This repository does not enable the example itself.
+
+#### 6.3.2 Remote Exclusive Lock Operations (Cloud Run Jobs / GitHub Actions)
+
+When operating `orchestune dispatch --apply` (single-run or `--loop`) on Cloud Run Jobs, GitHub Actions, or across multiple hosts, configure the Git ref CAS remote exclusive lock (`refs/orchestune/dispatch-locks/parent-issue-{N}`) explicitly in `orchestune.toml`:
+
+```toml
+dispatch-remote-lock = "required"   # default: "auto"
+dispatch-lock-ttl-seconds = 900     # minimum: 60 (seconds)
+```
+
+- **Recommended setting**: Use `dispatch-remote-lock = "required"` on Cloud Run Jobs and GitHub Actions so missing `origin` or remote errors never fall back to a local lock. Keep `dispatch-lock-ttl-seconds = 900` (or adjust >= `60`) to match your phase duration; active runs automatically renew the lock at phase boundaries, cycle starts, and via background heartbeat whenever remaining TTL drops below `ttl_seconds / 2`.
+- **Automatic recovery after OOM / forced termination**: If a container or runner is killed abruptly without releasing the ref, the lock expires at `expires_at` and the next cycle automatically reclaims it via Git ref CAS takeover.
+- **Fail-Closed behavior**: On contention (`CONFLICT`), network/transport failure (`FAILED`), permission error (`DENIED`), corrupt payload (`CORRUPT`), or takeover detection during renew (`OWNER_MISMATCH` / `ALREADY_ABSENT`), Orchestune **never silently falls back to `.dispatch-loop.lock`** and exits immediately with code `2`.
+- **`holder_id` resolution order**: Recorded in the lock payload for diagnostics without secrets, resolved in order:
+  1. `CLOUD_RUN_EXECUTION`
+  2. `GITHUB_RUN_ID` + `GITHUB_RUN_ATTEMPT` (`gha-<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>`, or `gha-<GITHUB_RUN_ID>` if attempt is unset)
+  3. `<hostname>-<PID>`
 
 ### 6.4 Migrating Existing Installations
 
