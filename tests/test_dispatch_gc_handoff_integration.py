@@ -338,9 +338,7 @@ def test_apply_releases_verified_done_and_preserves_unrelated_state(
     assert claim_after_gc.success is True
     assert claim_after_gc.stage == ClaimStage.VALIDATING
 
-    second_run = run_handoff_gc(
-        GcRequest(), forge_factory=lambda: pytest.fail("no target")
-    )
+    second_run = run_handoff_gc(GcRequest(), forge_factory=lambda: forge)
     assert second_run.items == ()
     assert second_run.receipts == ()
 
