@@ -325,10 +325,30 @@ class TestSchedulingAndLeaseBatchOptimizations:
 
         select_calls = []
 
+        from orchestune.dispatch.scoring import (
+            SCHEDULING_MODE_CRITICAL_PATH,
+            SchedulingDecision,
+            ScoreComponents,
+        )
+
         def fake_select(cands):
             select_calls.append([t.issue_number for t in cands])
+            selected_cands = list(cands[:2])
+            selected_ids = {t.issue_number for t in selected_cands}
+            decs = [
+                SchedulingDecision(
+                    t.issue_number,
+                    t.subtask_id,
+                    SCHEDULING_MODE_CRITICAL_PATH,
+                    1.0 if t.issue_number in selected_ids else 0.0,
+                    ScoreComponents(),
+                    selected=t.issue_number in selected_ids,
+                    reason="" if t.issue_number in selected_ids else "quota-exhausted",
+                )
+                for t in cands
+            ]
             return SchedulingResult(
-                selected=list(cands[:2]), decisions=[], quota_slots_available=2
+                selected=selected_cands, decisions=decs, quota_slots_available=2
             )
 
         def fake_launch(selected, _bases, _cands):
@@ -389,6 +409,9 @@ class TestSchedulingAndLeaseBatchOptimizations:
         ):
             res = run_scheduling_phase(ctx, ExternalLockScanResult([], []), [])
         assert [t.issue_number for t in res.selected] == [2, 3], f"skips={res.skips}"
+        decisions_by_issue = {d.issue_number: d for d in res.decisions}
+        assert decisions_by_issue[3].selected is True
+        assert decisions_by_issue[3].reason == ""
         assert mock_origin.call_count == 1
 
         # Unknown outcome must NOT backfill

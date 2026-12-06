@@ -721,6 +721,42 @@ def _stack_bases(task_to_base_branch: Mapping[int, str]) -> tuple[StackBase, ...
     )
 
 
+def _merge_backfill_decisions(
+    decisions: list[SchedulingDecision] | None,
+    next_decisions: Sequence[SchedulingDecision],
+    batch_ids: set[int],
+) -> None:
+    if decisions is None or not batch_ids:
+        return
+    by_issue = {
+        d.issue_number: d for d in next_decisions if d.issue_number in batch_ids
+    }
+    if not by_issue:
+        return
+    for idx, existing in enumerate(decisions):
+        if existing.issue_number in by_issue:
+            decisions[idx] = by_issue.pop(existing.issue_number)
+    decisions.extend(by_issue.values())
+
+
+def _next_backfill_batch(
+    ctx: CycleContext,
+    candidate_tasks: Sequence[TaskMetadata],
+    attempted_issues: set[int],
+    vacated: int,
+    decisions: list[SchedulingDecision] | None,
+) -> list[TaskMetadata]:
+    remaining = [t for t in candidate_tasks if t.issue_number not in attempted_issues]
+    if not remaining:
+        return []
+    next_scheduling = ctx.select_tasks(tuple(remaining))
+    batch = list(next_scheduling.selected)[:vacated]
+    _merge_backfill_decisions(
+        decisions, next_scheduling.decisions, {t.issue_number for t in batch}
+    )
+    return batch
+
+
 def _execute_scheduling_launches(
     ctx: CycleContext,
     scheduling: SchedulingResult,
@@ -729,6 +765,7 @@ def _execute_scheduling_launches(
     skips: list[SkipRecord],
     *,
     origin_available: bool | None = None,
+    decisions: list[SchedulingDecision] | None = None,
 ) -> tuple[list[TaskMetadata], dict[int, str], Mapping[int, str] | None]:
     stack_bases = _stack_bases(task_to_base_branch)
     if not ctx.config.apply:
@@ -763,12 +800,11 @@ def _execute_scheduling_launches(
         )
         if vacated <= 0 or round_idx >= _MAX_BACKFILL_ROUNDS:
             break
-        remaining = [
-            t for t in candidate_tasks if t.issue_number not in attempted_issues
-        ]
-        if not remaining:
+        batch = _next_backfill_batch(
+            ctx, candidate_tasks, attempted_issues, vacated, decisions
+        )
+        if not batch:
             break
-        batch = list(ctx.select_tasks(tuple(remaining)).selected)[:vacated]
     _finalize_push_leases(ctx, all_acquired, all_selected)
     return all_selected, all_acquired, all_failure_reasons
 
@@ -843,6 +879,7 @@ def run_scheduling_phase(
         candidate_tasks,
         skips,
         origin_available=origin_available,
+        decisions=decisions,
     )
     return _build_scheduling_phase_result(
         ctx, selected, slots, decisions, failure_reasons, skips
