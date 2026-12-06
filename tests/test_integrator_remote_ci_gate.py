@@ -741,3 +741,106 @@ class TestRemoteCiMultiCyclePassAndNonFF:
         assert r2["status"] == IntegrationStatus.SUCCESS
         assert r2["merged"] == ["T1"]
         forge.delete_branch.assert_called_with(pr_holder["head_ref"])
+
+    def test_transient_check_query_error_persists_resumable_state(
+        self, tmp_path: Path
+    ) -> None:
+        from orchestune.integrator import RemoteCiGateStep
+        from orchestune.review.semantic_gate import (
+            ChildSourceRef,
+            IntegrationAttemptIdentity,
+        )
+
+        forge = MagicMock()
+        forge.get_pull_request.return_value = PrRecord(
+            number=901,
+            head_ref="integration/temp-parent-issue-10-abc",
+            changed_files=("a.txt",),
+            base_ref="parent/issue-10",
+            is_cross_repository=False,
+            head_sha="d" * 40,
+            state="OPEN",
+            created_at=datetime.now(UTC).isoformat(),
+        )
+        forge.list_commit_checks.side_effect = RuntimeError("transient 502")
+        cfg = IntegratorConfig(
+            parent_issue_number=10,
+            repository_root=tmp_path,
+            apply=True,
+            ci_evidence_source="remote",
+            required_ci_checks=("ci",),
+            forge=forge,
+        )
+        ctx = IntegrationContext(
+            config=cfg,
+            repository_root=tmp_path,
+            original_root=tmp_path,
+            base_branch=cfg.base_branch,
+            temp_branch="integration/temp-parent-issue-10-abc",
+            merged_tasks=["T1"],
+            integration_pr_number=901,
+            attempt_identity=IntegrationAttemptIdentity.create(
+                10, "b" * 40, (ChildSourceRef(101, "T1", "c" * 40),)
+            ),
+        )
+        report = RemoteCiGateStep().execute(ctx)
+        assert report["status"] == IntegrationStatus.FAILURE
+        assert ctx.remote_ci_pending_recorded is True
+        forge.add_comment.assert_called_once()
+        assert "orchestune-remote-ci-state:v1" in forge.add_comment.call_args[0][1]
+
+    def test_adopted_branch_checks_out_verified_pr_head(self, tmp_path: Path) -> None:
+        from orchestune.integrator import RemoteCiGateStep
+        from orchestune.review.semantic_gate import (
+            ChildSourceRef,
+            IntegrationAttemptIdentity,
+        )
+
+        forge = MagicMock()
+        forge.get_pull_request.return_value = PrRecord(
+            number=902,
+            head_ref="integration/temp-parent-issue-10-abc",
+            changed_files=("a.txt",),
+            base_ref="parent/issue-10",
+            is_cross_repository=False,
+            head_sha="e" * 40,
+            state="OPEN",
+            created_at=datetime.now(UTC).isoformat(),
+        )
+        forge.list_commit_checks.return_value = (
+            CommitCheck("ci", "check_run", True, "success", "https://example.com/ok"),
+        )
+        cfg = IntegratorConfig(
+            parent_issue_number=10,
+            repository_root=tmp_path,
+            apply=True,
+            ci_evidence_source="remote",
+            required_ci_checks=("ci",),
+            forge=forge,
+        )
+        ctx = IntegrationContext(
+            config=cfg,
+            repository_root=tmp_path,
+            original_root=tmp_path,
+            base_branch=cfg.base_branch,
+            temp_branch="integration/temp-parent-issue-10-abc",
+            attempt_base_sha="b" * 40,
+            merged_tasks=["T1"],
+            integration_pr_number=902,
+            reuse_existing_temp_branch=False,
+            attempt_identity=IntegrationAttemptIdentity.create(
+                10, "b" * 40, (ChildSourceRef(101, "T1", "c" * 40),)
+            ),
+        )
+        with (
+            patch.object(remote_ci_gate_mod, "run_git") as mock_git,
+            patch.object(
+                remote_ci_gate_mod, "checkout_verified_attempt_head", return_value=True
+            ) as mock_checkout,
+        ):
+            mock_git.return_value = MagicMock(stdout="f" * 40 + "\n")
+            report = RemoteCiGateStep().execute(ctx)
+
+        assert report["status"] == IntegrationStatus.SUCCESS
+        mock_checkout.assert_called_once()
+        assert mock_checkout.call_args[0][2] == "e" * 40

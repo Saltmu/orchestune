@@ -113,6 +113,8 @@ class RemoteCiGateStep(IntegrationComponent):
         self, ctx: IntegrationContext, required: tuple[str, ...]
     ) -> IntegrationReport:
         assert ctx.integration_pr_number is not None
+        pr_head_sha = ""
+        pr_created_at = ""
         try:
             pr = ctx.forge.get_pull_request(ctx.integration_pr_number)
             if not pr.head_sha:
@@ -120,8 +122,28 @@ class RemoteCiGateStep(IntegrationComponent):
                     ctx,
                     f"Integration PR #{ctx.integration_pr_number} has no head_sha",
                 )
+            pr_head_sha = pr.head_sha
+            pr_created_at = pr.created_at
             checks = ctx.forge.list_commit_checks(pr.head_sha)
         except Exception as error:  # noqa: BLE001 - boundary: fail closed on PR/check query error
+            if not ctx.remote_ci_pending_recorded:
+                fallback_sha = (
+                    pr_head_sha
+                    or run_git(
+                        ["rev-parse", "HEAD"],
+                        cwd=ctx.repository_root,
+                        check=False,
+                    ).stdout.strip()
+                )
+                if fallback_sha:
+                    try:
+                        now = datetime.now(UTC)
+                        started_at = self._resolve_started_at(
+                            ctx.remote_ci_started_at, pr_created_at, now
+                        )
+                        self._record_pending_state(ctx, fallback_sha, started_at)
+                    except Exception:  # noqa: BLE001 - boundary: best-effort state persistence before returning query error
+                        pass
             return {
                 "status": IntegrationStatus.FAILURE,
                 "error": f"Failed to query remote CI checks for PR #{ctx.integration_pr_number}: {error}",
@@ -138,19 +160,23 @@ class RemoteCiGateStep(IntegrationComponent):
 
     @staticmethod
     def _handle_passed(ctx: IntegrationContext, head_sha: str) -> IntegrationReport:
-        if ctx.reuse_existing_temp_branch and ctx.attempt_identity is not None:
-            verified = checkout_verified_attempt_head(
-                ctx.repository_root,
-                ctx.temp_branch,
-                head_sha,
-                ctx.attempt_base_sha,
-                ctx.attempt_identity.child_sources,
-            )
-            if not verified:
-                return {
-                    "status": IntegrationStatus.REVIEW_GATE_BLOCKED,
-                    "error": "failed to verify remote CI checked-out PR head",
-                }
+        if ctx.attempt_identity is not None:
+            local_head = run_git(
+                ["rev-parse", "HEAD"], cwd=ctx.repository_root, check=False
+            ).stdout.strip()
+            if ctx.reuse_existing_temp_branch or local_head != head_sha:
+                verified = checkout_verified_attempt_head(
+                    ctx.repository_root,
+                    ctx.temp_branch,
+                    head_sha,
+                    ctx.attempt_base_sha,
+                    ctx.attempt_identity.child_sources,
+                )
+                if not verified:
+                    return {
+                        "status": IntegrationStatus.REVIEW_GATE_BLOCKED,
+                        "error": "failed to verify remote CI checked-out PR head",
+                    }
         return {"status": IntegrationStatus.SUCCESS}
 
     def _handle_pending_or_missing(
@@ -170,30 +196,37 @@ class RemoteCiGateStep(IntegrationComponent):
             return self._fail_closed(
                 ctx, self._format_timeout_reason(evaluation, timeout)
             )
-        if (
-            not ctx.remote_ci_pending_recorded
-            and ctx.attempt_identity is not None
-            and ctx.integration_pr_number is not None
-        ):
-            started_iso = started_at.isoformat()
-            state = RemoteCiAttemptStateV1(
-                attempt_id=ctx.attempt_identity.attempt_id,
-                parent_issue_number=ctx.attempt_identity.parent_issue_number,
-                pr_number=ctx.integration_pr_number,
-                base_sha=ctx.attempt_identity.base_sha,
-                head_sha=head_sha,
-                child_sources=ctx.attempt_identity.child_sources,
-                started_at=started_iso,
-            )
-            ctx.forge.add_comment(
-                ctx.integration_pr_number, format_remote_ci_state_marker(state)
-            )
-            ctx.remote_ci_started_at = started_iso
-            ctx.remote_ci_pending_recorded = True
+        self._record_pending_state(ctx, head_sha, started_at)
         return {
             "status": IntegrationStatus.REMOTE_CI_PENDING,
             "integration_pr_number": ctx.integration_pr_number,
         }
+
+    @staticmethod
+    def _record_pending_state(
+        ctx: IntegrationContext, head_sha: str, started_at: datetime
+    ) -> None:
+        if (
+            ctx.remote_ci_pending_recorded
+            or ctx.attempt_identity is None
+            or ctx.integration_pr_number is None
+        ):
+            return
+        started_iso = started_at.isoformat()
+        state = RemoteCiAttemptStateV1(
+            attempt_id=ctx.attempt_identity.attempt_id,
+            parent_issue_number=ctx.attempt_identity.parent_issue_number,
+            pr_number=ctx.integration_pr_number,
+            base_sha=ctx.attempt_identity.base_sha,
+            head_sha=head_sha,
+            child_sources=ctx.attempt_identity.child_sources,
+            started_at=started_iso,
+        )
+        ctx.forge.add_comment(
+            ctx.integration_pr_number, format_remote_ci_state_marker(state)
+        )
+        ctx.remote_ci_started_at = started_iso
+        ctx.remote_ci_pending_recorded = True
 
     @staticmethod
     def _resolve_started_at(
