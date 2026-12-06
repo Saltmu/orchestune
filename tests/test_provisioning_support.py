@@ -134,6 +134,11 @@ class FakeForge:
     def get_issue_labels(self, issue_number: int | str) -> tuple[str, ...]:
         return tuple(self.issues[int(issue_number)]["labels"])
 
+    def get_issue_state_and_labels(
+        self, issue_number: int | str
+    ) -> tuple[str, tuple[str, ...]]:
+        return (self.get_issue_state(issue_number), self.get_issue_labels(issue_number))
+
     def find_open_issues_by_exact_title(self, title: str) -> list[IssueRecord]:
         return [
             IssueRecord(

@@ -1182,3 +1182,51 @@ class TestListNoticeTrustedAuthors:
 
         with pytest.raises(subprocess.CalledProcessError):
             forge.list_notice_trusted_authors()
+
+
+class TestGetIssueStateAndLabels:
+    """#2226: batch state+labels lookup in a single gh issue view call."""
+
+    def test_returns_state_and_labels_in_single_call(self, forge: GitHubForge, gh_run):
+        gh_run.stdout(
+            json.dumps(
+                {
+                    "state": "OPEN",
+                    "labels": [
+                        {"name": "status:queued"},
+                        {"name": "priority:high"},
+                    ],
+                }
+            )
+        )
+
+        state, labels = forge.get_issue_state_and_labels(181)
+
+        assert state == "OPEN"
+        assert labels == ("status:queued", "priority:high")
+        gh_run.assert_called_once()
+        assert gh_run.call_args.args[0] == [
+            "gh",
+            "issue",
+            "view",
+            "181",
+            "--json",
+            "state,labels",
+        ]
+
+    def test_returns_closed_with_empty_labels(self, forge: GitHubForge, gh_run):
+        gh_run.stdout('{"state": "CLOSED", "labels": []}')
+
+        assert forge.get_issue_state_and_labels(181) == ("CLOSED", ())
+
+    def test_defaults_missing_state_to_open(self, forge: GitHubForge, gh_run):
+        gh_run.stdout('{"labels": [{"name": "bug"}]}')
+
+        assert forge.get_issue_state_and_labels(181) == ("OPEN", ("bug",))
+
+    def test_rejects_invalid_issue_number_before_calling_gh(
+        self, forge: GitHubForge, gh_run
+    ):
+        with pytest.raises(ValueError):
+            forge.get_issue_state_and_labels("181; rm -rf /")
+        gh_run.assert_not_called()

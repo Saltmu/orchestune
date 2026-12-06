@@ -169,6 +169,11 @@ class FakeForge(EventCommentForgeMixin):
         issue = self.issues.get(num)
         return issue.labels if issue else ()
 
+    def get_issue_state_and_labels(
+        self, issue_number: int | str
+    ) -> tuple[str, tuple[str, ...]]:
+        return (self.get_issue_state(issue_number), self.get_issue_labels(issue_number))
+
     def list_issues_by_label(
         self, label: str, state: str = "open", limit: int = 1000
     ) -> list[IssueRecord]:

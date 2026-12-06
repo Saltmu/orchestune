@@ -66,7 +66,9 @@ def _list_remote_temp_refs(root: Path, forge: Forge) -> tuple[str, set[str]] | N
             cwd=root,
             check=True,
         )
-        protected_heads = {pr.head_ref for pr in forge.list_open_prs()}
+        protected_heads = {
+            pr.head_ref for pr in forge.list_open_prs(include_files=False)
+        }
         return refs.stdout, protected_heads
     except Exception as error:  # noqa: BLE001 - boundary: remote-ref enumeration failure prevents unsafe branch reclamation
         print(

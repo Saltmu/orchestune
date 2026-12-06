@@ -354,3 +354,33 @@ class TestGraphQLPathUnchanged:
             "--json",
             "state",
         ]
+
+
+class TestGetIssueStateAndLabelsFallback:
+    """#2226: REST fallback for get_issue_state_and_labels."""
+
+    def test_graphql_403_falls_back_to_single_rest_fetch_and_remembers(
+        self, forge: GitHubForge, fake_gh
+    ):
+        fake = fake_gh(
+            rest={
+                ISSUE_PATH: _issue(
+                    state="closed",
+                    labels=[{"name": "status:done"}, {"name": "priority:high"}],
+                )
+            }
+        )
+
+        assert forge.get_issue_state_and_labels(42) == (
+            "CLOSED",
+            ("status:done", "priority:high"),
+        )
+        assert len(fake.non_api_calls) == 1
+        assert len(fake.calls) == 2
+
+        assert forge.get_issue_state_and_labels(42) == (
+            "CLOSED",
+            ("status:done", "priority:high"),
+        )
+        assert len(fake.non_api_calls) == 1
+        assert len(fake.calls) == 3

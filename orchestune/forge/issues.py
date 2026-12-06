@@ -43,6 +43,17 @@ def _is_not_found(exc: subprocess.CalledProcessError) -> bool:
     return "404" in detail or "not found" in detail
 
 
+def _parse_state_and_labels(raw: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
+    return (str(raw.get("state", "OPEN")), issues_rest.issue_labels(raw))
+
+
+def _fetch_state_and_labels_rest(
+    run: GhRunner, number: int
+) -> tuple[str, tuple[str, ...]]:
+    raw = issues_rest.fetch_issue(run, number)
+    return (issues_rest.issue_state(raw), issues_rest.issue_labels(raw))
+
+
 class GitHubIssueMixin(
     GitHubIssueCommentMixin, GitHubIssueRelationshipMixin, GraphQLFallbackMixin
 ):
@@ -150,6 +161,21 @@ class GitHubIssueMixin(
             lambda: issues_rest.issue_labels(
                 issues_rest.fetch_issue(self._run, number)
             ),
+        )
+
+    def get_issue_state_and_labels(
+        self, issue_number: int | str
+    ) -> tuple[str, tuple[str, ...]]:
+        number = validate_issue_number(issue_number)
+        return self._graphql_or_rest(
+            lambda: _parse_state_and_labels(
+                json.loads(
+                    self._run(
+                        ["gh", "issue", "view", str(number), "--json", "state,labels"]
+                    )
+                )
+            ),
+            lambda: _fetch_state_and_labels_rest(self._run, number),
         )
 
     def create_issue(self, title: str, body: str, labels: Sequence[str] = ()) -> int:
