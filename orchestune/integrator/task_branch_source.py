@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from orchestune.branch_naming import (
@@ -10,7 +10,7 @@ from orchestune.branch_naming import (
     build_task_branch_name,
 )
 from orchestune.forge import Forge
-from orchestune.infra.git_cli import fetch_remote_branch, resolve_commit_sha
+from orchestune.infra.git_cli import fetch_remote_branch, resolve_commit_sha, run_git
 from orchestune.issue_parsing import effective_parent_number
 from orchestune.merge_evidence import identity_status, is_after_reopen
 from orchestune.models import PrRecord, Task
@@ -23,6 +23,7 @@ from orchestune.task_branch_resolution import (
     is_commit_oid,
     probe_canonical_state,
 )
+from orchestune.validation import validate_ref_name
 
 
 class TaskBranchSource:
@@ -37,6 +38,59 @@ class TaskBranchSource:
         self.repository_root = repository_root
         self.forge = forge
         self.branch_resolver = branch_resolver
+        self._resolve_cache: dict[
+            tuple[int, str, str],
+            tuple[TaskBranchResolution, bool, str | None, str],
+        ] = {}
+        self._fetched_tips: dict[str, str] = {}
+
+    def clear_cache(self) -> None:
+        """Reset cycle-scoped branch resolution and fetched-tip caches."""
+        self._resolve_cache.clear()
+        self._fetched_tips.clear()
+
+    def prefetch_branches(self, branches: Sequence[str]) -> None:
+        """未取得の候補ブランチを単一の `git fetch` でまとめて取得し `_fetched_tips` を温める。"""
+        unique: list[str] = []
+        seen: set[str] = set()
+        for branch in branches:
+            if not branch or branch in seen or branch in self._fetched_tips:
+                continue
+            try:
+                validate_ref_name(branch)
+            except ValueError:
+                continue
+            seen.add(branch)
+            unique.append(branch)
+        if not unique:
+            return
+        refspecs = [
+            f"+refs/heads/{branch}:refs/remotes/origin/{branch}" for branch in unique
+        ]
+        try:
+            result = run_git(
+                ["fetch", "--no-tags", "origin", *refspecs],
+                cwd=self.repository_root,
+                check=False,
+            )
+        except OSError:
+            return
+        if result.returncode != 0:
+            return
+        for branch in unique:
+            try:
+                sha = resolve_commit_sha(self.repository_root, f"origin/{branch}")
+            except (subprocess.CalledProcessError, ValueError, OSError):
+                continue
+            if sha:
+                self._fetched_tips[branch] = sha
+
+    def prefetch_tasks(self, tasks: Sequence[Task]) -> None:
+        branches = [
+            build_task_branch_name(task.issue_number, task.subtask_id) for task in tasks
+        ]
+        if len(branches) >= 2:
+            self.prefetch_branches(branches)
 
     def fetch_task_branch(
         self, branch_name: str, base_branch: str
@@ -84,12 +138,18 @@ class TaskBranchSource:
             return False, False, None, f"Failed to fetch branch: {fetch_error}"
 
     def fetch_branch_tip(self, branch_name: str) -> tuple[str | None, str]:
+        cached = self._fetched_tips.get(branch_name)
+        if cached is not None:
+            return cached, ""
         try:
             remote_ref = fetch_remote_branch(self.repository_root, branch_name)
-            return resolve_commit_sha(self.repository_root, remote_ref), ""
+            sha = resolve_commit_sha(self.repository_root, remote_ref)
         except (subprocess.CalledProcessError, ValueError, OSError) as error:
             detail = getattr(error, "stderr", None) or str(error)
             return None, f"Failed to fetch branch: {detail}"
+        if sha is not None:
+            self._fetched_tips[branch_name] = sha
+        return sha, ""
 
     def canonical_state(self, canonical_branch: str) -> CanonicalBranchState:
         state = probe_canonical_state(canonical_branch, self.forge.branch_exists)
@@ -117,6 +177,25 @@ class TaskBranchSource:
             return None
 
     def resolve_and_fetch(
+        self, task: Task, base_branch: str
+    ) -> tuple[TaskBranchResolution | None, bool, str | None, str]:
+        key = (task.issue_number, task.subtask_id, base_branch)
+        cached = self._resolve_cache.get(key)
+        if cached is not None:
+            return cached
+        resolution, already_merged, source_sha, error = (
+            self._resolve_and_fetch_uncached(task, base_branch)
+        )
+        if resolution is not None and source_sha is not None:
+            self._resolve_cache[key] = (
+                resolution,
+                already_merged,
+                source_sha,
+                error,
+            )
+        return resolution, already_merged, source_sha, error
+
+    def _resolve_and_fetch_uncached(
         self, task: Task, base_branch: str
     ) -> tuple[TaskBranchResolution | None, bool, str | None, str]:
         canonical = build_task_branch_name(task.issue_number, task.subtask_id)

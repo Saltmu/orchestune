@@ -58,6 +58,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "integrator.parent_completion",
             "integrator.remote_ci_gate",
             "integrator.review_gate",
+            "integrator.step_preflight",
             "integrator.steps",
             "integrator.types",
             "maintenance",

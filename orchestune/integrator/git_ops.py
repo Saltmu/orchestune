@@ -143,6 +143,11 @@ class IntegrationMerger:
             repository_root, self.forge, self.branch_resolver
         )
 
+    def attach_branch_source(self, branch_source: TaskBranchSource) -> None:
+        """Reuse an existing cycle-scoped TaskBranchSource synced to this worktree."""
+        self._branches = branch_source
+        self._branches.repository_root = self.repository_root
+
     def create_temp_branch(
         self, temp_branch: str, base_branch: str, apply: bool
     ) -> bool:
@@ -504,6 +509,21 @@ class IntegrationMerger:
                 file=sys.stderr,
             )
 
+    def _prefetchable_tasks(
+        self,
+        tasks: list[Task],
+        dependency_states: DependencyIntegrationStates | None,
+    ) -> list[Task]:
+        pending_ids = {task.subtask_id for task in tasks if task.subtask_id}
+        eligible: list[Task] = []
+        for task in tasks:
+            if any(dep in pending_ids for dep in task.depends_on):
+                continue
+            if self._check_task_blocking(task, set(), dependency_states):
+                continue
+            eligible.append(task)
+        return eligible
+
     def merge_and_test_tasks(
         self,
         sorted_done_tasks: list[Task],
@@ -518,6 +538,12 @@ class IntegrationMerger:
         if apply:
             self.ensure_git_identity()
             self.ensure_full_history(base_branch)
+            if len(sorted_done_tasks) >= 2:
+                prefetchable = self._prefetchable_tasks(
+                    sorted_done_tasks, dependency_states
+                )
+                if len(prefetchable) >= 2:
+                    self._branches.prefetch_tasks(prefetchable)
         self._merge_task_list(
             sorted_done_tasks,
             base_branch,
