@@ -236,7 +236,9 @@ class TestCollectChildSummaries:
         self.forge = fake_forge
 
     def test_matches_a_merged_subtask_pr_by_closing_reference(self):
-        self.forge.list_prs.return_value = [_subtask_pr(201, head_ref="feature/x")]
+        self.forge.list_merged_prs_for_base.return_value = [
+            _subtask_pr(201, head_ref="feature/x")
+        ]
 
         summaries = collect_child_summaries(self.forge, 100, [_child(101)])
 
@@ -244,7 +246,7 @@ class TestCollectChildSummaries:
 
     def test_matches_a_merged_subtask_pr_by_head_branch_name(self):
         """エージェントが`Closes`記法を書かずに起票したPRでも解決できること。"""
-        self.forge.list_prs.return_value = [
+        self.forge.list_merged_prs_for_base.return_value = [
             _subtask_pr(201, head_ref="claude/issue-101-task-a", closes=())
         ]
 
@@ -253,7 +255,9 @@ class TestCollectChildSummaries:
         assert summaries[0].pr_numbers == (201,)
 
     def test_ignores_a_pr_that_is_not_merged(self):
-        self.forge.list_prs.return_value = [_subtask_pr(201, state="OPEN")]
+        self.forge.list_merged_prs_for_base.return_value = [
+            _subtask_pr(201, state="OPEN")
+        ]
 
         summaries = collect_child_summaries(self.forge, 100, [_child(101)])
 
@@ -262,7 +266,7 @@ class TestCollectChildSummaries:
     def test_ignores_a_cross_repository_pr(self):
         """#684と同じfail closed方針: forkのPRを「このIssueのPR」として
         権威ある体裁で最終統合PR本文へ書き込ませない。"""
-        self.forge.list_prs.return_value = [
+        self.forge.list_merged_prs_for_base.return_value = [
             _subtask_pr(666, is_cross_repository=True),
             _subtask_pr(667, is_cross_repository=None),
         ]
@@ -272,7 +276,7 @@ class TestCollectChildSummaries:
         assert summaries[0].pr_numbers == ()
 
     def test_ignores_a_pr_targeting_another_parent_branch(self):
-        self.forge.list_prs.return_value = [
+        self.forge.list_merged_prs_for_base.return_value = [
             _subtask_pr(201, base_ref="parent/issue-200")
         ]
 
@@ -285,7 +289,7 @@ class TestCollectChildSummaries:
     ):
         """#998: Issueコメントが宣言の正本。サブタスクPRがあっても、その
         PRコメントは読まず、常に子Issue自身のコメント欄から解決する。"""
-        self.forge.list_prs.return_value = [
+        self.forge.list_merged_prs_for_base.return_value = [
             _subtask_pr(201, review_decision="APPROVED")
         ]
         record = OutcomeRecord(
@@ -303,7 +307,7 @@ class TestCollectChildSummaries:
         assert summaries[0].review == "done (codex / approved / 2ラウンド)"
 
     def test_falls_back_to_the_outcome_record_on_the_child_issue(self):
-        self.forge.list_prs.return_value = []
+        self.forge.list_merged_prs_for_base.return_value = []
         record = OutcomeRecord(result="not-needed", issue=101)
         self.forge.list_comments.side_effect = lambda number: (
             [_outcome_comment(record)] if number == 101 else []
@@ -318,7 +322,7 @@ class TestCollectChildSummaries:
         Issueのコメント欄には別タスクのOutcome Recordが載りうる。`issue`は
         契約上の識別子なので、一致しないレコードをこの子Issueのレビュー結果
         として表示してはならない。"""
-        self.forge.list_prs.return_value = [
+        self.forge.list_merged_prs_for_base.return_value = [
             _subtask_pr(201, review_decision="APPROVED")
         ]
         foreign = OutcomeRecord(result="done", issue=999, pr=201)
@@ -337,7 +341,7 @@ class TestCollectChildSummaries:
         常に`pr_number=None`で`_identifies_child`を呼ぶ（該当PRのコメント欄を
         読むことがなくなったため、レコードの`pr`とマッチさせる相手がいない）。
         したがって`issue`さえ一致すれば`pr`の値によらず採用される。"""
-        self.forge.list_prs.return_value = [
+        self.forge.list_merged_prs_for_base.return_value = [
             _subtask_pr(201, review_decision="APPROVED")
         ]
         record = OutcomeRecord(result="done", issue=101, pr=999)
@@ -355,7 +359,7 @@ class TestCollectChildSummaries:
         その1つ前がこの子の正しいレコード」というコメント欄で、パーサが先に
         最新1件へ絞ってしまうため正しいレコードが検討されずに捨てられる。
         絞り込みを先に行い「この子を指すレコードのうち最新」を選ぶこと。"""
-        self.forge.list_prs.return_value = [
+        self.forge.list_merged_prs_for_base.return_value = [
             _subtask_pr(201, review_decision="APPROVED")
         ]
         mine = OutcomeRecord(
@@ -381,7 +385,7 @@ class TestCollectChildSummaries:
     def test_accepts_an_outcome_record_that_omits_the_pr_field(self):
         """境界: `pr`は任意フィールドなので、未設定を不一致として弾かない
         （弾くと`pr`を省略した正当なレコードが全て失われる）。"""
-        self.forge.list_prs.return_value = [_subtask_pr(201)]
+        self.forge.list_merged_prs_for_base.return_value = [_subtask_pr(201)]
         record = OutcomeRecord(result="done", issue=101)
         self.forge.list_comments.side_effect = lambda number: (
             [_outcome_comment(record)] if number == 101 else []
@@ -393,7 +397,7 @@ class TestCollectChildSummaries:
 
     def test_rejects_a_foreign_outcome_record_on_the_child_issue_itself(self):
         """同(P2): 子Issue側のコメントに載った別タスクのレコードも弾く。"""
-        self.forge.list_prs.return_value = []
+        self.forge.list_merged_prs_for_base.return_value = []
         foreign = OutcomeRecord(result="done", issue=999)
         self.forge.list_comments.return_value = [_outcome_comment(foreign)]
 
@@ -402,7 +406,7 @@ class TestCollectChildSummaries:
         assert summaries[0].review == ""
 
     def test_blocked_outcome_reports_its_reason(self):
-        self.forge.list_prs.return_value = []
+        self.forge.list_merged_prs_for_base.return_value = []
         record = OutcomeRecord(
             result="blocked", issue=101, reason="base-branch-red", attempt=3
         )
@@ -413,7 +417,7 @@ class TestCollectChildSummaries:
         assert summaries[0].review == "blocked (base-branch-red)"
 
     def test_falls_back_to_the_pr_review_decision_without_an_outcome_record(self):
-        self.forge.list_prs.return_value = [
+        self.forge.list_merged_prs_for_base.return_value = [
             _subtask_pr(201, review_decision="APPROVED")
         ]
         self.forge.list_comments.return_value = []
@@ -423,7 +427,7 @@ class TestCollectChildSummaries:
         assert summaries[0].review == "APPROVED"
 
     def test_review_is_empty_when_no_signal_is_available(self):
-        self.forge.list_prs.return_value = []
+        self.forge.list_merged_prs_for_base.return_value = []
         self.forge.list_comments.return_value = []
 
         summaries = collect_child_summaries(self.forge, 100, [_child(101)])
@@ -446,7 +450,9 @@ class TestCollectChildSummaries:
         再利用PRでは`if summaries`を通過して投稿済みの正しい表を上書きし、
         新規PRでは誤情報をそのまま掲載してしまう。行を作らないことで
         既存の縮退ガード（テーブル省略・本文非更新）へ倒す。"""
-        self.forge.list_prs.side_effect = RuntimeError("transient API failure")
+        self.forge.list_merged_prs_for_base.side_effect = RuntimeError(
+            "transient API failure"
+        )
 
         summaries = collect_child_summaries(self.forge, 100, [_child(101)])
 
@@ -459,7 +465,7 @@ class TestCollectChildSummaries:
         `if summaries`ガードを通過するため、再利用PRでは投稿済みの正しい
         レビュー結果を劣化した内容で上書きしてしまう。`list_prs`失敗時と同じく
         一覧ごと省略する。"""
-        self.forge.list_prs.return_value = [
+        self.forge.list_merged_prs_for_base.return_value = [
             _subtask_pr(201, review_decision="APPROVED")
         ]
         self.forge.list_comments.side_effect = RuntimeError("transient API failure")
@@ -473,7 +479,7 @@ class TestCollectChildSummaries:
         マージ済みサブタスクPRがあっても採用されるレコードは変わらない
         （旧来のPR番号大小比較は廃止）。表示欄（`pr_numbers`）には引き続き
         マッチした全PRが昇順で並ぶ。"""
-        self.forge.list_prs.return_value = [
+        self.forge.list_merged_prs_for_base.return_value = [
             _subtask_pr(201, head_ref="claude/issue-101-task-a"),
             _subtask_pr(205, head_ref="claude/issue-101-task-a-retry"),
         ]
@@ -496,7 +502,7 @@ class TestCollectChildSummaries:
         そのPRのコメントは一切読みに行かない（旧来のPRコメント優先探索は
         廃止し、通信再送・重複読取による誤ったattempt増加の温床を断つ）。"""
         record = OutcomeRecord(result="done", issue=101, pr=201)
-        self.forge.list_prs.return_value = [_subtask_pr(201)]
+        self.forge.list_merged_prs_for_base.return_value = [_subtask_pr(201)]
         self.forge.list_comments.side_effect = lambda number: (
             [_outcome_comment(record)] if number == 101 else []
         )
@@ -506,6 +512,25 @@ class TestCollectChildSummaries:
         assert [call.args[0] for call in self.forge.list_comments.call_args_list] == [
             101
         ]
+
+    def test_collect_child_summaries_uses_list_merged_prs_for_base(self):
+        self.forge.list_merged_prs_for_base.return_value = [_subtask_pr(201)]
+
+        summaries = collect_child_summaries(self.forge, 100, [_child(101)])
+
+        assert summaries[0].pr_numbers == (201,)
+        self.forge.list_merged_prs_for_base.assert_called_once_with("parent/issue-100")
+        self.forge.list_prs.assert_not_called()
+
+    def test_collect_child_summaries_degrades_cleanly_when_list_merged_prs_for_base_fails(
+        self,
+    ):
+        self.forge.list_merged_prs_for_base.side_effect = RuntimeError("API failure")
+
+        summaries = collect_child_summaries(self.forge, 100, [_child(101)])
+
+        assert summaries == []
+        self.forge.list_merged_prs_for_base.assert_called_once_with("parent/issue-100")
 
 
 class TestRenderPendingFinalPrBody:

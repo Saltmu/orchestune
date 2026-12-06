@@ -305,8 +305,13 @@ def collect_child_summaries(
     (`list_prs`)とコメントの取得(`list_comments`)の双方が同じ扱いになる。
     """
     ordered = sorted(children, key=lambda child: child.number)
+    parent_branch = f"parent/issue-{parent_issue_number}"
     try:
-        prs: list[PrRecord] = forge.list_prs(state="merged")
+        list_merged_for_base = getattr(forge, "list_merged_prs_for_base", None)
+        if callable(list_merged_for_base):
+            prs: list[PrRecord] = list_merged_for_base(parent_branch)
+        else:
+            prs = forge.list_prs(state="merged")
     except Exception as error:  # noqa: BLE001 - boundary: omit degraded child rows and report the unavailable data
         print(
             f"Warning: Failed to list merged PRs while building the final "
@@ -318,7 +323,7 @@ def collect_child_summaries(
         return []
     matched = _merged_subtask_prs(
         prs,
-        f"parent/issue-{parent_issue_number}",
+        parent_branch,
         [child.number for child in ordered],
     )
     try:

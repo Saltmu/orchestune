@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from orchestune.infra.git_cli import run_git
-from orchestune.integrator.read_gate import make_default_read_context_builder
-from orchestune.outcome_record import parse_from_comments, review_covers_head
+from orchestune.integrator.read_gate import (
+    lookup_cached_read_build,
+    make_default_read_context_builder,
+)
+from orchestune.outcome_record import (
+    OutcomeRecord,
+    parse_from_comments,
+    review_covers_head,
+)
 from orchestune.read_dependencies.contracts import (
     ParentReadSnapshotV1,
     ReaderSnapshotEntry,
@@ -73,8 +81,7 @@ def _passed_report(ctx: Any) -> StaleReadReportV1:
     return report
 
 
-def _completed_entry(ctx: Any, reader: Any) -> ReaderSnapshotEntry:
-    identity = reader.identity
+def _fetch_completed_outcome(ctx: Any, identity: Any) -> OutcomeRecord:
     author = ctx.forge.get_authenticated_user()
     if not isinstance(author, str) or not author:
         raise ValueError("snapshot completion author is unavailable")
@@ -97,7 +104,26 @@ def _completed_entry(ctx: Any, reader: Any) -> ReaderSnapshotEntry:
     ]
     if not matches or any(r != matches[0] for r in matches):
         raise ValueError("snapshot completion generation is missing or ambiguous")
-    record = matches[0]
+    return matches[0]
+
+
+def _completed_entry(
+    ctx: Any,
+    reader: Any,
+    *,
+    cached_outcome: OutcomeRecord | None = None,
+) -> ReaderSnapshotEntry:
+    identity = reader.identity
+    if (
+        cached_outcome is not None
+        and cached_outcome.issue == identity.issue_number
+        and cached_outcome.claim_id == identity.claim_id
+        and cached_outcome.head_sha == identity.head_sha
+        and cached_outcome.result == "done"
+    ):
+        record = cached_outcome
+    else:
+        record = _fetch_completed_outcome(ctx, identity)
     if (
         not record.completion_id
         or record.read_evidence != reader.evidence
@@ -118,24 +144,31 @@ def _reader_key(entry: Any) -> tuple[int, str]:
     return entry.issue_number, entry.claim_id
 
 
+def _merge_previous_entries(
+    entries: dict[tuple[int, str], ReaderSnapshotEntry],
+    previous: ParentReadSnapshotV1 | None,
+) -> dict[tuple[int, str], ReaderSnapshotEntry]:
+    if previous is None:
+        return entries
+    for old in previous.readers:
+        restored = entries.get(_reader_key(old))
+        if restored is None or replace(restored, validations=old.validations) != old:
+            raise ValueError("retained snapshot differs from restored reader history")
+        entries[_reader_key(old)] = old
+    return entries
+
+
 def _candidate_snapshot(
     ctx: Any,
     built: Any,
     previous: ParentReadSnapshotV1 | None,
     report: StaleReadReportV1,
+    *,
+    outcomes_by_reader: Mapping[tuple[int, str], OutcomeRecord] | None = None,
 ) -> ParentReadSnapshotV1:
-    entries = {_reader_key(r): r for r in built.snapshot.readers}
-    if previous is not None:
-        for old in previous.readers:
-            restored = entries.get(_reader_key(old))
-            if (
-                restored is None
-                or replace(restored, validations=old.validations) != old
-            ):
-                raise ValueError(
-                    "retained snapshot differs from restored reader history"
-                )
-            entries[_reader_key(old)] = old
+    entries = _merge_previous_entries(
+        {_reader_key(r): r for r in built.snapshot.readers}, previous
+    )
     checkpoint = ValidationCheckpoint(
         candidate_head_sha=report.candidate_head_sha,
         report_digest=report.digest or "",
@@ -143,7 +176,12 @@ def _candidate_snapshot(
     readers = []
     for reader in built.inputs.readers:
         key = _reader_key(reader.identity)
-        entry = entries.pop(key, None) or _completed_entry(ctx, reader)
+        cached_outcome = (
+            None if outcomes_by_reader is None else outcomes_by_reader.get(key)
+        )
+        entry = entries.pop(key, None) or _completed_entry(
+            ctx, reader, cached_outcome=cached_outcome
+        )
         if (
             entry.source_sha != reader.identity.head_sha
             or reader.evidence is None
@@ -185,6 +223,31 @@ def _verify_published(
         raise ValueError("published snapshot differs from the passed head/report")
 
 
+def _resolve_publication_build(
+    ctx: Any, root: Path, report: StaleReadReportV1
+) -> tuple[Any, Mapping[tuple[int, str], OutcomeRecord] | None]:
+    cached = lookup_cached_read_build(ctx, report.candidate_head_sha)
+    if (
+        cached is not None
+        and cached.report == report
+        and cached.context_result.inputs is not None
+        and cached.context_result.snapshot is not None
+        and not cached.context_result.unknowns
+    ):
+        return cached.context_result, cached.outcomes_by_reader
+    built = make_default_read_context_builder(ctx.forge, root)(
+        ctx.semantic_review_state, report.candidate_head_sha
+    )
+    if (
+        built.inputs is None
+        or built.snapshot is None
+        or built.unknowns
+        or detect_stale_reads(built.inputs) != report
+    ):
+        raise ValueError("snapshot inputs differ from the passed read report")
+    return built, None
+
+
 def prepare_parent_read_publication(ctx: Any) -> ReadPublication:
     """Recheck frozen inputs and prepare one update, never publish or re-review.
 
@@ -206,17 +269,10 @@ def prepare_parent_read_publication(ctx: Any) -> ReadPublication:
         if _remote_pair(root, parent) != pair:
             raise ValueError("parent/snapshot changed during recovery")
         return ReadPublication(recovered=True)
-    built = make_default_read_context_builder(ctx.forge, root)(
-        ctx.semantic_review_state, report.candidate_head_sha
+    built, outcomes_by_reader = _resolve_publication_build(ctx, root, report)
+    snapshot = _candidate_snapshot(
+        ctx, built, previous, report, outcomes_by_reader=outcomes_by_reader
     )
-    if (
-        built.inputs is None
-        or built.snapshot is None
-        or built.unknowns
-        or detect_stale_reads(built.inputs) != report
-    ):
-        raise ValueError("snapshot inputs differ from the passed read report")
-    snapshot = _candidate_snapshot(ctx, built, previous, report)
     write = prepare_snapshot_write(
         snapshot,
         parent_head_sha=report.parent_sha,

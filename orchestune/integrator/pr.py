@@ -12,7 +12,7 @@ from orchestune.integrator.final_pr_body import (
 )
 from orchestune.issue_parsing import find_children_by_parent
 from orchestune.labels import StatusLabel
-from orchestune.models import IssueRecord, PrRecord, Task
+from orchestune.models import IssueRecord, PrRecord, Task, normalize_newlines
 
 # #295: GitHubコメントの肥大化を避けるため、末尾のみを埋め込む。
 # エラーメッセージ本体は通常出力の末尾に現れるため、これで十分な情報量を確保する。
@@ -59,7 +59,8 @@ def ensure_integration_pr(
         title, body = _integration_pr_content(base, merged_tasks)
         existing = _find_reusable_integration_pr(forge, temp_branch, base)
         if existing is not None:
-            _update_reused_integration_pr(forge, existing.number, title, body)
+            if _pr_content_changed(existing, title, body):
+                _update_reused_integration_pr(forge, existing.number, title, body)
             return existing.number
         return forge.create_pull_request(
             head=temp_branch, base=base, title=title, body=body
@@ -107,6 +108,12 @@ def list_open_attempt_prs(forge: Forge, parent_issue_number: int) -> list[PrReco
         and pr.base_ref == base
         and pr.is_cross_repository is False
     ]
+
+
+def _pr_content_changed(existing: PrRecord, title: str, body: str) -> bool:
+    return existing.title != title or normalize_newlines(
+        existing.body
+    ) != normalize_newlines(body)
 
 
 def _update_reused_integration_pr(
@@ -190,6 +197,23 @@ def migrate_open_parent_final_pr(
     return None if existing is None else existing.number
 
 
+def _reuse_parent_final_pr(
+    forge: Forge,
+    existing: PrRecord,
+    parent_issue_number: int,
+    title: str,
+    body: str,
+    summaries: Sequence[ChildSummary],
+) -> int:
+    # #699: 旧rendererが作った`Closes #<親Issue>`を先に安全化する。
+    if _migrate_legacy_parent_final_pr(forge, existing, parent_issue_number):
+        return existing.number
+    # #375: 縮退サイクル（summaries空）や差分無し時は書き換えない。
+    if summaries and _pr_content_changed(existing, title, body):
+        _update_reused_integration_pr(forge, existing.number, title, body)
+    return existing.number
+
+
 def ensure_parent_final_pr(
     parent_issue_number: int,
     base_branch: str = "main",
@@ -197,18 +221,10 @@ def ensure_parent_final_pr(
     children: Sequence[IssueRecord] | None = None,
     *,
     summaries: Sequence[ChildSummary] | None = None,
+    open_prs: Sequence[PrRecord] | None = None,
 ) -> int | None:
     """#170: 親Issue配下の全子Issueが完了した際、`parent/issue-{N}`から
     `base_branch`への最終統合PRを用意する。
-
-    このPRのマージが「最終マージ」であり、常に人間が行う。マージ検知後の
-    親Issueクローズは`parent_completion.process_parent_completion`が担う。
-
-    本文には非closingの親Issue参照と子Issue・サブタスクPR・レビュー結果の一覧を
-    埋め込む（`final_pr_body`）。`children`は呼び出し元が既に取得済みの子Issue
-    で、`find_children_by_parent`の二重呼び出しを避けるために受け取る。
-    `summaries`は依頼コメントと共有するスナップショット。Noneのときだけ収集し、
-    明示的な空リストでは従来の縮退経路（既存テーブルを保持）を維持する。
     """
     forge = forge or GitHubForge()
     try:
@@ -217,25 +233,13 @@ def ensure_parent_final_pr(
         if summaries is None:
             summaries = _final_pr_summaries(forge, parent_issue_number, children)
         body = render_final_pr_body(parent_issue_number, summaries)
-
-        existing = _find_reusable_integration_pr(forge, head, base_branch)
+        existing = _find_reusable_integration_pr(
+            forge, head, base_branch, open_prs=open_prs
+        )
         if existing is not None:
-            # #699: 旧rendererが作った`Closes #<親Issue>`を先に安全化する。
-            # 一覧収集の成否とは無関係に行い、本文全体の再生成で人間の追記を
-            # 失わせない。更新に失敗した場合はParentFinalPrMigrationErrorを
-            # process_parent_completionまで伝え、unsafe状態として報告する。
-            if _migrate_legacy_parent_final_pr(forge, existing, parent_issue_number):
-                return existing.number
-            # #375と同じく再利用時も本文を最新化する。ただし一覧を1件も作れな
-            # かった縮退サイクルでは書き換えない: 一時的なAPI障害で、投稿済み
-            # の正しい一覧を失わせないため（fail closed）。
-            # なおタイトルは生成時と同一の決定論的な文字列であり、`Forge`が
-            # 本文単独の更新を公開していないため毎回一緒に送る（人間がPRを
-            # リネームしていた場合は元の表記へ戻る）。
-            if summaries:
-                _update_reused_integration_pr(forge, existing.number, title, body)
-            return existing.number
-
+            return _reuse_parent_final_pr(
+                forge, existing, parent_issue_number, title, body, summaries
+            )
         return forge.create_pull_request(
             head=head, base=base_branch, title=title, body=body
         )

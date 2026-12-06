@@ -130,7 +130,7 @@ class TestProcessParentCompletion:
         res = process_parent_completion(100, apply=True, forge=fake_forge)
 
         mock_ensure_pr.assert_called_once_with(
-            100, forge=fake_forge, children=ANY, summaries=ANY
+            100, forge=fake_forge, children=ANY, summaries=ANY, open_prs=ANY
         )
         assert res == _expected({"status": "final_pr_ready", "pr_number": 777})
 
@@ -294,7 +294,7 @@ class TestProcessParentCompletion:
 
         fake_forge.close_issue.assert_not_called()
         mock_ensure_pr.assert_called_once_with(
-            100, forge=fake_forge, children=ANY, summaries=ANY
+            100, forge=fake_forge, children=ANY, summaries=ANY, open_prs=ANY
         )
         assert res == _expected({"status": "final_pr_ready", "pr_number": 777})
 
@@ -335,7 +335,7 @@ class TestProcessParentCompletion:
 
         fake_forge.close_issue.assert_not_called()
         mock_ensure_pr.assert_called_once_with(
-            100, forge=fake_forge, children=ANY, summaries=ANY
+            100, forge=fake_forge, children=ANY, summaries=ANY, open_prs=ANY
         )
         assert res == _expected({"status": "final_pr_ready", "pr_number": 777})
 
@@ -372,7 +372,7 @@ class TestProcessParentCompletion:
         fake_forge.is_current_branch_tip_merged_into.assert_not_called()
         fake_forge.close_issue.assert_not_called()
         mock_ensure_pr.assert_called_once_with(
-            100, forge=fake_forge, children=ANY, summaries=ANY
+            100, forge=fake_forge, children=ANY, summaries=ANY, open_prs=ANY
         )
         assert res == _expected({"status": "final_pr_ready", "pr_number": 777})
 
@@ -401,7 +401,7 @@ class TestProcessParentCompletion:
         fake_forge.branch_exists.assert_called_once_with("parent/issue-100")
         fake_forge.close_issue.assert_not_called()
         mock_ensure_pr.assert_called_once_with(
-            100, forge=fake_forge, children=ANY, summaries=ANY
+            100, forge=fake_forge, children=ANY, summaries=ANY, open_prs=ANY
         )
         assert res == _expected({"status": "final_pr_ready", "pr_number": 777})
 
@@ -427,7 +427,7 @@ class TestProcessParentCompletion:
 
         fake_forge.close_issue.assert_not_called()
         mock_ensure_pr.assert_called_once_with(
-            100, forge=fake_forge, children=ANY, summaries=ANY
+            100, forge=fake_forge, children=ANY, summaries=ANY, open_prs=ANY
         )
         assert res == _expected({"status": "final_pr_ready", "pr_number": 777})
 

@@ -246,6 +246,36 @@ class TestEnsureIntegrationPrIdentity(_FakeForgeTest):
         assert pr_number == 80
         self.forge.create_pull_request.assert_called_once()
 
+    def test_ensure_integration_pr_skips_update_when_title_and_body_unchanged(self):
+        expected_title = "Integrate completed tasks (task-a)"
+        expected_body = (
+            "Orchestune Integrator が仮マージCI通過後に作成した統合PRです。\r\n"
+            "統合済みタスク: task-a\r\n\r\n"
+            "このPRはOrchestune Integratorが自動的にマージし、対象Issueも自動的にクローズします。"
+        )
+        self.forge.list_open_prs.return_value = [
+            PrRecord(
+                number=77,
+                head_ref="integration/temp-parent-issue-100",
+                changed_files=(),
+                base_ref="parent/issue-100",
+                is_cross_repository=False,
+                title=expected_title,
+                body=expected_body,
+            )
+        ]
+
+        pr_number = ensure_integration_pr(
+            "integration/temp-parent-issue-100",
+            "origin/parent/issue-100",
+            ["task-a"],
+            forge=self.forge,
+        )
+
+        assert pr_number == 77
+        self.forge.update_pull_request.assert_not_called()
+        self.forge.create_pull_request.assert_not_called()
+
 
 class TestEnsureParentFinalPr(_FakeForgeTest):
     def test_creates_pr_from_parent_branch_to_main(self):
@@ -334,7 +364,7 @@ class TestEnsureParentFinalPrBody(_FakeForgeTest):
 
     def test_created_body_contains_non_closing_reference_and_child_table(self):
         self.forge.list_open_prs.return_value = []
-        self.forge.list_prs.return_value = [self._merged_subtask_pr()]
+        self.forge.list_merged_prs_for_base.return_value = [self._merged_subtask_pr()]
         self.forge.create_pull_request.return_value = 555
 
         pr_number = ensure_parent_final_pr(
@@ -358,7 +388,7 @@ class TestEnsureParentFinalPrBody(_FakeForgeTest):
                 is_cross_repository=False,
             )
         ]
-        self.forge.list_prs.return_value = [self._merged_subtask_pr()]
+        self.forge.list_merged_prs_for_base.return_value = [self._merged_subtask_pr()]
 
         pr_number = ensure_parent_final_pr(
             100, forge=self.forge, children=[self._child()]
@@ -401,7 +431,9 @@ class TestEnsureParentFinalPrBody(_FakeForgeTest):
                 is_cross_repository=False,
             )
         ]
-        self.forge.list_prs.side_effect = RuntimeError("transient API failure")
+        self.forge.list_merged_prs_for_base.side_effect = RuntimeError(
+            "transient API failure"
+        )
 
         pr_number = ensure_parent_final_pr(
             100, forge=self.forge, children=[self._child()]
@@ -423,7 +455,7 @@ class TestEnsureParentFinalPrBody(_FakeForgeTest):
                 is_cross_repository=False,
             )
         ]
-        self.forge.list_prs.return_value = []
+        self.forge.list_merged_prs_for_base.return_value = []
         self.forge.list_comments.side_effect = RuntimeError("transient API failure")
 
         pr_number = ensure_parent_final_pr(
@@ -528,6 +560,61 @@ class TestEnsureParentFinalPrBody(_FakeForgeTest):
 
         assert error.value.pr_number == 321
 
+    def test_ensure_parent_final_pr_skips_update_when_unchanged_and_reuses_open_prs(
+        self,
+    ):
+        from orchestune.integrator.final_pr_body import render_final_pr_body
+
+        summaries = [ChildSummary(issue_number=101, title="[FEAT] サブタスクA")]
+        expected_title = "Integrate parent issue #100 into main"
+        expected_body = render_final_pr_body(100, summaries).replace("\n", "\r\n")
+        existing = PrRecord(
+            number=321,
+            head_ref="parent/issue-100",
+            changed_files=(),
+            base_ref="main",
+            is_cross_repository=False,
+            title=expected_title,
+            body=expected_body,
+        )
+        self.forge.list_open_prs.side_effect = AssertionError("must reuse open_prs")
+
+        pr_number = ensure_parent_final_pr(
+            100,
+            forge=self.forge,
+            children=[self._child()],
+            summaries=summaries,
+            open_prs=(existing,),
+        )
+
+        assert pr_number == 321
+        self.forge.update_pull_request.assert_not_called()
+        self.forge.create_pull_request.assert_not_called()
+
+    def test_ensure_parent_final_pr_updates_when_body_differs(self):
+        summaries = [ChildSummary(issue_number=101, title="[FEAT] サブタスクA")]
+        existing = PrRecord(
+            number=321,
+            head_ref="parent/issue-100",
+            changed_files=(),
+            base_ref="main",
+            is_cross_repository=False,
+            title="Integrate parent issue #100 into main",
+            body="Parent issue: #100\n\n古い本文\n",
+        )
+
+        pr_number = ensure_parent_final_pr(
+            100,
+            forge=self.forge,
+            children=[self._child()],
+            summaries=summaries,
+            open_prs=(existing,),
+        )
+
+        assert pr_number == 321
+        self.forge.update_pull_request.assert_called_once()
+        assert self.forge.update_pull_request.call_args.args[0] == 321
+
 
 class TestMarkParentFinalPrPending(_FakeForgeTest):
     """#814: 未完了の子Issueがある間、openな最終PRの本文を保留表示にする。"""
@@ -611,7 +698,9 @@ class TestMarkParentFinalPrPending(_FakeForgeTest):
     def test_keeps_the_body_when_no_summary_could_be_built(self):
         """一時的なAPI障害で、投稿済みの正しい一覧を失わせない。"""
         self.forge.list_open_prs.return_value = [self._final_pr()]
-        self.forge.list_prs.side_effect = RuntimeError("transient API failure")
+        self.forge.list_merged_prs_for_base.side_effect = RuntimeError(
+            "transient API failure"
+        )
 
         mark_parent_final_pr_pending(100, self._children(), self.forge)
 

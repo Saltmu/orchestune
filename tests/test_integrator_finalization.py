@@ -503,3 +503,295 @@ def test_lookup_uses_real_forge_all_pages_and_native_metadata(
     assert "--paginate" in args
     assert "--slurp" in args
     assert "repos/{owner}/{repo}/issues/1/comments?per_page=100" in args
+
+
+def _make_read_gate_repo_and_ctx(tmp_path: Path):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from orchestune.claim.read_checkpoint import checkpoint_marker
+    from orchestune.infra.git_cli import run_git
+    from orchestune.integrator import read_gate as rg
+    from orchestune.outcome_record import OutcomeRecord, ReviewSummary
+    from orchestune.read_dependencies.contracts import (
+        CheckpointAvailability,
+        ReadCheckpointV1,
+        ReadCoverage,
+        ReadEvidenceV1,
+        ReadSource,
+        seal_evidence,
+    )
+    from orchestune.review.semantic_gate import (
+        ChildSourceRef,
+        IntegrationAttemptIdentity,
+        SemanticReviewPhase,
+        SemanticReviewStateV1,
+    )
+
+    remote, local = tmp_path / "origin.git", tmp_path / "local"
+    run_git(["init", "--bare", str(remote)], cwd=tmp_path)
+    run_git(["init", "-b", "main", str(local)], cwd=tmp_path)
+    run_git(["remote", "add", "origin", str(remote)], cwd=local)
+    (local / "a.txt").write_text("base\n", encoding="utf-8")
+    run_git(["add", "a.txt"], cwd=local)
+    run_git(["commit", "-m", "base"], cwd=local)
+    base_sha = run_git(["rev-parse", "HEAD"], cwd=local).stdout.strip()
+    run_git(["push", "origin", "HEAD:refs/heads/parent/issue-1230"], cwd=local)
+
+    (local / "b.txt").write_text("child\n", encoding="utf-8")
+    run_git(["add", "b.txt"], cwd=local)
+    run_git(["commit", "-m", "child"], cwd=local)
+    head_sha = run_git(["rev-parse", "HEAD"], cwd=local).stdout.strip()
+
+    evidence = seal_evidence(
+        ReadEvidenceV1(
+            repository="owner/repo",
+            issue_number=10,
+            claim_id="claim-10",
+            input_base_sha=base_sha,
+            head_sha=head_sha,
+            declared_reads=(),
+            source=ReadSource.ADAPTER_OBSERVED,
+            coverage=ReadCoverage.COMPLETE,
+        )
+    )
+    outcome = OutcomeRecord(
+        issue=10,
+        result="done",
+        claim_id="claim-10",
+        completion_id="comp-10",
+        head_sha=head_sha,
+        review=ReviewSummary(reviewed_head_sha=head_sha),
+        read_evidence=evidence,
+    )
+    ckpt = ReadCheckpointV1(
+        repository="owner/repo",
+        issue_number=10,
+        claim_id="claim-10",
+        input_base_sha=base_sha,
+        availability=CheckpointAvailability.RECORDED,
+    )
+    comments_by_issue: dict[int, list[dict[str, Any]]] = {
+        10: [
+            {"id": 1, "user": {"login": "bot"}, "body": outcome.render()},
+            {"id": 2, "user": {"login": "bot"}, "body": checkpoint_marker(ckpt)},
+        ],
+        42: [],
+    }
+    forge = MagicMock()
+    forge.get_authenticated_user.return_value = "bot"
+    forge.get_repository_slug.return_value = "owner/repo"
+    forge.find_issues_by_parent_metadata.return_value = []
+    forge.list_sub_issues.return_value = []
+    forge.list_all_issue_comments.side_effect = lambda n: list(
+        comments_by_issue.get(n, [])
+    )
+
+    def _create_comment(n: int, body: str) -> dict[str, Any]:
+        row = {
+            "id": len(comments_by_issue.setdefault(n, [])) + 10,
+            "user": {"login": "bot"},
+            "body": body,
+        }
+        comments_by_issue[n].append(row)
+        return row
+
+    forge.create_issue_comment.side_effect = _create_comment
+
+    child = ChildSourceRef(10, "task-10", head_sha)
+    identity = IntegrationAttemptIdentity.create(1230, base_sha, (child,))
+    ctx = SimpleNamespace(
+        config=SimpleNamespace(stale_read_gate="required"),
+        forge=forge,
+        repository_root=local,
+        attempt_identity=identity,
+        integration_pr_number=42,
+        semantic_review_state=None,
+        read_report=None,
+        read_gate_error=None,
+        read_gate_decision=None,
+    )
+    decision = rg.prepare_read_gate(ctx, head_sha)
+    assert decision.report_digest is not None
+    ctx.semantic_review_state = SemanticReviewStateV1(
+        identity.attempt_id,
+        1230,
+        42,
+        SemanticReviewPhase.FAST_PATH_PASSED,
+        0,
+        head_sha,
+        base_sha,
+        (child,),
+        ci_verified_sha=head_sha,
+        read_report_digest=decision.report_digest,
+        reviewed_read_report_digest=decision.report_digest,
+    )
+    return ctx, local, base_sha, head_sha, comments_by_issue
+
+
+@pytest.mark.integration
+def test_validate_read_finalization_reuses_cached_build_across_repeated_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from orchestune.integrator import read_gate as rg
+
+    ctx, _local, _base, _head, _comments = _make_read_gate_repo_and_ctx(tmp_path)
+    orig_observe = rg.observe_changed_resources
+    observe_calls = 0
+
+    def _counting_observe(*args: Any, **kwargs: Any):
+        nonlocal observe_calls
+        observe_calls += 1
+        return orig_observe(*args, **kwargs)
+
+    monkeypatch.setattr(rg, "observe_changed_resources", _counting_observe)
+    ctx.forge.find_issues_by_parent_metadata.reset_mock()
+    ctx.forge.list_sub_issues.reset_mock()
+    if hasattr(ctx, "_read_gate_cycle_cache"):
+        delattr(ctx, "_read_gate_cycle_cache")
+
+    assert rg.validate_read_finalization(ctx) is None
+    first_observe = observe_calls
+    assert ctx.forge.find_issues_by_parent_metadata.call_count == 1
+    assert ctx.forge.list_sub_issues.call_count == 1
+
+    assert rg.validate_read_finalization(ctx) is None
+    assert rg.validate_read_finalization(ctx) is None
+    assert ctx.forge.find_issues_by_parent_metadata.call_count == 1
+    assert ctx.forge.list_sub_issues.call_count == 1
+    assert observe_calls == first_observe
+
+
+@pytest.mark.integration
+def test_validate_read_finalization_recomputes_when_head_or_sources_change(
+    tmp_path: Path,
+):
+    from orchestune.infra.git_cli import run_git
+    from orchestune.integrator import read_gate as rg
+    from orchestune.review.semantic_gate import (
+        ChildSourceRef,
+        IntegrationAttemptIdentity,
+    )
+
+    ctx, local, base_sha, _head_sha, _comments = _make_read_gate_repo_and_ctx(tmp_path)
+    ctx.forge.find_issues_by_parent_metadata.reset_mock()
+    if hasattr(ctx, "_read_gate_cycle_cache"):
+        delattr(ctx, "_read_gate_cycle_cache")
+
+    assert rg.validate_read_finalization(ctx) is None
+    assert ctx.forge.find_issues_by_parent_metadata.call_count == 1
+
+    # Advance HEAD -> cache miss -> recompute
+    (local / "c.txt").write_text("new\n", encoding="utf-8")
+    run_git(["add", "c.txt"], cwd=local)
+    run_git(["commit", "-m", "advance"], cwd=local)
+    assert rg.validate_read_finalization(ctx) is not None
+    assert ctx.forge.find_issues_by_parent_metadata.call_count == 2
+
+    # Change child_sources -> cache miss -> recompute
+    new_child = ChildSourceRef(10, "task-10", "f" * 40)
+    ctx.attempt_identity = IntegrationAttemptIdentity.create(
+        1230, base_sha, (new_child,)
+    )
+    assert rg.validate_read_finalization(ctx) is not None
+    assert ctx.forge.find_issues_by_parent_metadata.call_count == 3
+
+
+@pytest.mark.integration
+def test_validate_read_finalization_does_not_cache_errors(tmp_path: Path):
+    from orchestune.integrator import read_gate as rg
+
+    ctx, _local, _base, _head, _comments = _make_read_gate_repo_and_ctx(tmp_path)
+    if hasattr(ctx, "_read_gate_cycle_cache"):
+        delattr(ctx, "_read_gate_cycle_cache")
+    ctx.forge.find_issues_by_parent_metadata.reset_mock()
+    ctx.forge.find_issues_by_parent_metadata.side_effect = RuntimeError("transient")
+
+    err1 = rg.validate_read_finalization(ctx)
+    err2 = rg.validate_read_finalization(ctx)
+
+    assert err1 is not None
+    assert err2 is not None
+    assert ctx.forge.find_issues_by_parent_metadata.call_count == 2
+
+
+@pytest.mark.integration
+def test_prepare_parent_read_publication_reuses_cached_read_context_and_keeps_live_cas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from orchestune.integrator import read_gate as rg
+    from orchestune.integrator import read_publish as rp
+
+    ctx, _local, _base, _head, _comments = _make_read_gate_repo_and_ctx(tmp_path)
+    assert rg.validate_read_finalization(ctx) is None
+
+    remote_pair_calls = 0
+    orig_remote_pair = rp._remote_pair
+
+    def _counting_remote_pair(*args: Any, **kwargs: Any):
+        nonlocal remote_pair_calls
+        remote_pair_calls += 1
+        return orig_remote_pair(*args, **kwargs)
+
+    monkeypatch.setattr(rp, "_remote_pair", _counting_remote_pair)
+    monkeypatch.setattr(
+        rp,
+        "make_default_read_context_builder",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must reuse cache")),
+    )
+    ctx.forge.list_all_issue_comments.reset_mock()
+
+    pub = rp.prepare_parent_read_publication(ctx)
+
+    assert pub.write is not None
+    assert remote_pair_calls == 2
+    ctx.forge.list_all_issue_comments.assert_not_called()
+
+
+def test_human_override_bodies_skips_permission_check_for_normal_comments(fake_forge):
+    from orchestune.integrator.attempt import _human_override_bodies
+    from orchestune.pr_link_notice_trust import TrustContext
+
+    fake_forge.get_actor_permission.return_value = "write"
+    trust = TrustContext(fake_forge)
+    comments = [
+        {"user": {"login": "alice"}, "body": "looks good to me"},
+        {
+            "user": {"login": "bob[bot]"},
+            "body": "orchestune:semantic-review-override:v1",
+        },
+        {
+            "user": {"login": "maintainer"},
+            "body": "<!-- orchestune:semantic-review-override:v1 {} -->",
+        },
+    ]
+
+    result = _human_override_bodies(fake_forge, comments, trust)
+
+    assert len(result) == 1
+    assert result[0][1] == "maintainer"
+    fake_forge.get_actor_permission.assert_called_once_with("maintainer")
+
+
+def test_cycle_comment_cache_invalidates_on_write(fake_forge):
+    from orchestune.integrator.finalization import (
+        IssueCommentCache,
+        ensure_integration_receipt,
+    )
+
+    stored: list[dict[str, Any]] = []
+    fake_forge.get_authenticated_user.return_value = "bot"
+    fake_forge.list_comments.side_effect = lambda _n: list(stored)
+    fake_forge.add_comment.side_effect = lambda _n, body: stored.append(
+        {"author": "bot", "body": body}
+    )
+
+    cache = IssueCommentCache()
+    assert cache.get_comments(fake_forge, 1) == []
+    assert cache.get_comments(fake_forge, 1) == []
+    assert fake_forge.list_comments.call_count == 1
+
+    assert ensure_integration_receipt(fake_forge, proof(), BASE, comment_cache=cache)
+    # Write must invalidate cache so next read fetches fresh comments
+    assert len(cache.get_comments(fake_forge, 1)) == 1
+    assert fake_forge.list_comments.call_count == 2
