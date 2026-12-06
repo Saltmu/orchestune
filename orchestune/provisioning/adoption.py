@@ -208,13 +208,19 @@ def is_already_adopted(body: str, subtask: SubTask, parent_issue_number: int) ->
 
 
 _ACTIVE_CLAIM_TRACE_KEYS = ("claim_id", "owner_kind", "reservation_kind")
+_STANDALONE_FOOTPRINT_SECTION_PATTERN = re.compile(
+    r"(?:^|\n)## Footprint(?:[ \t]+[^\n]*)?\n+"
+    r"(?:<!--.*?-->\s*)*"
+    r"```ya?ml[ \t]*\n(.*?)\n```",
+    re.DOTALL,
+)
 
 
 def _find_standalone_footprint_section(normalized: str) -> re.Match[str] | None:
     fp_matches = list(FOOTPRINT_BLOCK_PATTERN.finditer(normalized))
     if len(fp_matches) != 1:
         return None
-    sec_matches = list(_ADOPTED_FOOTPRINT_SECTION_PATTERN.finditer(normalized))
+    sec_matches = list(_STANDALONE_FOOTPRINT_SECTION_PATTERN.finditer(normalized))
     if len(sec_matches) != 1:
         return None
     fp_match, sec_match = fp_matches[0], sec_matches[0]

@@ -597,15 +597,16 @@ def _resolve_init_subtask_ids(
         candidates[num] = (
             raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else None
         )
-    counts = Counter(cid for cid in candidates.values() if cid is not None)
-    for num, cid in list(candidates.items()):
-        if cid is not None and counts[cid] > 1:
-            candidates[num] = None
-    fallback_ids = {f"issue-{num}" for num in validated_nums if candidates[num] is None}
-    for num, cid in list(candidates.items()):
-        if cid is not None and cid in fallback_ids:
-            candidates[num] = None
-    return {num: candidates[num] or f"issue-{num}" for num in validated_nums}
+    while True:
+        resolved = {num: candidates[num] or f"issue-{num}" for num in validated_nums}
+        counts = Counter(resolved.values())
+        changed = False
+        for num, cid in list(candidates.items()):
+            if cid is not None and counts[resolved[num]] > 1:
+                candidates[num] = None
+                changed = True
+        if not changed:
+            return resolved
 
 
 def _resolve_init_depends_on(

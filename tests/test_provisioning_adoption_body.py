@@ -504,3 +504,39 @@ class TestStandaloneFootprintAdoption:
             "<!-- orchestune:adopted-subtask-v1 {bad} -->"
         )
         assert is_adoptable_standalone_footprint(malformed_marker) is False
+
+    def test_upsert_recognizes_issue_template_footprint_heading_and_comment(
+        self,
+    ) -> None:
+        subtask = _make_adopted_subtask(
+            subtask_id="tpl-task",
+            footprint=("orchestune/foo.py",),
+            symbols=("foo_fn",),
+        )
+        existing = (
+            "## 概要・目的\n"
+            "Template issue body.\n\n"
+            "---\n\n"
+            "## Footprint (ディスパッチャー読み取り用)\n"
+            "<!--\n"
+            "Orchestuneによる並列開発・スケジューリングを行う場合、以下を記述してください。\n"
+            "-->\n\n"
+            "```yaml\n"
+            "subtask_id: tpl-task\n"
+            "footprint:\n"
+            "  - orchestune/foo.py\n"
+            "symbols:\n"
+            "  - foo_fn\n"
+            "depends_on: []\n"
+            "```\n\n"
+            "## 影響範囲\n"
+            "Keep this section.\n"
+        )
+        assert is_adoptable_standalone_footprint(existing) is True
+        new_body = upsert_adopted_subtask_metadata(
+            existing, subtask, 1899, adopted_at="2026-12-06T00:00:00Z"
+        )
+        assert "## 概要・目的\nTemplate issue body." in new_body
+        assert "## 影響範囲\nKeep this section." in new_body
+        assert "ディスパッチャー読み取り用" not in new_body
+        assert is_already_adopted(new_body, subtask, 1899) is True

@@ -744,3 +744,39 @@ class TestStandaloneFootprintInitAndFlow:
             n for n, _ in forge.update_body_calls[updates_after_first:] if n == 10
         ]
         assert child_updates == []
+
+    def test_init_plan_from_issues_resolves_cascading_fallback_id_collisions(
+        self, tmp_path: Path
+    ) -> None:
+        forge = _AdoptionFakeForge()
+        forge.seed_issue(10, title="No footprint", body="Plain issue")
+        forge.seed_issue(
+            11,
+            title="Collides with #10 fallback",
+            body=(
+                "## Footprint (ディスパッチャー読み取り用)\n"
+                "<!-- template comment -->\n\n"
+                "```yaml\n"
+                "subtask_id: issue-10\n"
+                "footprint: [orchestune/b.py]\n"
+                "```\n"
+            ),
+        )
+        forge.seed_issue(
+            12,
+            title="Collides with #11 cascading fallback",
+            body=(
+                "## Footprint\n```yaml\n"
+                "subtask_id: issue-11\n"
+                "footprint: [orchestune/c.py]\n"
+                "```\n"
+            ),
+        )
+        plan_path = tmp_path / "cascading_plan.md"
+
+        init_plan_from_issues(forge, [10, 11, 12], plan_path, parent_issue=500)
+
+        subtasks = parse_decomposition_plan(plan_path)
+        assert [s.id for s in subtasks] == ["issue-10", "issue-11", "issue-12"]
+        assert subtasks[1].footprint == ("orchestune/b.py",)
+        assert subtasks[2].footprint == ("orchestune/c.py",)
