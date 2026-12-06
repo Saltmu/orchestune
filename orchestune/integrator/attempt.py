@@ -361,6 +361,8 @@ def _attempt_matches(
     base_sha: str,
     children: tuple[ChildSourceRef, ...],
     recover_published: bool,
+    *,
+    allow_remote_ci: bool = True,
 ) -> bool:
     available = {child.key() for child in children}
     state = attempt.state
@@ -376,7 +378,7 @@ def _attempt_matches(
             child.key() in available for child in state.child_sources
         )
     rstate = attempt.remote_ci_state
-    if rstate is None:
+    if rstate is None or not allow_remote_ci:
         return False
     return rstate.base_sha == base_sha and all(
         child.key() in available for child in rstate.child_sources
@@ -389,6 +391,7 @@ def select_attempt_children(
     done_children: Sequence[ChildSourceRef],
     *,
     recover_published: bool = False,
+    allow_remote_ci: bool = True,
 ) -> AttemptSelection:
     """Freeze the children of one matching attempt and defer later arrivals."""
     children = normalize_child_sources(done_children)
@@ -398,7 +401,13 @@ def select_attempt_children(
     matches = tuple(
         attempt
         for attempt in open_attempts
-        if _attempt_matches(attempt, base_sha, children, recover_published)
+        if _attempt_matches(
+            attempt,
+            base_sha,
+            children,
+            recover_published,
+            allow_remote_ci=allow_remote_ci,
+        )
     )
     if len(matches) > 1:
         return AttemptSelection(children, fail_closed=True)
@@ -569,6 +578,7 @@ def prepare_attempt_context(ctx: Any, merger: Any) -> tuple[str | None, str | No
         children,
         recover_published=getattr(ctx.config, "stale_read_gate", "advisory")
         == "required",
+        allow_remote_ci=getattr(ctx.config, "ci_evidence_source", "local") == "remote",
     )
     if selection.fail_closed:
         return "review_gate_blocked", "existing attempt needs trusted invalidation"

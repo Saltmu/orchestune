@@ -844,3 +844,103 @@ class TestRemoteCiMultiCyclePassAndNonFF:
         assert report["status"] == IntegrationStatus.SUCCESS
         mock_checkout.assert_called_once()
         assert mock_checkout.call_args[0][2] == "e" * 40
+
+    def test_switching_to_local_mode_invalidates_remote_only_attempt(
+        self, tmp_path: Path
+    ) -> None:
+        from orchestune.integrator.attempt import (
+            RemoteCiAttemptStateV1,
+            format_remote_ci_state_marker,
+            prepare_attempt_context,
+        )
+        from orchestune.integrator.git_ops import IntegrationMerger
+
+        _remote, work = TestRemoteCiIntegratorE2E._init_git_repo(tmp_path)
+        sha1 = TestRemoteCiIntegratorE2E._create_child_branch(
+            work, "task/issue-101-T1", "a.txt", "a\n"
+        )
+        base_sha = subprocess.check_output(
+            ["git", "rev-parse", "parent/issue-10"], cwd=work, text=True
+        ).strip()
+        issue1 = IssueRecord(
+            number=101,
+            title="T1",
+            body="```yaml\nsubtask_id: T1\nfootprint:\n  - a.txt\n```",
+            labels=("status:done",),
+            created_at="2026-12-06T00:00:00Z",
+            state="OPEN",
+            parent={"number": 10},
+            blocked_by=(),
+        )
+        from orchestune.review.semantic_gate import (
+            ChildSourceRef,
+            IntegrationAttemptIdentity,
+        )
+
+        identity = IntegrationAttemptIdentity.create(
+            10, base_sha, (ChildSourceRef(101, "T1", sha1),)
+        )
+        rstate = RemoteCiAttemptStateV1(
+            attempt_id=identity.attempt_id,
+            parent_issue_number=10,
+            pr_number=905,
+            base_sha=base_sha,
+            head_sha=sha1,
+            child_sources=identity.child_sources,
+            started_at=datetime.now(UTC).isoformat(),
+        )
+        forge = MagicMock()
+        forge.get_authenticated_user.return_value = "orchestune-bot"
+        forge.get_trusted_collaborators.return_value = set()
+        forge.get_actor_permission.return_value = "write"
+        forge.list_open_prs.return_value = [
+            PrRecord(
+                number=905,
+                head_ref=identity.temp_branch,
+                changed_files=("a.txt",),
+                base_ref="parent/issue-10",
+                is_cross_repository=False,
+                head_sha=sha1,
+                state="OPEN",
+            )
+        ]
+        forge.list_comments.return_value = [
+            {
+                "id": 1,
+                "body": format_remote_ci_state_marker(rstate),
+                "author": "orchestune-bot",
+                "user": {"login": "orchestune-bot"},
+                "created_at": datetime.now(UTC).isoformat(),
+            }
+        ]
+        forge.branch_exists.return_value = True
+
+        cfg = IntegratorConfig(
+            parent_issue_number=10,
+            repository_root=work,
+            apply=True,
+            ci_evidence_source="local",
+            forge=forge,
+        )
+        ctx = IntegrationContext(
+            config=cfg,
+            repository_root=work,
+            original_root=work,
+            base_branch="origin/parent/issue-10",
+            temp_branch=cfg.temp_branch,
+            active_done_tasks=[_make_task(101, "T1")],
+            task_branch_resolver=MagicMock(
+                resolve=MagicMock(
+                    return_value=MagicMock(
+                        branch="task/issue-101-T1",
+                        capability=MagicMock(can_integrate=True),
+                    )
+                )
+            ),
+        )
+        _ = issue1
+        merger = IntegrationMerger(work, work, ["true"], forge)
+        status, error = prepare_attempt_context(ctx, merger)
+        assert status is None and error is None
+        forge.close_pull_request.assert_called_with(905)
+        forge.delete_branch.assert_called_with(identity.temp_branch)
