@@ -830,23 +830,35 @@ def _try_planned_launch(
     return _commit_planned_launch(task, outcome, target, plan, config)
 
 
-def _record_launched_task(  # noqa: PLR0913 - internal launch helper preserves positional signature
+@dataclass(frozen=True)
+class _BatchLaunchCtx:
+    commit: Callable[[], None]
+    cost_model: CostModel | None = None
+
+
+@dataclass(frozen=True)
+class _BatchEnv:
+    run_state: RunState
+    now: float
+    config: DispatcherConfig
+    claim_fn: ClaimFn
+    open_prs: Sequence[PrRecord] | None
+    on_launch_committed: LaunchCommitted | None
+    failure_reasons: dict[int, str] | None
+    cost_model: CostModel | None = None
+
+
+def _record_launched_task(
     plan: TaskLaunchPlan[TTask],
     launch: LaunchResult | None,
-    run_state: RunState,
-    now: float,
-    config: DispatcherConfig,
-    open_prs: Sequence[PrRecord] | None,
-    on_launch_committed: LaunchCommitted | None,
+    env: _BatchEnv,
     commit: Callable[[], None],
     emit: Callable[..., None],
-    *,
-    cost_model: CostModel | None = None,
 ) -> tuple[TTask | None, str | None]:
-    assert config.dispatch_target is not None
+    assert env.config.dispatch_target is not None
     if launch is None:
         emit("unknown", reason="provider outcome unknown")
-        run_state.launch_history.append(now)
+        env.run_state.launch_history.append(env.now)
         return None, "provider outcome unknown"
     if launch.held is True:
         emit("held", reason=launch.error_message)
@@ -854,9 +866,13 @@ def _record_launched_task(  # noqa: PLR0913 - internal launch helper preserves p
     if not launch.launched:
         emit("failed", reason="provider launch failed; see stderr")
         _record_failed_launch_phase(
-            plan.task.issue_number, run_state, config, now=now, open_prs=open_prs
+            plan.task.issue_number,
+            env.run_state,
+            env.config,
+            now=env.now,
+            open_prs=env.open_prs,
         )
-        _handle_launch_failure(plan.task, launch, config)
+        _handle_launch_failure(plan.task, launch, env.config)
         return (
             None,
             (launch.error_message or "").strip()
@@ -866,54 +882,44 @@ def _record_launched_task(  # noqa: PLR0913 - internal launch helper preserves p
     _commit_task_launch(
         plan,
         launch,
-        run_state,
-        now,
-        config,
-        open_prs,
-        on_launch_committed,
-        cost_model=cost_model,
+        env.run_state,
+        env.now,
+        env.config,
+        env.open_prs,
+        env.on_launch_committed,
+        cost_model=env.cost_model,
     )
-    emit("launched", reason=f"target={config.dispatch_target.target_name}")
+    emit("launched", reason=f"target={env.config.dispatch_target.target_name}")
     return plan.task, None
 
 
-def _run_single_launch_with_commit(  # noqa: PLR0913 - internal launch helper
+def _run_single_launch_with_commit(
     plan: TaskLaunchPlan[TTask],
-    run_state: RunState,
-    now: float,
-    config: DispatcherConfig,
-    claim_fn: ClaimFn,
-    open_prs: Sequence[PrRecord] | None,
-    on_launch_committed: LaunchCommitted | None,
-    failure_reasons: dict[int, str] | None,
+    env: _BatchEnv,
     commit: Callable[[], None],
     emit: Callable[..., None],
-    cost_model: CostModel | None,
 ) -> TTask | None:
-    target = prepare_journaled_target(plan, run_state, now, config, commit)
+    target = prepare_journaled_target(plan, env.run_state, env.now, env.config, commit)
     if target is None:
         emit("held", reason="durable attempt recovery hold")
         _record_failure_reason(
-            failure_reasons, plan.task.issue_number, "durable attempt recovery hold"
+            env.failure_reasons,
+            plan.task.issue_number,
+            "durable attempt recovery hold",
         )
         return None
     launch = _try_launch_with_progress(
-        plan, target, config, run_state, claim_fn, now=now, open_prs=open_prs
-    )
-    task, reason = _record_launched_task(
         plan,
-        launch,
-        run_state,
-        now,
-        config,
-        open_prs,
-        on_launch_committed,
-        commit,
-        emit,
-        cost_model=cost_model,
+        target,
+        env.config,
+        env.run_state,
+        env.claim_fn,
+        now=env.now,
+        open_prs=env.open_prs,
     )
+    task, reason = _record_launched_task(plan, launch, env, commit, emit)
     if reason is not None:
-        _record_failure_reason(failure_reasons, plan.task.issue_number, reason)
+        _record_failure_reason(env.failure_reasons, plan.task.issue_number, reason)
     return task
 
 
@@ -929,7 +935,7 @@ def _idempotent_commit(cb: Callable[[], None]) -> Callable[[], None]:
     return _commit
 
 
-def _apply_single_task_launch(  # noqa: PLR0913 - preserves backward-compatible call signature
+def _apply_single_task_launch(
     plan: TaskLaunchPlan[TTask],
     run_state: RunState,
     now: float,
@@ -939,8 +945,7 @@ def _apply_single_task_launch(  # noqa: PLR0913 - preserves backward-compatible 
     on_launch_committed: LaunchCommitted | None,
     failure_reasons: dict[int, str] | None = None,
     *,
-    batch_commit: Callable[[], None] | None = None,
-    cost_model: CostModel | None = None,
+    batch_ctx: _BatchLaunchCtx | None = None,
 ) -> TTask | None:
     assert config.dispatch_target is not None
     emit = partial(
@@ -950,13 +955,19 @@ def _apply_single_task_launch(  # noqa: PLR0913 - preserves backward-compatible 
         _emit_batch_hold(plan, config, "session usage limit wait", failure_reasons)
         return None
     emit("started")
-    args = (
-        plan, run_state, now, config, claim_fn,
-        open_prs, on_launch_committed, failure_reasons,
-    )  # fmt: skip
-    if batch_commit is not None:
+    env = _BatchEnv(
+        run_state,
+        now,
+        config,
+        claim_fn,
+        open_prs,
+        on_launch_committed,
+        failure_reasons,
+        batch_ctx.cost_model if batch_ctx is not None else None,
+    )
+    if batch_ctx is not None:
         return _run_single_launch_with_commit(
-            *args, _idempotent_commit(batch_commit), emit, cost_model
+            plan, env, _idempotent_commit(batch_ctx.commit), emit
         )
     with _launch_reservation(
         now, config, issue_number=plan.task.issue_number
@@ -967,7 +978,7 @@ def _apply_single_task_launch(  # noqa: PLR0913 - preserves backward-compatible 
                 failure_reasons, plan.task.issue_number, "launch reservation failed"
             )
             return None
-        return _run_single_launch_with_commit(*args, commit, emit, cost_model)
+        return _run_single_launch_with_commit(plan, env, commit, emit)
 
 
 def _try_launch_with_progress(
@@ -1021,37 +1032,30 @@ def _commit_task_launch(
         raise
 
 
-def _run_batch_launch_loop(  # noqa: PLR0913 - internal batch helper
+def _run_batch_launch_loop(
     launchable: Sequence[TaskLaunchPlan[TTask]],
-    run_state: RunState,
-    now: float,
-    config: DispatcherConfig,
-    claim_fn: ClaimFn,
-    open_prs: Sequence[PrRecord] | None,
-    on_launch_committed: LaunchCommitted | None,
-    failure_reasons: dict[int, str] | None,
+    env: _BatchEnv,
     commit_one: Callable[[], None],
-    cost_model: CostModel,
 ) -> tuple[list[TTask], bool]:
     actually_selected: list[TTask] = []
     needs_final_save = False
+    batch_ctx = _BatchLaunchCtx(commit=commit_one, cost_model=env.cost_model)
     for plan in launchable:
-        prev_len = len(run_state.launch_history)
+        prev_len = len(env.run_state.launch_history)
         task = _apply_single_task_launch(
             plan,
-            run_state,
-            now,
-            config,
-            claim_fn,
-            open_prs,
-            on_launch_committed,
-            failure_reasons,
-            batch_commit=commit_one,
-            cost_model=cost_model,
+            env.run_state,
+            env.now,
+            env.config,
+            env.claim_fn,
+            env.open_prs,
+            env.on_launch_committed,
+            env.failure_reasons,
+            batch_ctx=batch_ctx,
         )
         if task is not None:
             actually_selected.append(task)
-        elif len(run_state.launch_history) > prev_len:
+        elif len(env.run_state.launch_history) > prev_len:
             needs_final_save = True
     return actually_selected, needs_final_save
 
@@ -1078,6 +1082,10 @@ def _apply_task_launches(
             _emit_batch_hold(plan, config, "session usage limit wait", failure_reasons)
     if not launchable:
         return []
+    env = _BatchEnv(
+        run_state, now, config, claim_fn,
+        open_prs, on_launch_committed, failure_reasons, cost_model,
+    )  # fmt: skip
     with _batch_launch_reservations(now, len(launchable), config) as commit_one:
         if commit_one is None:
             for plan in launchable:
@@ -1086,16 +1094,7 @@ def _apply_task_launches(
                 )
             return []
         actually_selected, needs_final_save = _run_batch_launch_loop(
-            launchable,
-            run_state,
-            now,
-            config,
-            claim_fn,
-            open_prs,
-            on_launch_committed,
-            failure_reasons,
-            commit_one,
-            cost_model,
+            launchable, env, commit_one
         )
     if needs_final_save:
         save_run_state(
