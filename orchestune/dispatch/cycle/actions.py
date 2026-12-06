@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -452,6 +453,7 @@ class CycleActionAdapter:
         self._view: CycleContext | None = None
         self._completion_events: list[CompletionEvent] = []
         self._repair_tasks_cache: dict[int, Any] | None = None
+        self._initial_run_state = copy.deepcopy(run_state)
 
     def bind_context(self, view: CycleContext) -> None:
         """全portで共有する具体的な`CycleContext`を一度だけ束縛する。
@@ -600,7 +602,12 @@ class CycleActionAdapter:
                 failure_reasons=failure_reasons,
             )
         )
-        if not selected and not launched and not failure_reasons:
+        if (
+            not selected
+            and not launched
+            and not failure_reasons
+            and self._run_state == self._initial_run_state
+        ):
             return LaunchTasksResult(launched, failure_reasons=failure_reasons)
         self._run_state.last_reconciled_at = self._now
         save_run_state(
