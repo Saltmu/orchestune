@@ -10,6 +10,7 @@ the caller passes plain numbers and the current time.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from enum import Enum
 
@@ -22,6 +23,7 @@ DEFAULT_EARLY_DEATH_BACKOFF_SECONDS = 60
 DEFAULT_MAX_USAGE_LIMIT_RETRIES = 2
 DEFAULT_USAGE_LIMIT_BACKOFF_SECONDS = 900
 DEFAULT_USAGE_LIMIT_RESET_GRACE_SECONDS = 30
+DEFAULT_BACKOFF_JITTER_RATIO = 0.2
 
 
 @dataclass(frozen=True)
@@ -100,7 +102,29 @@ def retry_disposition(
     return RetryDisposition.NEW
 
 
-def plan_retry(policy: RetryPolicy, state: RetryState, *, now: float) -> RetryPlan:
+def deterministic_backoff_jitter(
+    base_seconds: float,
+    *,
+    issue_number: int | None,
+    retry_count: int = 0,
+    max_ratio: float = DEFAULT_BACKOFF_JITTER_RATIO,
+) -> float:
+    """Compute deterministic jitter in [0, base_seconds * max_ratio) from issue/retry."""
+    if issue_number is None or base_seconds <= 0 or max_ratio <= 0:
+        return 0.0
+    digest = hashlib.sha256(f"{issue_number}:{retry_count}".encode()).digest()
+    raw = int.from_bytes(digest[:4], "big")
+    fraction = raw / (2**32)
+    return base_seconds * max_ratio * fraction
+
+
+def plan_retry(
+    policy: RetryPolicy,
+    state: RetryState,
+    *,
+    now: float,
+    issue_number: int | None = None,
+) -> RetryPlan:
     """Decide the next retry state without mutating ``state``.
 
     ``pending`` is only ever set here, never cleared: confirming the requeue (clearing
@@ -108,11 +132,15 @@ def plan_retry(policy: RetryPolicy, state: RetryState, *, now: float) -> RetryPl
     """
     disposition = retry_disposition(policy, state.count, state.pending)
     if disposition is RetryDisposition.NEW:
+        base_delay = policy.backoff_seconds * 2**state.count
+        jitter = deterministic_backoff_jitter(
+            base_delay, issue_number=issue_number, retry_count=state.count
+        )
         return RetryPlan(
             disposition,
             RetryState(
                 count=state.count + 1,
-                retry_at=now + policy.backoff_seconds * 2**state.count,
+                retry_at=now + base_delay + jitter,
                 pending=True,
             ),
         )

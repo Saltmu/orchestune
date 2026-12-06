@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from contextlib import ExitStack
 from dataclasses import replace
 from enum import Enum
@@ -10,6 +11,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.cycle.events import (
+    ActiveReservationHold,
+    InteractiveExcludedCompletion,
+)
 from orchestune.dispatch.cycle.execution_contracts import (
     CycleExecutionDependencies,
     RepairCycleAccumulator,
@@ -198,6 +203,13 @@ def _execute_reused_scheduling_cycle(
     return report, ctx, runtime, repair_cycle
 
 
+def _has_mutating_events(events: Sequence[object]) -> bool:
+    return any(
+        not isinstance(event, InteractiveExcludedCompletion | ActiveReservationHold)
+        for event in events
+    )
+
+
 def _maybe_attach_pre_integration_snapshot(
     report: CycleReport,
     stage: CycleStage,
@@ -208,8 +220,8 @@ def _maybe_attach_pre_integration_snapshot(
 ) -> None:
     if (
         stage != CycleStage.PRE_INTEGRATION
-        or report.completion_events
-        or prior_merges.events
+        or _has_mutating_events(report.completion_events)
+        or _has_mutating_events(prior_merges.events)
     ):
         return
     report.pre_integration_snapshot = PreIntegrationSnapshot(

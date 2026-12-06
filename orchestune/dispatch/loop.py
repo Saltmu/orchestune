@@ -7,7 +7,7 @@ import shlex
 import signal
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -620,6 +620,72 @@ def _resolve_idle_children(
     return _discover_children(config, runtime)
 
 
+def _earliest_backoff_retry_at(
+    children: Sequence[IssueRecord],
+    state: RunState,
+    now: float,
+) -> float | None:
+    candidates = [
+        child
+        for child in children
+        if child.state == "OPEN" and StatusLabel.QUEUED.value in child.labels
+    ]
+    if not candidates:
+        return None
+    next_ready_times: list[float] = []
+    for child in candidates:
+        record = state.task_reclaim_counts.get(child.number)
+        if record is None:
+            return None
+        future_times = [
+            ts
+            for ts in (
+                record.early_death_retry_at,
+                record.review_timeout_retry_at,
+                record.usage_limit_retry_at,
+            )
+            if ts > now
+        ]
+        if not future_times:
+            return None
+        next_ready_times.append(max(future_times))
+    return min(next_ready_times)
+
+
+def _compute_cycle_wait(
+    config: DispatcherConfig,
+    options: DispatchLoopOptions,
+    runtime: _LoopRuntime,
+    state: RunState | None,
+    children: Sequence[IssueRecord],
+    pending: bool,
+    outcome: CycleExecutionOutcome,
+) -> tuple[int, float | None]:
+    wait = options.interval
+    cooldown = None
+    if (
+        not config.integrate_only
+        and state is not None
+        and not state.active_worktrees
+        and not pending
+        and not outcome.exit_code
+    ):
+        now = runtime.wall_clock()
+        until = state.usage_limit_cooldowns.get(
+            extract_target_name(config.dispatch_target), 0
+        )
+        if until > now:
+            remaining = math.ceil(until - now)
+            if remaining > wait:
+                wait, cooldown = remaining, until
+        earliest_retry = _earliest_backoff_retry_at(children, state, now)
+        if earliest_retry is not None:
+            retry_remaining = math.ceil(earliest_retry - now)
+            if retry_remaining > wait:
+                wait = retry_remaining
+    return wait, cooldown
+
+
 def _after_cycle(
     config: DispatcherConfig,
     options: DispatchLoopOptions,
@@ -648,21 +714,9 @@ def _after_cycle(
         return LoopStopReason.HUMAN_INTERVENTION_REQUIRED
     if options.max_cycles is not None and session.cycles >= options.max_cycles:
         return LoopStopReason.LIMIT_REACHED
-    wait = options.interval
-    cooldown = None
-    if (
-        not config.integrate_only
-        and state is not None
-        and not state.active_worktrees
-        and not pending
-        and not outcome.exit_code
-    ):
-        until = state.usage_limit_cooldowns.get(
-            extract_target_name(config.dispatch_target), 0
-        )
-        remaining = math.ceil(until - runtime.wall_clock())
-        if remaining > wait:
-            wait, cooldown = remaining, until
+    wait, cooldown = _compute_cycle_wait(
+        config, options, runtime, state, children, pending, outcome
+    )
     if runtime.monotonic() + wait > deadline:
         return LoopStopReason.LIMIT_REACHED
     _wait(session, runtime, outcome, wait, cooldown)
