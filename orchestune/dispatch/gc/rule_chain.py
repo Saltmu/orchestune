@@ -588,6 +588,34 @@ def _completion_forge_error_hold(
     return ActiveWorktreeRuleOutcome(completion_event=event, terminal=True)
 
 
+def _open_recovered_pr_ready(
+    ctx: _RuleExecutionContext,
+    active: ActiveWorktree,
+    recovery_pr: PrRecord,
+) -> CompletionResolution | None:
+    if recovery_pr.state.upper() != "OPEN" or (
+        active.launch.observed_pr_number is None
+        and active.launch.execution_origin != "external_unmanaged"
+    ):
+        return None
+    failures: list[ForgeFailure] = []
+    lookup = _fetch_outcome_for_active(active, ctx.config.resolved_forge, failures)
+    if lookup.state is OutcomeLookupState.FOUND:
+        return None
+    if lookup.state is OutcomeLookupState.UNKNOWN:
+        return CompletionResolution.resolved(
+            _completion_forge_error_hold(
+                active,
+                failed_operations(failures) or "list_comments",
+                failure_descriptions(failures),
+            )
+        )
+    root = ctx.config.worktree_root.parent if ctx.config.worktree_root else None
+    if find_orphaned_pr(active, (recovery_pr,), root, run_git):
+        return None
+    return CompletionResolution.pending()
+
+
 def _resolve_recovered_completion(
     ctx: _RuleExecutionContext,
     key: str,
@@ -611,6 +639,8 @@ def _resolve_recovered_completion(
         return CompletionResolution.resolved(
             _abandoned_worktree_outcome(ctx, key, active, active_task)
         )
+    if (open_gate := _open_recovered_pr_ready(ctx, active, recovery_pr)) is not None:
+        return open_gate
     return CompletionResolution.ready(
         with_launch(
             active.with_core(replace(active.core, branch=recovery_pr.head_ref)),

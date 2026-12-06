@@ -482,15 +482,15 @@ class TestRuleCompleted:
             completion=base_active.completion,
         )
         task = _task(status_labels=("status:in-progress",))
-        open_pr = PrRecord(
+        merged_pr = PrRecord(
             number=315,
             head_ref=active.core.branch,
             changed_files=(),
             closes_issue_numbers=(active.core.issue_number,),
-            state="OPEN",
+            state="MERGED",
         )
-        fake_forge.list_prs.return_value = [open_pr]
-        ctx = _ctx(forge=fake_forge, prs=[open_pr])
+        fake_forge.list_prs.return_value = [merged_pr]
+        ctx = _ctx(forge=fake_forge, prs=[merged_pr])
 
         from orchestune.dispatch.gc import rule_chain
 
@@ -543,3 +543,39 @@ class TestRuleCompleted:
         assert resolution.completion_active is not None
         assert resolution.completion_active.launch.observed_pr_number == 737
         assert resolution.completion_active.launch.external_id is None
+
+    def test_recovered_open_pr_without_outcome_stays_pending(self, fake_forge):
+        from dataclasses import replace
+
+        from orchestune.dispatch.gc.rule_chain import _resolve_completion
+        from orchestune.ledger.active_records import ActiveWorktree
+
+        base_active = _active(pid=None, started_at=None, external_id=None)
+        active = ActiveWorktree.from_records(
+            core=base_active.core,
+            launch=replace(
+                base_active.launch,
+                execution_origin="external_unmanaged",
+                observed_pr_number=316,
+            ),
+            claim=base_active.claim,
+            completion=base_active.completion,
+        )
+        task = _task(status_labels=("status:in-progress",))
+        open_pr = PrRecord(
+            number=316,
+            head_ref=active.core.branch,
+            changed_files=(),
+            closes_issue_numbers=(active.core.issue_number,),
+            state="OPEN",
+        )
+        fake_forge.list_prs.return_value = [open_pr]
+        fake_forge.list_comments.return_value = []
+        ctx = _ctx(forge=fake_forge, prs=[open_pr])
+
+        from orchestune.dispatch.gc import rule_chain
+
+        with patch.object(rule_chain, "find_orphaned_pr", return_value=False):
+            resolution = _resolve_completion(ctx, "1", active, task)
+
+        assert resolution.state == "pending"
