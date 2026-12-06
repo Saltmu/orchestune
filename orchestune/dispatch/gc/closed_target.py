@@ -153,6 +153,37 @@ def _resolve_issue_labels(
         return None, f"forge_error: {error}"
 
 
+def _has_matching_done_outcome(
+    active: ActiveWorktree, forge: IssueStateReader
+) -> tuple[bool, str | None]:
+    list_comments = getattr(forge, "list_all_issue_comments", None)
+    if not callable(list_comments):
+        return False, None
+    try:
+        comments = list_comments(active.core.issue_number)
+    except Exception as error:  # noqa: BLE001 - fail-closed on Forge error
+        return False, f"forge_error: {error}"
+    since = (
+        active.launch.started_at
+        if active.launch.started_at is not None
+        else active.claim.claimed_at
+    )
+    outcome = parse_from_comments(comments, since=since)
+    if (
+        outcome is None
+        or outcome.result != "done"
+        or outcome.issue != active.core.issue_number
+    ):
+        return False, None
+    if (
+        outcome.claim_id is not None
+        and active.claim.claim_id is not None
+        and outcome.claim_id != active.claim.claim_id
+    ):
+        return False, None
+    return True, None
+
+
 def _has_external_done_evidence(
     active: ActiveWorktree,
     forge: IssueStateReader,
@@ -171,19 +202,11 @@ def _has_external_done_evidence(
         return False, pr_err
     if found_pr:
         return True, None
-    list_comments = getattr(forge, "list_all_issue_comments", None)
-    if callable(list_comments):
-        try:
-            comments = list_comments(active.core.issue_number)
-        except Exception as error:  # noqa: BLE001 - fail-closed on Forge error
-            return False, f"forge_error: {error}"
-        outcome = parse_from_comments(comments)
-        if (
-            outcome is not None
-            and outcome.result == "done"
-            and outcome.issue == active.core.issue_number
-        ):
-            return True, None
+    found_outcome, outcome_err = _has_matching_done_outcome(active, forge)
+    if outcome_err is not None:
+        return False, outcome_err
+    if found_outcome:
+        return True, None
     return False, "done_evidence_missing"
 
 

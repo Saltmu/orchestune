@@ -679,3 +679,45 @@ def test_release_closed_target_claims_evaluates_cached_open_done_issue(local_cla
     assert [event.action for event in events] == [
         "gc_released_interactive_closed_target"
     ]
+
+
+def test_open_done_ignores_stale_outcome_comment_before_claimed_at(local_claim):
+    from orchestune.outcome_record import OutcomeRecord
+
+    workspace, _, _ = local_claim
+    _replace_active(workspace, claimed_at=1_787_270_400.0)
+    forge = _DoneEvidenceForge(
+        "OPEN",
+        labels=("status:done",),
+        prs=[],
+        comments=[
+            {
+                "body": OutcomeRecord(result="done", issue=7).render(),
+                "created_at": "2026-08-20T00:00:00Z",
+            }
+        ],
+    )
+    decision = _decide(workspace, forge)
+    assert decision.action == "hold"
+    assert decision.reason == "done_evidence_missing"
+
+
+def test_open_done_ignores_outcome_comment_from_other_claim_id(local_claim):
+    from orchestune.outcome_record import OutcomeRecord
+
+    workspace, _, _ = local_claim
+    forge = _DoneEvidenceForge(
+        "OPEN",
+        labels=("status:done",),
+        prs=[],
+        comments=[
+            {
+                "body": OutcomeRecord(
+                    result="done", issue=7, claim_id="claim-other-generation"
+                ).render(),
+            }
+        ],
+    )
+    decision = _decide(workspace, forge)
+    assert decision.action == "hold"
+    assert decision.reason == "done_evidence_missing"
