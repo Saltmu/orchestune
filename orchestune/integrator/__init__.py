@@ -20,6 +20,7 @@ from orchestune.integrator.execution import (
     provisional_status,
     require_bounded_forge,
 )
+from orchestune.integrator.remote_ci_gate import RemoteCiGateStep
 from orchestune.integrator.review_gate import (
     ChildReviewGateDecision,
     decide_child_review_gate,
@@ -53,6 +54,7 @@ _WRITE_STEPS = frozenset(
     {
         "RetryChildIssueCloseStep",
         "PushTempBranchStep",
+        "RemoteCiGateStep",
         "EnsureIntegrationPrStep",
         "SemanticReviewStep",
         "AutoMergeChildIntegrationStep",
@@ -174,6 +176,7 @@ class IntegrationPipeline(IntegrationComponent):
         if status in (
             IntegrationStatus.NO_DONE_TASKS,
             IntegrationStatus.SEMANTIC_REVIEW_PENDING,
+            IntegrationStatus.REMOTE_CI_PENDING,
         ):
             return "completed", status.value
         if status in (
@@ -251,6 +254,7 @@ class IntegrationPipeline(IntegrationComponent):
         if ctx.status in (
             IntegrationStatus.SUCCESS,
             IntegrationStatus.SEMANTIC_REVIEW_PENDING,
+            IntegrationStatus.REMOTE_CI_PENDING,
         ):
             final_report["integration_pr_number"] = ctx.integration_pr_number
             final_report["semantic_review_dispatched"] = ctx.semantic_review_dispatched
@@ -259,6 +263,7 @@ class IntegrationPipeline(IntegrationComponent):
         if ctx.status in (
             IntegrationStatus.SUCCESS,
             IntegrationStatus.SEMANTIC_REVIEW_PENDING,
+            IntegrationStatus.REMOTE_CI_PENDING,
             IntegrationStatus.REVIEW_GATE_BLOCKED,
         ):
             _attach_semantic_context(ctx, final_report)
@@ -310,6 +315,8 @@ class MultiIssueIntegrator(IntegrationComponent):
             if result.get("status") in (
                 IntegrationStatus.SUCCESS,
                 IntegrationStatus.SEMANTIC_REVIEW_PENDING,
+                IntegrationStatus.REMOTE_CI_PENDING,
+                IntegrationStatus.REMOTE_CI_PENDING,
                 IntegrationStatus.NO_DONE_TASKS,
             ):
                 success_count += 1
@@ -434,6 +441,8 @@ class SingleIssueIntegrator(IntegrationComponent):
             in (
                 IntegrationStatus.SUCCESS,
                 IntegrationStatus.SEMANTIC_REVIEW_PENDING,
+                IntegrationStatus.REMOTE_CI_PENDING,
+                IntegrationStatus.REMOTE_CI_PENDING,
             )
             and not ctx.failed_tasks
             and bool(ctx.merged_tasks)
@@ -513,6 +522,7 @@ class Integrator:
                 MergeAndTestStep(),
                 PushTempBranchStep(),
                 EnsureIntegrationPrStep(),
+                RemoteCiGateStep(),
                 SemanticReviewStep(),
                 AutoMergeChildIntegrationStep(),
                 LabelIncludedStep(),

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -79,6 +81,84 @@ def mark_tasks_included(ctx: Any, subtask_ids: set[str] | None = None) -> list[s
     return newly_included
 
 
+_REMOTE_CI_MARKER_RE = re.compile(
+    r"<!--\s*orchestune-remote-ci-state:v1\s+(\{.*?\})\s*-->"
+)
+
+
+@dataclass(frozen=True)
+class RemoteCiAttemptStateV1:
+    attempt_id: str
+    parent_issue_number: int
+    pr_number: int
+    base_sha: str
+    head_sha: str
+    child_sources: tuple[ChildSourceRef, ...]
+    started_at: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "attempt_id": self.attempt_id,
+            "parent_issue_number": self.parent_issue_number,
+            "pr_number": self.pr_number,
+            "base_sha": self.base_sha,
+            "head_sha": self.head_sha,
+            "child_sources": [
+                {
+                    "issue_number": c.issue_number,
+                    "subtask_id": c.subtask_id,
+                    "source_sha": c.source_sha,
+                }
+                for c in self.child_sources
+            ],
+            "started_at": self.started_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RemoteCiAttemptStateV1:
+        raw_children = data.get("child_sources")
+        if not isinstance(raw_children, list):
+            raise ValueError("remote ci state child_sources must be a list")
+        children = normalize_child_sources(
+            [
+                ChildSourceRef(
+                    int(item["issue_number"]),
+                    str(item["subtask_id"]),
+                    str(item["source_sha"]),
+                )
+                for item in raw_children
+            ]
+        )
+        return cls(
+            attempt_id=str(data["attempt_id"]),
+            parent_issue_number=int(data["parent_issue_number"]),
+            pr_number=int(data["pr_number"]),
+            base_sha=str(data["base_sha"]),
+            head_sha=str(data["head_sha"]),
+            child_sources=children,
+            started_at=str(data["started_at"]),
+        )
+
+
+def format_remote_ci_state_marker(state: RemoteCiAttemptStateV1) -> str:
+    payload = json.dumps(state.to_dict(), sort_keys=True, separators=(",", ":"))
+    return f"<!-- orchestune-remote-ci-state:v1 {payload} -->"
+
+
+def restore_latest_remote_ci_state(
+    bodies: Sequence[str],
+) -> RemoteCiAttemptStateV1 | None:
+    for body in reversed(bodies):
+        matches = _REMOTE_CI_MARKER_RE.findall(body)
+        if not matches:
+            continue
+        data = json.loads(matches[-1])
+        if not isinstance(data, dict):
+            raise ValueError("remote ci state payload must be an object")
+        return RemoteCiAttemptStateV1.from_dict(data)
+    return None
+
+
 @dataclass(frozen=True)
 class OpenAttempt:
     pr_number: int
@@ -88,6 +168,7 @@ class OpenAttempt:
     state: SemanticReviewStateV1 | None = None
     override: SemanticReviewHumanOverrideV1 | None = None
     state_error: str | None = None
+    remote_ci_state: RemoteCiAttemptStateV1 | None = None
 
 
 @dataclass(frozen=True)
@@ -202,26 +283,47 @@ def _state_binding_error(
     return None
 
 
+def _remote_state_binding_error(
+    rstate: RemoteCiAttemptStateV1, pr_number: int, parent: int, branch: str, head: str
+) -> str | None:
+    identity = IntegrationAttemptIdentity.create(
+        rstate.parent_issue_number, rstate.base_sha, rstate.child_sources
+    )
+    if rstate.attempt_id != identity.attempt_id or branch != identity.temp_branch:
+        return "remote ci state attempt identity does not match the PR branch"
+    if rstate.pr_number != pr_number or rstate.parent_issue_number != parent:
+        return "remote ci state PR or parent binding does not match"
+    if head and rstate.head_sha != head:
+        return "remote ci state head does not match the PR head"
+    return None
+
+
 def restore_attempt(forge: Forge, trust: TrustContext, parent: int, pr) -> OpenAttempt:
     """Trusted state and override of one attempt PR, open or closed (#1440)."""
     comments = forge.list_comments(pr.number)
     trusted = trusted_state_authors(forge, trust)
+    remote_ci_state: RemoteCiAttemptStateV1 | None = None
     try:
-        state = restore_latest_semantic_review_state(
-            _state_bodies(comments, trust, trusted)
-        )
+        bodies = _state_bodies(comments, trust, trusted)
+        state = restore_latest_semantic_review_state(bodies)
         error = "trusted semantic review state is missing" if state is None else None
         if state is not None:
             error = _state_binding_error(
                 state, pr.number, parent, pr.head_ref, pr.head_sha
             )
+        else:
+            remote_ci_state = restore_latest_remote_ci_state(bodies)
+            if remote_ci_state is not None:
+                error = _remote_state_binding_error(
+                    remote_ci_state, pr.number, parent, pr.head_ref, pr.head_sha
+                )
         override = (
             _restore_override(forge, comments, trust, state)
             if state is not None and error is None
             else None
         )
-    except (ValueError, OSError) as exc:
-        state, override, error = None, None, str(exc)
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        state, override, remote_ci_state, error = None, None, None, str(exc)
     return OpenAttempt(
         pr.number,
         pr.head_ref,
@@ -230,6 +332,7 @@ def restore_attempt(forge: Forge, trust: TrustContext, parent: int, pr) -> OpenA
         state=state if error is None else None,
         override=override,
         state_error=error,
+        remote_ci_state=remote_ci_state if error is None else None,
     )
 
 
@@ -259,17 +362,24 @@ def _attempt_matches(
     children: tuple[ChildSourceRef, ...],
     recover_published: bool,
 ) -> bool:
-    state = attempt.state
-    if state is None or state.phase is SemanticReviewPhase.INVALIDATED:
-        return False
     available = {child.key() for child in children}
-    matching_base = state.base_sha == base_sha or (
-        recover_published
-        and state.phase in TERMINAL_PASSED_PHASES
-        and state.head_sha == base_sha
-    )
-    return matching_base and all(
-        child.key() in available for child in state.child_sources
+    state = attempt.state
+    if state is not None:
+        if state.phase is SemanticReviewPhase.INVALIDATED:
+            return False
+        matching_base = state.base_sha == base_sha or (
+            recover_published
+            and state.phase in TERMINAL_PASSED_PHASES
+            and state.head_sha == base_sha
+        )
+        return matching_base and all(
+            child.key() in available for child in state.child_sources
+        )
+    rstate = attempt.remote_ci_state
+    if rstate is None:
+        return False
+    return rstate.base_sha == base_sha and all(
+        child.key() in available for child in rstate.child_sources
     )
 
 
@@ -296,12 +406,22 @@ def select_attempt_children(
         attempt
         for attempt in open_attempts
         if attempt not in matches
-        and attempt.state is not None
-        and attempt.state.phase is not SemanticReviewPhase.INVALIDATED
+        and (
+            (
+                attempt.state is not None
+                and attempt.state.phase is not SemanticReviewPhase.INVALIDATED
+            )
+            or attempt.remote_ci_state is not None
+        )
     )
     if not matches:
         return AttemptSelection(children, invalidated=invalidated)
-    frozen = matches[0].state.child_sources  # type: ignore[union-attr]
+    matched = matches[0]
+    if matched.state is not None:
+        frozen = matched.state.child_sources
+    else:
+        assert matched.remote_ci_state is not None
+        frozen = matched.remote_ci_state.child_sources
     frozen_keys = {child.key() for child in frozen}
     deferred = tuple(child for child in children if child.key() not in frozen_keys)
     return AttemptSelection(frozen, deferred, matches[0], invalidated)
@@ -346,27 +466,28 @@ def _discover_child_sources(
     return children, proofs
 
 
-def _restore_attempt_context(
-    ctx: Any, selection: AttemptSelection, proofs: dict
-) -> str:
-    attempt = selection.reusable
-    assert attempt is not None and attempt.state is not None
-    state = attempt.state
+def _apply_restored_children(
+    ctx: Any,
+    parent_issue_number: int,
+    base_sha: str,
+    child_sources: tuple[ChildSourceRef, ...],
+    attempt: OpenAttempt,
+    selection: AttemptSelection,
+    proofs: dict,
+) -> None:
     ctx.attempt_identity = build_attempt_identity(
-        state.parent_issue_number, state.base_sha, state.child_sources
+        parent_issue_number, base_sha, child_sources
     )
-    ctx.attempt_base_sha = state.base_sha
+    ctx.attempt_base_sha = base_sha
     ctx.temp_branch = ctx.config.temp_branch = attempt.temp_branch
     ctx.integration_pr_number = attempt.pr_number
-    ctx.semantic_review_state = state
-    ctx.semantic_review_override = attempt.override
     ctx.reuse_existing_temp_branch = True
     ctx.deferred_tasks = [child.subtask_id for child in selection.deferred]
-    selected = {child.subtask_id for child in state.child_sources}
+    selected = {child.subtask_id for child in child_sources}
     ctx.active_done_tasks = [
         task for task in ctx.active_done_tasks if task.subtask_id in selected
     ]
-    ctx.merged_tasks = [child.subtask_id for child in state.child_sources]
+    ctx.merged_tasks = [child.subtask_id for child in child_sources]
     ctx.merged_task_proofs.update(
         {
             number: proof
@@ -380,6 +501,40 @@ def _restore_attempt_context(
             for number, proof in ctx.merged_task_proofs.items()
         }
     )
+
+
+def _restore_attempt_context(
+    ctx: Any, selection: AttemptSelection, proofs: dict
+) -> str:
+    attempt = selection.reusable
+    assert attempt is not None
+    if attempt.state is None:
+        rstate = attempt.remote_ci_state
+        assert rstate is not None
+        _apply_restored_children(
+            ctx,
+            rstate.parent_issue_number,
+            rstate.base_sha,
+            rstate.child_sources,
+            attempt,
+            selection,
+            proofs,
+        )
+        ctx.remote_ci_started_at = rstate.started_at
+        ctx.remote_ci_pending_recorded = True
+        return "success"
+    state = attempt.state
+    _apply_restored_children(
+        ctx,
+        state.parent_issue_number,
+        state.base_sha,
+        state.child_sources,
+        attempt,
+        selection,
+        proofs,
+    )
+    ctx.semantic_review_state = state
+    ctx.semantic_review_override = attempt.override
     if state.phase in ACTIVE_PENDING_PHASES:
         return "semantic_review_pending"
     if state.phase not in TERMINAL_PASSED_PHASES:
@@ -415,10 +570,18 @@ def prepare_attempt_context(ctx: Any, merger: Any) -> tuple[str | None, str | No
         recover_published=getattr(ctx.config, "stale_read_gate", "advisory")
         == "required",
     )
-    if selection.fail_closed or selection.invalidated:
-        # #1362 owns the durable INVALIDATED transition. Until that trusted
-        # marker exists, publishing a replacement attempt would race its runner.
+    if selection.fail_closed:
         return "review_gate_blocked", "existing attempt needs trusted invalidation"
+    if selection.invalidated:
+        if all(
+            inv.state is None and inv.remote_ci_state is not None
+            for inv in selection.invalidated
+        ):
+            _cleanup_invalidated_remote_ci_attempts(ctx.forge, selection.invalidated)
+        else:
+            # #1362 owns the durable INVALIDATED transition. Until that trusted
+            # marker exists, publishing a replacement attempt would race its runner.
+            return "review_gate_blocked", "existing attempt needs trusted invalidation"
     if selection.reusable is None:
         return None, None
     status = _restore_attempt_context(ctx, selection, proofs)
@@ -826,3 +989,24 @@ __all__ = [
     "trusted_state_authors",
     "validate_finalization_context",
 ]
+
+
+def _cleanup_invalidated_remote_ci_attempts(
+    forge: Forge, invalidated: Sequence[OpenAttempt]
+) -> None:
+    for attempt in invalidated:
+        try:
+            forge.close_pull_request(attempt.pr_number)
+        except Exception as error:  # noqa: BLE001 - boundary: best-effort cleanup of stale remote-CI PR
+            print(
+                f"Warning: Failed to close invalidated remote-CI PR #{attempt.pr_number}: {error}",
+                file=sys.stderr,
+            )
+        try:
+            if attempt.temp_branch and forge.branch_exists(attempt.temp_branch):
+                forge.delete_branch(attempt.temp_branch)
+        except Exception as error:  # noqa: BLE001 - boundary: best-effort cleanup of stale remote-CI branch
+            print(
+                f"Warning: Failed to delete invalidated remote-CI branch '{attempt.temp_branch}': {error}",
+                file=sys.stderr,
+            )

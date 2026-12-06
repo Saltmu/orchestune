@@ -270,8 +270,13 @@ def _run_single_staged_task(
     host: BatchMergeHost,
     staged: StagedTask,
     progress: MergeProgressProtocol,
+    *,
+    skip_local_ci: bool = False,
 ) -> None:
     """Verify CI for a single staged task matching existing _merge_verified_task."""
+    if skip_local_ci:
+        _commit_staged_tasks(host, [staged], progress)
+        return
     target = Target(staged.task.issue_number, staged.task.subtask_id, staged.source_sha)
     if host.execution is not None:
         host.execution.begin_attempt(target, "dependency")
@@ -420,6 +425,8 @@ def _integrate_batch_or_bisect(
     base_branch: str,
     progress: MergeProgressProtocol,
     dependency_states: DependencyIntegrationStates | None,
+    *,
+    skip_local_ci: bool = False,
 ) -> None:
     """Attempt batch merge of candidate tasks, falling back to bisect on CI failure."""
     if len(tasks) <= 1:
@@ -440,12 +447,20 @@ def _integrate_batch_or_bisect(
         )
         return
     if len(staged_tasks) == 1:
-        _run_single_staged_task(host, staged_tasks[0], progress)
+        _run_single_staged_task(
+            host, staged_tasks[0], progress, skip_local_ci=skip_local_ci
+        )
         _drain_deferred_conflicts(
             host, deferred, base_branch, progress, dependency_states
         )
         return
 
+    if skip_local_ci:
+        _commit_staged_tasks(host, staged_tasks, progress)
+        _drain_deferred_conflicts(
+            host, deferred, base_branch, progress, dependency_states
+        )
+        return
     _evaluate_batch_ci(
         host,
         staged_tasks,
@@ -512,6 +527,8 @@ def batch_merge_task_list(
     base_branch: str,
     progress: MergeProgressProtocol,
     dependency_states: DependencyIntegrationStates | None = None,
+    *,
+    skip_local_ci: bool = False,
 ) -> None:
     """Optimistically merge multiple tasks with batch CI and binary search fallback."""
     if len(tasks) < 2:
@@ -535,6 +552,11 @@ def batch_merge_task_list(
             break
 
         _integrate_batch_or_bisect(
-            host, batch, base_branch, progress, dependency_states
+            host,
+            batch,
+            base_branch,
+            progress,
+            dependency_states,
+            skip_local_ci=skip_local_ci,
         )
         remaining = deferred

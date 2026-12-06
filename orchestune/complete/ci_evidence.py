@@ -69,6 +69,12 @@ from orchestune.infra.git_cli import WorktreeStatus, inspect_worktree_status, ru
 from orchestune.infra.process_utils import platform_ci_script_relative
 from orchestune.models import CommitCheck
 from orchestune.outcome_record import RESULT_DONE
+from orchestune.remote_ci_checks import (
+    evaluate_required_checks as evaluate_remote_required_checks,
+)
+from orchestune.remote_ci_checks import (
+    normalize_required_checks as normalize_remote_required_checks,
+)
 
 
 def resolve_evidence_dir(worktree_root: Path | str | None = None) -> Path:
@@ -757,35 +763,18 @@ def validate_ci_evidence(
     return evidence
 
 
-def _check_failure_reason(matches: Sequence[CommitCheck]) -> str | None:
-    if not matches:
-        return "missing"
-    for check in matches:
-        if not check.completed:
-            return "in_progress"
-        if check.conclusion != "success":
-            return f"conclusion={check.conclusion or 'unknown'}"
-    return None
-
-
 def _evaluate_required_checks(
     required: tuple[str, ...], commit_checks: Sequence[CommitCheck]
 ) -> None:
-    checks_by_name: dict[str, list[CommitCheck]] = {}
-    for check in commit_checks:
-        checks_by_name.setdefault(check.name, []).append(check)
-    missing: list[str] = []
-    invalid: list[str] = []
-    for name in required:
-        reason = _check_failure_reason(checks_by_name.get(name, ()))
-        if reason == "missing":
-            missing.append(name)
-        elif reason is not None:
-            invalid.append(f"{name} ({reason})")
-    if missing:
+    evaluation = evaluate_remote_required_checks(required, commit_checks)
+    if evaluation.missing:
         raise CiEvidenceMissingError(
-            "Required remote CI check(s) missing: " + ", ".join(missing)
+            "Required remote CI check(s) missing: " + ", ".join(evaluation.missing)
         )
+    invalid = [
+        f"{item.name} ({item.reason})"
+        for item in (*evaluation.pending, *evaluation.failed)
+    ]
     if invalid:
         raise CiEvidenceInvalidError(
             "Required remote CI check(s) not passing: " + ", ".join(invalid)
@@ -793,11 +782,7 @@ def _evaluate_required_checks(
 
 
 def _normalize_required_checks(required_checks: Sequence[str]) -> tuple[str, ...]:
-    required = tuple(
-        dict.fromkeys(
-            c.strip() for c in required_checks if isinstance(c, str) and c.strip()
-        )
-    )
+    required = normalize_remote_required_checks(required_checks)
     if not required:
         raise CiEvidenceMissingError(
             "No required remote CI checks are configured or reported by branch protection"

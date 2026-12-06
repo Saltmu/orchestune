@@ -106,7 +106,7 @@ def _resolve_merge_progress(
 class IntegrationMerger:
     """統合ブランチ上での git 操作（配管処理とマージループ）を担う。"""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - optional ci_evidence_source alongside existing DI params
         self,
         repository_root: Path,
         original_root: Path,
@@ -117,6 +117,7 @@ class IntegrationMerger:
         execution: ExecutionState | None = None,
         policy: IntegrationExecutionPolicy | None = None,
         process_runner: ProcessRunner | None = None,
+        ci_evidence_source: str = "local",
     ):
         self.repository_root = repository_root
         self.original_root = original_root
@@ -133,6 +134,7 @@ class IntegrationMerger:
             or IntegrationExecutionPolicy()
         )
         self.process_runner = process_runner
+        self.ci_evidence_source = ci_evidence_source
         self._dependency_sync = DependencySyncState()
         # The HEAD saved just before the current task's merge, kept on the merger so a
         # merge that times out (and never returns) can still be rolled back to it.
@@ -558,6 +560,7 @@ class IntegrationMerger:
             base_branch,
             progress=progress,
             dependency_states=dependency_states,
+            skip_local_ci=(self.ci_evidence_source == "remote"),
         )
 
     def _merge_one_task(
@@ -798,17 +801,20 @@ class IntegrationMerger:
                 task, reason, apply, failed, failed_reasons, unavailable
             )
             return pre_merge_sha
-        try:
-            ci_ok, reason, output = self._verify_ci_and_rollback(pre_merge_sha, target)
-        except Exception:  # noqa: BLE001 - cleanup: abort merge and restore the pre-merge tree before reraising
-            self.abort_merge()
-            self.rollback_to(pre_merge_sha)
-            raise
-        if not ci_ok:
-            self._record_failure(
-                task, reason, apply, failed, failed_reasons, unavailable, output
-            )
-            return pre_merge_sha
+        if self.ci_evidence_source != "remote":
+            try:
+                ci_ok, reason, output = self._verify_ci_and_rollback(
+                    pre_merge_sha, target
+                )
+            except Exception:  # noqa: BLE001 - cleanup: abort merge and restore the pre-merge tree before reraising
+                self.abort_merge()
+                self.rollback_to(pre_merge_sha)
+                raise
+            if not ci_ok:
+                self._record_failure(
+                    task, reason, apply, failed, failed_reasons, unavailable, output
+                )
+                return pre_merge_sha
         merged.append(task.subtask_id)
         self.merged_task_proofs[task.issue_number] = TaskIntegrationProof(
             issue_number=task.issue_number,

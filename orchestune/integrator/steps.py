@@ -54,6 +54,7 @@ from orchestune.integrator.read_gate import (
     read_gate_diagnostics,
     validate_read_finalization,
 )
+from orchestune.integrator.remote_ci_gate import _delete_remote_temp_branch
 from orchestune.integrator.review_gate import (
     REASON_INTEGRATION_EVIDENCE_MISSING,
     ChildReviewGateDecision,
@@ -82,6 +83,7 @@ from orchestune.ledger.escalation import (
 from orchestune.ledger.status_labels import transition_status_label
 from orchestune.models import Task
 from orchestune.outcome_record import OutcomeLookupResult
+from orchestune.remote_ci_checks import normalize_required_checks
 from orchestune.task_branch_resolution import BranchCapability, TaskBranchResolver
 from orchestune.worktree_ops.temp_branches import (
     prune_stale_integration_temp_branches,
@@ -240,6 +242,15 @@ class SetupWorktreeStep(IntegrationComponent):
 
 class MergeAndTestStep(IntegrationComponent):
     def execute(self, ctx: IntegrationContext) -> IntegrationReport:
+        if (
+            ctx.config.apply
+            and ctx.config.ci_evidence_source == "remote"
+            and not normalize_required_checks(ctx.config.required_ci_checks)
+        ):
+            return {
+                "status": IntegrationStatus.FAILURE,
+                "error": "ci_evidence_source='remote' requires non-empty required_ci_checks (fail-closed)",
+            }
         try:
             merger = self._new_merger(ctx)
             reuse, error = prepare_attempt_context(ctx, merger)
@@ -335,6 +346,7 @@ class MergeAndTestStep(IntegrationComponent):
             execution=ctx.execution,
             policy=ctx.config.execution_policy,
             process_runner=ctx.config.process_runner,
+            ci_evidence_source=ctx.config.ci_evidence_source,
         )
 
     @staticmethod
@@ -931,17 +943,7 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
 
     @staticmethod
     def _delete_temp_branch(ctx: IntegrationContext) -> None:
-        if not ctx.temp_branch:
-            return
-        try:
-            if ctx.forge.branch_exists(ctx.temp_branch):
-                ctx.forge.delete_branch(ctx.temp_branch)
-        except Exception as error:  # noqa: BLE001 - boundary: report temp-branch deletion failure and keep the cleanup pending
-            print(
-                f"Warning: Failed to delete remote branch '{ctx.temp_branch}': {error} "
-                "(safe to ignore or delete the stale remote branch manually)",
-                file=sys.stderr,
-            )
+        _delete_remote_temp_branch(ctx)
 
     def _verify_already_integrated(self, ctx: IntegrationContext) -> bool:
         """`ctx.merged_tasks`の全ブランチが実際に`base_branch`へ含まれている

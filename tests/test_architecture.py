@@ -137,6 +137,10 @@ BOUNDED_RECOVERY_TERMINALS = {
         "integrator/execution.py",
         "apply_human_review_escalation",
     ),
+    "integration_remote_ci_timeout_seconds": (
+        "integrator/remote_ci_gate.py",
+        "handle_merge_failure",
+    ),
     "integration_ci_timeout_seconds": (
         "integrator/execution.py",
         "apply_human_review_escalation",
