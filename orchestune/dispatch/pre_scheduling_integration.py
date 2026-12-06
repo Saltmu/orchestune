@@ -41,6 +41,7 @@ _INTEGRATOR_SUCCESS_STATUSES = {
     IntegrationStatus.SUCCESS,
     IntegrationStatus.NO_DONE_TASKS,
     IntegrationStatus.SEMANTIC_REVIEW_PENDING,
+    IntegrationStatus.REMOTE_CI_PENDING,
 }
 
 _INTEGRATOR_HUMAN_REVIEW_STATUSES = {
@@ -162,6 +163,9 @@ def _build_integrator_config(
         force_integration_review=config.force_integration_review,
         integration_dependency_timeout_seconds=config.integration_dependency_timeout_seconds,
         integration_ci_timeout_seconds=config.integration_ci_timeout_seconds,
+        integration_remote_ci_timeout_seconds=config.integration_remote_ci_timeout_seconds,
+        ci_evidence_source=config.ci_evidence_source,
+        required_ci_checks=config.required_ci_checks,
         integration_cycle_timeout_seconds=config.integration_cycle_timeout_seconds,
         integration_cleanup_timeout_seconds=config.integration_cleanup_timeout_seconds,
         integration_command_timeout_seconds=config.integration_command_timeout_seconds,

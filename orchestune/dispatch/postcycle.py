@@ -239,6 +239,7 @@ _NORMAL_INTEGRATION_STATUSES = frozenset(
         IntegrationStatus.SUCCESS.value,
         IntegrationStatus.NO_DONE_TASKS.value,
         IntegrationStatus.SEMANTIC_REVIEW_PENDING.value,
+        IntegrationStatus.REMOTE_CI_PENDING.value,
     }
 )
 _COMPOSITE_INTEGRATION_STATUSES = frozenset(

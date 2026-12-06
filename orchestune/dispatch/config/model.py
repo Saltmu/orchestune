@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from orchestune.config_schema import (
+    VALID_CI_EVIDENCE_SOURCES,
     VALID_DISPATCH_REMOTE_LOCK_MODES,
     VALID_STALE_READ_GATE_MODES,
     stale_read_gate_conflict,
@@ -51,12 +52,14 @@ from orchestune.integrator.timeout_policy import (
     DEFAULT_INTEGRATION_COMMAND_TIMEOUT_SECONDS,
     DEFAULT_INTEGRATION_CYCLE_TIMEOUT_SECONDS,
     DEFAULT_INTEGRATION_DEPENDENCY_TIMEOUT_SECONDS,
+    DEFAULT_INTEGRATION_REMOTE_CI_TIMEOUT_SECONDS,
     DEFAULT_INTEGRATION_TIMEOUT_BACKOFF_SECONDS,
     DEFAULT_MAX_INTEGRATION_TIMEOUT_RETRIES,
     IntegrationExecutionPolicy,
     build_integration_execution_policy,
 )
 from orchestune.outcome_record import VALID_CHILD_REVIEW_GATE_MODES
+from orchestune.remote_ci_checks import normalize_required_checks
 from orchestune.review.rounds import MAX_REVIEW_ROUNDS
 from orchestune.review.semantic_gate import (
     VALID_SEMANTIC_REVIEW_MODES,
@@ -210,6 +213,11 @@ class DispatcherConfig:
         DEFAULT_INTEGRATION_DEPENDENCY_TIMEOUT_SECONDS
     )
     integration_ci_timeout_seconds: int = DEFAULT_INTEGRATION_CI_TIMEOUT_SECONDS
+    integration_remote_ci_timeout_seconds: int = (
+        DEFAULT_INTEGRATION_REMOTE_CI_TIMEOUT_SECONDS
+    )
+    ci_evidence_source: str = "local"
+    required_ci_checks: tuple[str, ...] = ()
     integration_cycle_timeout_seconds: int = DEFAULT_INTEGRATION_CYCLE_TIMEOUT_SECONDS
     integration_cleanup_timeout_seconds: int = (
         DEFAULT_INTEGRATION_CLEANUP_TIMEOUT_SECONDS
@@ -255,6 +263,9 @@ class DispatcherConfig:
             raise ValueError("integrate_only must be a boolean")
         self._validate_semantic_review_settings()
         self._validate_stale_read_gate()
+        if self.ci_evidence_source not in VALID_CI_EVIDENCE_SOURCES:
+            raise ValueError(f"invalid ci_evidence_source: {self.ci_evidence_source!r}")
+        self.required_ci_checks = normalize_required_checks(self.required_ci_checks)
         _ = self.integration_execution_policy  # validates the seven #820 settings
         if not isinstance(self.consistency_mode, ConsistencyMode):
             self.consistency_mode = ConsistencyMode(self.consistency_mode)

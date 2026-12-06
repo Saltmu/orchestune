@@ -18,6 +18,7 @@ from typing import Any
 
 DEFAULT_INTEGRATION_DEPENDENCY_TIMEOUT_SECONDS = 600
 DEFAULT_INTEGRATION_CI_TIMEOUT_SECONDS = 1800
+DEFAULT_INTEGRATION_REMOTE_CI_TIMEOUT_SECONDS = 3600
 DEFAULT_INTEGRATION_CYCLE_TIMEOUT_SECONDS = 3600
 DEFAULT_INTEGRATION_CLEANUP_TIMEOUT_SECONDS = 30
 DEFAULT_INTEGRATION_COMMAND_TIMEOUT_SECONDS = 60
@@ -28,6 +29,7 @@ DEFAULT_INTEGRATION_TIMEOUT_BACKOFF_SECONDS = 60
 POSITIVE_SECONDS_FIELDS: tuple[str, ...] = (
     "integration_dependency_timeout_seconds",
     "integration_ci_timeout_seconds",
+    "integration_remote_ci_timeout_seconds",
     "integration_cycle_timeout_seconds",
     "integration_cleanup_timeout_seconds",
     "integration_command_timeout_seconds",
@@ -108,6 +110,9 @@ class IntegrationExecutionPolicy:
     integration_timeout_backoff_seconds: int = (
         DEFAULT_INTEGRATION_TIMEOUT_BACKOFF_SECONDS
     )
+    integration_remote_ci_timeout_seconds: int = (
+        DEFAULT_INTEGRATION_REMOTE_CI_TIMEOUT_SECONDS
+    )
 
     def __post_init__(self) -> None:
         for name in POSITIVE_SECONDS_FIELDS:
@@ -126,6 +131,11 @@ def build_integration_execution_policy(source: Any) -> IntegrationExecutionPolic
     return IntegrationExecutionPolicy(
         integration_dependency_timeout_seconds=source.integration_dependency_timeout_seconds,
         integration_ci_timeout_seconds=source.integration_ci_timeout_seconds,
+        integration_remote_ci_timeout_seconds=getattr(
+            source,
+            "integration_remote_ci_timeout_seconds",
+            DEFAULT_INTEGRATION_REMOTE_CI_TIMEOUT_SECONDS,
+        ),
         integration_cycle_timeout_seconds=source.integration_cycle_timeout_seconds,
         integration_cleanup_timeout_seconds=source.integration_cleanup_timeout_seconds,
         integration_command_timeout_seconds=source.integration_command_timeout_seconds,
@@ -137,6 +147,7 @@ def build_integration_execution_policy(source: Any) -> IntegrationExecutionPolic
 __all__ = [
     "COUNTED_TIMEOUT_CAUSES",
     "DEFAULT_INTEGRATION_CI_TIMEOUT_SECONDS",
+    "DEFAULT_INTEGRATION_REMOTE_CI_TIMEOUT_SECONDS",
     "DEFAULT_INTEGRATION_CLEANUP_TIMEOUT_SECONDS",
     "DEFAULT_INTEGRATION_COMMAND_TIMEOUT_SECONDS",
     "DEFAULT_INTEGRATION_CYCLE_TIMEOUT_SECONDS",
