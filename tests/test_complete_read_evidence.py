@@ -349,3 +349,64 @@ def test_read_evidence_replay_never_reacquires_remote_state(completion_reads):
     assert replayed.success
     assert replayed.outcome_record == completed.outcome_record
     assert request.state_path.read_bytes() == ledger
+
+
+def test_freeze_read_evidence_accepts_post_limit_followup_and_rejects_round4():
+    from orchestune.complete.journal import CompletionJournalError
+    from orchestune.complete.read_evidence import freeze_read_evidence
+    from orchestune.outcome_record import OutcomeRecord, ReviewSummary
+    from orchestune.read_dependencies.codec import seal_evidence
+    from orchestune.read_dependencies.contracts import (
+        ReadCoverage,
+        ReadEvidenceV1,
+        ReadSource,
+    )
+
+    r5_sha = "a" * 40
+    new_sha = "b" * 40
+    ev = seal_evidence(
+        ReadEvidenceV1(
+            repository="Saltmu/orchestune",
+            issue_number=2252,
+            claim_id="claim-1",
+            input_base_sha="0" * 40,
+            head_sha=new_sha,
+            declared_reads=(),
+            observations=(),
+            source=ReadSource.AGENT_REPORTED,
+            coverage=ReadCoverage.COMPLETE,
+        )
+    )
+    ok_outcome = OutcomeRecord(
+        result="done",
+        issue=2252,
+        pr=2260,
+        head_sha=new_sha,
+        review=ReviewSummary(
+            bot="codex",
+            rounds=5,
+            verdict="pass",
+            reviewed_head_sha=r5_sha,
+            post_limit_followup_issue=2253,
+        ),
+        read_evidence=ev,
+    )
+    frozen = freeze_read_evidence(ok_outcome, ev.digest)
+    assert frozen.read_evidence == ev
+
+    bad_outcome = OutcomeRecord(
+        result="done",
+        issue=2252,
+        pr=2260,
+        head_sha=new_sha,
+        review=ReviewSummary(
+            bot="codex",
+            rounds=4,
+            verdict="pass",
+            reviewed_head_sha=r5_sha,
+            post_limit_followup_issue=2253,
+        ),
+        read_evidence=ev,
+    )
+    with pytest.raises(CompletionJournalError):
+        freeze_read_evidence(bad_outcome, ev.digest)

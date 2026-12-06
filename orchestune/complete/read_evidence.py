@@ -13,7 +13,7 @@ from orchestune.complete.contracts import CompleteFailureReason, CompleteRequest
 from orchestune.complete.journal import CompletionJournalError
 from orchestune.forge import Forge, ForgeError
 from orchestune.infra.git_cli import run_git
-from orchestune.outcome_record import OutcomeRecord
+from orchestune.outcome_record import OutcomeRecord, review_covers_head
 from orchestune.read_dependencies.codec import (
     parse_read_evidence,
     read_evidence_to_dict,
@@ -131,7 +131,7 @@ def freeze_read_evidence(outcome: OutcomeRecord, digest: str | None) -> OutcomeR
     if (
         value.digest != digest
         or value.head_sha != outcome.head_sha
-        or value.head_sha != outcome.review.reviewed_head_sha
+        or not review_covers_head(outcome.review, value.head_sha)
     ):
         raise CompletionJournalError(
             CompleteFailureReason.REQUEST_FINGERPRINT_MISMATCH,

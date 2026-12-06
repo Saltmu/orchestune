@@ -9,7 +9,7 @@ from typing import Any
 
 from orchestune.infra.git_cli import run_git
 from orchestune.integrator.read_gate import make_default_read_context_builder
-from orchestune.outcome_record import parse_from_comments
+from orchestune.outcome_record import parse_from_comments, review_covers_head
 from orchestune.read_dependencies.contracts import (
     ParentReadSnapshotV1,
     ReaderSnapshotEntry,
@@ -101,7 +101,7 @@ def _completed_entry(ctx: Any, reader: Any) -> ReaderSnapshotEntry:
     if (
         not record.completion_id
         or record.read_evidence != reader.evidence
-        or record.review.reviewed_head_sha != identity.head_sha
+        or not review_covers_head(record.review, identity.head_sha)
     ):
         raise ValueError("snapshot completion evidence mismatch")
     return ReaderSnapshotEntry(

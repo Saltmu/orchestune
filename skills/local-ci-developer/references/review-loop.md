@@ -51,8 +51,13 @@ No re-review (only when the PR head is unchanged):
 - Post it before Step 12 via `gh pr comment <PR_NUMBER> --body-file <session-dir>/review-reply.md` (GitHub MCP backend: post the same body as a normal PR comment).
 - Pass the exact same file to `orchestune agent complete --review-reply`.
 - Never include `@<bot> review` or trigger/round/head markers in a reply-only comment; for re-reviews, pass the file to `wait_for_review.py --body-file` instead (keeping the reply marker is accepted).
-A fix commit changes the head (`review_head_mismatch`), so adopted fixes always need another `wait_for_review.py` round (CLI/gh via `--body-file`, MCP via the posting protocol);
-if the round limit is exhausted, see "Terminal judgment posting" (blocked fallback: `orchestune agent complete --apply --issue <N> --result blocked --reason review-round-limit`).
+A fix commit changes the head (`review_head_mismatch`), so adopted fixes always need another `wait_for_review.py` round (CLI/gh via `--body-file`, MCP via the posting protocol).
+Before triggering Round 5, confirm both local CI and remote Required Checks are green so you do not burn Round 5 on a broken CI head.
+At Round 5 (`MAX_REVIEW_ROUNDS = 5`), use one of two `done` paths before falling back to `blocked`:
+1. **HEAD unchanged (remaining findings)**: freeze HEAD, file an independent OPEN follow-up Issue (`parent_issue_number: null`, `depends_on: []`), mark remaining rows `status: deferred`, post `<!-- orchestune:review-reply -->`, then run `orchestune agent complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> --review-reply <session-dir>/review-reply.md`.
+2. **HEAD advanced after Round 5 (e.g. CI fix commit)**: verify CI is green on the new HEAD (keeping Round 5 as an ancestor), file an independent OPEN follow-up Issue for `reviewed_head_sha..HEAD`, post `<!-- orchestune:review-reply -->`, and run:
+   `orchestune agent complete --apply --issue <N> --pr <PR> --result done --reviewer <bot> --review-reply <session-dir>/review-reply.md --post-limit-followup <ISSUE_NUMBER>`.
+Use `orchestune agent complete --apply --issue <N> --result blocked --reason review-round-limit` only as a final fallback (when `--max-rounds < 5` lowered the cap, CI stays red, history was rewritten, or filing a follow-up Issue is impossible).
 
 - MCP posting: [docs/en/review-protocols.md#mcp-posting-github-mcp--app](../../../docs/en/review-protocols.md#mcp-posting-github-mcp--app)
 - Terminal judgment posting: [docs/en/review-protocols.md#terminal-judgment-posting-round-limit](../../../docs/en/review-protocols.md#terminal-judgment-posting-round-limit)

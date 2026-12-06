@@ -45,6 +45,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--read-evidence", type=Path, help="read-evidence-v1 JSON artifact"
     )
+    parser.add_argument(
+        "--post-limit-followup",
+        type=int,
+        help="OPEN follow-up Issue number covering unreviewed post-Round-5 commits",
+    )
     parser.add_argument("--state", type=Path, help="shared run_state.json path")
     parser.add_argument(
         "--completion-id", help="resume or read an immutable completion result"
@@ -65,6 +70,17 @@ def _credentials(
 
 
 def _validate_done_reviewer(args: argparse.Namespace) -> None:
+    if args.post_limit_followup is not None:
+        if args.post_limit_followup < 1:
+            raise ValueError("--post-limit-followup must be a positive integer")
+        if args.reviewer == "skip":
+            raise ValueError(
+                "--post-limit-followup cannot be combined with --reviewer skip"
+            )
+        if args.local_review_evidence is not None:
+            raise ValueError(
+                "--post-limit-followup cannot be combined with --local-review-evidence"
+            )
     if args.local_review_evidence is not None:
         if args.reviewer == "skip":
             raise ValueError(
@@ -85,11 +101,20 @@ def _validate_done_reviewer(args: argparse.Namespace) -> None:
         raise ValueError("--review-reply is required for claude/codex")
 
 
+def _validate_done_only_options(args: argparse.Namespace) -> None:
+    if args.result == "done":
+        return
+    for attr, flag in (
+        ("read_evidence", "--read-evidence"),
+        ("local_review_evidence", "--local-review-evidence"),
+        ("post_limit_followup", "--post-limit-followup"),
+    ):
+        if getattr(args, attr) is not None:
+            raise ValueError(f"{flag} is only valid when --result=done")
+
+
 def _request_from_args(args: argparse.Namespace) -> CompleteRequest:
-    if args.read_evidence is not None and args.result != "done":
-        raise ValueError("--read-evidence is only valid when --result=done")
-    if args.local_review_evidence is not None and args.result != "done":
-        raise ValueError("--local-review-evidence is only valid when --result=done")
+    _validate_done_only_options(args)
     token, claim_id, state_path = _credentials(args.issue, args.state)
     common = {
         "completion_id": args.completion_id,
@@ -112,6 +137,7 @@ def _request_from_args(args: argparse.Namespace) -> CompleteRequest:
             if args.read_evidence
             else None,
             local_review_evidence=args.local_review_evidence,
+            post_limit_followup=args.post_limit_followup,
         )
         return CompleteRequest.done(
             args.issue,

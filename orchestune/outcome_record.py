@@ -22,6 +22,7 @@ from orchestune.read_dependencies.codec import (
     read_evidence_to_dict,
 )
 from orchestune.read_dependencies.contracts import ReadEvidenceV1
+from orchestune.review.rounds import MAX_REVIEW_ROUNDS
 
 OUTCOME_MARKER = "<!-- orchestune:outcome -->"
 
@@ -66,6 +67,7 @@ class ReviewSummary:
     judgment_counts: dict[str, int] = field(default_factory=dict)
     review_backend: str | None = None
     evidence_digest: str | None = None
+    post_limit_followup_issue: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -79,6 +81,7 @@ class ReviewSummary:
             "judgment_digest",
             "review_backend",
             "evidence_digest",
+            "post_limit_followup_issue",
         ):
             value = getattr(self, name)
             if value is not None:
@@ -86,6 +89,24 @@ class ReviewSummary:
         if self.judgment_counts:
             result["judgment_counts"] = dict(self.judgment_counts)
         return result
+
+
+def review_covers_head(review: ReviewSummary, head_sha: str | None) -> bool:
+    """Return whether review evidence covers head_sha directly or via post-limit follow-up."""
+    if not head_sha:
+        return False
+    if review.reviewed_head_sha == head_sha:
+        return True
+    return (
+        review.verdict == "pass"
+        and isinstance(review.rounds, int)
+        and not isinstance(review.rounds, bool)
+        and review.rounds >= MAX_REVIEW_ROUNDS
+        and bool(review.reviewed_head_sha)
+        and isinstance(review.post_limit_followup_issue, int)
+        and not isinstance(review.post_limit_followup_issue, bool)
+        and review.post_limit_followup_issue >= 1
+    )
 
 
 @dataclass(frozen=True)
@@ -183,6 +204,14 @@ def _normalize_int(value: Any) -> int | None:
 _INVALID = object()
 
 
+def _extract_optional_positive_int(raw: Any) -> int | None | object:
+    if raw is None:
+        return None
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
+        return raw
+    return _INVALID
+
+
 def _review_from_value(value: Any) -> ReviewSummary | object:
     """`value`が`None`（キー欠如相当）ならデフォルトの`ReviewSummary`を、有効な
     マッピングなら検証済みの`ReviewSummary`を返す。それ以外は`_INVALID`を返す
@@ -224,8 +253,16 @@ def _review_from_value(value: Any) -> ReviewSummary | object:
         for key, count in counts.items()
     ):
         return _INVALID
+    followup = _extract_optional_positive_int(value.get("post_limit_followup_issue"))
+    if followup is _INVALID:
+        return _INVALID
     return ReviewSummary(
-        bot=bot, rounds=rounds, verdict=verdict, judgment_counts=counts, **evidence
+        bot=bot,
+        rounds=rounds,
+        verdict=verdict,
+        judgment_counts=counts,
+        post_limit_followup_issue=cast(int | None, followup),
+        **evidence,
     )
 
 

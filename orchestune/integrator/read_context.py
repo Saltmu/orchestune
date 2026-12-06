@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from orchestune.integrator.proofs import TaskIntegrationProof
-from orchestune.outcome_record import OutcomeRecord
+from orchestune.outcome_record import OutcomeRecord, review_covers_head
 from orchestune.read_dependencies.contracts import (
     CheckpointAvailability,
     ParentReadSnapshotV1,
@@ -242,7 +242,7 @@ def _source_reader(
         or outcome.claim_id != item.claim_id
         or outcome.completion_id != item.completion_id
         or outcome.head_sha != proof.source_sha
-        or outcome.review.reviewed_head_sha != proof.source_sha
+        or not review_covers_head(outcome.review, proof.source_sha)
         or outcome.read_evidence is None
         or checkpoint.availability is not CheckpointAvailability.RECORDED
         or checkpoint.repository != repository

@@ -78,7 +78,11 @@ from orchestune.ledger.completion_records import (
     PrepublicationPolicyEvidence,
 )
 from orchestune.ledger.run_state import RunState, load_run_state_readonly
-from orchestune.outcome_record import OutcomeRecord, ReviewSummary
+from orchestune.outcome_record import (
+    OutcomeRecord,
+    ReviewSummary,
+    review_covers_head,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,11 +110,15 @@ class _ReviewSummaryPayload(TypedDict, total=False):
     review_target_sha_source: str | None
     judgment_digest: str | None
     judgment_counts: dict[str, int]
+    review_backend: str | None
+    evidence_digest: str | None
+    post_limit_followup_issue: int | None
 
 
 class _PolicyReview(TypedDict, total=False):
     summary: _ReviewSummaryPayload
     snapshot_digest: str
+    verified_head_sha: str
 
 
 class _PolicyPullRequest(TypedDict, total=False):
@@ -346,7 +354,12 @@ def _reviewed_outcome(
     review = policy.get("validation", {}).get("review")
     if request.result == "done" and review is not None:
         outcome = replace(outcome, review=ReviewSummary(**review["summary"]))
-        if outcome.head_sha != outcome.review.reviewed_head_sha:
+        covered = review_covers_head(outcome.review, outcome.head_sha)
+        post_limit_drifted = (
+            outcome.review.post_limit_followup_issue is not None
+            and review.get("verified_head_sha") != outcome.head_sha
+        )
+        if not covered or post_limit_drifted:
             raise CompletionJournalError(
                 CompleteFailureReason.REVIEW_HEAD_MISMATCH,
                 "HEAD changed after review verification; return to Step 11 for re-review",
@@ -516,7 +529,8 @@ def _validation_policy(
         forge,
         active.claim.claim_id,
         worktree,
-        review.get("summary", {}).get("reviewed_head_sha"),
+        review.get("verified_head_sha")
+        or review.get("summary", {}).get("reviewed_head_sha"),
     )
     if digest is not None:
         latest, _, error = _fetched_pr(forge, pr_number)
