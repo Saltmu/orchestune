@@ -861,6 +861,73 @@ class TestIssue2227SnapshotAndIdleOptimizations:
         )
         assert clock4.waits == [60]
 
+    def test_run_cycles_holds_lock_heartbeat_during_after_cycle_wait(
+        self, tmp_path: Path
+    ) -> None:
+        from io import StringIO
+
+        from orchestune.dispatch import loop
+        from orchestune.infra.cli_output import make_output
+        from orchestune.issue_parsing import ChildDiscoveryResult
+
+        cfg = DispatcherConfig(
+            parent_issue_number=42,
+            apply=True,
+            forge=MagicMock(),
+            ci_command="true",
+            run_state_path=tmp_path / "state.json",
+            events_log_path=tmp_path / "events.jsonl",
+            report_dir=tmp_path / "reports",
+            dispatch_remote_lock="off",
+        )
+        clock = _ClockEvent()
+        events: list[str] = []
+        lock_session = MagicMock()
+        lock_session.renew_if_needed.side_effect = lambda: events.append("renew")
+
+        class _HbCtx:
+            def __enter__(self) -> None:
+                events.append("hb_enter")
+
+            def __exit__(self, *_a: object) -> None:
+                events.append("hb_exit")
+
+        lock_session.heartbeat.side_effect = lambda: _HbCtx()
+        rt = _LoopRuntime(
+            monotonic=lambda: clock.now,
+            wall_clock=lambda: 100.0 + clock.now,
+            event_factory=lambda: clock,
+            stderr=StringIO(),
+            load_run_state_readonly=lambda _p: RunState(),
+            find_children_by_parent=lambda *_a, **_kw: ChildDiscoveryResult(
+                [_make_issue(101, state="OPEN", labels=("status:queued",))], True
+            ),
+        )
+        out = CycleExecutionOutcome(
+            0,
+            dispatcher_mod._DispatcherRunResult(
+                report=CycleReport(
+                    [], 0, {"to_lock": [], "to_unlock": []}, [], [], [], True
+                ),
+                post_cycle_results=[],
+                integrator_run_report=None,
+            ),
+        )
+        session = loop._LoopSession(
+            started=0.0, interrupt=clock, output=make_output(StringIO())
+        )
+        reason = loop._run_cycles(
+            cfg,
+            DispatchLoopOptions(interval=10, max_cycles=2, max_duration_seconds=100),
+            lambda _c: out,
+            rt,
+            session,
+            lock_session=lock_session,
+        )
+        assert reason == loop.LoopStopReason.LIMIT_REACHED
+        assert "hb_enter" in events and "hb_exit" in events
+        assert events.index("hb_enter") < events.index("hb_exit")
+
     def test_deterministic_backoff_jitter_in_retry_policy_and_usage_limit(self) -> None:
         from orchestune.dispatch.retry_policy import (
             DEFAULT_BACKOFF_JITTER_RATIO,

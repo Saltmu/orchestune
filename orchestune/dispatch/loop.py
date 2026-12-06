@@ -8,7 +8,7 @@ import signal
 import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import IntEnum, StrEnum
@@ -752,7 +752,8 @@ def _run_cycles(
             return LoopStopReason.LOCK_CONTENDED
         if session.interrupt.is_set():
             break
-        reason = _after_cycle(config, options, runtime, session, outcome, deadline)
+        with lock_session.heartbeat() if lock_session is not None else nullcontext():
+            reason = _after_cycle(config, options, runtime, session, outcome, deadline)
         if reason and not session.interrupt.is_set():
             return reason
     return LoopStopReason.INTERRUPTED
