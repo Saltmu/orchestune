@@ -1155,6 +1155,7 @@ def test_semantic_read_context_trust_restored_reuses_and_validates(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
+    from orchestune.dispatch.semantic_review import read_context as read_context_mod
     from orchestune.dispatch.semantic_review.read_context import SemanticReadContext
     from orchestune.read_dependencies.contracts import (
         ReadCoverage,
@@ -1187,11 +1188,13 @@ def test_semantic_read_context_trust_restored_reuses_and_validates(monkeypatch):
     forge.get_authenticated_user.return_value = "bot"
 
     monkeypatch.setattr(
-        "orchestune.dispatch.semantic_review.read_context.restore_read_report",
+        read_context_mod,
+        "restore_read_report",
         lambda *a, **kw: SimpleNamespace(report=saved_report, reason=""),
     )
     monkeypatch.setattr(
-        "orchestune.dispatch.semantic_review.read_context.detect_stale_reads",
+        read_context_mod,
+        "detect_stale_reads",
         lambda _inputs: recomputed_report,
     )
 
@@ -1220,7 +1223,8 @@ def test_semantic_read_context_trust_restored_reuses_and_validates(monkeypatch):
     # 3. head != state.head_sha ignores trust_restored=True and recomputes
     other_head = "c" * 40
     monkeypatch.setattr(
-        "orchestune.dispatch.semantic_review.read_context.detect_stale_reads",
+        read_context_mod,
+        "detect_stale_reads",
         lambda _inputs: _make_read_report_for_test(other_head, base_sha=base),
     )
     ctx_head_changed = reader.restore(state, other_head, trust_restored=True)
@@ -1248,7 +1252,8 @@ def test_semantic_read_context_trust_restored_reuses_and_validates(monkeypatch):
         ),
     ):
         monkeypatch.setattr(
-            "orchestune.dispatch.semantic_review.read_context.restore_read_report",
+            read_context_mod,
+            "restore_read_report",
             lambda *a, r=bad_report, **kw: SimpleNamespace(report=r, reason=""),
         )
         bad_ctx = reader.restore(state, head, trust_restored=True)
@@ -1288,12 +1293,16 @@ def test_observe_reuses_restored_read_report_only_when_unchanged(
     forge.list_pr_reviews.return_value = []
     forge.list_pr_review_comments.return_value = []
 
+    from orchestune.dispatch.semantic_review import read_context as read_context_mod
+
     monkeypatch.setattr(
-        "orchestune.dispatch.semantic_review.read_context.restore_read_report",
+        read_context_mod,
+        "restore_read_report",
         lambda *a, **kw: SimpleNamespace(report=saved_report, reason=""),
     )
     monkeypatch.setattr(
-        "orchestune.dispatch.semantic_review.read_context.detect_stale_reads",
+        read_context_mod,
+        "detect_stale_reads",
         lambda _inputs: saved_report,
     )
 
@@ -1425,9 +1434,9 @@ def test_current_identity_batch_ls_remote_and_sub_issues(tmp_path: Path, monkeyp
         )
         return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
 
-    monkeypatch.setattr(
-        "orchestune.dispatch.semantic_review.postcycle.run_git", fake_run_git
-    )
+    from orchestune.dispatch.semantic_review import postcycle as postcycle_mod
+
+    monkeypatch.setattr(postcycle_mod, "run_git", fake_run_git)
 
     forge = MagicMock()
     forge.list_sub_issues.return_value = [
@@ -1474,7 +1483,8 @@ def test_current_identity_batch_ls_remote_and_sub_issues(tmp_path: Path, monkeyp
 
     # Non-zero git ls-remote fails closed with _Stop("inputs_unknown")
     monkeypatch.setattr(
-        "orchestune.dispatch.semantic_review.postcycle.run_git",
+        postcycle_mod,
+        "run_git",
         lambda *_a, **_kw: SimpleNamespace(returncode=128, stdout="", stderr="fatal"),
     )
     try:
@@ -1519,6 +1529,7 @@ def test_run_attempt_cleanup_early_return_and_fail_closed(tmp_path: Path, monkey
     from unittest.mock import MagicMock
 
     from orchestune.dispatch.config.model import DispatcherConfig
+    from orchestune.dispatch.semantic_review import cleanup as cleanup_mod
     from orchestune.dispatch.semantic_review.cleanup import run_attempt_cleanup
     from orchestune.integrator.attempt import OpenAttempt
     from orchestune.integrator.attempt_cleanup import RemoteRefPorts
@@ -1534,9 +1545,7 @@ def test_run_attempt_cleanup_early_return_and_fail_closed(tmp_path: Path, monkey
             cleaner_calls += 1
             return []
 
-    monkeypatch.setattr(
-        "orchestune.dispatch.semantic_review.cleanup.AttemptCleaner", FakeCleaner
-    )
+    monkeypatch.setattr(cleanup_mod, "AttemptCleaner", FakeCleaner)
 
     forge = MagicMock()
     cfg = DispatcherConfig(
