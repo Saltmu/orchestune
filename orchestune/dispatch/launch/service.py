@@ -838,7 +838,7 @@ class _BatchLaunchCtx:
 
 @dataclass(frozen=True)
 class _BatchEnv:
-    run_state: RunState
+    ledger: RunState
     now: float
     config: DispatcherConfig
     claim_fn: ClaimFn
@@ -858,7 +858,7 @@ def _record_launched_task(
     assert env.config.dispatch_target is not None
     if launch is None:
         emit("unknown", reason="provider outcome unknown")
-        env.run_state.launch_history.append(env.now)
+        env.ledger.launch_history.append(env.now)
         return None, "provider outcome unknown"
     if launch.held is True:
         emit("held", reason=launch.error_message)
@@ -867,7 +867,7 @@ def _record_launched_task(
         emit("failed", reason="provider launch failed; see stderr")
         _record_failed_launch_phase(
             plan.task.issue_number,
-            env.run_state,
+            env.ledger,
             env.config,
             now=env.now,
             open_prs=env.open_prs,
@@ -882,7 +882,7 @@ def _record_launched_task(
     _commit_task_launch(
         plan,
         launch,
-        env.run_state,
+        env.ledger,
         env.now,
         env.config,
         env.open_prs,
@@ -899,7 +899,7 @@ def _run_single_launch_with_commit(
     commit: Callable[[], None],
     emit: Callable[..., None],
 ) -> TTask | None:
-    target = prepare_journaled_target(plan, env.run_state, env.now, env.config, commit)
+    target = prepare_journaled_target(plan, env.ledger, env.now, env.config, commit)
     if target is None:
         emit("held", reason="durable attempt recovery hold")
         _record_failure_reason(
@@ -912,7 +912,7 @@ def _run_single_launch_with_commit(
         plan,
         target,
         env.config,
-        env.run_state,
+        env.ledger,
         env.claim_fn,
         now=env.now,
         open_prs=env.open_prs,
@@ -1041,10 +1041,10 @@ def _run_batch_launch_loop(
     needs_final_save = False
     batch_ctx = _BatchLaunchCtx(commit=commit_one, cost_model=env.cost_model)
     for plan in launchable:
-        prev_len = len(env.run_state.launch_history)
+        prev_len = len(env.ledger.launch_history)
         task = _apply_single_task_launch(
             plan,
-            env.run_state,
+            env.ledger,
             env.now,
             env.config,
             env.claim_fn,
@@ -1055,7 +1055,7 @@ def _run_batch_launch_loop(
         )
         if task is not None:
             actually_selected.append(task)
-        elif len(env.run_state.launch_history) > prev_len:
+        elif len(env.ledger.launch_history) > prev_len:
             needs_final_save = True
     return actually_selected, needs_final_save
 
