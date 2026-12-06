@@ -13,6 +13,7 @@ from typing import Any, Literal, Protocol, Self, TypedDict, TypeVar, cast
 from orchestune.footprint_paths import canonicalize_footprint
 from orchestune.infra import json_state
 from orchestune.infra.process_utils import assert_run_state_lock_held
+from orchestune.ledger import readonly_cache
 from orchestune.ledger.active_codec import (
     decode_active_worktree,
     encode_active_worktree,
@@ -937,18 +938,14 @@ def load_run_state(path: str | Path) -> RunState:
     return _run_state_from_data(data)
 
 
+_READONLY_CACHE_MAX_ENTRIES = readonly_cache.READONLY_CACHE_MAX_ENTRIES
+_READONLY_CACHE_LOCK = readonly_cache.READONLY_CACHE_LOCK
+_READONLY_CACHE = readonly_cache.READONLY_CACHE
+
+
 def load_run_state_readonly(path: str | Path) -> RunState:
     """Read the ledger without corruption recovery or filesystem writes."""
-    path = Path(path)
-    if not path.exists():
-        return RunState()
-    try:
-        data = json_state.read_json_readonly(path)
-    except (OSError, ValueError) as error:
-        raise ValueError("run_state.json could not be read without recovery") from error
-    if not isinstance(data, dict):
-        raise ValueError("run_state.json root must be an object")
-    return _run_state_from_data(data)
+    return readonly_cache.load_cached_readonly(path, _run_state_from_data, RunState)
 
 
 def _run_state_from_data(data: RawJson) -> RunState:
@@ -1160,6 +1157,7 @@ def save_run_state(
     }
     data.update(_populated_optional_maps(state))
     json_state.write_json_atomic(path, data)
+    readonly_cache.evict_readonly_cache(path)
 
 
 def _populated_optional_maps(state: RunState) -> _OptionalRunStateMaps:
