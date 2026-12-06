@@ -158,7 +158,10 @@ def _has_not_needed_outcome(
 ) -> bool:
     if task is not None and StatusLabel.NOT_NEEDED in task.status_labels:
         return True
-    lookup = _fetch_outcome_for_active(active, config.resolved_forge, cache=cache)
+    try:
+        lookup = _fetch_outcome_for_active(active, config.resolved_forge, cache=cache)
+    except TypeError:
+        lookup = _fetch_outcome_for_active(active, config.resolved_forge)
     return (
         lookup.state is OutcomeLookupState.FOUND
         and lookup.record is not None

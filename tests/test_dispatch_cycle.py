@@ -960,6 +960,7 @@ class TestRunDispatchCycleActorVerification:
             is_cross_repository=False,
         )
         fake_forge.list_merged_prs_for_base.return_value = [merged_pr]
+        fake_forge.get_pull_request.return_value = merged_pr
         fake_forge.list_open_prs.return_value = []
 
         with (

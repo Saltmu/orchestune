@@ -177,6 +177,7 @@ def test_not_needed_finalization_failure_keeps_active_entry_for_retry(
 def test_handoff_verify_outcome_bypasses_gc_cycle_cache(tmp_path):
     from dataclasses import replace
 
+    from orchestune.dispatch.gc import completion
     from orchestune.dispatch.gc.completion import _resolve_active_outcome
     from orchestune.dispatch.gc.completion_status import _GcCycleCache
     from orchestune.ledger.active_records import ActiveWorktree
@@ -211,8 +212,9 @@ def test_handoff_verify_outcome_bypasses_gc_cycle_cache(tmp_path):
     live_record = OutcomeRecord(result="done", issue=705, pr=88)
     forge = MagicMock()
 
-    with patch(
-        "orchestune.dispatch.gc.completion._verify_outcome",
+    with patch.object(
+        completion,
+        "_verify_outcome",
         return_value=(live_record, None),
     ) as mock_verify:
         record, err = _resolve_active_outcome(active, "sub-a", forge, gc_cache=cache)

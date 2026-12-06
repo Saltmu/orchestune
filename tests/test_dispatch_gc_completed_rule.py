@@ -627,6 +627,7 @@ class TestGcCycleCacheAndPriorMergeReverify:
     def test_same_cycle_list_comments_coalesced_across_not_needed_and_completed(
         self, fake_forge, tmp_path
     ):
+        from orchestune.dispatch.gc import completion, rule_chain
         from orchestune.dispatch.gc.rule_chain import _rule_not_needed
 
         active = _active(pid=4_200_123, started_at=1_699_999_000.0)
@@ -646,25 +647,30 @@ class TestGcCycleCacheAndPriorMergeReverify:
         ctx.run_state.active_worktrees["1"] = active
 
         with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
+            patch.object(
+                rule_chain,
+                "_is_worktree_complete",
                 autospec=True,
                 return_value=True,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
+            patch.object(
+                completion,
+                "worktree_has_uncommitted_changes",
                 return_value=False,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion._prior_merge_decision",
+            patch.object(
+                completion,
+                "_prior_merge_decision",
                 return_value=None,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion._detect_worktree_commits",
+            patch.object(
+                completion,
+                "_detect_worktree_commits",
                 return_value=(True, "abc1234"),
             ),
-            patch(
-                "orchestune.dispatch.gc.completion._apply_completed_worktree_outcome",
+            patch.object(
+                completion,
+                "_apply_completed_worktree_outcome",
                 return_value=WorktreeCompletion(
                     issue_number=active.core.issue_number,
                     worktree_path=active.core.worktree_path,
@@ -682,6 +688,7 @@ class TestGcCycleCacheAndPriorMergeReverify:
         assert fake_forge.list_comments.call_count == 2
 
     def test_post_exit_completion_refreshes_pre_exit_absent_outcome(self, fake_forge):
+        from orchestune.dispatch.gc import completion, rule_chain
         from orchestune.dispatch.gc.rule_chain import _rule_not_needed
         from orchestune.outcome_record import OutcomeRecord
 
@@ -699,25 +706,30 @@ class TestGcCycleCacheAndPriorMergeReverify:
         ctx.run_state.active_worktrees["1"] = active
 
         with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
+            patch.object(
+                rule_chain,
+                "_is_worktree_complete",
                 autospec=True,
                 return_value=True,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
+            patch.object(
+                completion,
+                "worktree_has_uncommitted_changes",
                 return_value=False,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion._prior_merge_decision",
+            patch.object(
+                completion,
+                "_prior_merge_decision",
                 return_value=None,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion._detect_worktree_commits",
+            patch.object(
+                completion,
+                "_detect_worktree_commits",
                 return_value=(True, "abc1234"),
             ),
-            patch(
-                "orchestune.dispatch.gc.completion._apply_completed_worktree_outcome",
+            patch.object(
+                completion,
+                "_apply_completed_worktree_outcome",
                 return_value=WorktreeCompletion(
                     issue_number=active.core.issue_number,
                     worktree_path=active.core.worktree_path,
@@ -739,6 +751,7 @@ class TestGcCycleCacheAndPriorMergeReverify:
     def test_cloud_completion_refreshes_pre_exit_absent_outcome(self, fake_forge):
         from dataclasses import replace
 
+        from orchestune.dispatch.gc import completion, rule_chain
         from orchestune.dispatch.gc.rule_chain import _rule_not_needed
         from orchestune.ledger.active_records import ActiveWorktree
         from orchestune.outcome_record import OutcomeRecord
@@ -763,28 +776,34 @@ class TestGcCycleCacheAndPriorMergeReverify:
         ctx.run_state.active_worktrees["1"] = active
 
         with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._cloud_worktree_completion_status",
+            patch.object(
+                rule_chain,
+                "_cloud_worktree_completion_status",
                 return_value="completed",
             ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain.fresh_external_hold",
+            patch.object(
+                rule_chain,
+                "fresh_external_hold",
                 return_value=None,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
+            patch.object(
+                completion,
+                "worktree_has_uncommitted_changes",
                 return_value=False,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion._prior_merge_decision",
+            patch.object(
+                completion,
+                "_prior_merge_decision",
                 return_value=None,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion._detect_worktree_commits",
+            patch.object(
+                completion,
+                "_detect_worktree_commits",
                 return_value=(True, "abc1234"),
             ),
-            patch(
-                "orchestune.dispatch.gc.completion._apply_completed_worktree_outcome",
+            patch.object(
+                completion,
+                "_apply_completed_worktree_outcome",
                 return_value=WorktreeCompletion(
                     issue_number=active.core.issue_number,
                     worktree_path=active.core.worktree_path,
@@ -805,6 +824,7 @@ class TestGcCycleCacheAndPriorMergeReverify:
     def test_same_cycle_list_prs_shared_across_multiple_active_worktrees(
         self, fake_forge
     ):
+        from orchestune.dispatch.gc import rule_chain
         from orchestune.dispatch.gc.rule_chain import _find_recovery_pr, _gc_cache_for
 
         active_a = _active(issue_number=281, branch="task/issue-281-a", started_at=1.0)
@@ -819,8 +839,9 @@ class TestGcCycleCacheAndPriorMergeReverify:
         fake_forge.list_prs.return_value = []
         ctx = _ctx(forge=fake_forge)
 
-        with patch(
-            "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
+        with patch.object(
+            rule_chain,
+            "_is_worktree_complete",
             autospec=True,
             return_value=True,
         ):
