@@ -207,6 +207,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "dispatch.gc.completion_disposition",
             "dispatch.gc.external_guard",
             "dispatch.gc.git",
+            "dispatch.gc.local_cleanup",
             "dispatch.gc.handoff",
             "dispatch.gc.interactive_diagnostics",
             "dispatch.gc.outcome_decision",

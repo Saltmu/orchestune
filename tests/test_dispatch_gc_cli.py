@@ -274,3 +274,42 @@ def test_gc_holds_closed_target_when_forge_is_unavailable(local_claim, monkeypat
     assert [(i.action, i.reason) for i in result.items] == [
         ("held", "forge_unavailable")
     ]
+
+
+def test_gc_cli_prints_local_cleanup_section_only_when_present(capsys) -> None:
+    from orchestune.dispatch import gc_cli
+    from orchestune.dispatch.gc.local_cleanup import LocalCleanupItem
+
+    local_items = (
+        LocalCleanupItem(
+            kind="worktree",
+            name="/repo/worktrees/task-issue-50-a",
+            issue_number=50,
+            action="would_remove",
+            reason="target_closed",
+        ),
+        LocalCleanupItem(
+            kind="branch",
+            name="task/issue-50-a",
+            issue_number=50,
+            action="would_delete",
+            reason="merged_ancestor",
+        ),
+    )
+    result = SimpleNamespace(
+        items=(), skipped=0, exit_code=0, local_cleanups=local_items
+    )
+    with (
+        patch("sys.argv", ["orchestune"]),
+        patch.object(gc_cli, "run_handoff_gc", return_value=result),
+    ):
+        assert gc_cli.main() == 0
+
+    output = capsys.readouterr().out
+    assert "Local cleanup:" in output
+    assert "would_remove" in output
+    assert "would_delete" in output
+    assert (
+        "Local cleanup summary: 1 worktrees would remove, 1 branches would delete, 0 held, 0 failed"
+        in output
+    )

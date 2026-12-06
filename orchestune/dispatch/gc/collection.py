@@ -27,6 +27,7 @@ from orchestune.dispatch.gc.handoff import (
     HandoffPlan,
     inspect_handoff,
 )
+from orchestune.dispatch.gc.local_cleanup import LocalCleanupItem
 from orchestune.dispatch.gc.outcome_decision import _is_handoff_ready
 from orchestune.dispatch.gc.policy_discovery import policy_candidates
 from orchestune.dispatch.gc.records import _completed_worktree_record
@@ -77,6 +78,7 @@ class GcRunResult:
     skipped: int
     receipts: tuple[CompletionReceipt, ...]
     exit_code: int
+    local_cleanups: tuple[LocalCleanupItem, ...] = ()
 
 
 def _read_gc_state(path: Path) -> tuple[dict[str, Any], dict[str, ActiveWorktree]]:

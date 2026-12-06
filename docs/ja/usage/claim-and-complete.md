@@ -285,6 +285,8 @@ active回収後もreplay receiptと後続処理の対象・設定情報を保持
 
 対象のIssueまたはPRがすでに `CLOSED` / `MERGED` のinteractive claim（overrideマージ後に `orchestune agent complete` が実行されなかった場合など）は、Dispatcherのgcフェーズと `orchestune gc --apply` のどちらでも解放され、後続claimの `footprint_overlap` の原因にならなくなります。解放するのは、interactive所有で、完了journal・stage・完了予約のいずれにも属さず、Forgeから取得した現在の状態が閉じており、`orchestune recover` と同じ検査（repository identity、markerの世代、launch phase、プロセス生存）に問題がない場合だけです。解放ではactiveエントリを削除し、理由 `closed-target:<CLOSED|MERGED>` の `release` recovery receiptを記録します。worktree・ブランチ・claim markerは残すため、未コミットの作業がないことを確認してから手動で削除してください。プレビューでは理由 `closed_target` の `would_release` を表示します。対象がOPENの場合は何もせず、Forgeの取得に失敗した場合は保留します。
 
+台帳の解放に加えて、スタンドアロンの `orchestune gc` は孤立した Orchestune worktree（primary 以外、`worktree_root` 配下または claim マーカー／管理対象ブランチを持ち、`active_worktrees` 未登録で、対象 Issue が `CLOSED` または対応 PR が `MERGED` のもの）を削除し、消失済み worktree メタデータを `prune` します。続けて、対象がクローズ済み・マージ済みの管理対象ローカルブランチ（`task/issue-*`、`claude/issue-*`、`parent/issue-*`、`integration/temp-parent-issue-*`）を削除します。未マージの独自コミットが残るブランチ（デフォルト／親ブランチの祖先でなく、マージ済み PR の `head_sha` とも一致しないもの）、残存 worktree でチェックアウト中のブランチ、active claim が `base_branch` として参照中の `parent/issue-*`、dirty／locked／カレントの worktree、`.holds/` 保護対象、および Forge／Git 状態を検証できない対象は常に保護（`held`）し、強制削除は行いません。人間が作成したブランチ（`feat/*` や `fix/*` 等）や `integration/semantic-fix/*` は対象外です。ローカル掃除の項目がある場合のみ CLI 出力に `Local cleanup` セクションを追加し、空の場合は従来の出力を変えません。
+
 同じ解決済みstate pathを使うwriterは、上限付き外部操作と保存を含めて共通の再入可能な台帳lockを保持し、物理回収はworktree別claim lockも保持します。異なるstate path間にはこの排他は成立しません。実行中/current worktree、所有者不一致の保護は維持します。`current_worktree` の場合はprimary checkoutから再実行してください。旧 `handed_off_to_gc` は自動昇格せず証跡移行まで保留します。再開可能な公開処理は元のcompletion IDと対応するclaim markerで `complete` から再開してください。
 
 | オプション | デフォルト | 説明 |
