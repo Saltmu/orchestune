@@ -337,7 +337,7 @@ class MergeAndTestStep(IntegrationComponent):
 
     @staticmethod
     def _new_merger(ctx: IntegrationContext) -> IntegrationMerger:
-        return IntegrationMerger(
+        merger = IntegrationMerger(
             ctx.repository_root,
             ctx.original_root,
             ctx.config.ci_command or default_ci_command(),
@@ -346,8 +346,9 @@ class MergeAndTestStep(IntegrationComponent):
             execution=ctx.execution,
             policy=ctx.config.execution_policy,
             process_runner=ctx.config.process_runner,
-            ci_evidence_source=ctx.config.ci_evidence_source,
         )
+        merger.ci_evidence_source = ctx.config.ci_evidence_source
+        return merger
 
     @staticmethod
     def _record_merge_results(

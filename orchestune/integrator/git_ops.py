@@ -106,7 +106,7 @@ def _resolve_merge_progress(
 class IntegrationMerger:
     """統合ブランチ上での git 操作（配管処理とマージループ）を担う。"""
 
-    def __init__(  # noqa: PLR0913 - optional ci_evidence_source alongside existing DI params
+    def __init__(
         self,
         repository_root: Path,
         original_root: Path,
@@ -117,7 +117,6 @@ class IntegrationMerger:
         execution: ExecutionState | None = None,
         policy: IntegrationExecutionPolicy | None = None,
         process_runner: ProcessRunner | None = None,
-        ci_evidence_source: str = "local",
     ):
         self.repository_root = repository_root
         self.original_root = original_root
@@ -134,7 +133,7 @@ class IntegrationMerger:
             or IntegrationExecutionPolicy()
         )
         self.process_runner = process_runner
-        self.ci_evidence_source = ci_evidence_source
+        self.ci_evidence_source = "local"
         self._dependency_sync = DependencySyncState()
         # The HEAD saved just before the current task's merge, kept on the merger so a
         # merge that times out (and never returns) can still be rolled back to it.
