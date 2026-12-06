@@ -911,8 +911,10 @@ class TestSameCycleExternalLockSkip:
         actions.bind_context(ctx)
         return ctx
 
-    def test_same_cycle_completed_issue_skips_external_lock_and_comment(self, tmp_path):
-        from unittest.mock import patch
+    def test_same_cycle_completed_issue_skips_external_lock_and_comment(
+        self, tmp_path, monkeypatch
+    ):
+        from orchestune.dispatch.phase import rebase as rebase_phase
 
         issue = _issue()
         forge = _forge_for_reconciliation(issue)
@@ -940,10 +942,8 @@ class TestSameCycleExternalLockSkip:
             prior_completed=frozenset(reconcile_result.completed_issue_numbers),
             forge=forge,
         )
-        with patch(
-            "orchestune.dispatch.phase.rebase.list_remote_branches", return_value=[]
-        ):
-            lock_result = ctx.scan_external_locks()
+        monkeypatch.setattr(rebase_phase, "list_remote_branches", lambda: [])
+        lock_result = ctx.scan_external_locks()
 
         assert lock_result.to_lock == []
         assert lock_result.to_unlock == []
@@ -952,9 +952,9 @@ class TestSameCycleExternalLockSkip:
         forge.create_issue_comment.assert_not_called()
 
     def test_same_cycle_completed_issue_unlocks_existing_lock_without_requeue(
-        self, tmp_path
+        self, tmp_path, monkeypatch
     ):
-        from unittest.mock import patch
+        from orchestune.dispatch.phase import rebase as rebase_phase
 
         issue = dataclasses.replace(
             _issue(), labels=(StatusLabel.QUEUED, StatusLabel.EXTERNAL_LOCK)
@@ -988,10 +988,8 @@ class TestSameCycleExternalLockSkip:
             prior_completed=frozenset(reconcile_result.completed_issue_numbers),
             forge=forge,
         )
-        with patch(
-            "orchestune.dispatch.phase.rebase.list_remote_branches", return_value=[]
-        ):
-            lock_result = ctx.scan_external_locks()
+        monkeypatch.setattr(rebase_phase, "list_remote_branches", lambda: [])
+        lock_result = ctx.scan_external_locks()
 
         assert lock_result.to_lock == []
         assert [t.issue_number for t in lock_result.to_unlock] == [101]
@@ -1001,9 +999,9 @@ class TestSameCycleExternalLockSkip:
 
     @pytest.mark.parametrize("mode", ["indeterminate", "repair_failed"])
     def test_non_completed_issue_is_not_excluded_from_external_lock(
-        self, tmp_path, mode
+        self, tmp_path, monkeypatch, mode
     ):
-        from unittest.mock import patch
+        from orchestune.dispatch.phase import rebase as rebase_phase
 
         issue = _issue()
         forge = _forge_for_reconciliation(issue)
@@ -1033,10 +1031,8 @@ class TestSameCycleExternalLockSkip:
             prior_completed=frozenset(reconcile_result.completed_issue_numbers),
             forge=forge,
         )
-        with patch(
-            "orchestune.dispatch.phase.rebase.list_remote_branches", return_value=[]
-        ):
-            lock_result = ctx.scan_external_locks()
+        monkeypatch.setattr(rebase_phase, "list_remote_branches", lambda: [])
+        lock_result = ctx.scan_external_locks()
 
         assert [t.issue_number for t in lock_result.to_lock] == [101]
         assert set(lock_result.conflicts) == {101}
