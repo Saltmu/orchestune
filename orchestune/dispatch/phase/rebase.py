@@ -11,7 +11,7 @@ import logging
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.locks import (
@@ -132,6 +132,34 @@ def _collect_completed_dependency_evidence(
     return evidence
 
 
+def _confirmed_completed_issue_numbers(
+    tasks: Iterable[TaskMetadata],
+    view: LockDependencyView,
+) -> frozenset[int]:
+    checker = getattr(view, "is_completion_confirmed", None)
+    if not callable(checker):
+        return frozenset()
+    return frozenset(task.issue_number for task in tasks if checker(task.issue_number))
+
+
+def _collect_remote_branch_footprints(
+    bare_branches: Sequence[str],
+) -> list[tuple[str, tuple[str, ...] | None]]:
+    # #245: 差分取得不能(None)はtupleへ潰さずそのまま渡し、
+    # scan_external_locks側でfail closed（lock維持・新規lock）に判定させる。
+    ref_shas = (
+        _resolve_ref_shas(["origin/main", *bare_branches]) if bare_branches else {}
+    )
+    origin_main_sha = ref_shas.get("origin/main")
+    return [
+        (
+            _strip_remote_prefix(branch),
+            _cached_branch_changed_files(branch, origin_main_sha, ref_shas.get(branch)),
+        )
+        for branch in bare_branches
+    ]
+
+
 def _decide_external_lock_sync(
     tasks_by_issue: Mapping[int, TaskMetadata],
     prs: list[PrRecord],
@@ -158,26 +186,14 @@ def _decide_external_lock_sync(
         and _strip_remote_prefix(b) not in active_branches
         and not _is_base_or_parent_branch(b)
     ]
-    # #245: 差分取得不能(None)はtupleへ潰さずそのまま渡し、
-    # scan_external_locks側でfail closed（lock維持・新規lock）に判定させる。
-    ref_shas = (
-        _resolve_ref_shas(["origin/main", *bare_branches]) if bare_branches else {}
-    )
-    origin_main_sha = ref_shas.get("origin/main")
-    remote_branch_footprints: list[tuple[str, tuple[str, ...] | None]] = []
-    for branch in bare_branches:
-        remote_branch_footprints.append(
-            (
-                _strip_remote_prefix(branch),
-                _cached_branch_changed_files(
-                    branch, origin_main_sha, ref_shas.get(branch)
-                ),
-            )
-        )
-
+    remote_branch_footprints = _collect_remote_branch_footprints(bare_branches)
     all_tasks = list(tasks_by_issue.values())
+    completed_issue_numbers = _confirmed_completed_issue_numbers(all_tasks, view)
+    evidence_tasks = [
+        task for task in all_tasks if task.issue_number not in completed_issue_numbers
+    ]
     evidence = _collect_completed_dependency_evidence(
-        all_tasks,
+        evidence_tasks,
         view,
         {_strip_remote_prefix(branch) for branch in remote_branch_names} | pr_head_refs,
         forge,
@@ -190,6 +206,7 @@ def _decide_external_lock_sync(
         active_branches,
         view,
         completed_dependency_evidence=evidence,
+        completed_issue_numbers=completed_issue_numbers,
     )
 
 
@@ -277,18 +294,23 @@ def _apply_external_lock_sync(
     lock_result: ExternalLockScanResult,
     config: DispatcherConfig,
     run_state: RunState | None = None,
+    *,
+    completed_issue_numbers: Collection[int] = (),
 ) -> None:
     if not config.apply:
         return
+    completed_set = frozenset(completed_issue_numbers)
     for task in lock_result.to_lock:
         config.resolved_forge.add_label(task.issue_number, StatusLabel.EXTERNAL_LOCK)
     for task in lock_result.to_unlock:
         config.resolved_forge.remove_label(task.issue_number, StatusLabel.EXTERNAL_LOCK)
         # #197 / #214: ロック解除時、Taskの現在のラベル状態に基づき status:queued を冪等に再付与・同期する。
         # 既に Task オブジェクトが status:queued を持つ場合でも、GitHub上の実ラベル状態を確実に同期するための明示的処理。
+        # #2254: 同一サイクル内で完了確定済みの Issue には status:queued を再付与しない。
         if (
             StatusLabel.QUEUED in task.status_labels
             and StatusLabel.DONE not in task.status_labels
+            and task.issue_number not in completed_set
         ):
             config.resolved_forge.add_label(task.issue_number, StatusLabel.QUEUED)
     _notify_external_locks(lock_result, config, run_state)
@@ -303,6 +325,9 @@ def _sync_external_locks(
     view: LockDependencyView,
 ) -> ExternalLockScanResult:
     """decide+applyの薄いラッパー（呼び出し互換のため維持）。"""
+    completed_issue_numbers = _confirmed_completed_issue_numbers(
+        tasks_by_issue.values(), view
+    )
     lock_result = _decide_external_lock_sync(
         tasks_by_issue,
         prs,
@@ -311,7 +336,12 @@ def _sync_external_locks(
         forge=config.resolved_forge,
         parent_issue_number=config.parent_issue_number,
     )
-    _apply_external_lock_sync(lock_result, config, run_state)
+    _apply_external_lock_sync(
+        lock_result,
+        config,
+        run_state,
+        completed_issue_numbers=completed_issue_numbers,
+    )
     return lock_result
 
 

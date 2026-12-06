@@ -13,7 +13,10 @@ from orchestune.dispatch.locks import (
 from orchestune.dispatch.locks import (
     scan_external_locks as _scan_external_locks,
 )
-from orchestune.dispatch.phase.rebase import _sync_external_locks
+from orchestune.dispatch.phase.rebase import (
+    _apply_external_lock_sync,
+    _sync_external_locks,
+)
 from orchestune.dispatch.reporting.report import write_github_step_summary
 from orchestune.dispatch.scoring import Task
 from orchestune.ledger.run_state import RunState
@@ -979,3 +982,91 @@ class TestEscalatedExternalLockScan:
         )
         assert [task.issue_number for task in result.to_unlock] == [1654]
         assert result.escalated_issues == frozenset({1654})
+
+
+class TestCompletedIssueExclusion:
+    """#2254: 同一サイクル内で完了確定した Issue を外部ロック対象から除外する。"""
+
+    def test_completed_issue_numbers_skips_conflict_scan(self):
+        stale_queued = _task(
+            1, footprint=("src/foo.py",), status_labels=("status:queued",)
+        )
+        result = _scan_external_locks(
+            [stale_queued],
+            remote_branches=[("fix/issue-99-other", ("src/foo.py",))],
+            prs=[],
+            active_branches=[],
+            view=LockDependencyTestView.from_tasks([stale_queued]),
+            completed_issue_numbers={1},
+        )
+        assert result.to_lock == []
+        assert result.to_unlock == []
+        assert result.conflicts == {}
+
+    def test_completed_issue_numbers_unlocks_existing_external_lock(self):
+        stale_locked = _task(
+            1,
+            footprint=("src/foo.py",),
+            status_labels=("status:queued", "status:external-lock"),
+        )
+        result = _scan_external_locks(
+            [stale_locked],
+            remote_branches=[("fix/issue-99-other", ("src/foo.py",))],
+            prs=[],
+            active_branches=[],
+            view=LockDependencyTestView.from_tasks([stale_locked]),
+            completed_issue_numbers={1},
+        )
+        assert result.to_lock == []
+        assert [t.issue_number for t in result.to_unlock] == [1]
+        assert result.conflicts == {}
+
+    def test_completed_issue_numbers_does_not_skip_other_tasks_in_same_scan(self):
+        completed_task = _task(
+            1, footprint=("src/foo.py",), status_labels=("status:queued",)
+        )
+        active_queued = _task(
+            2, footprint=("src/foo.py",), status_labels=("status:queued",)
+        )
+        result = _scan_external_locks(
+            [completed_task, active_queued],
+            remote_branches=[("fix/issue-99-other", ("src/foo.py",))],
+            prs=[],
+            active_branches=[],
+            view=LockDependencyTestView.from_tasks([completed_task, active_queued]),
+            completed_issue_numbers={1},
+        )
+        assert [t.issue_number for t in result.to_lock] == [2]
+        assert result.to_unlock == []
+        assert set(result.conflicts) == {2}
+
+    def test_apply_external_lock_sync_does_not_requeue_completed_issue_on_unlock(
+        self, tmp_path, fake_forge
+    ):
+        stale_locked = _task(
+            1,
+            footprint=("src/foo.py",),
+            status_labels=("status:queued", "status:external-lock"),
+        )
+        lock_result = _scan_external_locks(
+            [stale_locked],
+            remote_branches=[],
+            prs=[],
+            active_branches=[],
+            view=LockDependencyTestView.from_tasks([stale_locked]),
+            completed_issue_numbers={1},
+        )
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            events_log_path=tmp_path / "events.jsonl",
+            apply=True,
+            forge=fake_forge,
+        )
+        _apply_external_lock_sync(
+            lock_result,
+            config,
+            RunState(active_worktrees={}),
+            completed_issue_numbers={1},
+        )
+        fake_forge.remove_label.assert_called_once_with(1, "status:external-lock")
+        fake_forge.add_label.assert_not_called()
