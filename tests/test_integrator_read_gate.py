@@ -1089,3 +1089,92 @@ def test_historical_fix_provenance_retained_across_integration_attempts(
     ]
     assert len(candidates) == 1
     assert candidates[0].identity.writer_claim_id == "attempt-1230-1"
+
+
+def test_read_context_and_publish_accept_post_limit_followup_outcome():
+    from orchestune.integrator.read_context import ReaderSourceProof, _source_reader
+    from orchestune.integrator.read_publish import _completed_entry
+    from orchestune.outcome_record import OutcomeRecord, ReviewSummary
+    from orchestune.read_dependencies.codec import seal_evidence
+    from orchestune.read_dependencies.contracts import (
+        CheckpointAvailability,
+        ReadCheckpointV1,
+        ReadCoverage,
+        ReaderIdentity,
+        ReadEvidenceV1,
+        ReadSource,
+    )
+
+    r5_sha = "a" * 40
+    new_sha = "b" * 40
+    ev = seal_evidence(
+        ReadEvidenceV1(
+            repository="Saltmu/orchestune",
+            issue_number=2252,
+            claim_id="claim-1",
+            input_base_sha="0" * 40,
+            head_sha=new_sha,
+            declared_reads=(),
+            observations=(),
+            source=ReadSource.AGENT_REPORTED,
+            coverage=ReadCoverage.COMPLETE,
+        )
+    )
+    outcome = OutcomeRecord(
+        result="done",
+        issue=2252,
+        pr=2260,
+        claim_id="claim-1",
+        completion_id="completion-1",
+        head_sha=new_sha,
+        review=ReviewSummary(
+            bot="codex",
+            rounds=5,
+            verdict="pass",
+            reviewed_head_sha=r5_sha,
+            post_limit_followup_issue=2253,
+        ),
+        read_evidence=ev,
+    )
+    proof = TaskIntegrationProof(2252, "task-2252", "branch-2252", new_sha)
+    checkpoint = ReadCheckpointV1(
+        availability=CheckpointAvailability.RECORDED,
+        repository="Saltmu/orchestune",
+        issue_number=2252,
+        claim_id="claim-1",
+        input_base_sha="0" * 40,
+    )
+    entry, _ = _source_reader(
+        ReaderSourceProof(
+            proof=proof,
+            claim_id="claim-1",
+            completion_id="completion-1",
+            outcome=outcome,
+            checkpoint=checkpoint,
+            validations=(),
+        ),
+        "Saltmu/orchestune",
+    )
+    assert entry.source_sha == new_sha
+
+    forge = MagicMock()
+    forge.get_authenticated_user.return_value = "Saltmu"
+    forge.list_all_issue_comments.return_value = [
+        {
+            "user": {"login": "Saltmu"},
+            "body": outcome.render(),
+            "created_at": "2026-04-01T00:00:00Z",
+        }
+    ]
+    reader = SimpleNamespace(
+        identity=ReaderIdentity(
+            repository="Saltmu/orchestune",
+            issue_number=2252,
+            claim_id="claim-1",
+            head_sha=new_sha,
+        ),
+        evidence=ev,
+        validations=(),
+    )
+    published = _completed_entry(SimpleNamespace(forge=forge), reader)
+    assert published.source_sha == new_sha

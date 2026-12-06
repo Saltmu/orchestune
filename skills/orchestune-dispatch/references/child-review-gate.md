@@ -8,7 +8,7 @@ Before the Integrator updates `parent/issue-{N}` during scheduled dispatch cycle
 * **Integrator**: Verifies the saved evidence before merging into the parent branch; never runs a review itself.
 
 ## Pass Condition
-The child Issue's latest Outcome Record must have `result=done` and `verdict=pass`, and both `head_sha` and `reviewed_head_sha` must equal the commit SHA about to be merged.
+The child Issue's latest Outcome Record must have `result=done` and `verdict=pass`, its `head_sha` must equal the commit SHA about to be merged, and `reviewed_head_sha` must either equal that SHA or qualify as a post-limit follow-up (`rounds >= 5`, non-null `reviewed_head_sha`, and valid `post_limit_followup_issue`).
 
 ## Gate Failure Reasons
 | Reason | Meaning | How to resume |

@@ -488,3 +488,104 @@ def test_tty_output_keeps_completion_id_and_stage_intact(monkeypatch, columns) -
         "Complete failed: label_conflict: "
         "A protected status label prevents completion.\n"
     )
+
+
+class TestCompleteCliPostLimitFollowup:
+    def test_cli_accepts_post_limit_followup_for_done(self, tmp_path, monkeypatch):
+        from orchestune.complete import cli as complete_cli
+
+        reply = tmp_path / "review-reply.md"
+        reply.write_text("reply", encoding="utf-8")
+        monkeypatch.setattr(
+            complete_cli,
+            "_credentials",
+            lambda issue, state=None: (None, "claim-1", tmp_path / "run_state.json"),
+        )
+        args = complete_cli._parser().parse_args(
+            [
+                "--issue",
+                "2252",
+                "--pr",
+                "2260",
+                "--result",
+                "done",
+                "--reviewer",
+                "codex",
+                "--review-reply",
+                str(reply),
+                "--post-limit-followup",
+                "2253",
+            ]
+        )
+        req = complete_cli._request_from_args(args)
+        assert req.payload.post_limit_followup == 2253
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            [
+                "--issue",
+                "2252",
+                "--result",
+                "blocked",
+                "--reason",
+                "review-round-limit",
+                "--post-limit-followup",
+                "2253",
+            ],
+            [
+                "--issue",
+                "2252",
+                "--result",
+                "not-needed",
+                "--post-limit-followup",
+                "2253",
+            ],
+            [
+                "--issue",
+                "2252",
+                "--pr",
+                "2260",
+                "--result",
+                "done",
+                "--reviewer",
+                "skip",
+                "--post-limit-followup",
+                "2253",
+            ],
+            [
+                "--issue",
+                "2252",
+                "--pr",
+                "2260",
+                "--result",
+                "done",
+                "--reviewer",
+                "codex",
+                "--review-reply",
+                "r.md",
+                "--local-review-evidence",
+                "l.json",
+                "--post-limit-followup",
+                "2253",
+            ],
+            [
+                "--issue",
+                "2252",
+                "--pr",
+                "2260",
+                "--result",
+                "done",
+                "--reviewer",
+                "codex",
+                "--review-reply",
+                "r.md",
+                "--post-limit-followup",
+                "0",
+            ],
+        ],
+    )
+    def test_cli_rejects_invalid_post_limit_followup_combinations(self, argv):
+        from orchestune.complete.cli import main
+
+        assert main(argv) == 40

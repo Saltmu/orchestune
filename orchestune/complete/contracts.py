@@ -177,10 +177,13 @@ def is_valid_rounds_number(rounds: Any) -> bool:
 
 
 def is_valid_review_summary(review: Any) -> bool:
-    """Return whether review is a ReviewSummary with valid non-boolean rounds."""
+    """Return whether review is a ReviewSummary with valid non-boolean rounds and follow-up."""
     if not isinstance(review, ReviewSummary):
         return False
-    return is_valid_rounds_number(review.rounds)
+    if not is_valid_rounds_number(review.rounds):
+        return False
+    followup = review.post_limit_followup_issue
+    return followup is None or is_valid_issue_number(followup)
 
 
 def sanitize_blocked_reason(reason: Any) -> str:
@@ -220,6 +223,7 @@ class CompletionEvidence:
     attempt: int | None = None
     read_evidence: ReadEvidenceV1 | None = None
     local_review_evidence: Path | None = None
+    post_limit_followup: int | None = None
 
     def __post_init__(self) -> None:
         if self.read_evidence is not None and not isinstance(
@@ -230,6 +234,35 @@ class CompletionEvidence:
             self.local_review_evidence, Path
         ):
             raise TypeError("local_review_evidence must be Path or None")
+        if self.post_limit_followup is not None and not is_valid_issue_number(
+            self.post_limit_followup
+        ):
+            raise ValueError(
+                "post_limit_followup must be None or a valid positive non-boolean integer, "
+                f"got: {self.post_limit_followup!r}"
+            )
+
+
+def _validate_done_post_limit(
+    post_limit_followup: Any,
+    reviewer: str | None,
+    local_review_evidence: Path | None,
+) -> None:
+    if post_limit_followup is None:
+        return
+    if not is_valid_issue_number(post_limit_followup):
+        raise ValueError(
+            "post_limit_followup must be None or a valid positive non-boolean integer, "
+            f"got: {post_limit_followup!r}"
+        )
+    if reviewer == "skip":
+        raise ValueError(
+            "--post-limit-followup cannot be combined with --reviewer skip"
+        )
+    if local_review_evidence is not None:
+        raise ValueError(
+            "--post-limit-followup cannot be combined with --local-review-evidence"
+        )
 
 
 @dataclass(frozen=True)
@@ -244,6 +277,7 @@ class DonePayload:
     review_reply: Path | None = None
     read_evidence: ReadEvidenceV1 | None = None
     local_review_evidence: Path | None = None
+    post_limit_followup: int | None = None
 
     def __post_init__(self) -> None:
         if not is_valid_pr_number(self.pr):
@@ -263,6 +297,9 @@ class DonePayload:
             self.local_review_evidence, Path
         ):
             raise TypeError("local_review_evidence must be Path or None")
+        _validate_done_post_limit(
+            self.post_limit_followup, self.reviewer, self.local_review_evidence
+        )
 
 
 @dataclass(frozen=True)
@@ -335,51 +372,28 @@ def _resolve_done_payload(
     evidence: CompletionEvidence | None,
     kwargs: dict[str, Any],
 ) -> DonePayload:
-    reviewer = kwargs.pop("reviewer", None)
-    review_reply = kwargs.pop("review_reply", None)
-    review = kwargs.pop("review", None)
-    ci = kwargs.pop("ci", None)
-    baseline_regressions = kwargs.pop("baseline_regressions", ())
-    read_evidence = kwargs.pop("read_evidence", None)
-    local_review_evidence = kwargs.pop("local_review_evidence", None)
-    if evidence is not None:
-        resolved_review = evidence.review if review is None else review
-        resolved_reviewer = evidence.reviewer if reviewer is None else reviewer
-        resolved_review_reply = (
-            evidence.review_reply if review_reply is None else review_reply
-        )
-        resolved_ci = evidence.ci if ci is None else ci
-        resolved_regressions = (
-            evidence.baseline_regressions
-            if not baseline_regressions
-            else tuple(baseline_regressions)
-        )
-        resolved_read_evidence = (
-            evidence.read_evidence if read_evidence is None else read_evidence
-        )
-        resolved_local_review_evidence = (
-            evidence.local_review_evidence
-            if local_review_evidence is None
-            else local_review_evidence
-        )
-    else:
-        resolved_review = review or ReviewSummary()
-        resolved_reviewer = reviewer
-        resolved_review_reply = review_reply
-        resolved_ci = ci
-        resolved_regressions = tuple(baseline_regressions)
-        resolved_read_evidence = read_evidence
-        resolved_local_review_evidence = local_review_evidence
+    def _pick(name: str, default: Any = None) -> Any:
+        val = kwargs.pop(name, None)
+        if val is not None:
+            return val
+        return getattr(evidence, name) if evidence is not None else default
 
+    baseline_regressions = kwargs.pop("baseline_regressions", ())
+    resolved_regressions = (
+        tuple(baseline_regressions)
+        if baseline_regressions
+        else (evidence.baseline_regressions if evidence is not None else ())
+    )
     return DonePayload(
         pr=pr,
-        review=resolved_review,
-        reviewer=resolved_reviewer,
-        review_reply=resolved_review_reply,
-        ci=resolved_ci,
+        review=_pick("review", ReviewSummary()),
+        reviewer=_pick("reviewer"),
+        review_reply=_pick("review_reply"),
+        ci=_pick("ci"),
         baseline_regressions=resolved_regressions,
-        read_evidence=resolved_read_evidence,
-        local_review_evidence=resolved_local_review_evidence,
+        read_evidence=_pick("read_evidence"),
+        local_review_evidence=_pick("local_review_evidence"),
+        post_limit_followup=_pick("post_limit_followup"),
     )
 
 
@@ -394,14 +408,16 @@ def _resolve_blocked_payload(
     ci = kwargs.pop("ci", None)
     read_evidence = kwargs.pop("read_evidence", None)
     local_review_evidence = kwargs.pop("local_review_evidence", None)
-    if read_evidence is not None or (
-        evidence is not None and evidence.read_evidence is not None
+    post_limit_followup = kwargs.pop("post_limit_followup", None)
+    for field_name, val in (
+        ("read_evidence", read_evidence),
+        ("local_review_evidence", local_review_evidence),
+        ("post_limit_followup", post_limit_followup),
     ):
-        raise ValueError("read_evidence is only valid for done")
-    if local_review_evidence is not None or (
-        evidence is not None and evidence.local_review_evidence is not None
-    ):
-        raise ValueError("local_review_evidence is only valid for done")
+        if val is not None or (
+            evidence is not None and getattr(evidence, field_name) is not None
+        ):
+            raise ValueError(f"{field_name} is only valid for done")
     if evidence is not None:
         resolved_base_sha = evidence.base_sha if base_sha is None else base_sha
         resolved_attempt = evidence.attempt if attempt is None else attempt
@@ -571,6 +587,11 @@ class CompleteRequest:
                 self.payload.local_review_evidence, Path
             ):
                 raise ValueError("local_review_evidence must be Path or None")
+            _validate_done_post_limit(
+                self.payload.post_limit_followup,
+                self.payload.reviewer,
+                self.payload.local_review_evidence,
+            )
         elif self.result == RESULT_NOT_NEEDED:
             if self.payload is not None and not isinstance(
                 self.payload, NotNeededPayload
@@ -653,6 +674,8 @@ def completion_request_fingerprint(request: CompleteRequest) -> str:
             payload["local_review_evidence"] = str(
                 request.payload.local_review_evidence
             )
+        if request.payload.post_limit_followup is not None:
+            payload["post_limit_followup"] = request.payload.post_limit_followup
     elif isinstance(request.payload, BlockedPayload):
         payload.update(
             {

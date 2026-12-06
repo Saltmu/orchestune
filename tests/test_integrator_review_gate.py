@@ -535,3 +535,88 @@ class TestChildReviewProjection:
         )
         report = AutoMergeChildIntegrationStep().handle_read_gate_block(ctx, "stale")
         assert "child_review_gate_failures" not in report
+
+
+class TestChildReviewGatePostLimitFollowup:
+    def test_post_limit_followup_round5_passes_layer1_gate(self):
+        r5_sha = "a" * 40
+        new_sha = "b" * 40
+        record = OutcomeRecord(
+            result="done",
+            issue=2252,
+            pr=2260,
+            head_sha=new_sha,
+            review=ReviewSummary(
+                bot="codex",
+                rounds=5,
+                verdict="pass",
+                reviewed_head_sha=r5_sha,
+                post_limit_followup_issue=2253,
+            ),
+        )
+        decision = decide_child_review_gate(
+            [
+                ChildReviewGateInput(
+                    issue_number=2252,
+                    subtask_id="task-2252",
+                    expected_commit_oid=new_sha,
+                    lookup_result=OutcomeLookupResult(OutcomeLookupState.FOUND, record),
+                )
+            ]
+        )
+        assert decision.passed is True
+        assert decision.failures == ()
+
+    @pytest.mark.parametrize(
+        "head_sha,rounds,verdict,followup,expected_reason",
+        [
+            ("c" * 40, 5, "pass", 2253, "sha_mismatch"),
+            ("b" * 40, 4, "pass", 2253, "sha_mismatch"),
+            ("b" * 40, 5, "pass", None, "sha_mismatch"),
+            ("b" * 40, 5, "skipped", 2253, "skipped"),
+            ("b" * 40, 5, "changes_requested", 2253, "not_pass"),
+        ],
+    )
+    def test_post_limit_followup_invalid_cases_fail_closed(
+        self, head_sha, rounds, verdict, followup, expected_reason
+    ):
+        record = OutcomeRecord(
+            result="done",
+            issue=2252,
+            pr=2260,
+            head_sha=head_sha,
+            review=ReviewSummary(
+                bot="codex",
+                rounds=rounds,
+                verdict=verdict,
+                reviewed_head_sha="a" * 40,
+                post_limit_followup_issue=followup,
+            ),
+        )
+        decision = decide_child_review_gate(
+            [
+                ChildReviewGateInput(
+                    issue_number=2252,
+                    subtask_id="task-2252",
+                    expected_commit_oid="b" * 40,
+                    lookup_result=OutcomeLookupResult(OutcomeLookupState.FOUND, record),
+                )
+            ]
+        )
+        assert decision.passed is False
+        assert decision.failures[0].reason == expected_reason
+
+    def test_single_task_fast_path_still_requires_exact_reviewed_sha(self):
+        from orchestune.review.semantic_gate import evaluate_single_task_fast_path
+
+        decision = evaluate_single_task_fast_path(
+            child_count=1,
+            force_integration_review=False,
+            base_sha_matches=True,
+            tree_matches_without_conflict=True,
+            layer1_verdict="pass",
+            layer1_reviewed_sha="a" * 40,
+            source_sha="b" * 40,
+        )
+        assert decision.eligible is False
+        assert decision.reason == "layer1_evidence_insufficient"

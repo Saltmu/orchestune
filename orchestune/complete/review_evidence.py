@@ -146,21 +146,100 @@ def _latest_trigger(comments: list[dict[str, Any]], reviewer: str) -> ReviewTrig
     return triggers[-1]
 
 
-def _acquire(
-    state: dict[str, Any],
-    reviewer: str,
+def _verify_ancestor(worktree: Path, ancestor_sha: str, head_sha: str) -> None:
+    try:
+        proc = run_git(
+            ["merge-base", "--is-ancestor", ancestor_sha, head_sha],
+            cwd=worktree,
+            check=False,
+        )
+    except OSError as error:
+        raise _missing(
+            f"Unable to verify git ancestry for {_short_sha(ancestor_sha)}..{_short_sha(head_sha)}"
+        ) from error
+    if proc.returncode == 0:
+        return
+    if proc.returncode == 1:
+        raise CompletionJournalError(
+            CompleteFailureReason.REVIEW_HEAD_MISMATCH,
+            "Reviewed Round 5 commit is not an ancestor of current HEAD; "
+            f"cannot use --post-limit-followup (reviewed={_short_sha(ancestor_sha)}, "
+            f"head={_short_sha(head_sha)})",
+        )
+    raise _missing(
+        f"Unable to verify git ancestry between {_short_sha(ancestor_sha)} and {_short_sha(head_sha)}"
+    )
+
+
+def _resolve_post_limit_target(
+    result: dict[str, Any],
+    requested: str,
     head: str | None,
+    local_head: str | None,
+) -> tuple[str, str]:
+    current_items = [
+        item for item in result["review_items"] if item.get("provenance") == "current"
+    ]
+    commit_ids = {
+        str(item["commit_id"]).lower()
+        for item in current_items
+        if item.get("commit_id")
+    }
+    if commit_ids and commit_ids != {requested.lower()}:
+        found = next(iter(commit_ids)) if len(commit_ids) == 1 else None
+        raise _head_mismatch(
+            pr_head=head, local_head=local_head or head, review_target=found
+        )
+    target, source = derive_review_target(result["review_items"], requested, requested)
+    if target is None or target != requested:
+        raise _head_mismatch(
+            pr_head=head, local_head=local_head or head, review_target=target
+        )
+    return target, source
+
+
+def _validate_trigger_head(
+    trigger: ReviewTrigger,
+    head: str | None,
+    local_head: str | None,
     *,
-    local_head: str | None = None,
-) -> dict[str, Any]:
-    trigger = _latest_trigger(state["issue_comments"], reviewer)
+    post_limit: bool,
+) -> str:
     requested = trigger.requested_head_sha
+    if post_limit:
+        if trigger.round < MAX_REVIEW_ROUNDS:
+            raise _invalid(
+                f"--post-limit-followup requires round >= {MAX_REVIEW_ROUNDS} "
+                f"(current round {trigger.round}/{MAX_REVIEW_ROUNDS})"
+            )
+        if requested is None:
+            raise _head_mismatch(
+                pr_head=head, local_head=local_head or head, review_target=None
+            )
+        if requested == head:
+            raise _invalid(
+                "--post-limit-followup is only valid when HEAD has advanced beyond the reviewed commit"
+            )
+        return requested
     # Even review_commit evidence requires a head-bound trigger; old requests
     # cannot certify which head was requested in this round.
     if requested is None or requested != head:
         raise _head_mismatch(
             pr_head=head, local_head=local_head or head, review_target=requested
         )
+    return requested
+
+
+def _acquire(
+    state: dict[str, Any],
+    reviewer: str,
+    head: str | None,
+    *,
+    local_head: str | None = None,
+    post_limit: bool = False,
+) -> dict[str, Any]:
+    trigger = _latest_trigger(state["issue_comments"], reviewer)
+    requested = _validate_trigger_head(trigger, head, local_head, post_limit=post_limit)
     # The latest trigger is open-ended. A reused Codex tracker updated since the
     # trigger holds completion unless its commit explicitly names another head.
     result = collect_review_state(
@@ -176,15 +255,23 @@ def _acquire(
         status != "complete" for status in state["completeness"].values()
     ):
         raise _invalid("Review acquisition is incomplete or not final")
-    target, source = derive_review_target(result["review_items"], requested, head)
-    if target is None or target != head:
-        raise _head_mismatch(
-            pr_head=head, local_head=local_head or head, review_target=target
+    if post_limit:
+        resolved_target, source = _resolve_post_limit_target(
+            result, requested, head, local_head
         )
+    else:
+        raw_target, source = derive_review_target(
+            result["review_items"], requested, head
+        )
+        if raw_target is None or raw_target != head:
+            raise _head_mismatch(
+                pr_head=head, local_head=local_head or head, review_target=raw_target
+            )
+        resolved_target = raw_target
     return {
         **result,
         "round": trigger.round,
-        "review_target_sha": target,
+        "review_target_sha": resolved_target,
         "review_target_sha_source": source,
         "trigger_id": trigger.id,
     }
@@ -375,9 +462,14 @@ def _judgments(
     return digest, counts
 
 
-def _review_binding(result: dict[str, Any]) -> dict[str, Any]:
+def _review_binding(
+    result: dict[str, Any],
+    *,
+    verified_head_sha: str | None = None,
+    post_limit_followup: int | None = None,
+) -> dict[str, Any]:
     """Bind current review content; unrelated PR conversation is not evidence."""
-    return {
+    binding: dict[str, Any] = {
         "round": result["round"],
         "trigger_id": result["trigger_id"],
         "review_target_sha": result["review_target_sha"],
@@ -388,6 +480,10 @@ def _review_binding(result: dict[str, Any]) -> dict[str, Any]:
             for section in ("review_items", "inline_comments")
         },
     }
+    if post_limit_followup is not None:
+        binding["post_limit_followup"] = post_limit_followup
+        binding["verified_head_sha"] = verified_head_sha
+    return binding
 
 
 def _verify_skip_reviewer(
@@ -517,13 +613,60 @@ def _require_review_head(head_sha: str | None, pr_head: str | None) -> str:
 
 
 def _store_review_snapshot(
-    snapshot: dict[str, Any] | None, summary: ReviewSummary, binding: dict[str, Any]
+    snapshot: dict[str, Any] | None,
+    summary: ReviewSummary,
+    binding: dict[str, Any],
+    *,
+    verified_head_sha: str | None = None,
 ) -> ReviewSummary:
     if snapshot is not None:
         snapshot.update(
             summary=summary.to_dict(), snapshot_digest=stable_digest(binding)
         )
+        if verified_head_sha is not None:
+            snapshot["verified_head_sha"] = verified_head_sha
     return summary
+
+
+def _verify_bot_review(
+    request: CompleteRequest,
+    forge: ReviewEvidenceForge,
+    state: dict[str, Any],
+    pr_head: str | None,
+    bound: str,
+) -> tuple[ReviewSummary, dict[str, Any], str | None]:
+    payload = request.payload
+    assert isinstance(payload, DonePayload)
+    followup = payload.post_limit_followup
+    post_limit = followup is not None
+    result = _acquire(
+        state, payload.reviewer or "", pr_head, local_head=bound, post_limit=post_limit
+    )
+    if post_limit:
+        assert followup is not None
+        _verify_ancestor(
+            request.worktree_root or Path.cwd(), result["review_target_sha"], bound
+        )
+        _FollowUps(forge, frozenset({request.issue_number, payload.pr})).verify(
+            f"#{followup}", source="post-limit-followup"
+        )
+    digest, counts = _judgments(request, forge, result)
+    summary = ReviewSummary(
+        bot=payload.reviewer,
+        rounds=result["round"],
+        verdict="pass",
+        reviewed_head_sha=result["review_target_sha"],
+        review_target_sha_source=result["review_target_sha_source"],
+        judgment_digest=digest,
+        judgment_counts=counts,
+        post_limit_followup_issue=followup,
+    )
+    binding = _review_binding(
+        result,
+        verified_head_sha=bound if post_limit else None,
+        post_limit_followup=followup,
+    )
+    return summary, binding, (bound if post_limit else None)
 
 
 def verify_review_evidence(
@@ -538,27 +681,26 @@ def verify_review_evidence(
     payload = request.payload
     assert isinstance(payload, DonePayload)
     if payload.local_review_evidence is not None:
+        if payload.post_limit_followup is not None:
+            raise _invalid(
+                "--post-limit-followup cannot be combined with --local-review-evidence"
+            )
         bound = _require_review_head(head_sha, pr.head_sha)
         summary, binding = _verify_local_review_evidence(request, forge, pr, bound)
         return _store_review_snapshot(snapshot, summary, binding)
     reviewer = payload.reviewer
     if reviewer not in {"claude", "codex", "skip"}:
         raise _invalid("--reviewer is required for done")
+    if reviewer == "skip" and payload.post_limit_followup is not None:
+        raise _invalid("--post-limit-followup cannot be combined with --reviewer skip")
     bound = _require_review_head(head_sha, pr.head_sha)
     state = _fetch(forge, payload.pr, reviewer)
     if reviewer == "skip":
         summary, binding = _verify_skip_reviewer(state, bound)
-    else:
-        result = _acquire(state, reviewer, pr.head_sha, local_head=bound)
-        digest, counts = _judgments(request, forge, result)
-        summary = ReviewSummary(
-            bot=reviewer,
-            rounds=result["round"],
-            verdict="pass",
-            reviewed_head_sha=bound,
-            review_target_sha_source=result["review_target_sha_source"],
-            judgment_digest=digest,
-            judgment_counts=counts,
-        )
-        binding = _review_binding(result)
-    return _store_review_snapshot(snapshot, summary, binding)
+        return _store_review_snapshot(snapshot, summary, binding)
+    summary, binding, verified = _verify_bot_review(
+        request, forge, state, pr.head_sha, bound
+    )
+    return _store_review_snapshot(
+        snapshot, summary, binding, verified_head_sha=verified
+    )

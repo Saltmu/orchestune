@@ -22,6 +22,7 @@ from orchestune.outcome_record import (
     OutcomeLookupState,
     OutcomeRecord,
     find_child_outcome_record,
+    review_covers_head,
 )
 
 CHILD_REVIEW_GATE_MARKER_PREFIX = "<!-- orchestune:child-review-gate"
@@ -138,16 +139,20 @@ def _evaluate_outcome_record(
             actual_sha=actual_head_sha,
             actual_verdict=verdict,
         )
-    if (
-        actual_head_sha != item.expected_commit_oid
-        or reviewed_head_sha != item.expected_commit_oid
+    if actual_head_sha != item.expected_commit_oid or not review_covers_head(
+        record.review, item.expected_commit_oid
     ):
+        mismatch_sha = (
+            actual_head_sha
+            if actual_head_sha != item.expected_commit_oid
+            else reviewed_head_sha
+        )
         return ChildReviewGateFailure(
             issue_number=item.issue_number,
             reason=REASON_SHA_MISMATCH,
             subtask_id=item.subtask_id,
             expected_sha=item.expected_commit_oid,
-            actual_sha=actual_head_sha or reviewed_head_sha,
+            actual_sha=mismatch_sha or reviewed_head_sha,
             actual_verdict=verdict,
         )
     return None

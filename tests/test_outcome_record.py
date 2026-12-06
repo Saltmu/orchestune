@@ -17,6 +17,7 @@ from orchestune.outcome_record import (
     find_child_outcome_record,
     identifies_child,
     parse_from_comments,
+    review_covers_head,
 )
 from orchestune.read_dependencies.codec import read_evidence_to_dict
 
@@ -657,3 +658,169 @@ class TestFindChildOutcomeRecord:
         r = OutcomeRecord(result="done", issue=99)
         comments = [{"body": r.render(), "created_at": "2026-08-01T00:00:00Z"}]
         assert find_child_outcome_record(comments, 10) is None
+
+
+class TestPostLimitFollowupAndReviewCoversHead:
+    def test_post_limit_followup_roundtrip_and_none_omission(self):
+        plain = ReviewSummary(
+            bot="codex", rounds=5, verdict="pass", reviewed_head_sha="a" * 40
+        )
+        assert "post_limit_followup_issue" not in plain.to_dict()
+
+        with_followup = ReviewSummary(
+            bot="codex",
+            rounds=5,
+            verdict="pass",
+            reviewed_head_sha="a" * 40,
+            post_limit_followup_issue=2253,
+        )
+        assert with_followup.to_dict()["post_limit_followup_issue"] == 2253
+        record = OutcomeRecord(
+            result="done", issue=2252, pr=2260, head_sha="b" * 40, review=with_followup
+        )
+        parsed = parse_from_comments([{"body": record.render()}])
+        assert parsed == record
+        assert parsed is not None
+        assert parsed.review.post_limit_followup_issue == 2253
+
+    @pytest.mark.parametrize(
+        "bad_value", [True, False, 0, -1, 1.5, "2253", "#2253", [], {}]
+    )
+    def test_post_limit_followup_rejects_invalid_values(self, bad_value):
+        payload = {
+            "result": "done",
+            "issue": 2252,
+            "review": {
+                "bot": "codex",
+                "rounds": 5,
+                "verdict": "pass",
+                "reviewed_head_sha": "a" * 40,
+                "post_limit_followup_issue": bad_value,
+            },
+        }
+        body = f"<!-- orchestune:outcome -->\n```json\n{json.dumps(payload)}\n```"
+        assert parse_from_comments([{"body": body}]) is None
+
+    def test_review_covers_head_boundaries(self):
+        r5_sha = "a" * 40
+        new_sha = "b" * 40
+        assert (
+            review_covers_head(ReviewSummary(reviewed_head_sha=r5_sha), r5_sha) is True
+        )
+        assert (
+            review_covers_head(ReviewSummary(reviewed_head_sha=r5_sha), None) is False
+        )
+        assert review_covers_head(ReviewSummary(reviewed_head_sha=""), "") is False
+
+        valid_post_limit = ReviewSummary(
+            bot="codex",
+            rounds=5,
+            verdict="pass",
+            reviewed_head_sha=r5_sha,
+            post_limit_followup_issue=2253,
+        )
+        assert review_covers_head(valid_post_limit, new_sha) is True
+        assert (
+            review_covers_head(
+                ReviewSummary(
+                    bot="codex",
+                    rounds=4,
+                    verdict="pass",
+                    reviewed_head_sha=r5_sha,
+                    post_limit_followup_issue=2253,
+                ),
+                new_sha,
+            )
+            is False
+        )
+        assert (
+            review_covers_head(
+                ReviewSummary(
+                    bot="codex",
+                    rounds=5,
+                    verdict="skipped",
+                    reviewed_head_sha=r5_sha,
+                    post_limit_followup_issue=2253,
+                ),
+                new_sha,
+            )
+            is False
+        )
+        assert (
+            review_covers_head(
+                ReviewSummary(
+                    bot="codex",
+                    rounds=5,
+                    verdict=None,
+                    reviewed_head_sha=r5_sha,
+                    post_limit_followup_issue=2253,
+                ),
+                new_sha,
+            )
+            is False
+        )
+        assert (
+            review_covers_head(
+                ReviewSummary(
+                    bot="codex",
+                    rounds=5,
+                    verdict="pass",
+                    reviewed_head_sha=None,
+                    post_limit_followup_issue=2253,
+                ),
+                new_sha,
+            )
+            is False
+        )
+        assert (
+            review_covers_head(
+                ReviewSummary(
+                    bot="codex",
+                    rounds=5,
+                    verdict="pass",
+                    reviewed_head_sha="",
+                    post_limit_followup_issue=2253,
+                ),
+                new_sha,
+            )
+            is False
+        )
+        assert (
+            review_covers_head(
+                ReviewSummary(
+                    bot="codex",
+                    rounds=5,
+                    verdict="pass",
+                    reviewed_head_sha=r5_sha,
+                    post_limit_followup_issue=None,
+                ),
+                new_sha,
+            )
+            is False
+        )
+        assert (
+            review_covers_head(
+                ReviewSummary(
+                    bot="codex",
+                    rounds=5,
+                    verdict="pass",
+                    reviewed_head_sha=r5_sha,
+                    post_limit_followup_issue=0,
+                ),
+                new_sha,
+            )
+            is False
+        )
+        assert (
+            review_covers_head(
+                ReviewSummary(
+                    bot="codex",
+                    rounds=True,
+                    verdict="pass",
+                    reviewed_head_sha=r5_sha,
+                    post_limit_followup_issue=2253,
+                ),
+                new_sha,
+            )
+            is False
+        )

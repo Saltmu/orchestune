@@ -1110,3 +1110,50 @@ def test_stage_transitions_are_shared_with_the_ledger_contract() -> None:
     assert ownership_contracts.can_transition is can_transition
     assert can_transition(CompleteStage.JOURNALING, CompleteStage.RESERVED)
     assert not can_transition(CompleteStage.RESERVED, CompleteStage.HANDED_OFF)
+
+
+class TestPostLimitFollowupContracts:
+    def test_done_payload_and_fingerprint_include_post_limit_followup(self, tmp_path):
+        reply = tmp_path / "review-reply.md"
+        req_plain = CompleteRequest.done(
+            2252,
+            2260,
+            reviewer="codex",
+            review_reply=reply,
+        )
+        req_followup = CompleteRequest.done(
+            2252,
+            2260,
+            evidence=CompletionEvidence(
+                reviewer="codex",
+                review_reply=reply,
+                post_limit_followup=2253,
+            ),
+        )
+        assert isinstance(req_followup.payload, DonePayload)
+        assert req_followup.payload.post_limit_followup == 2253
+        assert req_plain.request_fingerprint != req_followup.request_fingerprint
+
+    @pytest.mark.parametrize("bad", [0, -5, True, "2253"])
+    def test_invalid_post_limit_followup_rejected(self, bad):
+        with pytest.raises(ValueError, match="post_limit_followup"):
+            DonePayload(pr=2260, post_limit_followup=bad)
+
+    def test_post_limit_followup_forbidden_with_skip_local_or_blocked(self, tmp_path):
+        with pytest.raises(ValueError, match="--reviewer skip"):
+            DonePayload(pr=2260, reviewer="skip", post_limit_followup=2253)
+        with pytest.raises(ValueError, match="--local-review-evidence"):
+            DonePayload(
+                pr=2260,
+                reviewer="codex",
+                local_review_evidence=tmp_path / "local.json",
+                post_limit_followup=2253,
+            )
+        with pytest.raises(
+            ValueError, match="post_limit_followup is only valid for done"
+        ):
+            CompleteRequest.blocked(
+                2252,
+                "review-round-limit",
+                evidence=CompletionEvidence(post_limit_followup=2253),
+            )

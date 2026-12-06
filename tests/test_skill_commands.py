@@ -1138,3 +1138,18 @@ def test_review_loop_defines_local_cli_and_subagent_backends_contract(skill_name
             "#local-cli-and-subagent-review-backends-without-github-app"
         ) in loop
         assert "### Local CLI and Subagent Review Backends" not in loop
+
+
+def test_round5_post_limit_followup_documented_in_skills_and_protocols() -> None:
+    targets = (
+        SKILLS_ROOT / "local-ci-developer" / "references" / "review-loop.md",
+        SKILLS_ROOT / "workflow-template" / "references" / "review-loop.md",
+        REPO_ROOT / "docs" / "en" / "review-protocols.md",
+        REPO_ROOT / "docs" / "ja" / "review-protocols.md",
+    )
+    for path in targets:
+        text = path.read_text(encoding="utf-8")
+        assert (
+            "--post-limit-followup" in text
+        ), f"{path} must document --post-limit-followup"
+        assert "review-round-limit" in text, f"{path} must keep blocked fallback"
