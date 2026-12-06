@@ -392,6 +392,8 @@ class TestRunDispatchCycleBlockedPromotion:
         fake_forge.list_merged_prs_for_base.side_effect = (
             lambda base, **_: [merged_pr] if base == "parent/issue-100" else []
         )
+        fake_forge.get_pull_request.reset_mock(side_effect=True)
+        fake_forge.get_pull_request.return_value = merged_pr
         fake_forge.list_comments.reset_mock(side_effect=True)
         fake_forge.list_comments.return_value = [
             {"body": outcome.render(), "created_at": "2026-01-01T00:00:00Z"}
@@ -478,6 +480,8 @@ class TestRunDispatchCycleBlockedPromotion:
         fake_forge.list_merged_prs_for_base.side_effect = (
             lambda base, **_: [merged_pr] if base == "parent/issue-100" else []
         )
+        fake_forge.get_pull_request.reset_mock(side_effect=True)
+        fake_forge.get_pull_request.return_value = merged_pr
         fake_forge.get_issue.reset_mock(side_effect=True)
         fake_forge.get_issue.side_effect = lambda number: {
             1: dependency_issue,
@@ -595,6 +599,8 @@ class TestRunDispatchCycleBlockedPromotion:
         fake_forge.list_merged_prs_for_base.side_effect = (
             lambda base, **_: [merged_pr] if base == "parent/issue-100" else []
         )
+        fake_forge.get_pull_request.reset_mock(side_effect=True)
+        fake_forge.get_pull_request.return_value = merged_pr
         fake_forge.get_issue.reset_mock(side_effect=True)
         fake_forge.get_issue.side_effect = lambda number: {
             1: dependency_issue,
