@@ -42,6 +42,7 @@ from orchestune.ledger.completion_records import (
 )
 from orchestune.ledger.recovery_receipts import (
     GcReleaseReceipt,
+    RecoveryActiveSnapshot,
     RecoveryReceiptBase,
     RecoveryReceiptValue,
     ReleaseReceipt,
@@ -996,6 +997,30 @@ def _stat_readonly_target(
         return None, None, True
 
 
+def _clone_recovery_receipt(receipt: RecoveryReceiptValue) -> RecoveryReceiptValue:
+    if not isinstance(receipt, RecoveryReceiptBase):
+        return copy.deepcopy(receipt)
+    updates: dict[str, object] = {}
+    for f in dataclasses.fields(receipt):
+        val = getattr(receipt, f.name)
+        if isinstance(val, RecoveryActiveSnapshot):
+            updates[f.name] = RecoveryActiveSnapshot.from_json(val.to_json())
+        elif isinstance(val, list | dict) or dataclasses.is_dataclass(val):
+            updates[f.name] = copy.deepcopy(val)
+    return cast(
+        RecoveryReceiptValue, dataclasses.replace(cast(Any, receipt), **updates)
+    )
+
+
+def _clone_recovery_ledger(
+    ledger: Mapping[str, RecoveryReceiptValue],
+) -> _RecoveryLedgerMap:
+    copied = _RecoveryLedgerMap()
+    for key, value in ledger.items():
+        dict.__setitem__(copied, key, _clone_recovery_receipt(value))
+    return copied
+
+
 def _clone_run_state(state: RunState) -> RunState:
     return RunState(
         active_worktrees={
@@ -1016,7 +1041,7 @@ def _clone_run_state(state: RunState) -> RunState:
         completion_journal=copy.deepcopy(state.completion_journal),
         completion_reservations=copy.deepcopy(state.completion_reservations),
         completion_replay_receipts=copy.deepcopy(state.completion_replay_receipts),
-        recovery_receipts=copy.deepcopy(state.recovery_receipts),
+        recovery_receipts=_clone_recovery_ledger(state.recovery_receipts),
         usage_limit_cooldowns=dict(state.usage_limit_cooldowns),
     )
 

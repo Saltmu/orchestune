@@ -899,7 +899,13 @@ class TestLoadRunStateReadonlyCache:
             reason="timeout",
             recorded_at="2026-12-06T00:00:00+00:00",
             worktree_action="retain",
-            active=RecoveryActiveSnapshot.from_json(_serialized_current_active()),
+            active=RecoveryActiveSnapshot.from_json(
+                _serialized_current_active(
+                    completion_id="comp-10",
+                    completion_policy_config={"max_tokens_per_task": 1000},
+                    completion_payload={"result": "done", "issue": 10, "pr": 99},
+                )
+            ),
         )
         save_run_state(
             RunState(
