@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -375,7 +376,11 @@ def _run_scheduling_cycle_stage(
         else None
     )
     try:
-        if snapshot is not None:
+        if (
+            snapshot is not None
+            and "pre_integration_snapshot"
+            in inspect.signature(run_dispatch_fn).parameters
+        ):
             return (
                 run_dispatch_cycle(config, pre_integration_snapshot=snapshot),
                 None,
@@ -766,11 +771,12 @@ def _make_loop_cycle_runner() -> Callable[[DispatcherConfig], CycleExecutionOutc
 
     def _run_cycle(config: DispatcherConfig) -> CycleExecutionOutcome:
         nonlocal auth_verified, prev_cycle_idle
-        outcome = _run_loop_cycle(
-            config,
-            skip_auth_check=auth_verified,
-            prev_cycle_idle=prev_cycle_idle,
-        )
+        kwargs: dict[str, Any] = {}
+        if auth_verified:
+            kwargs["skip_auth_check"] = True
+        if prev_cycle_idle:
+            kwargs["prev_cycle_idle"] = True
+        outcome = _run_loop_cycle(config, **kwargs)
         auth_verified = False if outcome.auth_error else _cycle_auth_verified(outcome)
         prev_cycle_idle = _is_idle_cycle_outcome(outcome)
         return outcome
