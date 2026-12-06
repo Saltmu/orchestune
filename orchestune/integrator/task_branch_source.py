@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from orchestune.branch_naming import (
@@ -10,13 +11,16 @@ from orchestune.branch_naming import (
 )
 from orchestune.forge import Forge
 from orchestune.infra.git_cli import fetch_remote_branch, resolve_commit_sha
-from orchestune.models import Task
+from orchestune.issue_parsing import effective_parent_number
+from orchestune.merge_evidence import identity_status, is_after_reopen
+from orchestune.models import PrRecord, Task
 from orchestune.task_branch_resolution import (
     BranchCapability,
     CanonicalBranchState,
     ResolutionSource,
     TaskBranchResolution,
     TaskBranchResolver,
+    is_commit_oid,
     probe_canonical_state,
 )
 
@@ -143,6 +147,14 @@ class TaskBranchSource:
             legacy = self._fetch_legacy_branch(task, canonical)
             if legacy is not None:
                 return legacy
+            if not self.branch_resolver.has_verified_candidate(
+                task.issue_number, task.subtask_id
+            ):
+                merged = self._verified_already_merged_absent_branch(
+                    task, canonical, base_branch
+                )
+                if merged is not None:
+                    return merged
             return None, False, None, f"No unique verified fallback PR: {fetch_error}"
 
         rechecked = self.canonical_state(canonical)
@@ -154,6 +166,148 @@ class TaskBranchSource:
         if fallback_sha is None:
             return None, False, None, fallback_error
         return resolution, False, fallback_sha, ""
+
+    def _verified_parent_base(self, task: Task, base_branch: str) -> str | None:
+        base_name = base_branch.removeprefix("origin/")
+        try:
+            issue = self.forge.get_issue(task.issue_number)
+        except Exception as error:  # noqa: BLE001 - boundary: fail closed on issue lookup failure
+            print(
+                f"Warning: failed to load issue #{task.issue_number} for merged PR check: {error}",
+                file=sys.stderr,
+            )
+            return None
+        if issue is None:
+            return None
+        actual_parent = effective_parent_number(issue)
+        if actual_parent is None or base_name != f"parent/issue-{actual_parent}":
+            return None
+        return base_name
+
+    def _validate_merged_pr_candidate(
+        self,
+        pr: PrRecord,
+        *,
+        task: Task,
+        base_name: str,
+        get_reopened_at: Callable[[], tuple[str | None, bool]],
+    ) -> tuple[PrRecord | None, bool]:
+        if pr.state.upper() != "MERGED" or pr.base_ref != base_name:
+            return None, False
+        identity = identity_status(pr, task.issue_number, task.subtask_id)
+        if identity == "none":
+            return None, False
+        if identity in ("conflict", "unknown"):
+            return None, True
+        if pr.is_cross_repository is None:
+            return None, True
+        if pr.is_cross_repository is not False:
+            return None, False
+        if not pr.merged_at or not is_commit_oid(pr.merge_commit_oid):
+            return None, True
+        reopened_at, reopen_ok = get_reopened_at()
+        if not reopen_ok:
+            return None, True
+        after_reopen = is_after_reopen(pr.merged_at, reopened_at)
+        if after_reopen is None or is_after_reopen(pr.merged_at, pr.merged_at) is None:
+            return None, True
+        if not after_reopen:
+            return None, False
+        try:
+            reachable = self.forge.is_merge_commit_reachable_from(
+                pr.merge_commit_oid, base_name
+            )
+        except Exception:  # noqa: BLE001 - boundary: fail closed on reachability lookup error
+            return None, True
+        return (pr, False) if reachable else (None, False)
+
+    def _legacy_branch_absent(self, task: Task, canonical: str) -> bool:
+        legacy = build_task_branch_name(
+            task.issue_number,
+            task.subtask_id,
+            prefix=CLOUD_ROUTINE_TASK_BRANCH_PREFIX,
+        )
+        return (
+            legacy == canonical
+            or self.canonical_state(legacy) is CanonicalBranchState.ABSENT
+        )
+
+    def _pr_head_branch_absent(self, task: Task, canonical: str, head_ref: str) -> bool:
+        legacy = build_task_branch_name(
+            task.issue_number,
+            task.subtask_id,
+            prefix=CLOUD_ROUTINE_TASK_BRANCH_PREFIX,
+        )
+        return (
+            head_ref in (canonical, legacy)
+            or self.canonical_state(head_ref) is CanonicalBranchState.ABSENT
+        )
+
+    def _reopened_at_provider(
+        self, issue_number: int
+    ) -> Callable[[], tuple[str | None, bool]]:
+        cache: list[tuple[str | None, bool]] = []
+
+        def get_reopened_at() -> tuple[str | None, bool]:
+            if not cache:
+                try:
+                    cache.append(
+                        (self.forge.get_issue_last_reopened_at(issue_number), True)
+                    )
+                except Exception:  # noqa: BLE001 - boundary: fail closed on reopen lookup failure
+                    cache.append((None, False))
+            return cache[0]
+
+        return get_reopened_at
+
+    def _verified_already_merged_absent_branch(
+        self, task: Task, canonical: str, base_branch: str
+    ) -> tuple[TaskBranchResolution, bool, str | None, str] | None:
+        if not self._legacy_branch_absent(task, canonical):
+            return None
+        base_name = self._verified_parent_base(task, base_branch)
+        if base_name is None:
+            return None
+        try:
+            prs = self.forge.list_merged_prs_for_base(base_name)
+        except Exception as error:  # noqa: BLE001 - boundary: fail closed on merged PR listing failure
+            print(
+                f"Warning: failed to list merged PRs for {base_name}: {error}",
+                file=sys.stderr,
+            )
+            return None
+
+        get_reopened_at = self._reopened_at_provider(task.issue_number)
+
+        verified: list[PrRecord] = []
+        for pr in prs:
+            candidate, uncertain = self._validate_merged_pr_candidate(
+                pr,
+                task=task,
+                base_name=base_name,
+                get_reopened_at=get_reopened_at,
+            )
+            if uncertain:
+                return None
+            if candidate is not None:
+                verified.append(candidate)
+
+        if not verified:
+            return None
+        best_pr = max(verified, key=lambda pr: (pr.merged_at, pr.number))
+        if self.canonical_state(canonical) is not CanonicalBranchState.ABSENT:
+            return None
+        if not self._pr_head_branch_absent(task, canonical, best_pr.head_ref):
+            return None
+        resolution = TaskBranchResolution(
+            issue_number=task.issue_number,
+            canonical_branch=canonical,
+            branch_name=best_pr.head_ref,
+            source=ResolutionSource.PR_FALLBACK,
+            canonical_state=CanonicalBranchState.ABSENT,
+            pr=best_pr,
+        )
+        return resolution, True, best_pr.merge_commit_oid, ""
 
     def _fetch_legacy_branch(
         self, task: Task, canonical: str
