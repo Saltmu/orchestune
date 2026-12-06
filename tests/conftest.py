@@ -456,6 +456,7 @@ def fake_forge(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     forge.get_issue_labels.return_value = ()
     forge.get_issue.return_value = None
     forge.get_issue_state.return_value = "OPEN"
+    forge.get_issue_state_and_labels.return_value = ("OPEN", ())
     forge.get_issue_last_reopened_at.return_value = None
     forge.get_label_actor.return_value = ""
     forge.get_actor_permission.return_value = "none"

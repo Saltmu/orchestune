@@ -86,6 +86,10 @@ class IssueForge(Protocol):
 
     def get_issue_labels(self, issue_number: int | str) -> tuple[str, ...]: ...
 
+    def get_issue_state_and_labels(
+        self, issue_number: int | str
+    ) -> tuple[str, tuple[str, ...]]: ...
+
     def get_label_actor(self, issue_number: int | str, label: str) -> str: ...
 
     def get_actor_permission(self, username: str) -> str: ...
@@ -225,6 +229,8 @@ class GitHubForge(GitHubIssueMixin, GitHubPullRequestMixin, GitHubRepoAdminMixin
         if timeout_seconds is not None and timeout_seconds <= 0:
             raise ValueError("Forge timeout must be positive")
         self.timeout_seconds = timeout_seconds
+        self._authenticated_user_cache: str | None = None
+        self._actor_permission_cache: dict[str, str] = {}
 
     def _run(self, args: list[str], input_text: str | None = None) -> str:
         with measure_gh_call(enabled=bool(args) and args[0] == "gh"):

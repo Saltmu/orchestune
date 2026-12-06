@@ -367,6 +367,7 @@ class TestForgeProtocols:
             "_get_issue_rest",
             "get_issue_state",
             "get_issue_labels",
+            "get_issue_state_and_labels",
             "create_issue",
             "update_issue_body",
             "update_issue_title",
@@ -958,3 +959,120 @@ class TestBranchesPresent:
 
         with pytest.raises(ExecutionInterrupt):
             self._forge(interrupt).branches_present(["present"])
+
+
+class TestGetAuthenticatedUserCache:
+    """#2226: instance-lifetime memoization for get_authenticated_user()."""
+
+    def test_caches_within_same_instance(self, forge: GitHubForge, gh_run):
+        gh_run.stdout("alice\n")
+
+        assert forge.get_authenticated_user() == "alice"
+        assert forge.get_authenticated_user() == "alice"
+        gh_run.assert_called_once()
+        assert gh_run.call_args.args[0] == ["gh", "api", "user", "--jq", ".login"]
+
+    def test_does_not_share_cache_across_instances(self, gh_run):
+        gh_run.stdout("alice\n")
+        first = GitHubForge()
+        second = GitHubForge()
+
+        assert first.get_authenticated_user() == "alice"
+        assert second.get_authenticated_user() == "alice"
+        assert gh_run.call_count == 2
+
+    def test_does_not_cache_called_process_error(self, forge: GitHubForge, gh_run):
+        gh_run.side_effect = [
+            subprocess.CalledProcessError(1, ["gh"], stderr="HTTP 500"),
+            subprocess.CompletedProcess(["gh"], 0, stdout="alice\n", stderr=""),
+        ]
+
+        with pytest.raises(subprocess.CalledProcessError):
+            forge.get_authenticated_user()
+        assert forge.get_authenticated_user() == "alice"
+        assert gh_run.call_count == 2
+
+    def test_does_not_cache_empty_login(self, forge: GitHubForge, gh_run):
+        gh_run.side_effect = [
+            subprocess.CompletedProcess(["gh"], 0, stdout="   \n", stderr=""),
+            subprocess.CompletedProcess(["gh"], 0, stdout="alice\n", stderr=""),
+        ]
+
+        with pytest.raises(ValueError, match="empty authenticated user"):
+            forge.get_authenticated_user()
+        assert forge.get_authenticated_user() == "alice"
+        assert gh_run.call_count == 2
+
+
+class TestGetActorPermissionCache:
+    """#2226: instance-lifetime memoization for get_actor_permission()."""
+
+    def test_caches_per_username_within_instance(self, forge: GitHubForge, gh_run):
+        gh_run.side_effect = [
+            subprocess.CompletedProcess(
+                ["gh"], 0, stdout='{"permission": "write"}', stderr=""
+            ),
+            subprocess.CompletedProcess(
+                ["gh"], 0, stdout='{"permission": "read"}', stderr=""
+            ),
+        ]
+
+        assert forge.get_actor_permission("alice") == "write"
+        assert forge.get_actor_permission("alice") == "write"
+        assert forge.get_actor_permission("bob") == "read"
+        assert forge.get_actor_permission("bob") == "read"
+        assert gh_run.call_count == 2
+
+    def test_does_not_cache_called_process_error(self, forge: GitHubForge, gh_run):
+        gh_run.side_effect = [
+            subprocess.CalledProcessError(1, ["gh"], stderr="HTTP 500"),
+            subprocess.CompletedProcess(
+                ["gh"], 0, stdout='{"permission": "write"}', stderr=""
+            ),
+        ]
+
+        assert forge.get_actor_permission("alice") == "none"
+        assert forge.get_actor_permission("alice") == "write"
+        assert gh_run.call_count == 2
+
+    def test_empty_and_invalid_username_do_not_call_gh_or_cache(
+        self, forge: GitHubForge, gh_run
+    ):
+        assert forge.get_actor_permission("") == "none"
+        with pytest.raises(ValueError):
+            forge.get_actor_permission("alice; rm -rf /")
+        gh_run.assert_not_called()
+
+
+class TestTempBranchesIncludeFilesFalse:
+    """#2226: _list_remote_temp_refs passes include_files=False to list_open_prs."""
+
+    def test_prune_calls_list_open_prs_with_include_files_false(self, fake_forge):
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from orchestune.models import PrRecord
+        from orchestune.worktree_ops.temp_branches import (
+            prune_stale_integration_temp_branches,
+        )
+
+        with patch("orchestune.worktree_ops.temp_branches.run_git") as run_git:
+            run_git.return_value = subprocess.CompletedProcess(
+                args=[],
+                returncode=0,
+                stdout="origin/integration/temp-parent-issue-1-open 100\n",
+                stderr="",
+            )
+            fake_forge.list_open_prs.return_value = [
+                PrRecord(
+                    number=1,
+                    head_ref="integration/temp-parent-issue-1-open",
+                    changed_files=(),
+                )
+            ]
+
+            prune_stale_integration_temp_branches(
+                Path("/repo"), forge=fake_forge, now=1_000, max_age_seconds=100
+            )
+
+        fake_forge.list_open_prs.assert_called_once_with(include_files=False)
