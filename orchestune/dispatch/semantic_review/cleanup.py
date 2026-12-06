@@ -7,7 +7,7 @@ never changes how an attempt's review is judged.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -15,6 +15,7 @@ from typing import Any
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.semantic_review.adapters import poll_semantic_operation
 from orchestune.forge import Forge, ForgeAuthError
+from orchestune.integrator.attempt import OpenAttempt
 from orchestune.integrator.attempt_cleanup import (
     UNSETTLED_OPERATION_STATUSES,
     AttemptCleaner,
@@ -59,6 +60,20 @@ def _settler(
     return settled
 
 
+def _can_skip_attempt_cleanup(
+    open_attempts: Sequence[OpenAttempt] | None,
+    ref_ports: RemoteRefPorts,
+    repository_root: Path,
+    parent_issue_number: int,
+) -> bool:
+    if open_attempts is None or len(open_attempts) != 0:
+        return False
+    remote_refs = ref_ports.list_refs(repository_root, parent_issue_number)
+    if remote_refs is None:
+        return False
+    return len(remote_refs) == 0
+
+
 def run_attempt_cleanup(
     config: DispatcherConfig,
     *,
@@ -69,18 +84,24 @@ def run_attempt_cleanup(
     poll: Callable[..., Any] | None = None,
     refs: RemoteRefPorts | None = None,
     clock: Callable[[], datetime] | None = None,
+    open_attempts: Sequence[OpenAttempt] | None = None,
 ) -> list[dict[str, Any]]:
     """Close invalidated attempts of ``config``'s parent; never raises (but auth).
 
     ``claims`` (acquire/renew/release) and ``poll`` default to the real ones.
     """
+    ref_ports = refs or RemoteRefPorts()
+    if _can_skip_attempt_cleanup(
+        open_attempts, ref_ports, repository_root, config.parent_issue_number
+    ):
+        return []
     cleanup_claims = (
         CleanupClaims()
         if claims is None
         else CleanupClaims(claims.acquire, claims.renew, claims.release)
     )
     ports = AttemptCleanupPorts(
-        refs=refs or RemoteRefPorts(),
+        refs=ref_ports,
         claims=cleanup_claims,
         operation_settled=_settler(
             forge, repository_root, poll or poll_semantic_operation
