@@ -10,7 +10,7 @@ from typing import Any
 import orchestune.claim.workspace as claim_workspace
 from orchestune.claim.inspection import inspect_claim
 from orchestune.claim.local_identity import registered_claim_path
-from orchestune.claim.workspace import ClaimWorkspace
+from orchestune.claim.workspace import ClaimWorkspace, repository_identities_equal
 from orchestune.infra.json_state import write_json_atomic
 from orchestune.infra.process_utils import FileLock
 from orchestune.ledger.external_stop_receipts import (
@@ -36,6 +36,28 @@ from orchestune.recovery.external_completion import completion_retention
 from orchestune.worktree_ops.claim_marker import claim_lock_path
 
 
+def _matches_expected_identity(
+    identity: Any,
+    workspace: ClaimWorkspace,
+    expected_claim_id: str | None,
+    expected_external_id: str | None,
+    expected_launch_attempt_id: str | None,
+) -> bool:
+    return (
+        repository_identities_equal(
+            workspace.repository_identity, identity.repository_id
+        )
+        and (expected_claim_id is None or identity.claim_id == expected_claim_id)
+        and (
+            expected_external_id is None or identity.external_id == expected_external_id
+        )
+        and (
+            expected_launch_attempt_id is None
+            or identity.launch_attempt_id == expected_launch_attempt_id
+        )
+    )
+
+
 def _select(
     issue_number: int,
     state: RunState,
@@ -56,17 +78,12 @@ def _select(
         raise ValueError("ambiguous active claims")
     key, active = matches[0]
     identity = execution_identity(active)
-    if (
-        identity.repository_id != workspace.repository_identity
-        or (expected_claim_id is not None and identity.claim_id != expected_claim_id)
-        or (
-            expected_external_id is not None
-            and identity.external_id != expected_external_id
-        )
-        or (
-            expected_launch_attempt_id is not None
-            and identity.launch_attempt_id != expected_launch_attempt_id
-        )
+    if not _matches_expected_identity(
+        identity,
+        workspace,
+        expected_claim_id,
+        expected_external_id,
+        expected_launch_attempt_id,
     ):
         raise ValueError("external execution generation changed")
     receipts = _requested_confirmations(
@@ -100,7 +117,9 @@ def _absent(
     released = (
         isinstance(release, ReleaseReceipt)
         and release.confirmation_receipt_key == key
-        and release.repository_id == workspace.repository_identity
+        and repository_identities_equal(
+            workspace.repository_identity, release.repository_id
+        )
         and release.issue_number == issue_number
         and release.claim_id == confirmation.claim_id
         and release.execution_identity == confirmation.execution_identity
@@ -132,7 +151,7 @@ def _requested_confirmations(
         (k, r)
         for k, r in state.recovery_receipts.items()
         if isinstance(r, ExternalStopConfirmation)
-        and r.repository_id == workspace.repository_identity
+        and repository_identities_equal(workspace.repository_identity, r.repository_id)
         and r.issue_number == issue_number
         and (claim_id is None or r.claim_id == claim_id)
         and (external_id is None or r.external_id == external_id)

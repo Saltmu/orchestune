@@ -15,6 +15,7 @@ from orchestune.ledger.recovery_receipts import (
     RecoveryExecutionIdentity,
 )
 from orchestune.ledger.run_state import RunState
+from orchestune.validation import repository_identities_equal
 
 
 def execution_identity(active: ActiveWorktree) -> RecoveryExecutionIdentity:
@@ -147,7 +148,9 @@ def matching_confirmation(
     except (KeyError, ValueError, TypeError, OverflowError):
         return False
     record = state.recovery_receipts.get(key)
-    if identity.repository_id != repository_id or not valid_confirmation(key, record):
+    if not repository_identities_equal(
+        repository_id, identity.repository_id
+    ) or not valid_confirmation(key, record):
         return False
     return (
         isinstance(record, ExternalStopConfirmation)

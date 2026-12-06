@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from orchestune.claim.workspace import repository_identities_equal
 from orchestune.ledger.completion_records import (
     CompletionJournalRecord,
     InvalidLedgerRecord,
@@ -48,7 +49,10 @@ def _journals_for_issue(
 def _assert_completion_repository(records: list[Any], active: ActiveWorktree) -> None:
     for record in records:
         if (
-            record.repository_id != active.claim.repository_id
+            active.claim.repository_id is None
+            or not repository_identities_equal(
+                active.claim.repository_id, record.repository_id
+            )
             or record.generation_id != active.claim.claim_id
             or record.owner_token_digest != active.claim.owner_token_digest
             or (

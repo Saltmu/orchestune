@@ -128,3 +128,16 @@ def test_other_generation_history_is_not_current_completion(local_claim):
     key, record = journal(old, "handed_off")
     state = RunState(completion_journal={key: record})
     assert completion_retention(active, state) == (False, "release")
+
+
+def test_completion_retention_accepts_root_vs_git_repository_id(local_claim):
+    workspace, active, _ = local_claim
+    root_active = replace_flat(
+        active, repository_id=workspace.repository_root.as_posix()
+    )
+    key, record = journal(active)
+    state = RunState(completion_journal={key: record})
+    assert completion_retention(root_active, state) == (
+        True,
+        "completion_resume_required",
+    )
