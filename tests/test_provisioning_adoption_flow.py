@@ -780,3 +780,36 @@ class TestStandaloneFootprintInitAndFlow:
         assert [s.id for s in subtasks] == ["issue-10", "issue-11", "issue-12"]
         assert subtasks[1].footprint == ("orchestune/b.py",)
         assert subtasks[2].footprint == ("orchestune/c.py",)
+
+    def test_init_plan_from_issues_does_not_redirect_ambiguous_renamed_depends_on(
+        self, tmp_path: Path
+    ) -> None:
+        forge = _AdoptionFakeForge()
+        forge.seed_issue(
+            10,
+            title="Declares colliding id issue-11",
+            body="## Footprint\n```yaml\nsubtask_id: issue-11\nfootprint: [a.py]\n```",
+        )
+        forge.seed_issue(11, title="No footprint", body="Plain issue")
+        forge.seed_issue(
+            12,
+            title="Depends on ambiguous issue-11 and explicit #10",
+            body=(
+                "## Footprint\n```yaml\n"
+                "subtask_id: consumer\n"
+                "footprint: [c.py]\n"
+                "depends_on: ['issue-11']\n"
+                "```"
+            ),
+        )
+        plan_path = tmp_path / "ambiguous_dep_plan.md"
+
+        init_plan_from_issues(forge, [10, 11, 12], plan_path, parent_issue=500)
+
+        subtasks = parse_decomposition_plan(plan_path)
+        by_num = {s.issue_number: s for s in subtasks}
+        assert by_num[10].id == "issue-10"
+        assert by_num[11].id == "issue-11"
+        assert by_num[12].id == "consumer"
+        # Must NOT silently redirect 'issue-11' to #11 when #10 originally declared it
+        assert by_num[12].depends_on == ()

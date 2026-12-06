@@ -609,11 +609,28 @@ def _resolve_init_subtask_ids(
             return resolved
 
 
+def _build_unambiguous_id_owners(
+    validated_nums: Sequence[int],
+    parsed_fps: Mapping[int, dict[str, Any] | None],
+) -> dict[str, int]:
+    owners: dict[str, list[int]] = {}
+    for num in validated_nums:
+        fp = parsed_fps.get(num)
+        raw_id = fp.get("subtask_id") if fp is not None else None
+        key = (
+            raw_id.strip()
+            if isinstance(raw_id, str) and raw_id.strip()
+            else f"issue-{num}"
+        )
+        owners.setdefault(key, []).append(num)
+    return {key: nums[0] for key, nums in owners.items() if len(nums) == 1}
+
+
 def _resolve_init_depends_on(
     raw_deps: object,
     self_id: str,
     id_by_issue_num: Mapping[int, str],
-    valid_ids: frozenset[str],
+    unambiguous_id_owners: Mapping[str, int],
 ) -> list[str]:
     if not isinstance(raw_deps, list):
         return []
@@ -626,8 +643,8 @@ def _resolve_init_depends_on(
         target: str | None = None
         if token.startswith("#") and token[1:].isdigit():
             target = id_by_issue_num.get(int(token[1:]))
-        elif token in valid_ids:
-            target = token
+        elif token in unambiguous_id_owners:
+            target = id_by_issue_num[unambiguous_id_owners[token]]
         if target is not None and target != self_id and target not in seen:
             seen.add(target)
             resolved.append(target)
@@ -640,7 +657,7 @@ def _build_init_subtask_entry(
     subtask_id: str,
     fp_data: dict[str, Any] | None,
     id_by_issue_num: Mapping[int, str],
-    valid_ids: frozenset[str],
+    unambiguous_id_owners: Mapping[str, int],
 ) -> dict[str, object]:
     entry: dict[str, object] = {
         "id": subtask_id,
@@ -651,7 +668,10 @@ def _build_init_subtask_entry(
         "symbols": list(fp_data.get("symbols") or []) if fp_data else [],
         "depends_on": (
             _resolve_init_depends_on(
-                fp_data.get("depends_on"), subtask_id, id_by_issue_num, valid_ids
+                fp_data.get("depends_on"),
+                subtask_id,
+                id_by_issue_num,
+                unambiguous_id_owners,
             )
             if fp_data
             else []
@@ -697,7 +717,7 @@ def init_plan_from_issues(
         fetched_issues[num] = issue
         parsed_fps[num] = extract_adoptable_standalone_footprint(issue.body)
     id_by_issue_num = _resolve_init_subtask_ids(validated_nums, parsed_fps)
-    valid_ids = frozenset(id_by_issue_num.values())
+    unambiguous_id_owners = _build_unambiguous_id_owners(validated_nums, parsed_fps)
     subtask_entries = [
         _build_init_subtask_entry(
             num,
@@ -705,7 +725,7 @@ def init_plan_from_issues(
             id_by_issue_num[num],
             parsed_fps[num],
             id_by_issue_num,
-            valid_ids,
+            unambiguous_id_owners,
         )
         for num in validated_nums
     ]
