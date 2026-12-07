@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 from typing import Any, cast
-from unittest.mock import patch
 
 import pytest
 
@@ -36,6 +35,7 @@ from orchestune.dispatch.gc.rule_chain import (
 )
 from tests.dispatch_gc_test_support import _active, _task
 from tests.dispatch_gc_test_support import _rule_ctx as _ctx
+from tests.dispatch_io_ports_support import FakeGcRuntimePorts
 
 
 class TestCompletionReceipt:
@@ -61,34 +61,34 @@ class TestRecordCompletedWorktreeSuccessBoundary:
         ctx.run_state.active_worktrees["1"] = active
         calls: list[str] = []
 
-        def _fake_save(*_args, **_kwargs):
-            calls.append("save")
-            assert not ctx.is_completion_confirmed(
-                active.core.issue_number
-            ), "record_completion must not fire before save_run_state succeeds"
+        class _CheckingPorts(FakeGcRuntimePorts):
+            def save_run_state(self, state, path, *args, **kwargs) -> None:
+                calls.append("save")
+                assert not ctx.is_completion_confirmed(
+                    active.core.issue_number
+                ), "record_completion must not fire before save_run_state succeeds"
+                super().save_run_state(state, path, *args, **kwargs)
 
-        with patch(
-            "orchestune.dispatch.gc.rule_chain.save_run_state", side_effect=_fake_save
-        ) as mock_save:
-            _record_completed_worktree(
-                ctx,
-                "1",
-                active,
-                task,
-                WorktreeCompletion(
-                    issue_number=280,
-                    worktree_path=active.core.worktree_path,
-                    action="completed",
-                ),
-                may_issue_receipt=True,
-            )
-
-        mock_save.assert_called_once_with(
-            ctx.run_state,
-            ctx.config.run_state_path,
-            launch_window_seconds=ctx.config.window_seconds,
-            open_prs=ctx.prs,
+        ports = _CheckingPorts()
+        _record_completed_worktree(
+            ctx,
+            "1",
+            active,
+            task,
+            WorktreeCompletion(
+                issue_number=280,
+                worktree_path=active.core.worktree_path,
+                action="completed",
+            ),
+            may_issue_receipt=True,
+            ports=ports,
         )
+
+        assert len(ports.saved_run_states) == 1
+        _, saved_path, saved_kwargs = ports.saved_run_states[0]
+        assert saved_path == ctx.config.run_state_path
+        assert saved_kwargs["launch_window_seconds"] == ctx.config.window_seconds
+        assert saved_kwargs["open_prs"] == ctx.prs
         assert calls == ["save"]
         assert ctx.is_completion_confirmed(active.core.issue_number) is True
         assert "1" not in ctx.run_state.active_worktrees
@@ -99,19 +99,19 @@ class TestRecordCompletedWorktreeSuccessBoundary:
         active = _active()
         ctx.run_state.active_worktrees["1"] = active
 
-        with patch("orchestune.dispatch.gc.rule_chain.save_run_state", autospec=True):
-            _record_completed_worktree(
-                ctx,
-                "1",
-                active,
-                task,
-                WorktreeCompletion(
-                    issue_number=280,
-                    worktree_path=active.core.worktree_path,
-                    action="already_merged",
-                ),
-                may_issue_receipt=True,
-            )
+        _record_completed_worktree(
+            ctx,
+            "1",
+            active,
+            task,
+            WorktreeCompletion(
+                issue_number=280,
+                worktree_path=active.core.worktree_path,
+                action="already_merged",
+            ),
+            may_issue_receipt=True,
+            ports=FakeGcRuntimePorts(),
+        )
 
         assert ctx.is_completion_confirmed(active.core.issue_number) is True
 
@@ -121,28 +121,29 @@ class TestRecordCompletedWorktreeSuccessBoundary:
         ctx.run_state.active_worktrees["1"] = active
         calls: list[str] = []
 
-        def save(*_args, **_kwargs):
-            calls.append("save")
-            assert ctx.is_completion_confirmed(active.core.issue_number) is False
+        class _CheckingPorts(FakeGcRuntimePorts):
+            def save_run_state(self, state, path, *args, **kwargs) -> None:
+                calls.append("save")
+                assert ctx.is_completion_confirmed(active.core.issue_number) is False
+                super().save_run_state(state, path, *args, **kwargs)
 
-        with patch(
-            "orchestune.dispatch.gc.rule_chain.save_run_state", side_effect=save
-        ) as mock_save:
-            _record_completed_worktree(
-                ctx,
-                "1",
-                active,
-                task,
-                TaskWorktreeCompletion(
-                    issue_number=280,
-                    subtask_id=task.subtask_id,
-                    worktree_path=active.core.worktree_path,
-                    action="not_needed",
-                ),
-                may_issue_receipt=True,
-            )
+        ports = _CheckingPorts()
+        _record_completed_worktree(
+            ctx,
+            "1",
+            active,
+            task,
+            TaskWorktreeCompletion(
+                issue_number=280,
+                subtask_id=task.subtask_id,
+                worktree_path=active.core.worktree_path,
+                action="not_needed",
+            ),
+            may_issue_receipt=True,
+            ports=ports,
+        )
 
-        mock_save.assert_called_once()
+        assert len(ports.saved_run_states) == 1
         assert calls == ["save"]
         assert ctx.is_completion_confirmed(280) is True
         assert "1" not in ctx.run_state.active_worktrees
@@ -159,12 +160,12 @@ class TestRecordCompletedWorktreeSuccessBoundary:
             action="not_needed",
         )
 
-        with patch(
-            "orchestune.dispatch.gc.rule_chain.save_run_state", autospec=True
-        ) as save:
-            outcome = _handle_completed_event_outcome(ctx, "1", active, task, event)
+        ports = FakeGcRuntimePorts()
+        outcome = _handle_completed_event_outcome(
+            ctx, "1", active, task, event, ports=ports
+        )
 
-        save.assert_called_once()
+        assert len(ports.saved_run_states) == 1
         assert outcome is not None
         assert outcome.completion_event is event
         assert ctx.is_completion_confirmed(280) is True
@@ -174,14 +175,9 @@ class TestRecordCompletedWorktreeSuccessBoundary:
         ctx, task = self._ctx_with_task()
         active = _active()
         ctx.run_state.active_worktrees["1"] = active
+        ports = FakeGcRuntimePorts(save_run_state_error=OSError("disk full"))
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain.save_run_state",
-                side_effect=OSError("disk full"),
-            ),
-            pytest.raises(OSError, match="persist not-needed"),
-        ):
+        with pytest.raises(OSError, match="persist not-needed"):
             _record_completed_worktree(
                 ctx,
                 "1",
@@ -194,6 +190,7 @@ class TestRecordCompletedWorktreeSuccessBoundary:
                     action="not_needed",
                 ),
                 may_issue_receipt=True,
+                ports=ports,
             )
 
         assert ctx.run_state.active_worktrees["1"] is active
@@ -205,19 +202,19 @@ class TestRecordCompletedWorktreeSuccessBoundary:
         active = _active()
         ctx.run_state.active_worktrees["1"] = active
 
-        with patch("orchestune.dispatch.gc.rule_chain.save_run_state", autospec=True):
-            _record_completed_worktree(
-                ctx,
-                "1",
-                active,
-                task,
-                WorktreeCompletion(
-                    issue_number=280,
-                    worktree_path=active.core.worktree_path,
-                    action="escalated_token_limit_exceeded",
-                ),
-                may_issue_receipt=False,
-            )
+        _record_completed_worktree(
+            ctx,
+            "1",
+            active,
+            task,
+            WorktreeCompletion(
+                issue_number=280,
+                worktree_path=active.core.worktree_path,
+                action="escalated_token_limit_exceeded",
+            ),
+            may_issue_receipt=False,
+            ports=FakeGcRuntimePorts(),
+        )
 
         assert ctx.is_completion_confirmed(active.core.issue_number) is False
         # History bookkeeping is unaffected by the receipt decision.
@@ -227,23 +224,21 @@ class TestRecordCompletedWorktreeSuccessBoundary:
         ctx, task = self._ctx_with_task()
         active = _active()
         ctx.run_state.active_worktrees["1"] = active
+        ports = FakeGcRuntimePorts(save_run_state_error=RuntimeError("disk full"))
 
-        with patch(
-            "orchestune.dispatch.gc.rule_chain.save_run_state",
-            side_effect=RuntimeError("disk full"),
-        ):
-            _record_completed_worktree(
-                ctx,
-                "1",
-                active,
-                task,
-                WorktreeCompletion(
-                    issue_number=280,
-                    worktree_path=active.core.worktree_path,
-                    action="completed",
-                ),
-                may_issue_receipt=True,
-            )
+        _record_completed_worktree(
+            ctx,
+            "1",
+            active,
+            task,
+            WorktreeCompletion(
+                issue_number=280,
+                worktree_path=active.core.worktree_path,
+                action="completed",
+            ),
+            may_issue_receipt=True,
+            ports=ports,
+        )
 
         assert ctx.is_completion_confirmed(active.core.issue_number) is False
         # The in-memory ledger mutation (Forge success already confirmed it)
@@ -256,24 +251,23 @@ class TestRecordCompletedWorktreeSuccessBoundary:
         ctx = _ctx(tasks_by_issue={task.issue_number: task})
         ctx.config.apply = False
         active = _active()
+        ports = FakeGcRuntimePorts()
 
-        with patch(
-            "orchestune.dispatch.gc.rule_chain.save_run_state", autospec=True
-        ) as mock_save:
-            outcome = _record_completed_worktree(
-                ctx,
-                "1",
-                active,
-                task,
-                WorktreeCompletion(
-                    issue_number=280,
-                    worktree_path=active.core.worktree_path,
-                    action="completed",
-                ),
-                may_issue_receipt=True,
-            )
+        outcome = _record_completed_worktree(
+            ctx,
+            "1",
+            active,
+            task,
+            WorktreeCompletion(
+                issue_number=280,
+                worktree_path=active.core.worktree_path,
+                action="completed",
+            ),
+            may_issue_receipt=True,
+            ports=ports,
+        )
 
-        mock_save.assert_not_called()
+        assert ports.saved_run_states == []
         assert ctx.is_completion_confirmed(active.core.issue_number) is False
         assert outcome.completion_event.to_dict()["action"] == "completed"
 
@@ -300,19 +294,19 @@ class TestRecordCompletedWorktreeSuccessBoundary:
         assert before is not None
         assert before.resolved[0].state is DependencyState.WAITING
 
-        with patch("orchestune.dispatch.gc.rule_chain.save_run_state", autospec=True):
-            _record_completed_worktree(
-                ctx,
-                "1",
-                active,
-                upstream,
-                WorktreeCompletion(
-                    issue_number=280,
-                    worktree_path=active.core.worktree_path,
-                    action="completed",
-                ),
-                may_issue_receipt=True,
-            )
+        _record_completed_worktree(
+            ctx,
+            "1",
+            active,
+            upstream,
+            WorktreeCompletion(
+                issue_number=280,
+                worktree_path=active.core.worktree_path,
+                action="completed",
+            ),
+            may_issue_receipt=True,
+            ports=FakeGcRuntimePorts(),
+        )
 
         after = ctx.assess_dependencies(281)
         assert after is not None
@@ -381,16 +375,16 @@ class TestCompletedEventRoutes:
     def test_keep_events_change_no_ledger_state(self, make_event):
         ctx, task, active = self._setup()
         event = make_event(active)
+        ports = FakeGcRuntimePorts()
 
-        with patch(
-            "orchestune.dispatch.gc.rule_chain.save_run_state", autospec=True
-        ) as save:
-            outcome = _handle_completed_event_outcome(ctx, "1", active, task, event)
+        outcome = _handle_completed_event_outcome(
+            ctx, "1", active, task, event, ports=ports
+        )
 
         assert outcome is not None
         assert outcome.completion_event is event
         assert outcome.terminal is True
-        save.assert_not_called()
+        assert ports.saved_run_states == []
         assert ctx.run_state.active_worktrees == {"1": active}
         assert ctx.run_state.completed_worktrees == []
         assert ctx.is_completion_confirmed(280) is False
@@ -402,14 +396,14 @@ class TestCompletedEventRoutes:
             worktree_path=active.core.worktree_path,
             action="escalated_token_limit_exceeded",
         )
+        ports = FakeGcRuntimePorts()
 
-        with patch(
-            "orchestune.dispatch.gc.rule_chain.save_run_state", autospec=True
-        ) as save:
-            outcome = _handle_completed_event_outcome(ctx, "1", active, task, event)
+        outcome = _handle_completed_event_outcome(
+            ctx, "1", active, task, event, ports=ports
+        )
 
         assert outcome is not None and outcome.completion_event is event
-        save.assert_called_once()
+        assert len(ports.saved_run_states) == 1
         assert len(ctx.run_state.completed_worktrees) == 1
         assert "1" not in ctx.run_state.active_worktrees
         assert ctx.is_completion_confirmed(280) is False
@@ -440,14 +434,14 @@ class TestCompletedEventRoutes:
     ):
         ctx, task, active = self._setup()
         event = make_event(active)
+        ports = FakeGcRuntimePorts()
 
-        with patch(
-            "orchestune.dispatch.gc.rule_chain.save_run_state", autospec=True
-        ) as save:
-            outcome = _handle_completed_event_outcome(ctx, "1", active, task, event)
+        outcome = _handle_completed_event_outcome(
+            ctx, "1", active, task, event, ports=ports
+        )
 
         assert outcome is not None and outcome.completion_event is event
-        save.assert_not_called()
+        assert ports.saved_run_states == []
         assert ctx.run_state.active_worktrees == {}
         assert ctx.run_state.completed_worktrees == []
         assert ctx.is_completion_confirmed(280) is False
@@ -459,13 +453,11 @@ class TestCompletedEventRoutes:
             worktree_path=active.core.worktree_path,
             action=cast(Any, "brand_new_action"),
         )
+        ports = FakeGcRuntimePorts()
 
-        with patch(
-            "orchestune.dispatch.gc.rule_chain.save_run_state", autospec=True
-        ) as save:
-            with pytest.raises(UnclassifiedCompletionError):
-                _handle_completed_event_outcome(ctx, "1", active, task, event)
+        with pytest.raises(UnclassifiedCompletionError):
+            _handle_completed_event_outcome(ctx, "1", active, task, event, ports=ports)
 
-        save.assert_not_called()
+        assert ports.saved_run_states == []
         assert ctx.run_state.active_worktrees == {"1": active}
         assert ctx.run_state.completed_worktrees == []

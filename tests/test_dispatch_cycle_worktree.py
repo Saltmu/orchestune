@@ -20,6 +20,7 @@ from orchestune.dispatch.cycle.events import (
     WorktreeCompletionHold,
 )
 from orchestune.dispatch.cycle.run import run_dispatch_cycle
+from orchestune.dispatch.gc import completion, rule_chain, rule_policy
 from orchestune.dispatch.locks import ExternalLockScanResult
 from orchestune.ledger.run_state import (
     RunState,
@@ -100,8 +101,9 @@ class TestProcessActiveWorktrees:
         )
 
         with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
+            patch.object(
+                rule_policy,
+                "_is_worktree_complete",
                 autospec=True,
                 return_value=False,
             ),
@@ -165,15 +167,17 @@ class TestProcessActiveWorktrees:
         fake_forge.list_prs.reset_mock(side_effect=True)
         fake_forge.list_prs.return_value = []
         with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
+            patch.object(
+                rule_policy,
+                "_is_worktree_complete",
                 autospec=True,
                 return_value=True,
             ),
             # Completion now also consults the all-state PR list to rule out
             # an abandoned (closed-unmerged) PR before finalizing.
-            patch(
-                "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
+            patch.object(
+                rule_chain,
+                "_finalize_completed_worktree",
                 autospec=True,
                 return_value=WorktreeCompletionHold(
                     issue_number=1,
@@ -249,14 +253,16 @@ class TestProcessActiveWorktrees:
                 autospec=True,
                 return_value=ctx,
             ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
+            patch.object(
+                rule_policy,
+                "_is_worktree_complete",
                 autospec=True,
                 return_value=True,
             ),
             _patch_gc_process_alive(return_value=False),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
+            patch.object(
+                completion,
+                "worktree_has_uncommitted_changes",
                 autospec=True,
                 return_value=True,
             ),
@@ -340,8 +346,9 @@ class TestProcessActiveWorktrees:
                 autospec=True,
                 return_value=ctx,
             ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
+            patch.object(
+                rule_policy,
+                "_is_worktree_complete",
                 autospec=True,
                 return_value=True,
             ),
@@ -484,8 +491,9 @@ class TestProcessActiveWorktrees:
         )
 
         with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._finalize_not_needed_worktree",
+            patch.object(
+                rule_chain,
+                "_finalize_not_needed_worktree",
                 autospec=True,
                 return_value=TaskWorktreeCompletion(
                     issue_number=1,
@@ -550,8 +558,9 @@ class TestProcessActiveWorktrees:
         fake_forge.add_comment.reset_mock(side_effect=True)
         mock_comment = fake_forge.add_comment
         with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
+            patch.object(
+                rule_policy,
+                "_is_worktree_complete",
                 autospec=True,
                 return_value=False,
             ),
@@ -607,8 +616,9 @@ class TestProcessActiveWorktrees:
         )
 
         with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._finalize_not_needed_worktree",
+            patch.object(
+                rule_chain,
+                "_finalize_not_needed_worktree",
                 autospec=True,
                 return_value=TaskWorktreeCompletion(
                     issue_number=1,
@@ -652,8 +662,9 @@ class TestProcessActiveWorktrees:
         )
 
         with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._finalize_not_needed_worktree",
+            patch.object(
+                rule_chain,
+                "_finalize_not_needed_worktree",
                 autospec=True,
                 return_value=TaskWorktreeCompletion(
                     issue_number=1,
@@ -662,8 +673,9 @@ class TestProcessActiveWorktrees:
                     action="not_needed",
                 ),
             ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
+            patch.object(
+                rule_policy,
+                "_is_worktree_complete",
                 autospec=True,
                 return_value=False,
             ),

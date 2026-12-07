@@ -164,12 +164,15 @@ class TestRuleCompleted:
         active = _active(pid=4_200_123, started_at=1_699_999_000.0)
         task = _task(status_labels=("status:in-progress",))
         ctx = _ctx(forge=fake_forge)
-        with (
-            patch.object(
-                completion_mod, "is_process_alive", autospec=True, return_value=True
-            ),
-        ):
-            outcome = _rule_completed(ctx, "1", active, task)
+        from tests.dispatch_io_ports_support import FakeGcRuntimePorts
+
+        outcome = _rule_completed(
+            ctx,
+            "1",
+            active,
+            task,
+            ports=FakeGcRuntimePorts(alive_pids={4_200_123}),
+        )
 
         assert outcome is None
         fake_forge.list_prs.assert_not_called()
@@ -190,21 +193,20 @@ class TestRuleCompleted:
             state="CLOSED",
         )
         fake_forge.list_prs.return_value = [stale_pr]
-        with (
-            patch.object(
-                completion_mod, "is_process_alive", autospec=True, return_value=False
-            ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
-                autospec=True,
-                return_value=WorktreeCompletion(
+        with patch.object(
+            completion_mod, "is_process_alive", autospec=True, return_value=False
+        ):
+            outcome = _rule_completed(
+                ctx,
+                "1",
+                active,
+                task,
+                finalize_completed_fn=lambda *_a, **_kw: WorktreeCompletion(
                     issue_number=280,
                     worktree_path=active.core.worktree_path,
                     action="completed_no_commits",
                 ),
-            ),
-        ):
-            outcome = _rule_completed(ctx, "1", active, task)
+            )
 
         assert outcome is not None
         assert outcome.completion_event.to_dict()["action"] == "completed_no_commits"
@@ -232,28 +234,31 @@ class TestRuleCompleted:
             state="CLOSED",
         )
         fake_forge.list_prs.return_value = [closed_pr]
+        finalize_calls: list[object] = []
+
+        def _fake_finalize(*_a, **_kw):
+            finalize_calls.append(_a)
+            return WorktreeCompletion(
+                issue_number=280,
+                worktree_path=active.core.worktree_path,
+                action="completed_no_commits",
+            )
+
         with (
             patch.object(
                 completion_mod, "is_process_alive", autospec=True, return_value=False
             ),
             patch(
-                "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
-                autospec=True,
-                return_value=WorktreeCompletion(
-                    issue_number=280,
-                    worktree_path=active.core.worktree_path,
-                    action="completed_no_commits",
-                ),
-            ) as mock_finalize,
-            patch(
                 "orchestune.dispatch.gc.cloud_completion.remove_worktree", autospec=True
             ) as mock_remove,
         ):
-            outcome = _rule_completed(ctx, "1", active, task)
+            outcome = _rule_completed(
+                ctx, "1", active, task, finalize_completed_fn=_fake_finalize
+            )
 
         assert outcome is not None
         assert outcome.completion_event.to_dict()["action"] == "completed_no_commits"
-        mock_finalize.assert_called_once()
+        assert len(finalize_calls) == 1
         mock_remove.assert_not_called()
         fake_forge.add_label.assert_not_called()
         fake_forge.remove_label.assert_not_called()
@@ -265,21 +270,22 @@ class TestRuleCompleted:
         task = _task(status_labels=("status:in-progress",))
         ctx = _ctx(forge=fake_forge)
         fake_forge.list_prs.side_effect = RuntimeError("temporary GitHub failure")
-        with (
-            patch.object(
-                completion_mod, "is_process_alive", autospec=True, return_value=False
-            ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
-                autospec=True,
-                return_value=WorktreeCompletion(
-                    issue_number=280,
-                    worktree_path=active.core.worktree_path,
-                    action="completed_no_commits",
-                ),
-            ) as mock_finalize,
+        finalize_calls: list[object] = []
+
+        def _fake_finalize(*_a, **_kw):
+            finalize_calls.append(_a)
+            return WorktreeCompletion(
+                issue_number=280,
+                worktree_path=active.core.worktree_path,
+                action="completed_no_commits",
+            )
+
+        with patch.object(
+            completion_mod, "is_process_alive", autospec=True, return_value=False
         ):
-            outcome = _rule_completed(ctx, "1", active, task)
+            outcome = _rule_completed(
+                ctx, "1", active, task, finalize_completed_fn=_fake_finalize
+            )
 
         assert outcome is not None
         assert outcome.completion_event.to_dict() == {
@@ -291,7 +297,7 @@ class TestRuleCompleted:
             "error": "RuntimeError: temporary GitHub failure",
         }
         assert outcome.terminal is True
-        mock_finalize.assert_not_called()
+        assert finalize_calls == []
 
     def test_recovered_entry_uses_all_state_prs_and_requeues_closed_pr(
         self, fake_forge
@@ -345,23 +351,18 @@ class TestRuleCompleted:
         active = _active()
         task = _task()
         ctx = _ctx(forge=fake_forge)
-        with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
-                autospec=True,
-                return_value=True,
+        outcome = _rule_completed(
+            ctx,
+            "1",
+            active,
+            task,
+            is_worktree_complete_fn=lambda *_a, **_kw: True,
+            finalize_completed_fn=lambda *_a, **_kw: WorktreeCompletionHold(
+                issue_number=280,
+                worktree_path=active.core.worktree_path,
+                action="completion_skipped_dirty_worktree",
             ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
-                autospec=True,
-                return_value=WorktreeCompletionHold(
-                    issue_number=280,
-                    worktree_path=active.core.worktree_path,
-                    action="completion_skipped_dirty_worktree",
-                ),
-            ),
-        ):
-            outcome = _rule_completed(ctx, "1", active, task)
+        )
 
         assert outcome is not None
         assert outcome.terminal is True
@@ -377,24 +378,19 @@ class TestRuleCompleted:
         ctx.config.apply = True
         ctx.run_state.active_worktrees["1"] = active
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
-                autospec=True,
-                return_value=True,
+        outcome = _rule_completed(
+            ctx,
+            "1",
+            active,
+            task,
+            is_worktree_complete_fn=lambda *_a, **_kw: True,
+            finalize_completed_fn=lambda *_a, **_kw: WorktreeCompletion(
+                issue_number=280,
+                worktree_path=active.core.worktree_path,
+                action="completed",
+                commit_sha="abc123d",
             ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
-                autospec=True,
-                return_value=WorktreeCompletion(
-                    issue_number=280,
-                    worktree_path=active.core.worktree_path,
-                    action="completed",
-                    commit_sha="abc123d",
-                ),
-            ),
-        ):
-            outcome = _rule_completed(ctx, "1", active, task)
+        )
 
         assert outcome is not None
         assert len(ctx.run_state.completed_worktrees) == 1
@@ -416,19 +412,18 @@ class TestRuleCompleted:
         ctx.run_state.active_worktrees["1"] = active
         fake_forge.list_prs.return_value = prs
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
-                autospec=True,
-                return_value=WorktreeCompletion(
-                    issue_number=280,
-                    worktree_path=active.core.worktree_path,
-                    action="completed",
-                    commit_sha="abc123d",
-                ),
+        _rule_completed(
+            ctx,
+            "1",
+            active,
+            task,
+            finalize_completed_fn=lambda *_a, **_kw: WorktreeCompletion(
+                issue_number=280,
+                worktree_path=active.core.worktree_path,
+                action="completed",
+                commit_sha="abc123d",
             ),
-        ):
-            _rule_completed(ctx, "1", active, task)
+        )
 
         assert ctx.run_state.completed_worktrees[0].started_at is None
 
@@ -571,9 +566,9 @@ class TestRuleCompleted:
         fake_forge.list_comments.return_value = []
         ctx = _ctx(forge=fake_forge, prs=[open_pr])
 
-        from orchestune.dispatch.gc import rule_chain
+        from orchestune.dispatch.gc import rule_policy
 
-        with patch.object(rule_chain, "find_orphaned_pr", return_value=False):
+        with patch.object(rule_policy, "find_orphaned_pr", return_value=False):
             resolution = _resolve_completion(ctx, "1", active, task)
 
         assert resolution.state == "pending"
@@ -625,7 +620,7 @@ class TestGcCycleCacheAndPriorMergeReverify:
     def test_same_cycle_list_comments_coalesced_across_not_needed_and_completed(
         self, fake_forge, tmp_path
     ):
-        from orchestune.dispatch.gc import completion, rule_chain
+        from orchestune.dispatch.gc import completion
         from orchestune.dispatch.gc.rule_chain import _rule_not_needed
 
         active = _active(pid=4_200_123, started_at=1_699_999_000.0)
@@ -645,12 +640,6 @@ class TestGcCycleCacheAndPriorMergeReverify:
         ctx.run_state.active_worktrees["1"] = active
 
         with (
-            patch.object(
-                rule_chain,
-                "_is_worktree_complete",
-                autospec=True,
-                return_value=True,
-            ),
             patch.object(
                 completion,
                 "worktree_has_uncommitted_changes",
@@ -678,7 +667,13 @@ class TestGcCycleCacheAndPriorMergeReverify:
             ),
         ):
             assert _rule_not_needed(ctx, "1", active, task) is None
-            outcome = _rule_completed(ctx, "1", active, task)
+            outcome = _rule_completed(
+                ctx,
+                "1",
+                active,
+                task,
+                is_worktree_complete_fn=lambda *_a, **_kw: True,
+            )
 
         assert outcome is not None
         # 1 pre-exit lookup in _rule_not_needed + 1 post-exit lookup shared by
@@ -686,7 +681,7 @@ class TestGcCycleCacheAndPriorMergeReverify:
         assert fake_forge.list_comments.call_count == 2
 
     def test_post_exit_completion_refreshes_pre_exit_absent_outcome(self, fake_forge):
-        from orchestune.dispatch.gc import completion, rule_chain
+        from orchestune.dispatch.gc import completion
         from orchestune.dispatch.gc.rule_chain import _rule_not_needed
         from orchestune.outcome_record import OutcomeRecord
 
@@ -704,12 +699,6 @@ class TestGcCycleCacheAndPriorMergeReverify:
         ctx.run_state.active_worktrees["1"] = active
 
         with (
-            patch.object(
-                rule_chain,
-                "_is_worktree_complete",
-                autospec=True,
-                return_value=True,
-            ),
             patch.object(
                 completion,
                 "worktree_has_uncommitted_changes",
@@ -737,7 +726,13 @@ class TestGcCycleCacheAndPriorMergeReverify:
             ) as mock_apply,
         ):
             assert _rule_not_needed(ctx, "1", active, task) is None
-            outcome = _rule_completed(ctx, "1", active, task)
+            outcome = _rule_completed(
+                ctx,
+                "1",
+                active,
+                task,
+                is_worktree_complete_fn=lambda *_a, **_kw: True,
+            )
 
         assert outcome is not None
         assert fake_forge.list_comments.call_count == 2
@@ -749,7 +744,7 @@ class TestGcCycleCacheAndPriorMergeReverify:
     def test_cloud_completion_refreshes_pre_exit_absent_outcome(self, fake_forge):
         from dataclasses import replace
 
-        from orchestune.dispatch.gc import completion, rule_chain
+        from orchestune.dispatch.gc import completion, rule_policy
         from orchestune.dispatch.gc.rule_chain import _rule_not_needed
         from orchestune.ledger.active_records import ActiveWorktree
         from orchestune.outcome_record import OutcomeRecord
@@ -775,12 +770,12 @@ class TestGcCycleCacheAndPriorMergeReverify:
 
         with (
             patch.object(
-                rule_chain,
+                rule_policy,
                 "_cloud_worktree_completion_status",
                 return_value="completed",
             ),
             patch.object(
-                rule_chain,
+                rule_policy,
                 "fresh_external_hold",
                 return_value=None,
             ),
@@ -822,7 +817,6 @@ class TestGcCycleCacheAndPriorMergeReverify:
     def test_same_cycle_list_prs_shared_across_multiple_active_worktrees(
         self, fake_forge
     ):
-        from orchestune.dispatch.gc import rule_chain
         from orchestune.dispatch.gc.rule_chain import (
             _cycle_cache_for,
             _find_recovery_pr,
@@ -840,15 +834,21 @@ class TestGcCycleCacheAndPriorMergeReverify:
         fake_forge.list_prs.return_value = []
         ctx = _ctx(forge=fake_forge)
 
-        with patch.object(
-            rule_chain,
-            "_is_worktree_complete",
-            autospec=True,
-            return_value=True,
-        ):
-            _rule_completed(ctx, "281", active_a, task_a)
-            _rule_completed(ctx, "282", active_b, task_b)
-            _find_recovery_pr(active_a, ctx.config, cache=_cycle_cache_for(ctx))
+        _rule_completed(
+            ctx,
+            "281",
+            active_a,
+            task_a,
+            is_worktree_complete_fn=lambda *_a, **_kw: True,
+        )
+        _rule_completed(
+            ctx,
+            "282",
+            active_b,
+            task_b,
+            is_worktree_complete_fn=lambda *_a, **_kw: True,
+        )
+        _find_recovery_pr(active_a, ctx.config, cache=_cycle_cache_for(ctx))
 
         assert fake_forge.list_prs.call_count == 1
 

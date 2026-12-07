@@ -29,13 +29,12 @@
     "orchestune.dispatch.external_execution": 1,
     "orchestune.dispatch.gc.cloud_completion": 6,
     "orchestune.dispatch.gc.collection": 3,
-    "orchestune.dispatch.gc.completion": 19,
+    "orchestune.dispatch.gc.completion": 18,
     "orchestune.dispatch.gc.external_guard": 1,
     "orchestune.dispatch.gc.git": 13,
     "orchestune.dispatch.gc.git.subprocess": 25,
     "orchestune.dispatch.gc.policies": 2,
-    "orchestune.dispatch.gc.rule_chain": 94,
-    "orchestune.dispatch.gc.rule_chain.os": 8,
+    "orchestune.dispatch.gc.rule_chain": 19,
     "orchestune.dispatch.gc.zombies": 6,
     "orchestune.dispatch.gc.zombies.os": 14,
     "orchestune.dispatch.gc_cli": 3,
@@ -124,6 +123,6 @@
     "orchestune.worktree_ops.preparation": 46,
     "orchestune.worktree_ops.temp_branches": 3
   },
-  "total": 1346,
+  "total": 1262,
   "version": 1
 }
