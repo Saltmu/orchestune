@@ -177,9 +177,9 @@ def test_not_needed_finalization_failure_keeps_active_entry_for_retry(
 def test_handoff_verify_outcome_bypasses_gc_cycle_cache(tmp_path):
     from dataclasses import replace
 
+    from orchestune.dispatch.cycle.cache import CycleCache
     from orchestune.dispatch.gc import completion
     from orchestune.dispatch.gc.completion import _resolve_active_outcome
-    from orchestune.dispatch.gc.completion_status import _GcCycleCache
     from orchestune.ledger.active_records import ActiveWorktree
     from orchestune.outcome_record import OutcomeLookupResult
 
@@ -203,11 +203,10 @@ def test_handoff_verify_outcome_bypasses_gc_cycle_cache(tmp_path):
             completion_stage="handed_off",
         ),
     )
-    cache = _GcCycleCache(
-        issue_comments={705: []},
-        outcome_lookups={
-            (705, 1_000.0): OutcomeLookupResult(state=OutcomeLookupState.ABSENT)
-        },
+    cache = CycleCache()
+    cache.set_issue_comments(705, [])
+    cache.set_outcome_lookup(
+        705, 1_000.0, OutcomeLookupResult(state=OutcomeLookupState.ABSENT)
     )
     live_record = OutcomeRecord(result="done", issue=705, pr=88)
     forge = MagicMock()
@@ -226,7 +225,7 @@ def test_handoff_verify_outcome_bypasses_gc_cycle_cache(tmp_path):
 
 
 def test_gc_cycle_cache_separates_outcome_lookups_by_started_at(tmp_path):
-    from orchestune.dispatch.gc.completion_status import _GcCycleCache
+    from orchestune.dispatch.cycle.cache import CycleCache
 
     active_old = flat_active_worktree(
         issue_number=706,
@@ -251,7 +250,7 @@ def test_gc_cycle_cache_separates_outcome_lookups_by_started_at(tmp_path):
     }
     forge = MagicMock()
     forge.list_comments.return_value = [comment]
-    cache = _GcCycleCache()
+    cache = CycleCache()
 
     res_old = _fetch_outcome_for_active(active_old, forge, cache=cache)
     res_new = _fetch_outcome_for_active(active_new, forge, cache=cache)

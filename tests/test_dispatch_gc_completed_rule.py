@@ -825,7 +825,10 @@ class TestGcCycleCacheAndPriorMergeReverify:
         self, fake_forge
     ):
         from orchestune.dispatch.gc import rule_chain
-        from orchestune.dispatch.gc.rule_chain import _find_recovery_pr, _gc_cache_for
+        from orchestune.dispatch.gc.rule_chain import (
+            _cycle_cache_for,
+            _find_recovery_pr,
+        )
 
         active_a = _active(issue_number=281, branch="task/issue-281-a", started_at=1.0)
         active_b = _active(issue_number=282, branch="task/issue-282-b", started_at=1.0)
@@ -847,7 +850,7 @@ class TestGcCycleCacheAndPriorMergeReverify:
         ):
             _rule_completed(ctx, "281", active_a, task_a)
             _rule_completed(ctx, "282", active_b, task_b)
-            _find_recovery_pr(active_a, ctx.config, cache=_gc_cache_for(ctx))
+            _find_recovery_pr(active_a, ctx.config, cache=_cycle_cache_for(ctx))
 
         assert fake_forge.list_prs.call_count == 1
 
@@ -868,15 +871,15 @@ class TestGcCycleCacheAndPriorMergeReverify:
     def test_gc_cache_does_not_cache_list_comments_or_list_prs_failures(
         self, fake_forge
     ):
+        from orchestune.dispatch.cycle.cache import CycleCache
         from orchestune.dispatch.gc.completion_status import (
             _fetch_outcome_for_active,
-            _GcCycleCache,
             _local_pr_completion_status,
         )
         from orchestune.outcome_record import OutcomeLookupState
 
         active = _active(started_at=1_000.0)
-        cache = _GcCycleCache()
+        cache = CycleCache()
         fake_forge.list_comments.side_effect = [RuntimeError("boom"), []]
         fake_forge.list_prs.side_effect = [RuntimeError("boom"), []]
         cfg = _ctx(forge=fake_forge).config
