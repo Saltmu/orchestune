@@ -410,3 +410,118 @@ def test_select_impacted_tests_maps_ci_and_shard_scripts_for_pre_push(
         "tests/test_suite_markers.py",
     ):
         assert expected in result.selected_tests
+
+
+def _seed_quint_tests(root: Path) -> None:
+    for rel in select_impacted_tests_mod.QUINT_REQUIRED_TESTS:
+        _write_py(root / rel, "def test_placeholder() -> None:\n    pass\n")
+
+
+def test_quint_domain_mapping_isolates_dependency_domain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_sample_repo(tmp_path)
+    _seed_quint_tests(tmp_path)
+    _stub_changed_files(monkeypatch, ("orchestune/dag/graph.py",))
+
+    result = select_impacted_tests(tmp_path, "HEAD")
+
+    assert result.quint_required is True
+    assert "tests/test_quint_dependency_replay.py" in result.selected_tests
+    assert "tests/test_dependency_liveness_stateful.py" in result.selected_tests
+    assert "tests/test_quint_dispatch_loop_replay.py" not in result.selected_tests
+
+
+@pytest.mark.parametrize(
+    "changed_path",
+    [
+        "orchestune/dispatch/loop.py",
+        "specs/quint/dispatch_loop.qnt",
+        "tests/test_quint_dispatch_loop_replay.py",
+    ],
+)
+def test_quint_domain_mapping_isolates_dispatch_loop_domain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed_path: str
+) -> None:
+    _make_sample_repo(tmp_path)
+    _seed_quint_tests(tmp_path)
+    _stub_changed_files(monkeypatch, (changed_path,))
+
+    result = select_impacted_tests(tmp_path, "HEAD")
+
+    assert result.quint_required is True
+    assert "tests/test_quint_dispatch_loop_replay.py" in result.selected_tests
+    assert "tests/test_quint_dependency_replay.py" not in result.selected_tests
+    assert "tests/test_dependency_liveness_stateful.py" not in result.selected_tests
+
+
+@pytest.mark.parametrize(
+    "toolchain_file",
+    [
+        "scripts/quint-check.sh",
+        "scripts/quint-check.ps1",
+        "package.json",
+        "package-lock.json",
+    ],
+)
+def test_quint_toolchain_files_select_all_registered_quint_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, toolchain_file: str
+) -> None:
+    _make_sample_repo(tmp_path)
+    _seed_quint_tests(tmp_path)
+    _stub_changed_files(monkeypatch, (toolchain_file,))
+
+    result = select_impacted_tests(tmp_path, "HEAD")
+
+    assert result.quint_required is True
+    for expected in select_impacted_tests_mod.QUINT_REQUIRED_TESTS:
+        assert expected in result.selected_tests
+
+
+def test_non_quint_change_selects_no_quint_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_sample_repo(tmp_path)
+    _seed_quint_tests(tmp_path)
+    _stub_changed_files(monkeypatch, ("orchestune/mod_c.py",))
+
+    result = select_impacted_tests(tmp_path, "HEAD")
+
+    assert result.quint_required is False
+    for q_test in select_impacted_tests_mod.QUINT_REQUIRED_TESTS:
+        assert q_test not in result.selected_tests
+
+
+def test_quint_domain_mapping_combines_multiple_changed_domains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_sample_repo(tmp_path)
+    _seed_quint_tests(tmp_path)
+    _stub_changed_files(
+        monkeypatch, ("orchestune/dag/graph.py", "orchestune/dispatch/loop.py")
+    )
+
+    result = select_impacted_tests(tmp_path, "HEAD")
+
+    assert result.quint_required is True
+    assert "tests/test_quint_dependency_replay.py" in result.selected_tests
+    assert "tests/test_quint_dispatch_loop_replay.py" in result.selected_tests
+
+
+def test_quint_domain_mapping_distinguishes_spec_file_and_broad_dispatch_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_sample_repo(tmp_path)
+    _seed_quint_tests(tmp_path)
+
+    _stub_changed_files(monkeypatch, ("specs/quint/dependency_liveness.qnt",))
+    dep_spec = select_impacted_tests(tmp_path, "HEAD")
+    assert dep_spec.quint_required is True
+    assert "tests/test_quint_dependency_replay.py" in dep_spec.selected_tests
+    assert "tests/test_quint_dispatch_loop_replay.py" not in dep_spec.selected_tests
+
+    _stub_changed_files(monkeypatch, ("orchestune/dispatch/other.py",))
+    broad_dispatch = select_impacted_tests(tmp_path, "HEAD")
+    assert broad_dispatch.quint_required is True
+    for expected in select_impacted_tests_mod.QUINT_REQUIRED_TESTS:
+        assert expected in broad_dispatch.selected_tests

@@ -230,7 +230,7 @@ if ($RequestedMode -eq "fast" -or $RequestedMode -eq "pre-push") {
     $HasQuintTest = (@($SelectedTests | Where-Object { [System.IO.Path]::GetFileName($_) -like "test_quint*" }).Count -gt 0)
     $HasReplayTest = (@($SelectedTests | Where-Object { [System.IO.Path]::GetFileName($_) -eq "test_quint_dependency_replay.py" }).Count -gt 0)
     $QuintRequired = ([bool]$SelectionData.quint_required) -or $HasQuintTest
-    $QuintSummaryRequired = ([bool]$SelectionData.quint_required) -or $HasReplayTest
+    $QuintSummaryRequired = $HasReplayTest
     if ([bool]$SelectionData.fallback_to_full) {
         $ReasonText = (@($SelectionData.fallback_reasons) -join "; ")
         if ($RequestedMode -eq "pre-push") {
