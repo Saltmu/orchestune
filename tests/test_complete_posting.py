@@ -430,3 +430,42 @@ class TestCompletionService:
         state = load_run_state_readonly(request.state_path)
         assert not state.active_worktrees and state.completion_replay_receipts
         assert forge.comments[0]["body"] == result.outcome_record.render()
+
+
+def test_post_issue_outcome_reuses_matching_legacy_comment_and_rejects_tampered() -> (
+    None
+):
+    from orchestune.complete.posting import (
+        OutcomePostingConflictError,
+        PostingRequest,
+        post_issue_outcome,
+    )
+
+    rec = _record()
+    legacy_comment = {
+        "id": 91,
+        "html_url": "https://example.test/comments/91",
+        "body": rec.render_legacy(),
+    }
+    forge = SimpleNamespace(
+        list_all_issue_comments=Mock(return_value=[legacy_comment]),
+        create_issue_comment=Mock(),
+    )
+
+    result = post_issue_outcome(PostingRequest(1003, rec), forge=forge)
+    assert result.comment_id == "91"
+    assert result.reused is True
+    forge.create_issue_comment.assert_not_called()
+
+    # Non-canonical prefixed legacy body must still raise conflict
+    tampered = {
+        "id": 92,
+        "html_url": "https://example.test/comments/92",
+        "body": "unexpected prefix\n" + rec.render_legacy(),
+    }
+    tampered_forge = SimpleNamespace(
+        list_all_issue_comments=Mock(return_value=[tampered]),
+        create_issue_comment=Mock(),
+    )
+    with pytest.raises(OutcomePostingConflictError):
+        post_issue_outcome(PostingRequest(1003, rec), forge=tampered_forge)

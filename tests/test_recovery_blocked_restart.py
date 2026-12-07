@@ -89,7 +89,8 @@ def test_preview_restart_retry_and_historical_replay(blocked_claim):
         "completion_replay_receipts",
     ):
         assert (
-            json.loads(workspace.run_state_path.read_text())[field] == original[field]
+            json.loads(workspace.run_state_path.read_text(encoding="utf-8"))[field]
+            == original[field]
         )
     assert (
         recover_claim(request, cwd=workspace.repository_root, forge=forge).action
@@ -202,15 +203,17 @@ def test_restart_write_failure_preserves_marker_and_state(blocked_claim, monkeyp
 
 def test_restart_preserves_unknown_extensions(blocked_claim):
     workspace, active, _, forge, _ = blocked_claim
-    raw = json.loads(workspace.run_state_path.read_text())
+    raw = json.loads(workspace.run_state_path.read_text(encoding="utf-8"))
     raw["operator_extension"] = {"keep": [1, 2]}
-    workspace.run_state_path.write_text(json.dumps(raw))
+    workspace.run_state_path.write_text(json.dumps(raw), encoding="utf-8")
     result = recover_claim(
         restart_request(active, apply=True), cwd=workspace.repository_root, forge=forge
     )
     assert result.success, result.reason
     assert (
-        json.loads(workspace.run_state_path.read_text())["operator_extension"]
+        json.loads(workspace.run_state_path.read_text(encoding="utf-8"))[
+            "operator_extension"
+        ]
         == raw["operator_extension"]
     )
 

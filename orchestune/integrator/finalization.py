@@ -12,7 +12,7 @@ from typing import Any
 
 from orchestune.forge import Forge
 from orchestune.integrator.proofs import TaskIntegrationProof
-from orchestune.models import normalize_newlines
+from orchestune.models import normalize_newlines, sanitize_marker_summary
 from orchestune.pr_link_notice import NoticeDelivery, ensure_pr_merged_notice
 from orchestune.task_branch_resolution import ResolutionSource, is_commit_oid
 
@@ -162,8 +162,21 @@ def _receipt_payload(
     return payload
 
 
-def _render_receipt(receipt: dict[str, Any]) -> str:
+def _render_legacy_receipt(receipt: dict[str, Any]) -> str:
     return f"{RECEIPT_MARKER}\n```json\n{json.dumps(receipt, sort_keys=True)}\n```"
+
+
+def _receipt_summary(receipt: dict[str, Any]) -> str:
+    subtask = sanitize_marker_summary(str(receipt.get("subtask_id", "")))
+    base = sanitize_marker_summary(str(receipt.get("base_branch", "")))
+    sha = sanitize_marker_summary(str(receipt.get("source_sha", ""))[:12])
+    return (
+        f"🧾 Orchestune integration receipt: subtask={subtask}, base={base}, sha={sha}"
+    )
+
+
+def _render_receipt(receipt: dict[str, Any]) -> str:
+    return f"{_receipt_summary(receipt)}\n{_render_legacy_receipt(receipt)}"
 
 
 def render_integration_receipt(
@@ -458,7 +471,10 @@ def _parse_receipt(
             body.split(RECEIPT_MARKER, 1)[1].split("```json", 1)[1].split("```", 1)[0]
         )
         parsed = json.loads(payload)
-        if not isinstance(parsed, dict) or body != _render_receipt(parsed):
+        if not isinstance(parsed, dict) or body not in (
+            _render_receipt(parsed),
+            _render_legacy_receipt(parsed),
+        ):
             return None
         return parsed
     except (IndexError, json.JSONDecodeError):

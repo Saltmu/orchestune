@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, cast
 
+from orchestune.models import sanitize_marker_summary
 from orchestune.read_dependencies.contracts import (
     READ_REPORT_CHUNK_BODY_BYTES,
     READ_REPORT_MARKER,
@@ -21,8 +22,9 @@ from orchestune.read_dependencies.report_codec import (
 )
 
 _MARKER = re.compile(
-    rf"^<!-- {re.escape(READ_REPORT_MARKER)}:v1 digest=([0-9a-f]{{64}}) "
-    r"head=([0-9a-f]{40}) chunk=([1-9][0-9]{0,5})/([1-9][0-9]{0,5}) -->\n"
+    rf"^(?:(?P<summary>[^\n]+)\n)?<!-- {re.escape(READ_REPORT_MARKER)}:v1 "
+    r"digest=(?P<digest>[0-9a-f]{64}) head=(?P<head>[0-9a-f]{40}) "
+    r"chunk=(?P<index>[1-9][0-9]{0,5})/(?P<count>[1-9][0-9]{0,5}) -->\n"
 )
 _AUTHOR = re.compile(r"[A-Za-z0-9-]{1,39}\Z")
 
@@ -77,8 +79,8 @@ def _encoded_chunks(
     serialized: str, digest: str, target_head_sha: str, max_comment_bytes: int
 ) -> list[str]:
     payload = serialized.encode("utf-8")
-    # Leave ample room for the metadata and base64 expansion.
-    raw_chunk_size = (max_comment_bytes - 256) * 3 // 4
+    # Leave ample room for the summary line, marker metadata, and base64 expansion.
+    raw_chunk_size = (max_comment_bytes - 384) * 3 // 4
     if raw_chunk_size < 1:
         raise ValueError("comment byte limit is too small for report metadata")
     raw_chunks = [
@@ -88,9 +90,16 @@ def _encoded_chunks(
     if not raw_chunks:
         raw_chunks = [b""]
     count = len(raw_chunks)
+    short_head = sanitize_marker_summary(target_head_sha[:12])
+    short_digest = sanitize_marker_summary(digest[:12])
     comments = []
     for index, chunk in enumerate(raw_chunks, start=1):
+        summary = (
+            f"📄 Orchestune stale-read report chunk {index}/{count} "
+            f"(head={short_head}, digest={short_digest})"
+        )
         body = (
+            f"{summary}\n"
             f"<!-- {READ_REPORT_MARKER}:v1 digest={digest} head={target_head_sha} "
             f"chunk={index}/{count} -->\n{base64.b64encode(chunk).decode('ascii')}"
         )
@@ -118,9 +127,15 @@ def _matching_chunks(
             if READ_REPORT_MARKER in body and digest in body:
                 return matched, "matching report marker is malformed"
             continue
-        if match.group(1) != digest:
+        summary = match.group("summary")
+        if summary is not None and ("<!--" in summary or "-->" in summary):
+            if digest in body:
+                return matched, "matching report marker is malformed"
             continue
-        head, index, count = match.group(2), int(match.group(3)), int(match.group(4))
+        if match.group("digest") != digest:
+            continue
+        head = match.group("head")
+        index, count = int(match.group("index")), int(match.group("count"))
         if head != target_head_sha or _comment_author(row) != expected_author:
             return matched, "report comment author or target head does not match"
         data = body[match.end() :]

@@ -824,3 +824,66 @@ class TestPostLimitFollowupAndReviewCoversHead:
             )
             is False
         )
+
+
+class TestOutcomeSummaryLine:
+    def test_render_prepends_human_summary_with_head_and_reason(self):
+        done_rec = OutcomeRecord(
+            result="done",
+            issue=2272,
+            pr=2275,
+            head_sha="abcdef1234567890" + "0" * 24,
+        )
+        done_body = done_rec.render()
+        done_lines = done_body.splitlines()
+        assert done_lines[0] == (
+            "📋 Orchestune outcome: result=done (issue=#2272, head=abcdef123456)"
+        )
+        assert done_lines[1] == OUTCOME_MARKER
+        assert parse_from_comments([{"body": done_body}]) == done_rec
+
+        blocked_rec = OutcomeRecord(
+            result="blocked",
+            issue=2272,
+            reason="base-branch-red",
+        )
+        blocked_lines = blocked_rec.render().splitlines()
+        assert blocked_lines[0] == (
+            "📋 Orchestune outcome: result=blocked "
+            "(issue=#2272, reason=base-branch-red)"
+        )
+        assert blocked_lines[1] == OUTCOME_MARKER
+        assert parse_from_comments([{"body": blocked_rec.render()}]) == blocked_rec
+
+        not_needed_rec = OutcomeRecord(result="not-needed", issue=2272)
+        assert not_needed_rec.render().splitlines()[0] == (
+            "📋 Orchestune outcome: result=not-needed (issue=#2272)"
+        )
+
+    def test_render_sanitizes_html_markers_and_newlines_in_summary(self):
+        rec = OutcomeRecord(
+            result="blocked",
+            issue=2272,
+            reason="bad\n<!-- orchestune:outcome -->\r-->reason",
+            head_sha="abc\n<!--x-->123456",
+        )
+        rendered = rec.render()
+        first_line = rendered.splitlines()[0]
+        assert "<!--" not in first_line
+        assert "-->" not in first_line
+        assert "\n" not in first_line
+        assert "\r" not in first_line
+        assert rendered.splitlines()[1] == OUTCOME_MARKER
+        parsed = parse_from_comments([{"body": rendered}])
+        assert parsed is not None
+        assert parsed.result == "blocked"
+        assert parsed.issue == 2272
+
+    def test_parse_accepts_legacy_marker_only_comment(self):
+        payload = {"result": "done", "issue": 2272, "head_sha": "a" * 40}
+        legacy_body = f"{OUTCOME_MARKER}\n```json\n{json.dumps(payload)}\n```\n"
+        parsed = parse_from_comments([{"body": legacy_body}])
+        assert parsed is not None
+        assert parsed.result == "done"
+        assert parsed.issue == 2272
+        assert parsed.head_sha == "a" * 40
