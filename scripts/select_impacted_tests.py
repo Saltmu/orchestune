@@ -60,10 +60,13 @@ QUINT_INTEGRATOR_TESTS: tuple[str, ...] = (
     "tests/test_quint_integrator_attempt_replay.py",
 )
 
+QUINT_DISPATCH_GC_TESTS: tuple[str, ...] = ("tests/test_quint_dispatch_gc_replay.py",)
+
 QUINT_REQUIRED_TESTS: tuple[str, ...] = (
     "tests/test_quint_dependency_replay.py",
     "tests/test_quint_dispatch_loop_replay.py",
     "tests/test_quint_integrator_attempt_replay.py",
+    "tests/test_quint_dispatch_gc_replay.py",
     "tests/test_dependency_liveness_stateful.py",
     "tests/test_status_reconciliation_stateful.py",
     "tests/test_status_events_stateful.py",
@@ -89,6 +92,15 @@ QUINT_DOMAIN_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
             "orchestune/ledger/",
         ),
         QUINT_DEPENDENCY_TESTS,
+    ),
+    (
+        (
+            "specs/quint/dispatch_gc.qnt",
+            "orchestune/dispatch/gc/",
+            "orchestune/dispatch/cycle/cache.py",
+            "orchestune/dispatch/locks.py",
+        ),
+        QUINT_DISPATCH_GC_TESTS,
     ),
     (("orchestune/dispatch/",), QUINT_REQUIRED_TESTS),
     (("specs/",), QUINT_REQUIRED_TESTS),
