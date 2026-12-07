@@ -7,7 +7,7 @@ import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from orchestune.bounded_limit import exceeds_limit
 from orchestune.consistency.invariants.execution import (
@@ -40,7 +40,6 @@ from orchestune.dispatch.gc.git import (
     backup_wip_commit,
     remove_worktree,
 )
-from orchestune.dispatch.io_ports import GcRuntimePorts
 from orchestune.dispatch.launch.state import with_launch
 from orchestune.infra.process_utils import is_process_alive
 from orchestune.labels import StatusLabel
@@ -58,6 +57,9 @@ from orchestune.ledger.status_labels import (
 )
 from orchestune.models import PrRecord
 from orchestune.task_metadata import TaskMetadata
+
+if TYPE_CHECKING:
+    from orchestune.dispatch.io_ports import GcRuntimePorts
 
 logger = logging.getLogger(__name__)
 
