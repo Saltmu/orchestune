@@ -611,3 +611,219 @@ function_lines = 10
     assert [(r.category, r.path.name, r.lines, r.limit) for r in reports] == [
         ("skill_bytes", "sample", 25, 20)
     ]
+
+
+def _write_governance_config(root: Path) -> None:
+    (root / "pyproject.toml").write_text(
+        """
+[tool.detect-bloat]
+code_paths = ["orchestune"]
+test_paths = ["tests"]
+skills_path = "skills"
+code_file_lines = 1000
+test_file_lines = 1000
+skill_directory_lines = 500
+function_lines = 50
+new_code_file_warn_lines = 600
+new_code_file_lines = 800
+existing_large_file_growth_lines = 20
+""".lstrip(),
+        encoding="utf-8",
+    )
+
+
+def _git(root: Path, *args: str) -> None:
+    import subprocess
+
+    subprocess.run(
+        ["git", *args],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _init_git_repo(root: Path) -> None:
+    _git(root, "init", "-b", "main")
+    _git(root, "config", "user.name", "Test User")
+    _git(root, "config", "user.email", "test@example.com")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "initial")
+
+
+def test_new_code_file_over_warn_limit_emits_advisory_warning_without_failing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    detect_bloat = _load_script()
+    _write_governance_config(tmp_path)
+    (tmp_path / "orchestune").mkdir()
+    (tmp_path / "orchestune" / "__init__.py").write_text("", encoding="utf-8")
+    _init_git_repo(tmp_path)
+    _git(tmp_path, "checkout", "-b", "feat/new-mod")
+
+    (tmp_path / "orchestune" / "medium.py").write_text(
+        "x = 1\n" * 601, encoding="utf-8"
+    )
+    _git(tmp_path, "add", "orchestune/medium.py")
+    _git(tmp_path, "commit", "-m", "add medium module")
+
+    baseline = tmp_path / "bloat-baseline.json"
+    detect_bloat.write_baseline(baseline, [], tmp_path)
+
+    assert (
+        detect_bloat.main(["--root", str(tmp_path), "--baseline", str(baseline)]) == 0
+    )
+    out = capsys.readouterr().out
+    assert (
+        "[warn] [new_code_warn] orchestune/medium.py has 601 lines (limit: 600)" in out
+    )
+
+
+def test_new_code_file_over_hard_limit_is_detected_and_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    detect_bloat = _load_script()
+    _write_governance_config(tmp_path)
+    (tmp_path / "orchestune").mkdir()
+    (tmp_path / "orchestune" / "__init__.py").write_text("", encoding="utf-8")
+    _init_git_repo(tmp_path)
+    _git(tmp_path, "checkout", "-b", "feat/huge-mod")
+
+    (tmp_path / "orchestune" / "huge.py").write_text("x = 1\n" * 801, encoding="utf-8")
+    _git(tmp_path, "add", "orchestune/huge.py")
+    _git(tmp_path, "commit", "-m", "add huge module")
+
+    baseline = tmp_path / "bloat-baseline.json"
+    detect_bloat.write_baseline(baseline, [], tmp_path)
+
+    assert (
+        detect_bloat.main(["--root", str(tmp_path), "--baseline", str(baseline)]) == 1
+    )
+    out = capsys.readouterr().out
+    assert "[new] [new_code] orchestune/huge.py has 801 lines (limit: 800)" in out
+
+
+def test_untracked_new_code_file_is_checked(tmp_path: Path) -> None:
+    detect_bloat = _load_script()
+    _write_governance_config(tmp_path)
+    (tmp_path / "orchestune").mkdir()
+    (tmp_path / "orchestune" / "__init__.py").write_text("", encoding="utf-8")
+    _init_git_repo(tmp_path)
+
+    (tmp_path / "orchestune" / "untracked_huge.py").write_text(
+        "x = 1\n" * 805, encoding="utf-8"
+    )
+
+    reports = detect_bloat.scan_project(tmp_path)
+    assert [
+        (r.category, r.path.name, r.lines, r.limit, r.severity) for r in reports
+    ] == [("new_code", "untracked_huge.py", 805, 800, "error")]
+
+
+def test_existing_large_file_ratchet_warns_when_growth_exceeds_limit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    detect_bloat = _load_script()
+    _write_governance_config(tmp_path)
+    (tmp_path / "orchestune").mkdir()
+    large = tmp_path / "orchestune" / "legacy.py"
+    large.write_text("x = 1\n" * 850, encoding="utf-8")
+    _init_git_repo(tmp_path)
+    _git(tmp_path, "checkout", "-b", "feat/grow-legacy")
+
+    large.write_text("x = 1\n" * 871, encoding="utf-8")
+    _git(tmp_path, "add", "orchestune/legacy.py")
+    _git(tmp_path, "commit", "-m", "grow legacy")
+
+    baseline = tmp_path / "bloat-baseline.json"
+    detect_bloat.write_baseline(baseline, [], tmp_path)
+
+    assert (
+        detect_bloat.main(["--root", str(tmp_path), "--baseline", str(baseline)]) == 0
+    )
+    out = capsys.readouterr().out
+    assert (
+        "[warn] [large_code_growth] orchestune/legacy.py has 871 lines (limit: 870)"
+        in out
+    )
+
+
+def test_existing_large_file_ratchet_ignores_unchanged_and_within_limit(
+    tmp_path: Path,
+) -> None:
+    detect_bloat = _load_script()
+    _write_governance_config(tmp_path)
+    (tmp_path / "orchestune").mkdir()
+    unchanged = tmp_path / "orchestune" / "unchanged_legacy.py"
+    unchanged.write_text("x = 1\n" * 850, encoding="utf-8")
+    within_limit = tmp_path / "orchestune" / "within_legacy.py"
+    within_limit.write_text("x = 1\n" * 850, encoding="utf-8")
+    _init_git_repo(tmp_path)
+    _git(tmp_path, "checkout", "-b", "feat/small-edit")
+
+    within_limit.write_text("x = 1\n" * 870, encoding="utf-8")
+
+    reports = detect_bloat.scan_project(tmp_path)
+    assert reports == []
+
+
+def test_load_config_rejects_warn_limit_exceeding_hard_limit(tmp_path: Path) -> None:
+    detect_bloat = _load_script()
+    (tmp_path / "pyproject.toml").write_text(
+        """
+[tool.detect-bloat]
+code_paths = ["orchestune"]
+test_paths = ["tests"]
+skills_path = "skills"
+code_file_lines = 1000
+test_file_lines = 1000
+skill_directory_lines = 500
+function_lines = 50
+new_code_file_warn_lines = 900
+new_code_file_lines = 800
+""".lstrip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="new_code_file_warn_lines must not exceed new_code_file_lines",
+    ):
+        detect_bloat.load_config(tmp_path)
+
+
+def test_new_test_file_is_not_flagged_by_new_code_file_limits(tmp_path: Path) -> None:
+    detect_bloat = _load_script()
+    _write_governance_config(tmp_path)
+    (tmp_path / "orchestune").mkdir()
+    (tmp_path / "orchestune" / "__init__.py").write_text("", encoding="utf-8")
+    _init_git_repo(tmp_path)
+    _git(tmp_path, "checkout", "-b", "feat/new-test")
+
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_big.py").write_text("x = 1\n" * 850, encoding="utf-8")
+
+    reports = detect_bloat.scan_project(tmp_path)
+    assert reports == []
+
+
+def test_renamed_large_file_uses_ratchet_not_new_code_limit(tmp_path: Path) -> None:
+    detect_bloat = _load_script()
+    _write_governance_config(tmp_path)
+    (tmp_path / "orchestune").mkdir()
+    old_path = tmp_path / "orchestune" / "old_legacy.py"
+    old_path.write_text("x = 1\n" * 850, encoding="utf-8")
+    _init_git_repo(tmp_path)
+    _git(tmp_path, "checkout", "-b", "feat/rename-legacy")
+
+    new_path = tmp_path / "orchestune" / "renamed_legacy.py"
+    _git(tmp_path, "mv", "orchestune/old_legacy.py", "orchestune/renamed_legacy.py")
+    new_path.write_text("x = 1\n" * 875, encoding="utf-8")
+    _git(tmp_path, "add", "orchestune/renamed_legacy.py")
+    _git(tmp_path, "commit", "-m", "rename and grow legacy")
+
+    reports = detect_bloat.scan_project(tmp_path, base_ref="main")
+    assert [
+        (r.category, r.path.name, r.lines, r.limit, r.severity) for r in reports
+    ] == [("large_code_growth", "renamed_legacy.py", 875, 870, "warn")]

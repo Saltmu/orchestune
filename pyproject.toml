@@ -129,6 +129,9 @@ skill_directory_lines = 500
 skill_directory_bytes = 35000
 skill_line_max_chars = 400
 function_lines = 50
+new_code_file_warn_lines = 600
+new_code_file_lines = 800
+existing_large_file_growth_lines = 20
 
 [tool.coverage.run]
 branch = true

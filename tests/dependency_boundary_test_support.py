@@ -119,10 +119,13 @@ PRODUCTION_EXCEPTIONS = frozenset(
             }
         },
         _exception(
-            "orchestune.dispatch.cycle.run", "execute", "tasks_by_issue", _PRIVATE_VIEW
+            "orchestune.dispatch.cycle.consistency_adapters",
+            "execute",
+            "tasks_by_issue",
+            _PRIVATE_VIEW,
         ),
         _exception(
-            "orchestune.dispatch.cycle.run",
+            "orchestune.dispatch.cycle.consistency_adapters",
             "_promotion_events",
             "tasks_by_issue",
             _PRIVATE_VIEW,

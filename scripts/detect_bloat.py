@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
+import subprocess
 import sys
 import tomllib
 from collections.abc import Iterable, Sequence
@@ -28,6 +30,9 @@ class BloatConfig:
     function_lines: int
     skill_directory_bytes: int | None = None
     skill_line_max_chars: int | None = None
+    new_code_file_warn_lines: int | None = None
+    new_code_file_lines: int | None = None
+    existing_large_file_growth_lines: int | None = None
 
 
 @dataclass(frozen=True)
@@ -37,6 +42,7 @@ class BloatReport:
     lines: int
     limit: int
     symbol: str | None = None
+    severity: str = "error"
 
 
 @dataclass(frozen=True)
@@ -176,6 +182,13 @@ def load_config(root_dir: Path) -> BloatConfig:
             f"tool.{CONFIG_SECTION}.skills_path must be a non-empty string"
         )
 
+    new_warn = _read_optional_int(section, "new_code_file_warn_lines")
+    new_limit = _read_optional_int(section, "new_code_file_lines")
+    if new_warn is not None and new_limit is not None and new_warn > new_limit:
+        raise ValueError(
+            f"tool.{CONFIG_SECTION}.new_code_file_warn_lines must not exceed new_code_file_lines"
+        )
+
     return BloatConfig(
         code_paths=_read_paths(section, "code_paths"),
         test_paths=_read_paths(section, "test_paths"),
@@ -186,6 +199,11 @@ def load_config(root_dir: Path) -> BloatConfig:
         function_lines=_read_required_int(section, "function_lines"),
         skill_directory_bytes=_read_optional_int(section, "skill_directory_bytes"),
         skill_line_max_chars=_read_optional_int(section, "skill_line_max_chars"),
+        new_code_file_warn_lines=new_warn,
+        new_code_file_lines=new_limit,
+        existing_large_file_growth_lines=_read_optional_int(
+            section, "existing_large_file_growth_lines"
+        ),
     )
 
 
@@ -328,8 +346,216 @@ def _scan_test_file(path: Path, config: BloatConfig) -> list[BloatReport]:
     return []
 
 
+def _sloc_from_text(source_text: str, filename: str) -> int:
+    try:
+        tree = ast.parse(source_text, filename=filename)
+    except SyntaxError:
+        return len(source_text.splitlines())
+    return _count_sloc(source_text.splitlines(), _collect_docstring_lines(tree))
+
+
+def _file_sloc(path: Path) -> int:
+    try:
+        source_text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"[detect-bloat] Cannot read {path}: {exc}", file=sys.stderr)
+        return _line_count(path)
+    return _sloc_from_text(source_text, str(path))
+
+
+def _run_git(
+    root_dir: Path, args: Sequence[str]
+) -> subprocess.CompletedProcess[str] | None:
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        not in {
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_COMMON_DIR",
+        }
+    }
+    try:
+        return subprocess.run(
+            ["git", *args],
+            cwd=root_dir,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError:
+        return None
+
+
+def _resolve_git_base(root_dir: Path, base_ref: str | None = None) -> str | None:
+    inside = _run_git(root_dir, ["rev-parse", "--is-inside-work-tree"])
+    if inside is None or inside.returncode != 0 or inside.stdout.strip() != "true":
+        return None
+    candidates: list[str] = []
+    if base_ref:
+        candidates.append(base_ref)
+    else:
+        for env_key in (
+            "ORCHESTUNE_BASE_SHA",
+            "ORCHESTUNE_BASE_REF",
+            "GITHUB_BASE_REF",
+        ):
+            val = os.environ.get(env_key, "").strip()
+            if val:
+                if env_key == "GITHUB_BASE_REF":
+                    candidates.append(f"origin/{val}")
+                candidates.append(val)
+        candidates.extend(["origin/main", "main", "origin/master", "master", "HEAD"])
+    for candidate in candidates:
+        if candidate != "HEAD":
+            mb = _run_git(root_dir, ["merge-base", "HEAD", candidate])
+            if mb is not None and mb.returncode == 0 and mb.stdout.strip():
+                return mb.stdout.strip()
+        rev = _run_git(root_dir, ["rev-parse", "--verify", candidate])
+        if rev is not None and rev.returncode == 0 and rev.stdout.strip():
+            return rev.stdout.strip()
+    return None
+
+
+def _is_code_python_path(
+    root_dir: Path, rel_path: str, code_paths: tuple[Path, ...]
+) -> bool:
+    if not rel_path.endswith(".py"):
+        return False
+    rel = Path(rel_path)
+    return (
+        any(rel.is_relative_to(cp) for cp in code_paths) and (root_dir / rel).is_file()
+    )
+
+
+def _collect_git_diff_entries(
+    root_dir: Path, base_sha: str, code_paths: tuple[Path, ...]
+) -> tuple[list[Path], list[tuple[Path, str]]]:
+    new_files: dict[Path, None] = {}
+    modified_files: list[tuple[Path, str]] = []
+    diff = _run_git(root_dir, ["diff", "--name-status", base_sha])
+    if diff is not None and diff.returncode == 0:
+        for line in diff.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 2:
+                continue
+            status = parts[0]
+            if status == "A" and _is_code_python_path(root_dir, parts[1], code_paths):
+                new_files[root_dir / parts[1]] = None
+            elif status.startswith("M") and _is_code_python_path(
+                root_dir, parts[1], code_paths
+            ):
+                modified_files.append((root_dir / parts[1], parts[1]))
+            elif status.startswith("R") and len(parts) >= 3:
+                if _is_code_python_path(root_dir, parts[2], code_paths):
+                    modified_files.append((root_dir / parts[2], parts[1]))
+    untracked = _run_git(root_dir, ["ls-files", "--others", "--exclude-standard"])
+    if untracked is not None and untracked.returncode == 0:
+        for rel_path in untracked.stdout.splitlines():
+            if _is_code_python_path(root_dir, rel_path, code_paths):
+                new_files[root_dir / rel_path] = None
+    return sorted(new_files), sorted(modified_files, key=lambda item: item[0])
+
+
+def _check_new_code_file(path: Path, config: BloatConfig) -> list[BloatReport]:
+    file_sloc = _file_sloc(path)
+    if (
+        config.new_code_file_lines is not None
+        and file_sloc > config.new_code_file_lines
+    ):
+        return [
+            BloatReport(
+                "new_code",
+                path,
+                file_sloc,
+                config.new_code_file_lines,
+                severity="error",
+            )
+        ]
+    if (
+        config.new_code_file_warn_lines is not None
+        and file_sloc > config.new_code_file_warn_lines
+    ):
+        return [
+            BloatReport(
+                "new_code_warn",
+                path,
+                file_sloc,
+                config.new_code_file_warn_lines,
+                severity="warn",
+            )
+        ]
+    return []
+
+
+def _check_large_file_ratchet(
+    path: Path,
+    old_rel_path: str,
+    base_sha: str,
+    root_dir: Path,
+    config: BloatConfig,
+) -> list[BloatReport]:
+    if config.existing_large_file_growth_lines is None:
+        return []
+    base_blob = _run_git(root_dir, ["show", f"{base_sha}:{old_rel_path}"])
+    if base_blob is None or base_blob.returncode != 0:
+        return []
+    base_sloc = _sloc_from_text(base_blob.stdout, old_rel_path)
+    large_threshold = (
+        config.new_code_file_lines
+        if config.new_code_file_lines is not None
+        else config.code_file_lines
+    )
+    if base_sloc <= large_threshold:
+        return []
+    current_sloc = _file_sloc(path)
+    if current_sloc - base_sloc > config.existing_large_file_growth_lines:
+        return [
+            BloatReport(
+                "large_code_growth",
+                path,
+                current_sloc,
+                base_sloc + config.existing_large_file_growth_lines,
+                severity="warn",
+            )
+        ]
+    return []
+
+
+def _scan_git_size_governance(
+    root_dir: Path, config: BloatConfig, base_ref: str | None = None
+) -> list[BloatReport]:
+    if (
+        config.new_code_file_warn_lines is None
+        and config.new_code_file_lines is None
+        and config.existing_large_file_growth_lines is None
+    ):
+        return []
+    base_sha = _resolve_git_base(root_dir, base_ref)
+    if base_sha is None:
+        return []
+    new_files, modified_files = _collect_git_diff_entries(
+        root_dir, base_sha, config.code_paths
+    )
+    reports: list[BloatReport] = []
+    for path in new_files:
+        reports.extend(_check_new_code_file(path, config))
+    for path, old_rel_path in modified_files:
+        reports.extend(
+            _check_large_file_ratchet(path, old_rel_path, base_sha, root_dir, config)
+        )
+    return reports
+
+
 def scan_project(
-    root_dir: Path, config: BloatConfig | None = None
+    root_dir: Path, config: BloatConfig | None = None, base_ref: str | None = None
 ) -> list[BloatReport]:
     """Return every configured bloat warning without changing the project."""
 
@@ -348,6 +574,7 @@ def scan_project(
         for skill_dir in sorted(path for path in skills_dir.iterdir() if path.is_dir()):
             reports.extend(_scan_skill_directory(skill_dir, config))
 
+    reports.extend(_scan_git_size_governance(root_dir, config, base_ref=base_ref))
     return reports
 
 
@@ -368,7 +595,8 @@ def _render_report(
             f"[skill_long_lines] {path} has {report.lines} long lines"
             f"{previous}max chars: {report.limit})"
         )
-    return f"[{report.category}] {path} has {report.lines} lines{previous}limit: {report.limit})"
+    prefix = "[warn] " if report.severity == "warn" else ""
+    return f"{prefix}[{report.category}] {path} has {report.lines} lines{previous}limit: {report.limit})"
 
 
 def _warning_snapshot(report: BloatReport, root_dir: Path) -> dict[str, object]:
@@ -479,6 +707,9 @@ def _render_regression(regression: BloatRegression, root_dir: Path) -> str:
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=".", help="project root to scan")
+    parser.add_argument(
+        "--base-ref", default=None, help="git base ref for size governance"
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--warn-only",
@@ -503,8 +734,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 def _record_baseline(
     args: argparse.Namespace, reports: list[BloatReport], root_dir: Path
 ) -> int:
+    blocking = [r for r in reports if r.severity == "error"]
     try:
-        write_baseline(args.record_baseline, reports, root_dir)
+        write_baseline(args.record_baseline, blocking, root_dir)
     except OSError as exc:
         print(f"[detect-bloat] Baseline error: {exc}", file=sys.stderr)
         return 2
@@ -515,11 +747,17 @@ def _record_baseline(
 def _check_baseline(
     args: argparse.Namespace, reports: list[BloatReport], root_dir: Path
 ) -> int:
+    advisory = [r for r in reports if r.severity == "warn"]
+    blocking = [r for r in reports if r.severity == "error"]
     try:
-        regressions = find_regressions(reports, load_baseline(args.baseline), root_dir)
+        regressions = find_regressions(blocking, load_baseline(args.baseline), root_dir)
     except ValueError as exc:
         print(f"[detect-bloat] Baseline error: {exc}", file=sys.stderr)
         return 2
+    if advisory:
+        print("[detect-bloat] Advisory bloat warnings:")
+        for report in advisory:
+            print(_render_report(report, root_dir))
     if not regressions:
         print("[detect-bloat] No new or worsened bloat warnings.")
         return 0
@@ -533,17 +771,23 @@ def _report_all(reports: list[BloatReport], root_dir: Path, warn_only: bool) -> 
     if not reports:
         print("[detect-bloat] No bloat detected.")
         return 0
-    print("[detect-bloat] Bloat warnings:")
+    has_error = any(report.severity == "error" for report in reports)
+    header = (
+        "[detect-bloat] Bloat warnings:"
+        if has_error
+        else "[detect-bloat] Advisory bloat warnings:"
+    )
+    print(header)
     for report in reports:
         print(_render_report(report, root_dir))
-    return 0 if warn_only else 1
+    return 0 if warn_only or not has_error else 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_arg_parser().parse_args(argv)
     root_dir = Path(args.root).resolve()
     try:
-        reports = scan_project(root_dir)
+        reports = scan_project(root_dir, base_ref=args.base_ref)
     except ValueError as exc:
         print(f"[detect-bloat] Configuration error: {exc}", file=sys.stderr)
         return 2

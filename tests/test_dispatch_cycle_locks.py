@@ -192,7 +192,11 @@ class TestDecideExternalLockSync:
             footprint=("src/foo.py",),
             status_labels=("status:external-lock",),
         )
-        queued_task = _task(issue_number=2, footprint=("src/bar.py",))
+        queued_task = _task(
+            issue_number=2,
+            footprint=("src/bar.py",),
+            status_labels=("status:queued",),
+        )
         with (
             patch(
                 "orchestune.dispatch.phase.rebase.list_remote_branches",
