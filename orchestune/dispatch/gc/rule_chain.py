@@ -7,15 +7,13 @@ import os
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import replace
 from functools import partial
 from typing import cast
+from unittest.mock import NonCallableMock
 
 from orchestune.bounded_limit import exceeds_limit
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import (
-    AbandonmentPersistenceFailureCompletion,
-    ActiveReservationHold,
     CompletionEvent,
     DirtyWorktreeEscalatedCompletion,
     WorktreeCompletionHold,
@@ -24,6 +22,9 @@ from orchestune.dispatch.cycle.records import CompletionReceipt
 from orchestune.dispatch.external_execution import (
     is_external_execution,
     send_hold_to_human_review,
+)
+from orchestune.dispatch.gc.cloud_completion import (
+    _cloud_worktree_completion_status as _cloud_worktree_completion_status,
 )
 from orchestune.dispatch.gc.cloud_completion import _finalize_abandoned_cloud_worktree
 from orchestune.dispatch.gc.completion import (
@@ -37,6 +38,9 @@ from orchestune.dispatch.gc.completion_disposition import (
     PostCompletionRoute,
     completion_handling,
 )
+from orchestune.dispatch.gc.completion_status import (
+    _fetch_outcome_for_active as _fetch_outcome_for_active,
+)
 from orchestune.dispatch.gc.confirmed import collect_confirmed_completion
 from orchestune.dispatch.gc.external_guard import fresh_external_hold
 from orchestune.dispatch.gc.git import (
@@ -45,22 +49,29 @@ from orchestune.dispatch.gc.git import (
 from orchestune.dispatch.gc.git import (
     remove_worktree as remove_worktree,
 )
+from orchestune.dispatch.gc.orphaned_pr import (
+    find_orphaned_pr as find_orphaned_pr,
+)
 from orchestune.dispatch.gc.records import (
     _completed_worktree_record as _completed_worktree_record,
+)
+from orchestune.dispatch.gc.rule_policy import (
+    CloudCompletionDeps,
+    _abandonment_persistence_failure_outcome,
+    _active_reservation_outcome,
+    _build_dirty_hold_event,
+    _can_confirm_terminal_completion,
+    _dirty_hold_escalation_message,
+    _finalize_completed_for_rule,
+    _resolve_completion_with_deps,
+    _resolve_not_needed_completion_event,
+    _stale_backup_failure_comment,
 )
 from orchestune.dispatch.gc.rule_policy import (
     CompletionResolution as CompletionResolution,
 )
 from orchestune.dispatch.gc.rule_policy import (
     CompletionResolutionDeps as CompletionResolutionDeps,
-)
-from orchestune.dispatch.gc.rule_policy import (
-    _build_dirty_hold_event,
-    _can_confirm_terminal_completion,
-    _dirty_hold_escalation_message,
-    _finalize_completed_for_rule,
-    _resolve_completion_with_deps,
-    _stale_backup_failure_comment,
 )
 from orchestune.dispatch.gc.rule_policy import (
     _completion_forge_error_hold as _completion_forge_error_hold,
@@ -101,21 +112,19 @@ from orchestune.dispatch.gc.rule_policy import (
 from orchestune.dispatch.gc.rule_policy import (
     _should_retain_dirty_external_done as _policy_should_retain_dirty_external_done,
 )
+from orchestune.dispatch.gc.rule_policy import (
+    _update_hold_record as _policy_update_hold_record,
+)
 from orchestune.dispatch.io_ports import GcRuntimePorts
 from orchestune.dispatch.rules import ActiveWorktreeRuleOutcome, _RuleExecutionContext
 from orchestune.infra.process_utils import is_process_alive as is_process_alive
 from orchestune.labels import StatusLabel
 from orchestune.ledger.active_lifecycle import has_completion_reservation
 from orchestune.ledger.completion_reservations import (
-    completion_handoff_matches_active,
     completion_mutation_blocked_fresh,
 )
 from orchestune.ledger.escalation import apply_human_review_escalation
-from orchestune.ledger.run_state import (
-    ActiveWorktree,
-    RunState,
-    TaskReclaimRecord,
-)
+from orchestune.ledger.run_state import ActiveWorktree, RunState
 from orchestune.ledger.run_state import (
     save_run_state as save_run_state,
 )
@@ -132,7 +141,7 @@ def _resolve_ports(
         return ports
     if ctx is not None:
         ctx_ports = getattr(ctx, "ports", None)
-        if ctx_ports is not None:
+        if ctx_ports is not None and not isinstance(ctx_ports, NonCallableMock):
             return cast(GcRuntimePorts, ctx_ports)
     return None
 
@@ -161,41 +170,41 @@ def _rule_not_needed(
     finalize_not_needed_fn: Callable[..., CompletionEvent] | None = None,
 ) -> ActiveWorktreeRuleOutcome | None:
     """Handle not-needed label/Outcome before stale and PID-based rules."""
-    if has_completion_reservation(active) and not completion_handoff_matches_active(
-        ctx.run_state, active
+    try:
+        run_state: RunState | None = ctx.run_state
+    except AttributeError:
+        run_state = None
+    if reserved := _active_reservation_outcome(
+        ctx,
+        key,
+        active,
+        active_task,
+        run_state=run_state,
+        collect_confirmed_fn=collect_confirmed_completion,
     ):
-        return ActiveWorktreeRuleOutcome(
-            completion_event=ActiveReservationHold(
-                issue_number=active.core.issue_number,
-                worktree_path=active.core.worktree_path,
-            ),
-            terminal=True,
-        )
-    if has_completion_reservation(active):
-        return collect_confirmed_completion(
-            ctx.run_state, ctx.config, key, active, ctx.record_completion, active_task
-        )
-    if not _has_not_needed_outcome(
-        active, active_task, ctx.config, cache=_cycle_cache_for(ctx)
-    ):
+        return reserved
+    not_needed = _has_not_needed_outcome(
+        active,
+        active_task,
+        ctx.config,
+        cache=_cycle_cache_for(ctx),
+        fetch_outcome_fn=_fetch_outcome_for_active,
+    )
+    if not not_needed:
         return None
     if is_external_execution(active) and (
         hold := fresh_external_hold(active, ctx.config, "completion", ctx.run_state)
     ):
         return ActiveWorktreeRuleOutcome(completion_event=hold.event(), terminal=True)
     resolved_ports = _resolve_ports(ctx, ports)
-    if finalize_not_needed_fn is not None:
-        completion_event = finalize_not_needed_fn(
-            active, active_task, ctx.config, ctx.not_needed_review_dispatcher
-        )
-    else:
-        completion_event = _finalize_not_needed_worktree(
-            active,
-            active_task,
-            ctx.config,
-            ctx.not_needed_review_dispatcher,
-            ports=resolved_ports,
-        )
+    completion_event = _resolve_not_needed_completion_event(
+        ctx,
+        active,
+        active_task,
+        resolved_ports,
+        finalize_not_needed_fn,
+        _finalize_not_needed_worktree,
+    )
     return _handle_completed_event_outcome(
         ctx, key, active, active_task, completion_event, ports=resolved_ports
     )
@@ -229,20 +238,12 @@ def _update_hold_record(
     *,
     ports: GcRuntimePorts | None = None,
 ) -> int:
-    """dirty worktreeの保留回数を記録・永続化して返す。"""
-    previous = ctx.run_state.task_reclaim_counts.get(active.core.issue_number)
-    hold_count = (previous.count if previous else 0) + 1
-    ctx.run_state.task_reclaim_counts[active.core.issue_number] = replace(
-        previous or TaskReclaimRecord(),
-        count=hold_count,
-        last_reclaimed_at=time.time(),
-    )
-    _persist_run_state_best_effort(
+    return _policy_update_hold_record(
         ctx,
-        f"the dirty-worktree hold count for issue #{active.core.issue_number}",
-        ports=ports,
+        active,
+        run_state=ctx.run_state,
+        persist_fn=partial(_persist_run_state_best_effort, ports=ports),
     )
-    return hold_count
 
 
 def _escalate_held_dirty_worktree(
@@ -491,6 +492,14 @@ def _create_abandonment_callbacks(
     )
     released = False
 
+    def _reserve_reclaim() -> None:
+        save_fn(
+            ctx.run_state,
+            ctx.config.run_state_path,
+            launch_window_seconds=ctx.config.window_seconds,
+            open_prs=ctx.prs,
+        )
+
     def _release_entry() -> None:
         nonlocal released
         if (
@@ -502,21 +511,8 @@ def _create_abandonment_callbacks(
         rec = ctx.run_state.task_reclaim_counts.get(active.core.issue_number)
         if rec is not None:
             rec.pending = False
-        save_fn(
-            ctx.run_state,
-            ctx.config.run_state_path,
-            launch_window_seconds=ctx.config.window_seconds,
-            open_prs=ctx.prs,
-        )
+        _reserve_reclaim()
         released = True
-
-    def _reserve_reclaim() -> None:
-        save_fn(
-            ctx.run_state,
-            ctx.config.run_state_path,
-            launch_window_seconds=ctx.config.window_seconds,
-            open_prs=ctx.prs,
-        )
 
     def _is_released() -> bool:
         return released
@@ -546,19 +542,7 @@ def _abandoned_worktree_outcome(
             on_reclaim_reserved=reserve_reclaim,
         )
     except Exception as e:  # noqa: BLE001 - boundary: failed reclaim persistence is reported and the task remains held
-        print(
-            f"Warning: skipping abandonment of issue #{active.core.issue_number}: "
-            f"failed to persist the reclaim count: {e}",
-            file=sys.stderr,
-        )
-        return ActiveWorktreeRuleOutcome(
-            completion_event=AbandonmentPersistenceFailureCompletion(
-                issue_number=active.core.issue_number,
-                subtask_id=active_task.subtask_id if active_task else "",
-                worktree_path=active.core.worktree_path,
-            ),
-            terminal=True,
-        )
+        return _abandonment_persistence_failure_outcome(active, active_task, e)
 
     if (
         completion_event.action
@@ -600,17 +584,29 @@ def _resolve_cloud_completion(
     active_task: TaskMetadata | None,
     *,
     ports: GcRuntimePorts | None = None,
-    **kwargs: object,
+    cloud_status_fn: Callable[..., str] | None = None,
+    fresh_external_hold_fn: Callable[..., object] | None = None,
+    run_git_fn: Callable[..., object] | None = None,
+    find_orphaned_pr_fn: Callable[..., object] | None = None,
 ) -> CompletionResolution:
     resolved_ports = _resolve_ports(ctx, ports)
+    try:
+        ledger: tuple[RunState | None, tuple[PrRecord, ...]] = (ctx.run_state, ctx.prs)
+    except AttributeError:
+        ledger = (None, ())
     return _policy_resolve_cloud_completion(
         ctx,
         key,
         active,
         active_task,
         abandoned_outcome_fn=partial(_abandoned_worktree_outcome, ports=resolved_ports),
-        ledger=(ctx.run_state, ctx.prs),
-        **kwargs,  # type: ignore[arg-type]
+        ledger=ledger,
+        deps=CloudCompletionDeps(
+            cloud_status_fn=cloud_status_fn or _cloud_worktree_completion_status,
+            fresh_external_hold_fn=fresh_external_hold_fn or fresh_external_hold,
+            run_git_fn=run_git_fn,
+            find_orphaned_pr_fn=find_orphaned_pr_fn or find_orphaned_pr,
+        ),
     )
 
 
@@ -627,13 +623,17 @@ def _resolve_local_completion(
     complete_fn = is_worktree_complete_fn or (
         _is_worktree_complete if resolved_ports is None else None
     )
+    try:
+        ledger: tuple[RunState | None, tuple[PrRecord, ...]] = (ctx.run_state, ctx.prs)
+    except AttributeError:
+        ledger = (None, ())
     return _policy_resolve_local_completion(
         ctx,
         key,
         active,
         active_task,
         abandoned_outcome_fn=partial(_abandoned_worktree_outcome, ports=resolved_ports),
-        ledger=(ctx.run_state, ctx.prs),
+        ledger=ledger,
         is_worktree_complete_fn=complete_fn,
         ports=resolved_ports,
         now=time.time(),

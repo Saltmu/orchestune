@@ -744,7 +744,7 @@ class TestGcCycleCacheAndPriorMergeReverify:
     def test_cloud_completion_refreshes_pre_exit_absent_outcome(self, fake_forge):
         from dataclasses import replace
 
-        from orchestune.dispatch.gc import completion, rule_policy
+        from orchestune.dispatch.gc import completion, rule_chain
         from orchestune.dispatch.gc.rule_chain import _rule_not_needed
         from orchestune.ledger.active_records import ActiveWorktree
         from orchestune.outcome_record import OutcomeRecord
@@ -770,12 +770,12 @@ class TestGcCycleCacheAndPriorMergeReverify:
 
         with (
             patch.object(
-                rule_policy,
+                rule_chain,
                 "_cloud_worktree_completion_status",
                 return_value="completed",
             ),
             patch.object(
-                rule_policy,
+                rule_chain,
                 "fresh_external_hold",
                 return_value=None,
             ),

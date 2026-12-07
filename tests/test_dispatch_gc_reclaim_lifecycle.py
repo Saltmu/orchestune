@@ -904,9 +904,9 @@ class TestReclaimRecordReplacementIsDetected:
     def test_control_dirty_hold_replacement_is_detected(
         self, monkeypatch, tmp_path, fake_forge
     ):
-        from orchestune.dispatch.gc import rule_chain
+        from orchestune.dispatch.gc import rule_policy
 
         _scenario_dirty_hold(tmp_path / "clean", fake_forge)
-        monkeypatch.setattr(rule_chain, "replace", self._replacing(replace))
+        monkeypatch.setattr(rule_policy, "replace", self._replacing(replace))
         with expect_violation("P3B-RECLAIM-BUDGET-PRESERVED"):
             _scenario_dirty_hold(tmp_path / "faulty", fake_forge)

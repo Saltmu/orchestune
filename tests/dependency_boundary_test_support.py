@@ -199,7 +199,6 @@ PRODUCTION_EXCEPTIONS = frozenset(
                 ("_persist_and_confirm_completion", "run_state"),
                 ("_persist_and_confirm_completion", "prs"),
                 ("_release_entry", "run_state"),
-                ("_release_entry", "prs"),
                 ("_record_completed_worktree", "run_state"),
                 ("_reserve_reclaim", "run_state"),
                 ("_reserve_reclaim", "prs"),

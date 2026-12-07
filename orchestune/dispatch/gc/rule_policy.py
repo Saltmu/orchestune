@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -10,6 +11,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from orchestune.cycle_cache_contracts import CycleCachePort
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import (
+    AbandonmentPersistenceFailureCompletion,
+    ActiveReservationHold,
     DirtyWorktreeEscalatedCompletion,
     ForgeFailureCompletion,
     WorktreeCompletionHold,
@@ -42,6 +45,7 @@ from orchestune.dispatch.rules import ActiveWorktreeRuleOutcome, _RuleExecutionC
 from orchestune.infra.git_cli import run_git
 from orchestune.labels import StatusLabel
 from orchestune.ledger.active_lifecycle import has_completion_reservation
+from orchestune.ledger.completion_reservations import completion_handoff_matches_active
 from orchestune.ledger.recovery_receipts import (
     RELEASE_OPERATION,
     build_recovery_receipt,
@@ -49,6 +53,7 @@ from orchestune.ledger.recovery_receipts import (
 from orchestune.ledger.run_state import (
     ActiveWorktree,
     RunState,
+    TaskReclaimRecord,
     recovery_repository_id,
 )
 from orchestune.models import PrRecord
@@ -107,6 +112,16 @@ class CompletionResolution:
 
 
 @dataclass(frozen=True, slots=True)
+class CloudCompletionDeps:
+    """Optional collaborator overrides for cloud completion resolution."""
+
+    cloud_status_fn: Callable[..., str] | None = None
+    fresh_external_hold_fn: Callable[..., Any] | None = None
+    run_git_fn: Callable[..., Any] | None = None
+    find_orphaned_pr_fn: Callable[..., Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class CompletionResolutionDeps:
     """Optional collaborator overrides for completion resolution."""
 
@@ -145,13 +160,15 @@ def _has_not_needed_outcome(
     config: DispatcherConfig,
     *,
     cache: CycleCachePort | None = None,
+    fetch_outcome_fn: Callable[..., Any] | None = None,
 ) -> bool:
     if task is not None and StatusLabel.NOT_NEEDED in task.status_labels:
         return True
+    fetch_fn = fetch_outcome_fn or _fetch_outcome_for_active
     try:
-        lookup = _fetch_outcome_for_active(active, config.resolved_forge, cache=cache)
+        lookup = fetch_fn(active, config.resolved_forge, cache=cache)
     except TypeError:
-        lookup = _fetch_outcome_for_active(active, config.resolved_forge)
+        lookup = fetch_fn(active, config.resolved_forge)
     return (
         lookup.state is OutcomeLookupState.FOUND
         and lookup.record is not None
@@ -367,15 +384,15 @@ def _resolve_cloud_completion(
     active_task: TaskMetadata | None,
     *,
     abandoned_outcome_fn: AbandonedOutcomeFn,
-    ledger: tuple[RunState, tuple[PrRecord, ...]],
-    cloud_status_fn: Callable[..., str] | None = None,
-    fresh_external_hold_fn: Callable[..., Any] | None = None,
-    run_git_fn: Callable[..., Any] | None = None,
+    ledger: tuple[RunState | None, tuple[PrRecord, ...]],
+    deps: CloudCompletionDeps | None = None,
 ) -> CompletionResolution:
     run_state, prs = ledger
-    status_fn = cloud_status_fn or _cloud_worktree_completion_status
-    hold_fn = fresh_external_hold_fn or fresh_external_hold
-    git_fn = run_git_fn or run_git
+    resolved_deps = deps or CloudCompletionDeps()
+    status_fn = resolved_deps.cloud_status_fn or _cloud_worktree_completion_status
+    hold_fn = resolved_deps.fresh_external_hold_fn or fresh_external_hold
+    git_fn = resolved_deps.run_git_fn or run_git
+    orphan_fn = resolved_deps.find_orphaned_pr_fn or find_orphaned_pr
     failures: list[ForgeFailure] = []
     status = status_fn(active, ctx.config, failures)
     if status in ("abandoned", "completed"):
@@ -399,7 +416,7 @@ def _resolve_cloud_completion(
     if status == "pending" and prs:
         root = ctx.config.worktree_root.parent if ctx.config.worktree_root else None
         if (
-            find_orphaned_pr(active, prs, root, git_fn)
+            orphan_fn(active, prs, root, git_fn)
             and hold_fn(active, ctx.config, "completion", run_state) is None
         ):
             _notify_execution_exited(ctx, active.core.issue_number)
@@ -416,10 +433,12 @@ def _local_usage_limit_resolution(
     active: ActiveWorktree,
     active_task: TaskMetadata | None,
     *,
-    ledger: tuple[RunState, tuple[PrRecord, ...]],
+    ledger: tuple[RunState | None, tuple[PrRecord, ...]],
     now: float | None,
 ) -> CompletionResolution | None:
     run_state, prs = ledger
+    if run_state is None:
+        return None
     usage_limit = handle_usage_limit_exit(
         run_state,
         key,
@@ -443,7 +462,7 @@ def _resolve_local_completion(
     active_task: TaskMetadata | None,
     *,
     abandoned_outcome_fn: AbandonedOutcomeFn,
-    ledger: tuple[RunState, tuple[PrRecord, ...]],
+    ledger: tuple[RunState | None, tuple[PrRecord, ...]],
     is_worktree_complete_fn: Callable[..., bool] | None = None,
     ports: GcRuntimePorts | None = None,
     now: float | None = None,
@@ -637,10 +656,97 @@ def _finalize_completed_for_rule(
     return default_finalize_fn(completion_active, active_task, ctx.config, **common)
 
 
+def _update_hold_record(
+    ctx: _RuleExecutionContext,
+    active: ActiveWorktree,
+    *,
+    run_state: RunState,
+    persist_fn: Callable[[_RuleExecutionContext, str], None],
+) -> int:
+    """dirty worktreeの保留回数を記録・永続化して返す。"""
+    previous = run_state.task_reclaim_counts.get(active.core.issue_number)
+    hold_count = (previous.count if previous else 0) + 1
+    run_state.task_reclaim_counts[active.core.issue_number] = replace(
+        previous or TaskReclaimRecord(),
+        count=hold_count,
+        last_reclaimed_at=time.time(),
+    )
+    persist_fn(
+        ctx, f"the dirty-worktree hold count for issue #{active.core.issue_number}"
+    )
+    return hold_count
+
+
+def _active_reservation_outcome(
+    ctx: _RuleExecutionContext,
+    key: str,
+    active: ActiveWorktree,
+    active_task: TaskMetadata | None,
+    *,
+    run_state: RunState | None,
+    collect_confirmed_fn: Callable[..., ActiveWorktreeRuleOutcome],
+) -> ActiveWorktreeRuleOutcome | None:
+    if not has_completion_reservation(active) or run_state is None:
+        return None
+    if not completion_handoff_matches_active(run_state, active):
+        return ActiveWorktreeRuleOutcome(
+            completion_event=ActiveReservationHold(
+                issue_number=active.core.issue_number,
+                worktree_path=active.core.worktree_path,
+            ),
+            terminal=True,
+        )
+    return collect_confirmed_fn(
+        run_state, ctx.config, key, active, ctx.record_completion, active_task
+    )
+
+
+def _resolve_not_needed_completion_event(
+    ctx: _RuleExecutionContext,
+    active: ActiveWorktree,
+    active_task: TaskMetadata | None,
+    resolved_ports: GcRuntimePorts | None,
+    finalize_not_needed_fn: Callable[..., Any] | None,
+    default_finalize_fn: Callable[..., Any],
+) -> Any:
+    if finalize_not_needed_fn is not None:
+        return finalize_not_needed_fn(
+            active, active_task, ctx.config, ctx.not_needed_review_dispatcher
+        )
+    return default_finalize_fn(
+        active,
+        active_task,
+        ctx.config,
+        ctx.not_needed_review_dispatcher,
+        ports=resolved_ports,
+    )
+
+
+def _abandonment_persistence_failure_outcome(
+    active: ActiveWorktree,
+    active_task: TaskMetadata | None,
+    error: Exception,
+) -> ActiveWorktreeRuleOutcome:
+    print(
+        f"Warning: skipping abandonment of issue #{active.core.issue_number}: "
+        f"failed to persist the reclaim count: {error}",
+        file=sys.stderr,
+    )
+    return ActiveWorktreeRuleOutcome(
+        completion_event=AbandonmentPersistenceFailureCompletion(
+            issue_number=active.core.issue_number,
+            subtask_id=active_task.subtask_id if active_task else "",
+            worktree_path=active.core.worktree_path,
+        ),
+        terminal=True,
+    )
+
+
 __all__ = [
     "AbandonedOutcomeFn",
     "CompletionResolution",
     "CompletionResolutionDeps",
+    "_abandonment_persistence_failure_outcome",
     "_build_dirty_hold_event",
     "_can_confirm_terminal_completion",
     "_completion_forge_error_hold",
