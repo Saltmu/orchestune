@@ -44,11 +44,74 @@ FULL_FALLBACK_FILES: frozenset[str] = frozenset(
     }
 )
 
+QUINT_DEPENDENCY_TESTS: tuple[str, ...] = (
+    "tests/test_quint_dependency_replay.py",
+    "tests/test_dependency_liveness_stateful.py",
+    "tests/test_status_reconciliation_stateful.py",
+    "tests/test_status_events_stateful.py",
+    "tests/test_status_machine_stateful.py",
+)
+
+QUINT_DISPATCH_LOOP_TESTS: tuple[str, ...] = (
+    "tests/test_quint_dispatch_loop_replay.py",
+)
+
+QUINT_INTEGRATOR_TESTS: tuple[str, ...] = (
+    "tests/test_quint_integrator_attempt_replay.py",
+)
+
+QUINT_DISPATCH_GC_TESTS: tuple[str, ...] = ("tests/test_quint_dispatch_gc_replay.py",)
+
+QUINT_REQUIRED_TESTS: tuple[str, ...] = (
+    "tests/test_quint_dependency_replay.py",
+    "tests/test_quint_dispatch_loop_replay.py",
+    "tests/test_quint_integrator_attempt_replay.py",
+    "tests/test_quint_dispatch_gc_replay.py",
+    "tests/test_dependency_liveness_stateful.py",
+    "tests/test_status_reconciliation_stateful.py",
+    "tests/test_status_events_stateful.py",
+    "tests/test_status_machine_stateful.py",
+)
+
+# Evaluated in order per changed file; place specific file/subdir rules before broader prefixes.
+QUINT_DOMAIN_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (
+        ("specs/quint/integrator_attempt.qnt", "orchestune/integrator/"),
+        QUINT_INTEGRATOR_TESTS,
+    ),
+    (
+        ("specs/quint/dispatch_loop.qnt", "orchestune/dispatch/loop.py"),
+        QUINT_DISPATCH_LOOP_TESTS,
+    ),
+    (
+        (
+            "specs/quint/dependency_liveness.qnt",
+            "tests/fixtures/quint/",
+            "orchestune/dag/",
+            "orchestune/dependencies/",
+            "orchestune/ledger/",
+        ),
+        QUINT_DEPENDENCY_TESTS,
+    ),
+    (
+        (
+            "specs/quint/dispatch_gc.qnt",
+            "orchestune/dispatch/gc/",
+            "orchestune/dispatch/cycle/cache.py",
+            "orchestune/dispatch/locks.py",
+        ),
+        QUINT_DISPATCH_GC_TESTS,
+    ),
+    (("orchestune/dispatch/",), QUINT_REQUIRED_TESTS),
+    (("specs/",), QUINT_REQUIRED_TESTS),
+)
+
 QUINT_TRIGGER_PREFIXES: tuple[str, ...] = (
     "specs/",
     "orchestune/dag/",
     "orchestune/dependencies/",
     "orchestune/dispatch/",
+    "orchestune/integrator/",
     "orchestune/ledger/",
 )
 
@@ -64,15 +127,6 @@ QUINT_TRIGGER_EXACT: frozenset[str] = frozenset(
 QUINT_TRIGGER_TEST_GLOBS: tuple[str, ...] = (
     "tests/test_quint*.py",
     "tests/*stateful*.py",
-)
-
-QUINT_REQUIRED_TESTS: tuple[str, ...] = (
-    "tests/test_quint_dependency_replay.py",
-    "tests/test_quint_dispatch_loop_replay.py",
-    "tests/test_dependency_liveness_stateful.py",
-    "tests/test_status_reconciliation_stateful.py",
-    "tests/test_status_events_stateful.py",
-    "tests/test_status_machine_stateful.py",
 )
 
 SCRIPT_SKILL_TEST_GLOB_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -332,16 +386,33 @@ def _expand_impacted_modules(
     return expanded
 
 
-def _is_quint_triggered(changed_files: Sequence[str]) -> bool:
-    """Return True if any changed file triggers Quint replay."""
+def _matches_quint_trigger(rel: str, trigger: str) -> bool:
+    return rel.startswith(trigger) if trigger.endswith("/") else rel == trigger
+
+
+def _select_quint_tests(changed_files: Sequence[str]) -> tuple[bool, tuple[str, ...]]:
+    """Return (quint_required, domain_selected_tests) for changed files."""
+    triggered = False
+    matched: set[str] = set()
     for rel in changed_files:
         if rel in QUINT_TRIGGER_EXACT:
-            return True
-        if rel.startswith(QUINT_TRIGGER_PREFIXES):
-            return True
+            triggered = True
+            matched.update(QUINT_REQUIRED_TESTS)
+            continue
         if any(fnmatch.fnmatch(rel, pat) for pat in QUINT_TRIGGER_TEST_GLOBS):
-            return True
-    return False
+            triggered = True
+            continue
+        for triggers, tests in QUINT_DOMAIN_RULES:
+            if any(_matches_quint_trigger(rel, trig) for trig in triggers):
+                triggered = True
+                matched.update(tests)
+                break
+    return triggered, tuple(sorted(matched))
+
+
+def _is_quint_triggered(changed_files: Sequence[str]) -> bool:
+    """Return True if any changed file triggers Quint replay."""
+    return _select_quint_tests(changed_files)[0]
 
 
 def _collect_script_skill_tests(
@@ -429,7 +500,7 @@ def select_impacted_tests(worktree_root: Path, base_sha: str) -> SelectionResult
         worktree_root, changed_files, git_error
     )
     fallback_to_full = bool(fallback_reasons)
-    quint_required = _is_quint_triggered(changed_files)
+    quint_required, quint_tests = _select_quint_tests(changed_files)
 
     selected: set[str] = _collect_script_skill_tests(worktree_root, changed_files)
     needs_scan, scan_orchestune = _needs_ast_scan(changed_files)
@@ -447,10 +518,9 @@ def select_impacted_tests(worktree_root: Path, base_sha: str) -> SelectionResult
             and (worktree_root / rel).is_file()
         ):
             selected.add(rel)
-    if quint_required:
-        for q_test in QUINT_REQUIRED_TESTS:
-            if (worktree_root / q_test).is_file():
-                selected.add(q_test)
+    for q_test in quint_tests:
+        if (worktree_root / q_test).is_file():
+            selected.add(q_test)
 
     selected_tests = tuple(sorted(selected))
     all_tests = tuple(sorted(set(contract_tests) | selected))

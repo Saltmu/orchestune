@@ -230,7 +230,7 @@ if ($RequestedMode -eq "fast" -or $RequestedMode -eq "pre-push") {
     $HasQuintTest = (@($SelectedTests | Where-Object { [System.IO.Path]::GetFileName($_) -like "test_quint*" }).Count -gt 0)
     $HasReplayTest = (@($SelectedTests | Where-Object { [System.IO.Path]::GetFileName($_) -eq "test_quint_dependency_replay.py" }).Count -gt 0)
     $QuintRequired = ([bool]$SelectionData.quint_required) -or $HasQuintTest
-    $QuintSummaryRequired = ([bool]$SelectionData.quint_required) -or $HasReplayTest
+    $QuintSummaryRequired = $HasReplayTest
     if ([bool]$SelectionData.fallback_to_full) {
         $ReasonText = (@($SelectionData.fallback_reasons) -join "; ")
         if ($RequestedMode -eq "pre-push") {
@@ -312,10 +312,10 @@ $CoverageEnforced = $false
 try {
     $env:PYTHONWARNDEFAULTENCODING = "1"
     if ($EffectiveMode -eq "full") {
-        uv run pytest @PytestWorkerArgs --ignore=tests/e2e --ignore=tests/test_quint_dependency_replay.py --ignore=tests/test_quint_dispatch_loop_replay.py --ignore=tests/test_dependency_liveness_stateful.py --ignore=tests/test_status_reconciliation_stateful.py --ignore=tests/test_status_events_stateful.py --ignore=tests/test_status_machine_stateful.py --cov=orchestune --cov-branch --cov-fail-under=90 --cov-report=term-missing:skip-covered
+        uv run pytest @PytestWorkerArgs --ignore=tests/e2e --ignore=tests/test_quint_dependency_replay.py --ignore=tests/test_quint_dispatch_loop_replay.py --ignore=tests/test_quint_integrator_attempt_replay.py --ignore=tests/test_quint_dispatch_gc_replay.py --ignore=tests/test_dependency_liveness_stateful.py --ignore=tests/test_status_reconciliation_stateful.py --ignore=tests/test_status_events_stateful.py --ignore=tests/test_status_machine_stateful.py --cov=orchestune --cov-branch --cov-fail-under=90 --cov-report=term-missing:skip-covered
         $PytestExitCode = $LASTEXITCODE
         if ($PytestExitCode -eq 0) {
-            uv run pytest @PytestWorkerArgs --no-cov tests/test_quint_dependency_replay.py tests/test_quint_dispatch_loop_replay.py tests/test_dependency_liveness_stateful.py tests/test_status_reconciliation_stateful.py tests/test_status_events_stateful.py tests/test_status_machine_stateful.py tests/e2e
+            uv run pytest @PytestWorkerArgs --no-cov tests/test_quint_dependency_replay.py tests/test_quint_dispatch_loop_replay.py tests/test_quint_integrator_attempt_replay.py tests/test_quint_dispatch_gc_replay.py tests/test_dependency_liveness_stateful.py tests/test_status_reconciliation_stateful.py tests/test_status_events_stateful.py tests/test_status_machine_stateful.py tests/e2e
             $PytestExitCode = $LASTEXITCODE
         }
         $CoverageEnforced = $true

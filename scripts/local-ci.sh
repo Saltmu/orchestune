@@ -214,7 +214,7 @@ fb = str(bool(data["fallback_to_full"])).lower()
 has_quint_test = any(Path(t).name.startswith("test_quint") for t in data["all_tests"])
 has_replay_test = any(Path(t).name == "test_quint_dependency_replay.py" for t in data["all_tests"])
 qr = str(bool(data["quint_required"]) or has_quint_test).lower()
-qsr = str(bool(data["quint_required"]) or has_replay_test).lower()
+qsr = str(has_replay_test).lower()
 print(f"FALLBACK_TO_FULL={fb}")
 print(f"QUINT_REQUIRED={qr}")
 print(f"QUINT_SUMMARY_REQUIRED={qsr}")
@@ -307,8 +307,8 @@ echo "[5/7] Running tests (mode=${EFFECTIVE_CI_MODE})..."
     PYTEST_WORKER_ARGS+=("-n" "${ORCHESTUNE_TEST_WORKERS}")
   fi
   if [ "${EFFECTIVE_CI_MODE}" = "full" ]; then
-    PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --ignore=tests/e2e --ignore=tests/test_quint_dependency_replay.py --ignore=tests/test_quint_dispatch_loop_replay.py --ignore=tests/test_dependency_liveness_stateful.py --ignore=tests/test_status_reconciliation_stateful.py --ignore=tests/test_status_events_stateful.py --ignore=tests/test_status_machine_stateful.py --cov=orchestune --cov-branch --cov-fail-under=90 --cov-report=term-missing
-    PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --no-cov tests/test_quint_dependency_replay.py tests/test_quint_dispatch_loop_replay.py tests/test_dependency_liveness_stateful.py tests/test_status_reconciliation_stateful.py tests/test_status_events_stateful.py tests/test_status_machine_stateful.py tests/e2e
+    PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --ignore=tests/e2e --ignore=tests/test_quint_dependency_replay.py --ignore=tests/test_quint_dispatch_loop_replay.py --ignore=tests/test_quint_integrator_attempt_replay.py --ignore=tests/test_quint_dispatch_gc_replay.py --ignore=tests/test_dependency_liveness_stateful.py --ignore=tests/test_status_reconciliation_stateful.py --ignore=tests/test_status_events_stateful.py --ignore=tests/test_status_machine_stateful.py --cov=orchestune --cov-branch --cov-fail-under=90 --cov-report=term-missing
+    PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --no-cov tests/test_quint_dependency_replay.py tests/test_quint_dispatch_loop_replay.py tests/test_quint_integrator_attempt_replay.py tests/test_quint_dispatch_gc_replay.py tests/test_dependency_liveness_stateful.py tests/test_status_reconciliation_stateful.py tests/test_status_events_stateful.py tests/test_status_machine_stateful.py tests/e2e
   else
     PYTHONWARNDEFAULTENCODING=1 uv run pytest ${PYTEST_WORKER_ARGS[@]+"${PYTEST_WORKER_ARGS[@]}"} --no-cov ${SELECTED_TEST_ARRAY[@]+"${SELECTED_TEST_ARRAY[@]}"}
   fi
