@@ -438,13 +438,12 @@ def _replay_timeout_step(
     events: list[ExecutionEvent],
     step_idx: int,
 ) -> None:
+    if cur["phase"] == "merged":
+        return
     result = str(cur["resultStatus"])
-    if result not in {
-        "execution_timed_out",
-        "execution_retry_exhausted",
-        "execution_cleanup_failed",
-        "execution_indeterminate",
-    }:
+    timed_out = int(cur["retryCount"]) > int(prev["retryCount"])
+    unconfirmed = result in {"execution_cleanup_failed", "execution_indeterminate"}
+    if not timed_out and not unconfirmed:
         return
     failure = ExecutionFailure(
         cause=ExecutionFailureCause.CI_TIMEOUT,
@@ -563,6 +562,14 @@ def _replay_parent_cas_step(
             "quint-integrator-attempt",
             escalated == bool(cur["parentBlockedHuman"]),
             f"CAS human escalation mismatch: prod={escalated} model={cur['parentBlockedHuman']}",
+        )
+        marker_present = _PARENT_BRANCH_STALE_LABEL in forge.get_issue_labels(
+            PARENT_ISSUE
+        )
+        require(
+            "quint-integrator-attempt",
+            marker_present == bool(cur["staleMarkerSet"]),
+            f"CAS stale marker mismatch: prod={marker_present} model={cur['staleMarkerSet']}",
         )
         return
     non_cas = subprocess.CalledProcessError(

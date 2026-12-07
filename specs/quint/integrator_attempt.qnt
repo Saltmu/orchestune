@@ -147,7 +147,7 @@ module integrator_attempt {
         sideEffectState' = "none",
         childStatus' = childStatus,
         parentBlockedHuman' = parentBlockedHuman,
-        resultStatus' = resultStatus,
+        resultStatus' = "none",
       } else if (outcome == "ci_fail") all {
         phase' = "stopped",
         mergedApplied' = mergedApplied,
@@ -225,7 +225,7 @@ module integrator_attempt {
         resultStatus' = "parent_branch_advanced",
         if (staleMarkerSet) all {
           phase' = "blocked_human",
-          staleMarkerSet' = true,
+          staleMarkerSet' = false,
           parentBlockedHuman' = true,
         } else all {
           phase' = "merged",
@@ -357,7 +357,7 @@ module integrator_attempt {
   val reachedConsecutiveCasEscalatesToHuman =
     phase == "blocked_human"
     and parentCasRejected
-    and staleMarkerSet
+    and not(staleMarkerSet)
     and resultStatus == "parent_branch_advanced"
 
   val reachedUnconfirmedRollbackHold =

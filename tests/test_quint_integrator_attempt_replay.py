@@ -135,3 +135,73 @@ def test_fault_control_detects_unconfirmed_rollback_marked_safe(
         ContractViolation, match="unconfirmed rollback/write must not be safe"
     ):
         replay_integrator_attempt_trace(trace)
+
+
+def test_replay_allows_successful_retry_after_two_safe_timeouts() -> None:
+    """Two safe timeouts followed by a passing run_merge_and_ci must replay cleanly."""
+    trace = _synthetic_trace(
+        [
+            ("init", {"canonicalState": "present"}),
+            ("resolve_branch", {"phase": "resolved", "resolvedOk": True}),
+            (
+                "run_merge_and_ci",
+                {
+                    "phase": "resolved",
+                    "retryCount": 1,
+                    "resultStatus": "execution_timed_out",
+                },
+            ),
+            (
+                "run_merge_and_ci",
+                {
+                    "phase": "resolved",
+                    "retryCount": 2,
+                    "resultStatus": "execution_timed_out",
+                },
+            ),
+            (
+                "run_merge_and_ci",
+                {
+                    "phase": "merged",
+                    "mergedApplied": True,
+                    "retryCount": 2,
+                    "resultStatus": "none",
+                },
+            ),
+        ]
+    )
+    replay_integrator_attempt_trace(trace)
+
+
+def test_replay_verifies_stale_marker_cleared_after_consecutive_cas_escalation() -> (
+    None
+):
+    """Second consecutive CAS rejection escalates and clears the parent stale marker."""
+    trace = _synthetic_trace(
+        [
+            ("init", {"canonicalState": "present"}),
+            ("resolve_branch", {"phase": "resolved", "resolvedOk": True}),
+            ("run_merge_and_ci", {"phase": "merged", "mergedApplied": True}),
+            (
+                "push_parent_cas",
+                {
+                    "phase": "merged",
+                    "parentCasRejected": True,
+                    "staleMarkerSet": True,
+                    "parentBlockedHuman": False,
+                    "resultStatus": "parent_branch_advanced",
+                },
+            ),
+            (
+                "push_parent_cas",
+                {
+                    "phase": "blocked_human",
+                    "parentCasRejected": True,
+                    "staleMarkerSet": False,
+                    "parentBlockedHuman": True,
+                    "resultStatus": "parent_branch_advanced",
+                },
+            ),
+        ]
+    )
+    replay_integrator_attempt_trace(trace)
