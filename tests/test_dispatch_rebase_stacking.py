@@ -11,12 +11,14 @@ from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
+import orchestune.dispatch.phase.rebase as phase_rebase
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import WorktreeCompletion
 from orchestune.dispatch.cycle.run import run_dispatch_cycle
 from orchestune.dispatch.targets import DispatchHandle
 from orchestune.ledger.run_state import RunState, load_run_state
 from orchestune.models import PrRecord
+from tests.dispatch_io_ports_support import FakeGitBranchPort
 from tests.dispatch_test_support import (
     make_footprint_issue as _issue,
 )
@@ -81,10 +83,12 @@ class TestBranchStacking:
 
         with (
             patch.object(fake_forge, "list_issues_by_label") as mock_list,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=["origin/task/issue-1-task-1"],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort(
+                    remote_branches=["origin/task/issue-1-task-1"]
+                ).list_remote_branches,
             ),
             patch.object(
                 fake_forge,
@@ -228,10 +232,12 @@ class TestBranchStacking:
 
         with (
             patch.object(fake_forge, "list_issues_by_label") as mock_list,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=["origin/task/issue-1-task-1"],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort(
+                    remote_branches=["origin/task/issue-1-task-1"]
+                ).list_remote_branches,
             ),
             patch.object(
                 fake_forge,
@@ -348,10 +354,12 @@ class TestBranchStacking:
 
         with (
             patch.object(fake_forge, "list_issues_by_label") as mock_list,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=["origin/task/issue-1-task-1"],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort(
+                    remote_branches=["origin/task/issue-1-task-1"]
+                ).list_remote_branches,
             ),
             patch.object(
                 fake_forge,
@@ -472,10 +480,12 @@ class TestBranchStacking:
         with (
             patch.object(fake_forge, "list_issues_by_label") as mock_list,
             patch("orchestune.dispatch.rebase.is_process_alive", return_value=False),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=["origin/task/issue-1-task-1"],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort(
+                    remote_branches=["origin/task/issue-1-task-1"]
+                ).list_remote_branches,
             ),
             patch.object(
                 fake_forge,
@@ -558,13 +568,15 @@ class TestBranchStacking:
 
         with (
             patch.object(fake_forge, "list_issues_by_label") as mock_list,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[
-                    "origin/task/issue-1-task-1",
-                    "origin/task/issue-2-task-2",
-                ],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort(
+                    remote_branches=[
+                        "origin/task/issue-1-task-1",
+                        "origin/task/issue-2-task-2",
+                    ]
+                ).list_remote_branches,
             ),
             patch.object(
                 fake_forge,
@@ -667,13 +679,15 @@ class TestBranchStacking:
 
         with (
             patch.object(fake_forge, "list_issues_by_label") as mock_list,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[
-                    "origin/task/issue-1-task-1",
-                    "origin/task/issue-2-task-2",
-                ],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort(
+                    remote_branches=[
+                        "origin/task/issue-1-task-1",
+                        "origin/task/issue-2-task-2",
+                    ]
+                ).list_remote_branches,
             ),
             patch.object(
                 fake_forge,
@@ -824,10 +838,12 @@ class TestBranchStacking:
                 ),
             ),
             patch("orchestune.dispatch.rebase.is_process_alive", return_value=False),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=["origin/task/issue-1-task-1"],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort(
+                    remote_branches=["origin/task/issue-1-task-1"]
+                ).list_remote_branches,
             ),
             patch.object(
                 fake_forge,
@@ -951,10 +967,12 @@ class TestBranchStacking:
                     [issue_a, issue_b] if label == "status:in-progress" else []
                 ),
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=["origin/task/issue-1-task-1"],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort(
+                    remote_branches=["origin/task/issue-1-task-1"]
+                ).list_remote_branches,
             ),
             patch.object(
                 fake_forge,

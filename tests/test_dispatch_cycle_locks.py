@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 
 import orchestune.dispatch.cycle.run as cycle_run
+import orchestune.dispatch.phase.rebase as phase_rebase
 from orchestune.branch_naming import build_task_branch_name
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.run import run_dispatch_cycle
@@ -20,6 +21,7 @@ from orchestune.dispatch.phase.rebase import (
     _apply_external_lock_sync,
     _is_base_or_parent_branch,
     _sync_external_locks,
+    ensure_parent_branch_ready,
 )
 from orchestune.dispatch.phase.rebase import (
     _decide_external_lock_sync as _decide_external_lock_sync_impl,
@@ -34,6 +36,7 @@ from orchestune.ledger.run_state import (
     RunState,
 )
 from orchestune.models import PrRecord
+from tests.dispatch_io_ports_support import FakeGitBranchPort
 from tests.dispatch_lock_test_support import LockDependencyTestView
 from tests.dispatch_test_support import (
     flat_active_worktree,
@@ -49,12 +52,13 @@ from tests.dispatch_test_support import save_locked_run_state as save_run_state
 pytestmark = pytest.mark.integration
 
 
-def _decide_external_lock_sync(tasks_by_issue, prs, run_state):
+def _decide_external_lock_sync(tasks_by_issue, prs, run_state, *, branch_port=None):
     return _decide_external_lock_sync_impl(
         tasks_by_issue,
         prs,
         run_state,
         view=LockDependencyTestView.from_tasks(list(tasks_by_issue.values())),
+        branch_port=branch_port,
     )
 
 
@@ -83,22 +87,18 @@ def test_sync_completed_dependency_unlock_uses_config_and_existing_apply(
         forge=fake_forge,
         events_log_path=tmp_path / "events.jsonl",
     )
-    with (
-        patch(
-            "orchestune.dispatch.phase.rebase.list_remote_branches",
-            return_value=["origin/" + branch],
-        ),
-        patch(
-            "orchestune.dispatch.phase.rebase.branch_changed_files", return_value=None
-        ),
-        patch("orchestune.dispatch.phase.rebase._notify_external_locks") as notify,
-    ):
+    port = FakeGitBranchPort(
+        remote_branches=["origin/" + branch],
+        changed_files={("origin/" + branch, "origin/main"): None},
+    )
+    with patch("orchestune.dispatch.phase.rebase._notify_external_locks") as notify:
         result = _sync_external_locks(
             {1: task, 2: dep},
             [],
             RunState(),
             config,
             view=LockDependencyTestView.from_tasks([dep, task]),
+            branch_port=port,
         )
     assert result.to_unlock == [task]
     fake_forge.get_current_branch_tip_sha_if_merged_into.assert_called_once_with(
@@ -158,28 +158,16 @@ class TestDecideExternalLockSync:
 
     def test_no_bare_branches_means_no_locks(self):
         run_state = RunState(active_worktrees={})
-        with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
-            ),
-        ):
-            result = _decide_external_lock_sync({}, [], run_state)
+        port = FakeGitBranchPort(remote_branches=[])
+        result = _decide_external_lock_sync({}, [], run_state, branch_port=port)
         assert result.to_lock == []
         assert result.to_unlock == []
 
     def test_ignores_invalid_remote_branch_name(self):
         run_state = RunState(active_worktrees={})
         task = _task(issue_number=1, footprint=("src/foo.py",))
-        with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=["origin/feature/foo@bar"],
-            ),
-        ):
-            result = _decide_external_lock_sync({1: task}, [], run_state)
+        port = FakeGitBranchPort(remote_branches=["origin/feature/foo@bar"])
+        result = _decide_external_lock_sync({1: task}, [], run_state, branch_port=port)
         assert result.to_lock == []
         assert result.to_unlock == []
 
@@ -197,21 +185,13 @@ class TestDecideExternalLockSync:
             footprint=("src/bar.py",),
             status_labels=("status:queued",),
         )
-        with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=["origin/feat/x"],
-            ),
-            patch(
-                "orchestune.dispatch.phase.rebase.branch_changed_files",
-                autospec=True,
-                return_value=None,
-            ),
-        ):
-            result = _decide_external_lock_sync(
-                {1: locked_task, 2: queued_task}, [], run_state
-            )
+        port = FakeGitBranchPort(
+            remote_branches=["origin/feat/x"],
+            changed_files={("origin/feat/x", "origin/main"): None},
+        )
+        result = _decide_external_lock_sync(
+            {1: locked_task, 2: queued_task}, [], run_state, branch_port=port
+        )
         assert result.to_unlock == []
         assert [t.issue_number for t in result.to_lock] == [2]
 
@@ -224,17 +204,13 @@ class TestDecideExternalLockSync:
         ロックされないことを確認する。"""
         run_state = RunState(active_worktrees={})
         queued_task = _task(issue_number=2, footprint=("src/shared.py",))
-        with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=["origin/parent/issue-181"],
-            ),
-            patch(
-                "orchestune.dispatch.phase.rebase.branch_changed_files", autospec=True
-            ) as mock_branch_files,
-        ):
-            result = _decide_external_lock_sync({2: queued_task}, [], run_state)
+        port = FakeGitBranchPort(remote_branches=["origin/parent/issue-181"])
+        with patch.object(
+            port, "branch_changed_files", wraps=port.branch_changed_files
+        ) as mock_branch_files:
+            result = _decide_external_lock_sync(
+                {2: queued_task}, [], run_state, branch_port=port
+            )
         mock_branch_files.assert_not_called()
         assert result.to_lock == []
         assert result.to_unlock == []
@@ -339,16 +315,18 @@ class TestRunDispatchCycleBranchNormalization:
         mock_list = fake_forge.list_issues_by_label
         fake_forge.list_open_prs.reset_mock(side_effect=True)
         fake_forge.list_open_prs.return_value = []
+        port = FakeGitBranchPort(
+            remote_branches=["origin/claude/issue-1-task-a"],
+            changed_files={
+                ("origin/claude/issue-1-task-a", "origin/main"): ["src/shared.py"]
+            },
+        )
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=["origin/claude/issue-1-task-a"],
+            patch.object(
+                phase_rebase, "list_remote_branches", port.list_remote_branches
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.branch_changed_files",
-                autospec=True,
-                return_value=["src/shared.py"],
+            patch.object(
+                phase_rebase, "branch_changed_files", port.branch_changed_files
             ),
             _patch_gc_process_alive(return_value=True),
             patch(
@@ -384,14 +362,13 @@ class TestRunDispatchCycleBranchNormalization:
         fake_forge.list_open_prs.return_value = [
             PrRecord(number=1, head_ref="feature/foo", changed_files=("src/x.py",))
         ]
+        port = FakeGitBranchPort(remote_branches=["origin/feature/foo"])
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=["origin/feature/foo"],
+            patch.object(
+                phase_rebase, "list_remote_branches", port.list_remote_branches
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.branch_changed_files", autospec=True
+            patch.object(
+                phase_rebase, "branch_changed_files", wraps=port.branch_changed_files
             ) as mock_branch_files,
         ):
             run_dispatch_cycle(config)
@@ -423,14 +400,13 @@ class TestRunDispatchCycleBranchNormalization:
         mock_list = fake_forge.list_issues_by_label
         fake_forge.list_open_prs.reset_mock(side_effect=True)
         fake_forge.list_open_prs.return_value = []
+        port = FakeGitBranchPort(remote_branches=["origin/parent/issue-181"])
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=["origin/parent/issue-181"],
+            patch.object(
+                phase_rebase, "list_remote_branches", port.list_remote_branches
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.branch_changed_files", autospec=True
+            patch.object(
+                phase_rebase, "branch_changed_files", wraps=port.branch_changed_files
             ) as mock_branch_files,
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -462,16 +438,18 @@ class TestRunDispatchCycleBranchNormalization:
         mock_list = fake_forge.list_issues_by_label
         fake_forge.list_open_prs.reset_mock(side_effect=True)
         fake_forge.list_open_prs.return_value = []
+        port = FakeGitBranchPort(
+            remote_branches=["origin/someone-elses-branch"],
+            changed_files={
+                ("origin/someone-elses-branch", "origin/main"): ["src/shared.py"]
+            },
+        )
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=["origin/someone-elses-branch"],
+            patch.object(
+                phase_rebase, "list_remote_branches", port.list_remote_branches
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.branch_changed_files",
-                autospec=True,
-                return_value=["src/shared.py"],
+            patch.object(
+                phase_rebase, "branch_changed_files", port.branch_changed_files
             ),
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -1005,3 +983,26 @@ class TestExecuteCycleLockSplit:
         assert final_state.active_worktrees["1"].core.base_branch == "parent/issue-100"
         assert final_state.active_worktrees["1"].launch.pid == 4_200_666
         assert final_state.active_worktrees["1"].launch.launch_phase == "launched"
+
+
+def test_ensure_parent_branch_ready_uses_injected_branch_port(tmp_path, fake_forge):
+    from orchestune.issue_parsing import PARENT_MARKER
+    from orchestune.models import IssueRecord
+
+    fake_forge.get_issue.return_value = IssueRecord(
+        number=181,
+        title="[EPIC] Parent",
+        body=f"body\n{PARENT_MARKER}\n",
+        labels=(),
+        created_at="",
+    )
+    config = DispatcherConfig(
+        parent_issue_number=181,
+        apply=True,
+        forge=fake_forge,
+        events_log_path=tmp_path / "events.jsonl",
+    )
+    port = FakeGitBranchPort()
+    ensure_parent_branch_ready(config, branch_port=port)
+    assert port.ensured_parent_branches == [(181, None)]
+    assert "origin/parent/issue-181" in port.remote_branches

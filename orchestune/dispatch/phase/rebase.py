@@ -12,6 +12,7 @@ import re
 import time
 from collections import OrderedDict
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING
 
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.locks import (
@@ -38,6 +39,9 @@ from orchestune.ledger.run_state import MAX_PENDING_LOCK_RELEASE_NOTICES, RunSta
 from orchestune.lock_contracts import CompletedDependencyBranchEvidence
 from orchestune.models import PrRecord
 from orchestune.task_metadata import TaskMetadata
+
+if TYPE_CHECKING:
+    from orchestune.dispatch.io_ports import GitBranchPort
 
 logger = logging.getLogger(__name__)
 
@@ -69,14 +73,23 @@ def _resolve_ref_shas(refs: Sequence[str]) -> dict[str, str]:
 
 
 def _cached_branch_changed_files(
-    branch: str, origin_main_sha: str | None, branch_sha: str | None
+    branch: str,
+    origin_main_sha: str | None,
+    branch_sha: str | None,
+    *,
+    branch_port: GitBranchPort | None = None,
 ) -> tuple[str, ...] | None:
     if origin_main_sha and branch_sha:
         key = (branch, origin_main_sha, branch_sha)
         if key in _BRANCH_CHANGED_FILES_CACHE:
             _BRANCH_CHANGED_FILES_CACHE.move_to_end(key)
             return _BRANCH_CHANGED_FILES_CACHE[key]
-    changed_files = branch_changed_files(branch)
+    changed_files_fn = (
+        branch_port.branch_changed_files
+        if branch_port is not None
+        else branch_changed_files
+    )
+    changed_files = changed_files_fn(branch)
     if changed_files is None:
         return None
     result = tuple(changed_files)
@@ -144,6 +157,8 @@ def _confirmed_completed_issue_numbers(
 
 def _collect_remote_branch_footprints(
     bare_branches: Sequence[str],
+    *,
+    branch_port: GitBranchPort | None = None,
 ) -> list[tuple[str, tuple[str, ...] | None]]:
     # #245: 差分取得不能(None)はtupleへ潰さずそのまま渡し、
     # scan_external_locks側でfail closed（lock維持・新規lock）に判定させる。
@@ -154,7 +169,12 @@ def _collect_remote_branch_footprints(
     return [
         (
             _strip_remote_prefix(branch),
-            _cached_branch_changed_files(branch, origin_main_sha, ref_shas.get(branch)),
+            _cached_branch_changed_files(
+                branch,
+                origin_main_sha,
+                ref_shas.get(branch),
+                branch_port=branch_port,
+            ),
         )
         for branch in bare_branches
     ]
@@ -168,6 +188,7 @@ def _decide_external_lock_sync(
     view: LockDependencyView,
     forge: Forge | None = None,
     parent_issue_number: int | None = None,
+    branch_port: GitBranchPort | None = None,
 ) -> ExternalLockScanResult:
     """githubからの読み取り(list_remote_branches/branch_changed_files)と
     scan_external_locksの純粋計算のみを行い、ラベルの書き込みは行わない。
@@ -176,7 +197,11 @@ def _decide_external_lock_sync(
     引き継ぐ。実運用(`_sync_external_locks`)からは`CycleContext`自身が渡され、
     `resolve_all_dependencies`はここでは再実行しない。
     """
-    remote_branch_names = list_remote_branches()
+    remote_branch_names = (
+        branch_port.list_remote_branches()
+        if branch_port is not None
+        else list_remote_branches()
+    )
     active_branches = [aw.core.branch for aw in run_state.active_worktrees.values()]
     pr_head_refs = {pr.head_ref for pr in prs}
     bare_branches = [
@@ -186,7 +211,9 @@ def _decide_external_lock_sync(
         and _strip_remote_prefix(b) not in active_branches
         and not _is_base_or_parent_branch(b)
     ]
-    remote_branch_footprints = _collect_remote_branch_footprints(bare_branches)
+    remote_branch_footprints = _collect_remote_branch_footprints(
+        bare_branches, branch_port=branch_port
+    )
     all_tasks = list(tasks_by_issue.values())
     completed_issue_numbers = _confirmed_completed_issue_numbers(all_tasks, view)
     evidence_tasks = [
@@ -325,6 +352,7 @@ def _sync_external_locks(
     config: DispatcherConfig,
     *,
     view: LockDependencyView,
+    branch_port: GitBranchPort | None = None,
 ) -> ExternalLockScanResult:
     """decide+applyの薄いラッパー（呼び出し互換のため維持）。"""
     completed_issue_numbers = _confirmed_completed_issue_numbers(
@@ -337,6 +365,7 @@ def _sync_external_locks(
         view=view,
         forge=config.resolved_forge,
         parent_issue_number=config.parent_issue_number,
+        branch_port=branch_port,
     )
     _apply_external_lock_sync(
         lock_result,
@@ -347,7 +376,11 @@ def _sync_external_locks(
     return lock_result
 
 
-def ensure_parent_branch_ready(config: DispatcherConfig) -> None:
+def ensure_parent_branch_ready(
+    config: DispatcherConfig,
+    *,
+    branch_port: GitBranchPort | None = None,
+) -> None:
     """対象IssueがEPICとして正しい構造を持つことを
     検証した上で、対応する`parent/issue-<N>`ブランチが存在することを保証する。
 
@@ -370,4 +403,9 @@ def ensure_parent_branch_ready(config: DispatcherConfig) -> None:
             "body); refusing to create/reuse "
             f"'parent/issue-{config.parent_issue_number}'."
         )
-    ensure_parent_branch(config.parent_issue_number)
+    ensure_fn = (
+        branch_port.ensure_parent_branch
+        if branch_port is not None
+        else ensure_parent_branch
+    )
+    ensure_fn(config.parent_issue_number)

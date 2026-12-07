@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+import orchestune.dispatch.phase.rebase as phase_rebase
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.run import run_dispatch_cycle
 from orchestune.dispatch.gc import zombies
@@ -19,7 +20,7 @@ from orchestune.ledger.run_state import (
     load_run_state,
 )
 from tests.dispatch_gc_test_support import _issue
-from tests.dispatch_io_ports_support import FakeGcRuntimePorts
+from tests.dispatch_io_ports_support import FakeGcRuntimePorts, FakeGitBranchPort
 from tests.dispatch_test_support import flat_active_worktree
 from tests.dispatch_test_support import save_locked_run_state as save_run_state
 
@@ -61,10 +62,10 @@ class TestGC:
 
         with (
             patch.object(fake_forge, "list_issues_by_label") as mock_list,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch.object(fake_forge, "list_open_prs", return_value=[]),
             # 完了判定によるdirty-worktree保留とは分離し、GC回収自体を検証する。
@@ -150,10 +151,10 @@ class TestGC:
 
         with (
             patch.object(fake_forge, "list_issues_by_label") as mock_list,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch.object(fake_forge, "list_open_prs", return_value=[]),
             # 完了判定によるdirty-worktree保留とは分離し、GC回収自体を検証する。
@@ -229,10 +230,10 @@ class TestGC:
 
         with (
             patch.object(fake_forge, "list_issues_by_label") as mock_list,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch.object(fake_forge, "list_open_prs", return_value=[]),
             patch(
@@ -305,10 +306,10 @@ class TestGC:
 
         with (
             patch.object(fake_forge, "list_issues_by_label") as mock_list,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch.object(fake_forge, "list_open_prs", return_value=[]),
             patch(
@@ -377,10 +378,10 @@ class TestGC:
 
         with (
             patch.object(fake_forge, "list_issues_by_label") as mock_list,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch.object(fake_forge, "list_open_prs", return_value=[]),
             # 完了判定によるdirty-worktree保留とは分離し、GC失敗時の保護を検証する。

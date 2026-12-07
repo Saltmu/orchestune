@@ -45,7 +45,7 @@
     "orchestune.dispatch.locks": 2,
     "orchestune.dispatch.locks.subprocess": 8,
     "orchestune.dispatch.phase.gc.time": 32,
-    "orchestune.dispatch.phase.rebase": 117,
+    "orchestune.dispatch.phase.rebase": 8,
     "orchestune.dispatch.phase.scheduling": 4,
     "orchestune.dispatch.postcycle": 3,
     "orchestune.dispatch.pre_scheduling_integration": 44,
@@ -124,6 +124,6 @@
     "orchestune.worktree_ops.preparation": 46,
     "orchestune.worktree_ops.temp_branches": 3
   },
-  "total": 1651,
+  "total": 1542,
   "version": 1
 }

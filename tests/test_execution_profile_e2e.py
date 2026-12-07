@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import pytest
 
+import orchestune.dispatch.phase.rebase as phase_rebase
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.run import run_dispatch_cycle
 from orchestune.dispatch.execution_profiles import (
@@ -45,6 +46,7 @@ from orchestune.outcome_record import OutcomeRecord
 from orchestune.provisioning.flow import provision_issues
 from orchestune.task_metadata import TaskMetadata
 from tests.conftest import FakeForge
+from tests.dispatch_io_ports_support import FakeGitBranchPort
 
 pytestmark = pytest.mark.integration
 
@@ -269,13 +271,15 @@ Testing full lifecycle of execution profiles.
                 "orchestune.targets.cloud_routine._push_branch_and_verify",
                 autospec=True,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.ensure_parent_branch", autospec=True
+            patch.object(
+                phase_rebase,
+                "ensure_parent_branch",
+                FakeGitBranchPort().ensure_parent_branch,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
             report = run_dispatch_cycle(config)
@@ -393,13 +397,15 @@ Testing full lifecycle of execution profiles.
                 "orchestune.targets.cloud_routine._push_branch_and_verify",
                 autospec=True,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.ensure_parent_branch", autospec=True
+            patch.object(
+                phase_rebase,
+                "ensure_parent_branch",
+                FakeGitBranchPort().ensure_parent_branch,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch(
                 "orchestune.dispatch.gc.completion.remote_branch_commit_sha_if_ahead",
@@ -539,10 +545,10 @@ Testing full lifecycle of execution profiles.
                 "orchestune.targets.cloud_routine._push_branch_and_verify",
                 autospec=True,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
             report = run_dispatch_cycle(config)
@@ -629,10 +635,10 @@ Testing full lifecycle of execution profiles.
                 "orchestune.targets.cloud_routine._push_branch_and_verify",
                 autospec=True,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
             report = run_dispatch_cycle(config)
@@ -772,10 +778,10 @@ model_tier: null
                 "orchestune.targets.cloud_routine._push_branch_and_verify",
                 autospec=True,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
             report = run_dispatch_cycle(config)
@@ -844,10 +850,10 @@ model_tier: null
                 "orchestune.targets.cloud_routine._push_branch_and_verify",
                 autospec=True,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
             report_override = run_dispatch_cycle(config_override)

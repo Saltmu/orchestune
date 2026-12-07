@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import orchestune.dispatch.cycle.run as cycle_run
+import orchestune.dispatch.phase.rebase as phase_rebase
 from orchestune.consistency.models import RepairStatus
 from orchestune.consistency.repairs.execution import COMMAND_REQUEUE
 from orchestune.dispatch.cycle.events import (
@@ -49,6 +50,7 @@ from orchestune.ledger.run_state import (
 )
 from orchestune.models import PrRecord, Task
 from orchestune.outcome_record import OutcomeRecord
+from tests.dispatch_io_ports_support import FakeGitBranchPort
 from tests.dispatch_test_factories import make_dispatcher_config
 from tests.dispatch_test_support import make_footprint_issue as _issue
 from tests.dispatch_test_support import (
@@ -234,10 +236,10 @@ class TestRecoveredActiveTask:
         fake_forge.add_comment.reset_mock(side_effect=True)
         fake_forge.get_issue_labels.return_value = ("status:in-progress",)
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch(
                 "orchestune.infra.git_cli.subprocess.run",
@@ -310,10 +312,10 @@ class TestRecoveredActiveTask:
         fake_forge.remove_label.reset_mock(side_effect=True)
         mock_remove_label = fake_forge.remove_label
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch(
                 "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
@@ -359,10 +361,10 @@ class TestDispatcherLocking:
                 fake_forge.list_open_prs.reset_mock(side_effect=True)
                 fake_forge.list_open_prs.return_value = []
                 with (
-                    patch(
-                        "orchestune.dispatch.phase.rebase.list_remote_branches",
-                        autospec=True,
-                        return_value=[],
+                    patch.object(
+                        phase_rebase,
+                        "list_remote_branches",
+                        FakeGitBranchPort().list_remote_branches,
                     ),
                 ):
                     run_dispatch_cycle(config)
@@ -413,10 +415,10 @@ class TestLaunchOrderingCrashSafety:
                 autospec=True,
                 return_value=False,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch("orchestune.infra.git_cli.subprocess.run") as mock_subproc_run,
             patch("orchestune.dispatch.targets.subprocess.Popen") as mock_popen,
@@ -501,10 +503,10 @@ class TestStaleActiveEntryReconciliation:
         fake_forge.remove_label.reset_mock(side_effect=True)
         mock_remove_label = fake_forge.remove_label
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -528,10 +530,10 @@ class TestStaleActiveEntryReconciliation:
 
 
 class TestPreventDuplicateSessions:
-    @patch(
-        "orchestune.dispatch.phase.rebase.list_remote_branches",
-        autospec=True,
-        return_value=[],
+    @patch.object(
+        phase_rebase,
+        "list_remote_branches",
+        FakeGitBranchPort().list_remote_branches,
     )
     @patch("orchestune.infra.git_cli.subprocess.run")
     @patch("orchestune.dispatch.targets.subprocess.Popen")
@@ -539,7 +541,6 @@ class TestPreventDuplicateSessions:
         self,
         mock_popen,
         mock_subproc_run,
-        mock_list_branches,
         tmp_path,
         fake_forge,
     ):
@@ -587,10 +588,10 @@ class TestPreventDuplicateSessions:
         mock_add_comment.assert_called_once()
         assert "重複起動防止" in mock_add_comment.call_args[0][1]
 
-    @patch(
-        "orchestune.dispatch.phase.rebase.list_remote_branches",
-        autospec=True,
-        return_value=[],
+    @patch.object(
+        phase_rebase,
+        "list_remote_branches",
+        FakeGitBranchPort().list_remote_branches,
     )
     @patch(
         "orchestune.worktree_ops.preparation.local_or_remote_branch_exists",
@@ -604,7 +605,6 @@ class TestPreventDuplicateSessions:
         mock_popen,
         mock_subproc_run,
         mock_branch_exists,
-        mock_list_branches,
         tmp_path,
         fake_forge,
     ):
@@ -723,10 +723,10 @@ class TestPreventDuplicateSessions:
         fake_forge.add_comment.reset_mock(side_effect=True)
         mock_add_comment = fake_forge.add_comment
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch(
                 "orchestune.infra.git_cli.subprocess.run",
@@ -810,10 +810,10 @@ class TestPreventDuplicateSessions:
         fake_forge.add_comment.reset_mock(side_effect=True)
         mock_add_comment = fake_forge.add_comment
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch(
                 "orchestune.infra.git_cli.subprocess.run",
