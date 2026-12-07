@@ -353,7 +353,8 @@ conflicts require manual resolution.
   (decided by `scan_external_locks` in `orchestune/dispatch/locks.py`)
 - Applied when: a task's footprint overlaps with the changed files of a
   remote branch or PR that Orchestune does not manage (tasks already
-  `status:done` are excluded).
+  `status:done`, `status:not-needed`, or `status:in-progress` (already
+  started) are excluded).
   - Exception: for a task that is currently **`status:blocked`**, an
     overlap with the verified operational branch of its own direct
     `depends_on` entry does not count. That branch is either the canonical
@@ -392,9 +393,11 @@ conflicts require manual resolution.
     the title/body or a `Closes` reference alone does not qualify. A PR
     whose head doesn't match, or whose origin is a fork or unknown, is
     still treated as a conflict (fail closed).
-- Removed when: the overlap is gone. If a task reached `status:done` while
-  still locked, the lock is removed as well; on removal, a task that is not
-  yet `status:done` is put back to `status:queued`.
+- Removed when: the overlap is gone. If a task is `status:done`,
+  `status:not-needed`, or `status:in-progress` while still locked, the lock is
+  removed as well; on removal, a task that is neither `status:done` nor
+  `status:in-progress` is put back to `status:queued` (stale locks on
+  `status:in-progress` tasks are removed without re-adding `status:queued`).
 - This is a cross-cutting state that can be applied/removed at any point,
   independently of the rest of the lifecycle.
 

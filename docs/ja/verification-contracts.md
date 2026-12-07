@@ -278,10 +278,10 @@ verified は、上の表の誤動作を、記述した決定的なシナリオ�
 | `prime_outcome_cache` | `_fetch_outcome_for_active` / `CycleCache` | `ABSENT` の現在 epoch キャッシュ化、`UNKNOWN`（Forge 障害）の非キャッシュ保証 |
 | `worker_exit_and_cache` | `CycleCache.notify_execution_exited` | 終了時の epoch 更新と古い `ABSENT` キャッシュの自動無効化 |
 | `gc_step` | `has_completion_reservation` / `_fetch_outcome_for_active` / `CycleCache.on_record_applied` / `exceeds_limit` | 完了予約・外部実行保留時の active エントリ保護、`done`/`not-needed` 確定とキャッシュ更新、回収上限超過時の `status:blocked-human-review` 終端 |
-| `sync_external_locks` | `scan_external_locks` / `_apply_external_lock_sync` | 同一サイクル完了済み Issue（#2254）への `status:external-lock` 非付与・ロック通知コメント非投稿・既存ロック解除時の `status:queued` 非再付与 |
+| `sync_external_locks` | `scan_external_locks` / `_apply_external_lock_sync` | 同一サイクル完了済み Issue（#2254）および着手済み（`status:in-progress`, #2319）タスクへの `status:external-lock` 非付与・ロック通知コメント非投稿・既存ロック解除時の `status:queued` 非再付与 |
 | `stutter_terminal` | 終端・保留状態 | フェーズ維持 |
 
-- **主要不変条件**: `noExternalLockOnSameCycleCompleted`, `unknownOutcomeNeverCachedOrEscalated`, `staleAbsentDroppedAfterExit`, `reclaimBudgetBoundedAndHoldsRespected`。
+- **主要不変条件**: `noExternalLockOnSameCycleCompleted`, `noExternalLockOnInProgress`, `unknownOutcomeNeverCachedOrEscalated`, `staleAbsentDroppedAfterExit`, `reclaimBudgetBoundedAndHoldsRespected`。
 - **欠陥注入コントロール**: `_synthetic_trace` で (1) #2254 退行（`scan_external_locks` の `completed_issue_numbers` 欠落）、(2) #2269 退行（`CycleCache.notify_execution_exited` 欠落）を注入し、`ContractViolation` として検出することを確認します。
 - **再現コマンド**:
   ```bash

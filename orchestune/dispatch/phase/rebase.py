@@ -307,9 +307,11 @@ def _apply_external_lock_sync(
         # #197 / #214: ロック解除時、Taskの現在のラベル状態に基づき status:queued を冪等に再付与・同期する。
         # 既に Task オブジェクトが status:queued を持つ場合でも、GitHub上の実ラベル状態を確実に同期するための明示的処理。
         # #2254: 同一サイクル内で完了確定済みの Issue には status:queued を再付与しない。
+        # #2319: 着手済み（status:in-progress）タスクにも status:queued を再付与しない。
         if (
             StatusLabel.QUEUED in task.status_labels
             and StatusLabel.DONE not in task.status_labels
+            and StatusLabel.IN_PROGRESS not in task.status_labels
             and task.issue_number not in completed_set
         ):
             config.resolved_forge.add_label(task.issue_number, StatusLabel.QUEUED)

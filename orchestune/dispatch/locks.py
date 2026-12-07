@@ -420,13 +420,14 @@ def _scan_single_task_conflicts(
     )
 
 
-def _is_terminal_for_external_lock(
+def _is_ineligible_for_external_lock(
     task: TaskMetadata,
     completed_issue_numbers: Collection[int],
 ) -> bool:
     return (
         StatusLabel.DONE in task.status_labels
         or StatusLabel.NOT_NEEDED in task.status_labels
+        or StatusLabel.IN_PROGRESS in task.status_labels
         or task.issue_number in completed_issue_numbers
     )
 
@@ -462,7 +463,7 @@ def scan_external_locks(
     conflicts_by_issue: dict[int, tuple[ExternalLockConflict, ...]] = {}
     for task in queued_tasks:
         currently_locked = StatusLabel.EXTERNAL_LOCK in task.status_labels
-        if _is_terminal_for_external_lock(task, completed_set):
+        if _is_ineligible_for_external_lock(task, completed_set):
             if currently_locked:
                 to_unlock.append(task)
             continue

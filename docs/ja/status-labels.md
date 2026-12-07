@@ -340,7 +340,8 @@ queued保持とpromotion hold不在を確認してdoneだけを除去します�
 - 発生元: `orchestune/dispatch/cycle/run.py`の`_apply_external_lock_sync`
   （判定は`orchestune/dispatch/locks.py`の`scan_external_locks`）
 - 付与条件: タスクのfootprintが、Orchestune管理外のリモートブランチ・PRの
-  変更ファイルと重なる場合（`status:done`のタスクは対象外）。
+  変更ファイルと重なる場合（`status:done`・`status:not-needed`・
+  `status:in-progress`（既に着手済み）のタスクは対象外）。
   - ただし、**`status:blocked`のタスク自身**の直接の`depends_on`が指す
     依存元タスクの検証済み運用ブランチ（正規ブランチ、または正規ブランチの
     不在確認後に単一Resolverが選んだupstream PRのhead_ref）との重なりは
@@ -370,9 +371,11 @@ queued保持とpromotion hold不在を確認してdoneだけを除去します�
     でない）と確認できる場合に限って対象外とする（タイトル・本文中の`#N`言及や
     `Closes`参照だけでは対象外にしない）。ブランチ名が一致しない、または
     フォーク／出自不明のPRは、従来通り衝突として扱う（fail closed）。
-- 解除条件: 重なりが解消された場合。`status:done`に到達したタスクが
-  まだロック中だった場合も解除する。解除時、`status:done`でなければ
-  `status:queued`へ戻す。
+- 解除条件: 重なりが解消された場合。`status:done`・`status:not-needed`・
+  `status:in-progress` のタスクがまだロック中だった場合も解除する。
+  解除時、`status:done` でも `status:in-progress` でもなければ
+  `status:queued`へ戻す（`status:in-progress` タスクに誤って残っていた
+  既存ロックは `status:queued` を再付与せず解除する）。
 - 他のライフサイクルとは独立に、任意のタイミングで付与・解除され得る
   横断的な状態。
 
