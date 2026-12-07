@@ -241,11 +241,17 @@ def _run_semantic_integrator(
     outcome_cache: OutcomeCachePort | None = None,
 ) -> PhaseResult:
     def work() -> dict:
-        integrator_config = _build_integrator_config(
-            config,
-            semantic_review_enabled,
-            outcome_cache=outcome_cache,
-        )
+        if outcome_cache is None:
+            integrator_config = _build_integrator_config(
+                config,
+                semantic_review_enabled,
+            )
+        else:
+            integrator_config = _build_integrator_config(
+                config,
+                semantic_review_enabled,
+                outcome_cache=outcome_cache,
+            )
         return dict(Integrator(integrator_config).run())
 
     def evaluate_report(report: dict) -> tuple[PhaseStatus, bool]:
@@ -293,11 +299,19 @@ def _pre_scheduling_integration_steps(
         ),
         (
             "run_semantic_integrator",
-            lambda: _run_semantic_integrator(
-                config,
-                semantic_review_enabled,
-                auth_error=auth_error,
-                outcome_cache=outcome_cache,
+            lambda: (
+                _run_semantic_integrator(
+                    config,
+                    semantic_review_enabled,
+                    auth_error=auth_error,
+                )
+                if outcome_cache is None
+                else _run_semantic_integrator(
+                    config,
+                    semantic_review_enabled,
+                    auth_error=auth_error,
+                    outcome_cache=outcome_cache,
+                )
             ),
             True,
         ),
