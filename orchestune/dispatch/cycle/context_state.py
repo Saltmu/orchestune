@@ -27,6 +27,7 @@ from orchestune.dependencies.assessment import (
 from orchestune.dependencies.resolution import (
     TaskDependencies,
 )
+from orchestune.dispatch.cycle.cache import CycleCache
 from orchestune.dispatch.cycle.task_view import (
     CycleLedger,
     CycleTaskView,
@@ -328,8 +329,27 @@ class _CycleState:
             launch_states=_build_launch_states(resolved.active_worktrees),
         )
         self._ledger = ledger
+        self._cache = CycleCache()
         self._view = CycleTaskView(
             vars(resolved), ledger, completion_blocked=completion_blocked
+        )
+
+    @property
+    def cache(self) -> CycleCache:
+        return self._cache
+
+    def notify_execution_exited(self, issue_number: int) -> None:
+        self._cache.notify_execution_exited(issue_number)
+
+    def notify_forge_write(
+        self,
+        *,
+        issue_number: int | None = None,
+        pr_changed: bool = False,
+        branch: str | None = None,
+    ) -> None:
+        self._cache.notify_forge_write(
+            issue_number=issue_number, pr_changed=pr_changed, branch=branch
         )
 
     # ---- read-only query delegates -----------------------------------------
@@ -419,6 +439,7 @@ class _CycleState:
             self._ledger.launch_states[issue_number] = dataclasses.replace(
                 existing, active=False
             )
+        self._cache.on_record_applied("completion", issue_number)
         return RecordResult(RecordStatus.APPLIED)
 
     def _is_terminal_for_launch(self, issue_number: int) -> bool:
@@ -455,6 +476,7 @@ class _CycleState:
         self._ledger.effective_labels[issue_number] = _replace_primary_label(
             self._labels(issue_number), StatusLabel.IN_PROGRESS
         )
+        self._cache.on_record_applied("launch", issue_number)
         return RecordResult(RecordStatus.APPLIED)
 
     def _allowed_transition(
@@ -593,6 +615,9 @@ class _CycleState:
 
         self._ledger.effective_labels[issue_number] = verified_set
         self._apply_execution_active(issue_number, execution_active)
+        self._cache.on_record_applied(
+            "transition", issue_number, terminal=target in _TERMINAL_TARGETS
+        )
         return RecordResult(RecordStatus.APPLIED)
 
     def _apply_execution_active(self, issue_number: int, active: bool) -> None:
