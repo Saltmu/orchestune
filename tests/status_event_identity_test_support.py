@@ -61,7 +61,7 @@ EXPECTED_SOURCES = frozenset(
         "replan/operations.py::_transition_to_not_needed",
         "integrator/pr.py::handle_merge_failure",
         "ledger/escalation.py::apply_human_review_escalation",
-        "integrator/steps.py::AutoMergeChildIntegrationStep._restore_blocked_label",
+        "integrator/automerge_step.py::AutoMergeChildIntegrationStep._restore_blocked_label",
     }
 )
 

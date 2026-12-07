@@ -337,7 +337,7 @@ class TestAutoMergeChildIntegration:
         integrator_env.set_done_issues(issue)
 
         with patch(
-            "orchestune.integrator.steps.delete_remote_branch_if_matches",
+            "orchestune.integrator.automerge_step.delete_remote_branch_if_matches",
             autospec=True,
             return_value=ConditionalBranchDeletionResult.DELETED,
         ) as conditional_delete:
@@ -359,7 +359,7 @@ class TestAutoMergeChildIntegration:
         issue = make_done_issue(1, subtask_id="task-1")
         integrator_env.set_done_issues(issue)
         with patch(
-            "orchestune.integrator.steps.delete_remote_branch_if_matches",
+            "orchestune.integrator.automerge_step.delete_remote_branch_if_matches",
             autospec=True,
             return_value=ConditionalBranchDeletionResult.FAILED,
         ):
@@ -1155,3 +1155,115 @@ class TestChildReviewGateStep:
         comment_arg = integrator_env.add_comment.call_args.args[1]
         assert "integration_evidence_missing" in comment_arg
         assert "`task-orphan`" in comment_arg
+
+
+class TestMergePolicy:
+    def test_evaluate_automerge_preconditions(self):
+        from orchestune.integrator.merge_policy import (
+            AutoMergePrecheckOutcome,
+            evaluate_automerge_preconditions,
+        )
+
+        assert (
+            evaluate_automerge_preconditions(
+                apply=False, has_failed_tasks=False, has_merged_tasks=True
+            )
+            is AutoMergePrecheckOutcome.DRY_RUN_SUCCESS
+        )
+        assert (
+            evaluate_automerge_preconditions(
+                apply=True, has_failed_tasks=True, has_merged_tasks=True
+            )
+            is AutoMergePrecheckOutcome.PRESERVE_STATUS
+        )
+        assert (
+            evaluate_automerge_preconditions(
+                apply=True, has_failed_tasks=False, has_merged_tasks=False
+            )
+            is AutoMergePrecheckOutcome.PRESERVE_STATUS
+        )
+        assert (
+            evaluate_automerge_preconditions(
+                apply=True, has_failed_tasks=False, has_merged_tasks=True
+            )
+            is AutoMergePrecheckOutcome.PROCEED
+        )
+
+    def test_should_escalate_stale_read_gate(self):
+        from orchestune.integrator.merge_policy import should_escalate_stale_read_gate
+
+        assert should_escalate_stale_read_gate("required", "stale", "stale") is True
+        assert should_escalate_stale_read_gate("advisory", "stale", "stale") is False
+        assert should_escalate_stale_read_gate("required", None, None) is False
+        assert should_escalate_stale_read_gate("required", "stale", "other") is False
+
+    def test_decide_parent_branch_staleness_action(self):
+        from orchestune.integrator.merge_policy import (
+            ParentBranchStalenessAction,
+            decide_parent_branch_staleness_action,
+        )
+
+        assert (
+            decide_parent_branch_staleness_action(None)
+            is ParentBranchStalenessAction.UNKNOWN
+        )
+        assert (
+            decide_parent_branch_staleness_action(False)
+            is ParentBranchStalenessAction.MARK_STALE
+        )
+        assert (
+            decide_parent_branch_staleness_action(True)
+            is ParentBranchStalenessAction.ESCALATE_CONSECUTIVE
+        )
+
+    def test_should_clear_parent_branch_stale_marker(self):
+        from orchestune.integrator.merge_policy import (
+            PARENT_BRANCH_STALE_LABEL,
+            should_clear_parent_branch_stale_marker,
+        )
+
+        assert should_clear_parent_branch_stale_marker(None) is True
+        assert should_clear_parent_branch_stale_marker(()) is False
+        assert (
+            should_clear_parent_branch_stale_marker((PARENT_BRANCH_STALE_LABEL,))
+            is True
+        )
+
+    def test_branch_deletion_and_close_policy(self):
+        from orchestune.integrator.merge_policy import (
+            should_finalize_child_from_deletion_result,
+            should_notify_denied_child_deletion,
+            should_send_pr_merged_notice,
+            should_skip_child_review_gate,
+        )
+
+        assert (
+            should_finalize_child_from_deletion_result(
+                ConditionalBranchDeletionResult.DELETED
+            )
+            is True
+        )
+        assert (
+            should_finalize_child_from_deletion_result(
+                ConditionalBranchDeletionResult.ALREADY_ABSENT
+            )
+            is True
+        )
+        assert (
+            should_finalize_child_from_deletion_result(
+                ConditionalBranchDeletionResult.DENIED
+            )
+            is False
+        )
+        assert (
+            should_notify_denied_child_deletion(ConditionalBranchDeletionResult.DENIED)
+            is True
+        )
+        assert (
+            should_notify_denied_child_deletion(ConditionalBranchDeletionResult.FAILED)
+            is False
+        )
+        assert should_skip_child_review_gate("off") is True
+        assert should_skip_child_review_gate("required") is False
+        assert should_send_pr_merged_notice(123) is True
+        assert should_send_pr_merged_notice(None) is False
