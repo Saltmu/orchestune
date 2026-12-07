@@ -14,6 +14,7 @@ from orchestune.infra.git_cli import (
 from orchestune.integrator.finalization import (
     ReceiptLookupResult,
     ReceiptLookupStatus,
+    get_cycle_comment_cache,
     lookup_integration_receipt,
     resolve_retry_close_delivery,
 )
@@ -65,9 +66,14 @@ class RetryChildIssueCloseStep(IntegrationComponent):
         remaining_tasks = []
         retried_closed: list[int] = []
         held = _HeldFinalizations()
+        comment_cache = get_cycle_comment_cache(ctx)
         for task in ctx.active_done_tasks:
             result = lookup_integration_receipt(
-                ctx.forge, task.issue_number, task.subtask_id, ctx.base_branch
+                ctx.forge,
+                task.issue_number,
+                task.subtask_id,
+                ctx.base_branch,
+                comment_cache=comment_cache,
             )
             if self._hold_unavailable(task, result, held):
                 continue
@@ -145,6 +151,8 @@ class RetryChildIssueCloseStep(IntegrationComponent):
                 file=sys.stderr,
             )
             return False
+        finally:
+            get_cycle_comment_cache(ctx).invalidate(task.issue_number)
         return True
 
     def _restore_label_from_receipt(

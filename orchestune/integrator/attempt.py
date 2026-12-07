@@ -15,6 +15,7 @@ from typing import Any
 
 from orchestune.forge import Forge
 from orchestune.infra.git_cli import run_git
+from orchestune.integrator.finalization import get_cycle_comment_cache
 from orchestune.integrator.pr import list_open_attempt_prs
 from orchestune.integrator.proofs import TaskIntegrationProof
 from orchestune.integrator.read_gate import (
@@ -52,6 +53,7 @@ from orchestune.review.semantic_gate import (
 )
 
 _WRITE_PERMISSIONS = frozenset({"admin", "maintain", "write"})
+_HUMAN_OVERRIDE_MARKER = "orchestune:semantic-review-override:v1"
 
 
 def _error_detail(error: BaseException) -> str:
@@ -244,7 +246,12 @@ def _human_override_bodies(
     for comment in comments:
         author = trust.extract_author(comment)
         body = _comment_body(comment)
-        if not author or not body or author.casefold().endswith("[bot]"):
+        if (
+            not author
+            or not body
+            or author.casefold().endswith("[bot]")
+            or _HUMAN_OVERRIDE_MARKER not in body
+        ):
             continue
         if forge.get_actor_permission(author).casefold() in _WRITE_PERMISSIONS:
             bodies.append((body, author))
@@ -681,6 +688,7 @@ def start_required_review(ctx: Any, fetch_outcome: Callable[[Forge, int], Any]) 
     ctx.forge.add_comment(
         ctx.integration_pr_number, format_semantic_review_state_marker(state)
     )
+    get_cycle_comment_cache(ctx).invalidate(ctx.integration_pr_number)
     ctx.semantic_review_state = state
     return (
         "success"

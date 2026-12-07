@@ -8,19 +8,21 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from orchestune.integrator.read_context import ReadContextResult
+    from orchestune.outcome_record import OutcomeRecord
     from orchestune.review.semantic_gate import SemanticReviewStateV1
 
 from orchestune.claim.read_checkpoint import restore_read_checkpoint
 from orchestune.infra.git_cli import run_git
 from orchestune.integrator.finalization import (
     ReceiptLookupStatus,
+    get_cycle_comment_cache,
     lookup_integration_receipt,
 )
 from orchestune.integrator.proofs import TaskIntegrationProof
@@ -94,6 +96,65 @@ def evaluate_report_gate(
     )
 
 
+_ReadKey = tuple[str, int, str, str, tuple[tuple[int, str, str], ...]]
+
+
+@dataclass
+class _CachedReadBuild:
+    context_result: ReadContextResult
+    report: StaleReadReportV1
+    outcomes_by_reader: dict[tuple[int, str], OutcomeRecord]
+    historical_pr_numbers: frozenset[int]
+
+
+@dataclass
+class _ReadGateCycleCache:
+    builds: dict[_ReadKey, _CachedReadBuild] = field(default_factory=dict)
+    saved_reports: dict[tuple[int | None, str, str], StaleReadReportV1] = field(
+        default_factory=dict
+    )
+    verified_durable: set[tuple[int, str, str]] = field(default_factory=set)
+    validations: dict[tuple[int, str, str, int, str], ReadValidationV1] = field(
+        default_factory=dict
+    )
+
+
+_READ_GATE_CACHE_ATTR = "_read_gate_cycle_cache"
+
+
+def _get_read_gate_cache(ctx: Any) -> _ReadGateCycleCache:
+    existing = getattr(ctx, _READ_GATE_CACHE_ATTR, None)
+    if isinstance(existing, _ReadGateCycleCache):
+        return existing
+    cache = _ReadGateCycleCache()
+    setattr(ctx, _READ_GATE_CACHE_ATTR, cache)
+    return cache
+
+
+def _read_cache_key(ctx: Any, repository: str, head_sha: str) -> _ReadKey:
+    identity = ctx.attempt_identity
+    return (
+        repository,
+        identity.parent_issue_number,
+        identity.base_sha,
+        head_sha,
+        tuple(
+            (c.issue_number, c.subtask_id, c.source_sha) for c in identity.child_sources
+        ),
+    )
+
+
+def lookup_cached_read_build(ctx: Any, head_sha: str) -> _CachedReadBuild | None:
+    """Return a cycle-cached read build if one exists for the current identity/HEAD."""
+    if getattr(ctx, "attempt_identity", None) is None:
+        return None
+    existing = getattr(ctx, _READ_GATE_CACHE_ATTR, None)
+    if not isinstance(existing, _ReadGateCycleCache):
+        return None
+    repository = ctx.forge.get_repository_slug()
+    return existing.builds.get(_read_cache_key(ctx, repository, head_sha))
+
+
 @dataclass(frozen=True)
 class _HistorySource:
     history: ReaderHistory
@@ -111,9 +172,10 @@ def _trusted_comments(ctx: Any, number: int) -> list[dict[str, Any]]:
     author = ctx.forge.get_authenticated_user()
     if not isinstance(author, str) or not author:
         raise ValueError("read evidence author is unavailable")
+    comments = get_cycle_comment_cache(ctx).get_all_issue_comments(ctx.forge, number)
     return [
         c
-        for c in ctx.forge.list_all_issue_comments(number)
+        for c in comments
         if (c.get("user") or c.get("author") or {}).get("login", "").casefold()
         == author.casefold()
     ]
@@ -164,7 +226,11 @@ def _historical_sources(ctx: Any) -> list[TaskIntegrationProof]:
         if not task.subtask_id:
             raise ValueError("parent reader identity is unavailable")
         lookup = lookup_integration_receipt(
-            ctx.forge, issue.number, task.subtask_id, f"parent/issue-{parent}"
+            ctx.forge,
+            issue.number,
+            task.subtask_id,
+            f"parent/issue-{parent}",
+            comment_cache=get_cycle_comment_cache(ctx),
         )
         if lookup.status is ReceiptLookupStatus.UNAVAILABLE:
             raise ValueError("historical reader receipt is unavailable")
@@ -429,7 +495,9 @@ def _known_writers(
     return writers
 
 
-def _build_context_result(ctx: Any, head_sha: str) -> ReadContextResult:
+def _build_context_with_sources(
+    ctx: Any, head_sha: str
+) -> tuple[ReadContextResult, list[ReaderSourceProof]]:
     identity = ctx.attempt_identity
     if identity is None:
         raise ValueError("read attempt identity is missing")
@@ -445,7 +513,7 @@ def _build_context_result(ctx: Any, head_sha: str) -> ReadContextResult:
         complete=True,
         empty_verified=not historical,
     )
-    return build_read_context(
+    built = build_read_context(
         ReadContextRequest(
             repository=repository,
             parent_issue_number=identity.parent_issue_number,
@@ -456,14 +524,47 @@ def _build_context_result(ctx: Any, head_sha: str) -> ReadContextResult:
         ),
         _HistorySource(history),
     )
+    return built, sources
+
+
+def _build_context_result(ctx: Any, head_sha: str) -> ReadContextResult:
+    built, _sources = _build_context_with_sources(ctx, head_sha)
+    return built
+
+
+def get_or_build_read_context(ctx: Any, head_sha: str) -> _CachedReadBuild:
+    """Return a cycle-cached read build or compute and cache a complete one."""
+    if ctx.attempt_identity is None:
+        raise ValueError("read attempt identity is missing")
+    repository = ctx.forge.get_repository_slug()
+    cache = _get_read_gate_cache(ctx)
+    key = _read_cache_key(ctx, repository, head_sha)
+    cached = cache.builds.get(key)
+    if cached is not None:
+        ctx.historical_pr_numbers = set(cached.historical_pr_numbers)
+        return cached
+    built, sources = _build_context_with_sources(ctx, head_sha)
+    if built.inputs is None or built.unknowns:
+        raise ValueError("read context is incomplete")
+    report = normalize_report(detect_stale_reads(built.inputs))
+    outcomes_by_reader = {
+        (s.proof.issue_number, s.claim_id): s.outcome
+        for s in sources
+        if s.proof is not None and s.claim_id is not None and s.outcome is not None
+    }
+    entry = _CachedReadBuild(
+        context_result=built,
+        report=report,
+        outcomes_by_reader=outcomes_by_reader,
+        historical_pr_numbers=frozenset(getattr(ctx, "historical_pr_numbers", ())),
+    )
+    cache.builds[key] = entry
+    return entry
 
 
 def build_integration_read_report(ctx: Any, head_sha: str) -> StaleReadReportV1:
     """Recompute both directions from frozen sources, including closed readers."""
-    built = _build_context_result(ctx, head_sha)
-    if built.inputs is None or built.unknowns:
-        raise ValueError("read context is incomplete")
-    return detect_stale_reads(built.inputs)
+    return get_or_build_read_context(ctx, head_sha).report
 
 
 def make_default_read_context_builder(
@@ -491,11 +592,46 @@ def make_default_read_context_builder(
     return _builder
 
 
-def prepare_read_gate(ctx: Any, head_sha: str) -> ReadGateDecision:
+def _persist_read_report(ctx: Any, report: StaleReadReportV1, head_sha: str) -> None:
+    cache = _get_read_gate_cache(ctx)
+    save_key = (ctx.integration_pr_number, head_sha, report.digest or "")
+    if save_key in cache.saved_reports:
+        return
+    saved = save_read_report(
+        ctx.forge, ctx.integration_pr_number, report, target_head_sha=head_sha
+    )
+    if saved.report is None:
+        raise ValueError(saved.reason)
+    if saved.status != "already_saved" and ctx.integration_pr_number is not None:
+        get_cycle_comment_cache(ctx).invalidate(ctx.integration_pr_number)
+    cache.saved_reports[save_key] = saved.report
+
+
+def _invalidate_read_gate_cache(ctx: Any, head_sha: str) -> None:
+    existing = getattr(ctx, _READ_GATE_CACHE_ATTR, None)
+    if isinstance(existing, _ReadGateCycleCache):
+        if getattr(ctx, "attempt_identity", None) is not None:
+            try:
+                repo = ctx.forge.get_repository_slug()
+                existing.builds.pop(_read_cache_key(ctx, repo, head_sha), None)
+            except Exception:  # noqa: BLE001 - best-effort cache invalidation
+                existing.builds.clear()
+        else:
+            existing.builds.clear()
+    comment_cache = getattr(ctx, "_issue_comment_cache", None)
+    if comment_cache is not None and hasattr(comment_cache, "clear"):
+        comment_cache.clear()
+
+
+def prepare_read_gate(
+    ctx: Any, head_sha: str, *, use_cache: bool = False
+) -> ReadGateDecision:
     """Recompute and durably save the report before state/Runner handoff."""
     mode = StaleReadGate(getattr(ctx.config, "stale_read_gate", "advisory"))
     ctx.read_report, ctx.read_gate_error = None, None
     if mode is not StaleReadGate.OFF:
+        if not use_cache:
+            _invalidate_read_gate_cache(ctx, head_sha)
         try:
             report = normalize_report(build_integration_read_report(ctx, head_sha))
             identity = ctx.attempt_identity
@@ -507,13 +643,10 @@ def prepare_read_gate(ctx: Any, head_sha: str) -> ReadGateDecision:
                 or report.candidate_head_sha != head_sha
             ):
                 raise ValueError("read report repository/P/H mismatch")
-            saved = save_read_report(
-                ctx.forge, ctx.integration_pr_number, report, target_head_sha=head_sha
-            )
-            if saved.report is None:
-                raise ValueError(saved.reason)
+            _persist_read_report(ctx, report, head_sha)
             ctx.read_report = report
         except Exception as error:  # noqa: BLE001 - acquisition failures are unknown, never fresh.
+            _invalidate_read_gate_cache(ctx, head_sha)
             ctx.read_gate_error = str(error)
     target = head_sha if re.fullmatch(r"[0-9a-f]{40}", head_sha) else "0" * 40
     ctx.read_gate_decision = evaluate_report_gate(
@@ -524,6 +657,17 @@ def prepare_read_gate(ctx: Any, head_sha: str) -> ReadGateDecision:
 
 def _validation(ctx: Any, report: StaleReadReportV1) -> ReadValidationV1:
     state = ctx.semantic_review_state
+    cache = _get_read_gate_cache(ctx)
+    key = (
+        state.pr_number,
+        state.head_sha,
+        report.digest or "",
+        state.round,
+        str(state.operation_id),
+    )
+    cached = cache.validations.get(key)
+    if cached is not None:
+        return cached
     comments = _trusted_comments(ctx, state.pr_number)
     result = restore_latest_fix_result(
         [c["body"] for c in comments],
@@ -548,11 +692,16 @@ def _validation(ctx: Any, report: StaleReadReportV1) -> ReadValidationV1:
         report_digest=report.digest or "",
         candidate_ids=tuple(c.candidate_id for c in report.candidates),
     )
+    cache.validations[key] = validation
     return validation
 
 
 def _require_durable_report(ctx: Any, report: StaleReadReportV1, head: str) -> None:
     state = ctx.semantic_review_state
+    cache = _get_read_gate_cache(ctx)
+    key = (state.pr_number, head, report.digest or "")
+    if key in cache.verified_durable:
+        return
     durable = restore_read_report(
         ctx.forge,
         state.pr_number,
@@ -562,6 +711,7 @@ def _require_durable_report(ctx: Any, report: StaleReadReportV1, head: str) -> N
     )
     if durable.report != report:
         raise ValueError("read report could not be restored")
+    cache.verified_durable.add(key)
 
 
 def validate_read_finalization(ctx: Any) -> str | None:
@@ -575,7 +725,7 @@ def validate_read_finalization(ctx: Any) -> str | None:
     except Exception as error:  # noqa: BLE001 - an unreadable checkout cannot authorize publication.
         ctx.read_gate_error = str(error)
         return str(error)
-    decision = prepare_read_gate(ctx, head)
+    decision = prepare_read_gate(ctx, head, use_cache=True)
     try:
         report = ctx.read_report
         if state is None or report is None:

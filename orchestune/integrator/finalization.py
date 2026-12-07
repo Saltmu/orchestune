@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
@@ -18,6 +18,65 @@ from orchestune.task_branch_resolution import ResolutionSource, is_commit_oid
 
 RECEIPT_MARKER = "<!-- orchestune:task-integration-proof -->"
 _UNSET = object()
+
+
+@dataclass
+class IssueCommentCache:
+    """Cycle-scoped cache for issue comments, invalidated on writes."""
+
+    all_comments: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
+    comments: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
+
+    def get_all_issue_comments(
+        self, forge: Forge, issue_number: int
+    ) -> list[dict[str, Any]]:
+        if issue_number not in self.all_comments:
+            self.all_comments[issue_number] = list(
+                forge.list_all_issue_comments(issue_number)
+            )
+        return list(self.all_comments[issue_number])
+
+    def get_comments(self, forge: Forge, issue_number: int) -> list[dict[str, Any]]:
+        if issue_number not in self.comments:
+            self.comments[issue_number] = list(forge.list_comments(issue_number))
+        return list(self.comments[issue_number])
+
+    def invalidate(self, issue_number: int) -> None:
+        self.all_comments.pop(issue_number, None)
+        self.comments.pop(issue_number, None)
+
+    def clear(self) -> None:
+        self.all_comments.clear()
+        self.comments.clear()
+
+
+_COMMENT_CACHE_ATTR = "_issue_comment_cache"
+
+
+def get_cycle_comment_cache(ctx: Any) -> IssueCommentCache:
+    """Return or initialize the cycle-scoped comment cache on ``ctx``."""
+    existing = getattr(ctx, _COMMENT_CACHE_ATTR, None)
+    if isinstance(existing, IssueCommentCache):
+        return existing
+    cache = IssueCommentCache()
+    setattr(ctx, _COMMENT_CACHE_ATTR, cache)
+    return cache
+
+
+def _list_comments(
+    forge: Forge, issue_number: int, comment_cache: IssueCommentCache | None
+) -> list[dict[str, Any]]:
+    if comment_cache is not None:
+        return comment_cache.get_comments(forge, issue_number)
+    return forge.list_comments(issue_number)
+
+
+def _list_all_issue_comments(
+    forge: Forge, issue_number: int, comment_cache: IssueCommentCache | None
+) -> list[dict[str, Any]]:
+    if comment_cache is not None:
+        return comment_cache.get_all_issue_comments(forge, issue_number)
+    return forge.list_all_issue_comments(issue_number)
 
 
 @dataclass(frozen=True)
@@ -37,6 +96,7 @@ def ensure_integration_receipt(
     *,
     integration_pr_number: int | None | object = _UNSET,
     notice_base_branch: str | None = None,
+    comment_cache: IssueCommentCache | None = None,
 ) -> bool:
     """Persist the proof before attempting branch deletion, without duplicates."""
     receipt = _receipt_payload(
@@ -47,7 +107,7 @@ def ensure_integration_receipt(
     )
     try:
         trusted_author = forge.get_authenticated_user()
-        comments = forge.list_comments(proof.issue_number)
+        comments = _list_comments(forge, proof.issue_number, comment_cache)
     except Exception as error:  # noqa: BLE001 - boundary: receipt lookup or persistence failure defers destructive finalization
         print(
             f"Warning: could not verify integration receipt for "
@@ -74,6 +134,9 @@ def ensure_integration_receipt(
             file=sys.stderr,
         )
         return False
+    finally:
+        if comment_cache is not None:
+            comment_cache.invalidate(proof.issue_number)
     return True
 
 
@@ -264,13 +327,15 @@ def lookup_integration_receipt(
     issue_number: int,
     subtask_id: str,
     base_branch: str,
+    *,
+    comment_cache: IssueCommentCache | None = None,
 ) -> ReceiptLookupResult:
     """Read all durable receipts once and select a complete proof/notice pair."""
     try:
         author = forge.get_authenticated_user()
         if not isinstance(author, str) or not author:
             return _unavailable("receipt_lookup_failed")
-        comments = forge.list_all_issue_comments(issue_number)
+        comments = _list_all_issue_comments(forge, issue_number, comment_cache)
     except Exception as error:  # noqa: BLE001 - boundary: report receipt evidence as unavailable
         print(
             f"Warning: could not read integration receipt for #{issue_number}: {error}",
@@ -453,6 +518,8 @@ def resolve_retry_close_delivery(
 
 __all__ = [
     "IntegrationNoticeTarget",
+    "IssueCommentCache",
+    "get_cycle_comment_cache",
     "RECEIPT_MARKER",
     "ReceiptLookupResult",
     "ReceiptLookupStatus",

@@ -135,7 +135,9 @@ def _process_parent_completion(
     if is_current_parent_branch_merged(f"parent/issue-{parent}", parent, forge):
         return _close_merged_parent(parent, forge)
     if children:
-        return _prepare_final_pr(parent, children, forge, mode, reviewer)
+        return _prepare_final_pr(
+            parent, children, forge, mode, reviewer, open_prs=open_prs
+        )
     return {
         "status": "waiting_on_children",
         "open_children": [],
@@ -192,12 +194,44 @@ def _probe_and_notify_final_pr_conflicts(
     return True, probe
 
 
+def _run_final_acceptance_review(
+    forge: Forge,
+    parent: int,
+    pr: int | None,
+    children: Sequence[IssueRecord],
+    summaries: Sequence,
+    mode: str,
+    reviewer: str | None,
+) -> dict:
+    if pr is None:
+        return {"status": "not_applicable", "reason": "pr_unavailable"}
+    if mode == "off":
+        return {"status": "skipped_off", "reason": "off"}
+    if reviewer not in {"claude", "codex"}:
+        return {"status": "reviewer_unresolved", "reason": "reviewer_unresolved"}
+    try:
+        return request_final_acceptance_review(
+            forge=forge,
+            parent_issue_number=parent,
+            pr_number=pr,
+            children=children,
+            summaries=summaries,
+            reviewer=reviewer,
+        )
+    except Exception as error:  # noqa: BLE001 - boundary: report advisory review failure without discarding the prepared PR
+        # An advisory failure cannot discard the already prepared final PR.
+        print(f"Warning: final acceptance review #{pr}: {error}", file=sys.stderr)
+        return {"status": "failed", "reason": "request_failed"}
+
+
 def _prepare_final_pr(
     parent: int,
     children: Sequence[IssueRecord],
     forge: Forge,
     mode: str,
     reviewer: str | None,
+    *,
+    open_prs: Sequence[PrRecord] | None = None,
 ) -> dict:
     base_branch = "main"
     can_proceed, probe = _probe_and_notify_final_pr_conflicts(
@@ -212,32 +246,18 @@ def _prepare_final_pr(
     summaries = collect_child_summaries(forge, parent, children)
     try:
         pr = ensure_parent_final_pr(
-            parent, forge=forge, children=children, summaries=summaries
+            parent,
+            forge=forge,
+            children=children,
+            summaries=summaries,
+            open_prs=open_prs,
         )
     except ParentFinalPrMigrationError as error:
         return _unsafe_parent_final_pr_result(parent, error)
     result = {"status": "final_pr_ready", "pr_number": pr}
     if probe.status == MergeProbeStatus.unknown:
         result["base_merge_probe"] = "unknown"
-    review: dict
-    if pr is None:
-        review = {"status": "not_applicable", "reason": "pr_unavailable"}
-    elif mode == "off":
-        review = {"status": "skipped_off", "reason": "off"}
-    elif reviewer not in {"claude", "codex"}:
-        review = {"status": "reviewer_unresolved", "reason": "reviewer_unresolved"}
-    else:
-        try:
-            review = request_final_acceptance_review(
-                forge=forge,
-                parent_issue_number=parent,
-                pr_number=pr,
-                children=children,
-                summaries=summaries,
-                reviewer=reviewer,
-            )
-        except Exception as error:  # noqa: BLE001 - boundary: report advisory review failure without discarding the prepared PR
-            # An advisory failure cannot discard the already prepared final PR.
-            print(f"Warning: final acceptance review #{pr}: {error}", file=sys.stderr)
-            review = {"status": "failed", "reason": "request_failed"}
+    review = _run_final_acceptance_review(
+        forge, parent, pr, children, summaries, mode, reviewer
+    )
     return {**result, "final_acceptance_review": review}
