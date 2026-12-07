@@ -139,8 +139,8 @@ class OutcomeRecord:
             if not isinstance(self.read_evidence, ReadEvidenceV1):
                 raise TypeError("read_evidence must be ReadEvidenceV1")
 
-    def render(self) -> str:
-        """`parse_from_comments`で往復変換できるコメント本文を生成する。"""
+    def render_legacy(self) -> str:
+        """旧形式（先頭1行サマリなし）の正規コメント本文を生成する。"""
         payload: dict[str, Any] = {
             "result": self.result,
             "issue": self.issue,
@@ -160,7 +160,11 @@ class OutcomeRecord:
         if self.read_evidence is not None:
             payload["read_evidence"] = read_evidence_to_dict(self.read_evidence)
         body = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=False)
-        return f"{self._summary_line()}\n{OUTCOME_MARKER}\n```json\n{body}\n```\n"
+        return f"{OUTCOME_MARKER}\n```json\n{body}\n```\n"
+
+    def render(self) -> str:
+        """`parse_from_comments`で往復変換できるコメント本文を生成する。"""
+        return f"{self._summary_line()}\n{self.render_legacy()}"
 
     def _summary_line(self) -> str:
         result = sanitize_marker_summary(self.result)

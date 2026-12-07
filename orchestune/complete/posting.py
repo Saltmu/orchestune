@@ -89,9 +89,9 @@ def _find_existing(
             or record.completion_id != request.outcome_record.completion_id
         ):
             continue
-        if (
-            record != request.outcome_record
-            or comment.get("body") != request.outcome_record.render()
+        if record != request.outcome_record or comment.get("body") not in (
+            request.outcome_record.render(),
+            request.outcome_record.render_legacy(),
         ):
             raise OutcomePostingConflictError(
                 "Completion ID matches a different repository/Issue, generation, result, or fixed payload"
