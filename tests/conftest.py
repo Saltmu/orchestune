@@ -798,7 +798,7 @@ def integrator_env(
 
     monkeypatch.setattr(IntegratorConfig, "__init__", init_with_fake_forge)
     monkeypatch.setattr(
-        "orchestune.integrator.steps.delete_remote_branch_if_matches",
+        "orchestune.integrator.automerge_step.delete_remote_branch_if_matches",
         lambda *args: ConditionalBranchDeletionResult.DELETED,
     )
     monkeypatch.setattr(

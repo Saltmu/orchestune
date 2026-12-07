@@ -10,8 +10,8 @@ import pytest
 
 from orchestune.claim.read_checkpoint import checkpoint_marker
 from orchestune.integrator import attempt as attempt_module
+from orchestune.integrator import automerge_step as steps_module
 from orchestune.integrator import read_gate as read_gate_module
-from orchestune.integrator import steps as steps_module
 from orchestune.integrator.attempt import start_required_review
 from orchestune.integrator.finalization import render_integration_receipt
 from orchestune.integrator.proofs import TaskIntegrationProof
@@ -572,7 +572,7 @@ def test_writers_includes_observation_snapshots(tmp_path: Path):
 
 
 def test_update_parent_branch_advisory_retains_publication_error_without_escalation():
-    from orchestune.integrator import steps as steps_module
+    from orchestune.integrator import automerge_step as steps_module
     from orchestune.integrator.attempt import ParentPublishResult
     from orchestune.integrator.steps import AutoMergeChildIntegrationStep
     from orchestune.integrator.types import IntegrationStatus

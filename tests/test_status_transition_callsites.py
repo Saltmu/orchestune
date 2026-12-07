@@ -109,7 +109,7 @@ CALL_SITES: dict[str, int] = {
     "recovery/release_review.py::apply_release_review_label": 1,
     "recovery/release_review.py::apply_abandoned_in_progress_label": 1,
     "ledger/escalation.py::apply_human_review_escalation": 1,
-    "integrator/steps.py::AutoMergeChildIntegrationStep._restore_blocked_label": 1,
+    "integrator/automerge_step.py::AutoMergeChildIntegrationStep._restore_blocked_label": 1,
 }
 
 #: Label paths that bypass the common adapter. They are recorded here, not covered
@@ -431,7 +431,7 @@ def _repair_recovery_escalation() -> list[Case]:
         "recovery_abandoned_in_progress",
     )
     restore = _for(
-        "integrator/steps.py::AutoMergeChildIntegrationStep._restore_blocked_label",
+        "integrator/automerge_step.py::AutoMergeChildIntegrationStep._restore_blocked_label",
         "integrator_restore_blocked_label",
     )
     resolved = {"depends_on": ("external",), "completed": ("external",)}
@@ -783,7 +783,7 @@ class TestEscalationProtectionStaysWithTheCallers:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         env = _env(FakeForge(), monkeypatch, tmp_path, (H,), current=(H,))
-        calls = _spy("orchestune.integrator.steps", monkeypatch)
+        calls = _spy("orchestune.integrator.automerge_step", monkeypatch)
 
         DRIVERS["integrator_restore_blocked_label"](env)
 
