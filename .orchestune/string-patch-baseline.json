@@ -29,7 +29,7 @@
     "orchestune.dispatch.external_execution": 1,
     "orchestune.dispatch.gc.cloud_completion": 6,
     "orchestune.dispatch.gc.collection": 3,
-    "orchestune.dispatch.gc.completion": 215,
+    "orchestune.dispatch.gc.completion": 19,
     "orchestune.dispatch.gc.external_guard": 1,
     "orchestune.dispatch.gc.git": 13,
     "orchestune.dispatch.gc.git.subprocess": 25,
@@ -124,6 +124,6 @@
     "orchestune.worktree_ops.preparation": 46,
     "orchestune.worktree_ops.temp_branches": 3
   },
-  "total": 1542,
+  "total": 1346,
   "version": 1
 }

@@ -26,6 +26,7 @@ from orchestune.ledger.run_state import RunState, TaskReclaimRecord
 from orchestune.models import IssueRecord
 from orchestune.outcome_record import OutcomeRecord
 from tests.dispatch_gc_test_support import _active, _task
+from tests.dispatch_io_ports_support import FakeGcRuntimePorts
 
 tmp_path = Path(tempfile.mkdtemp(prefix="orchestune-test-state-"))
 
@@ -71,25 +72,14 @@ class TestFinalizeCompletedWorktree:
             apply=True,
             forge=fake_forge,
         )
-        with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=False,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
-            event = _finalize_completed_worktree(active, task, config)
+        ports = FakeGcRuntimePorts(
+            uncommitted_changes={"worktrees/w1": False},
+            new_commits={("worktrees/w1", "origin/main"): False},
+        )
+        event = _finalize_completed_worktree(active, task, config, ports=ports)
 
         assert event.to_dict()["action"] != "completed"
-        mock_remove_worktree.assert_called_once_with("worktrees/w1")
+        assert [r["worktree_path"] for r in ports.removed_worktrees] == ["worktrees/w1"]
         fake_forge.remove_label.assert_called_once_with(280, "status:in-progress")
         fake_forge.add_label.assert_called_once_with(280, "status:blocked-human-review")
         fake_forge.add_comment.assert_called_once()
@@ -107,29 +97,18 @@ class TestFinalizeCompletedWorktree:
             apply=True,
             forge=fake_forge,
         )
-        with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=True,
-            ),
-            patch("orchestune.dispatch.gc.git.subprocess.run") as mock_run,
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
+        ports = FakeGcRuntimePorts(
+            uncommitted_changes={"worktrees/w1": False},
+            new_commits={("worktrees/w1", "origin/main"): True},
+        )
+        with patch("orchestune.dispatch.gc.git.subprocess.run") as mock_run:
             mock_run.return_value = subprocess.CompletedProcess(
                 args=[], returncode=0, stdout="deadbeef\n", stderr=""
             )
-            event = _finalize_completed_worktree(active, task, config)
+            event = _finalize_completed_worktree(active, task, config, ports=ports)
 
         assert event.to_dict()["action"] == "completed_without_outcome"
-        mock_remove_worktree.assert_called_once_with("worktrees/w1")
+        assert [r["worktree_path"] for r in ports.removed_worktrees] == ["worktrees/w1"]
         fake_forge.remove_label.assert_called_once_with(280, "status:in-progress")
         fake_forge.add_label.assert_called_once_with(280, "status:blocked-human-review")
         fake_forge.add_comment.assert_called_once()
@@ -154,29 +133,18 @@ class TestFinalizeCompletedWorktree:
         fake_forge.list_comments.return_value = [
             {"body": outcome.render(), "created_at": "2026-01-01T00:00:00Z"}
         ]
-        with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=True,
-            ),
-            patch("orchestune.dispatch.gc.git.subprocess.run") as mock_run,
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
+        ports = FakeGcRuntimePorts(
+            uncommitted_changes={"worktrees/w1": False},
+            new_commits={("worktrees/w1", "origin/main"): True},
+        )
+        with patch("orchestune.dispatch.gc.git.subprocess.run") as mock_run:
             mock_run.return_value = subprocess.CompletedProcess(
                 args=[], returncode=0, stdout="deadbeef\n", stderr=""
             )
-            event = _finalize_completed_worktree(active, task, config)
+            event = _finalize_completed_worktree(active, task, config, ports=ports)
 
         assert event.to_dict()["action"] == "completed"
-        mock_remove_worktree.assert_called_once_with("worktrees/w1")
+        assert [r["worktree_path"] for r in ports.removed_worktrees] == ["worktrees/w1"]
         fake_forge.remove_label.assert_called_once_with(280, "status:in-progress")
         fake_forge.add_label.assert_called_once_with(280, "status:done")
         assert event.to_dict()["commit_sha"] == "deadbeef"
@@ -205,29 +173,18 @@ class TestFinalizeCompletedWorktree:
         fake_forge.list_comments.return_value = [
             {"body": outcome.render(), "created_at": "2026-01-01T00:00:00Z"}
         ]
-        with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=True,
-            ),
-            patch("orchestune.dispatch.gc.git.subprocess.run") as mock_run,
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
+        ports = FakeGcRuntimePorts(
+            uncommitted_changes={"worktrees/w1": False},
+            new_commits={("worktrees/w1", "origin/main"): True},
+        )
+        with patch("orchestune.dispatch.gc.git.subprocess.run") as mock_run:
             mock_run.return_value = subprocess.CompletedProcess(
                 args=[], returncode=0, stdout="deadbeef\n", stderr=""
             )
-            event = _finalize_completed_worktree(active, task, config)
+            event = _finalize_completed_worktree(active, task, config, ports=ports)
 
         assert event.to_dict()["action"] == "not_needed"
-        mock_remove_worktree.assert_called_once_with("worktrees/w1")
+        assert [r["worktree_path"] for r in ports.removed_worktrees] == ["worktrees/w1"]
         fake_forge.add_label.assert_called_once_with(280, "status:not-needed")
         fake_forge.remove_label.assert_any_call(280, "status:in-progress")
         fake_forge.close_issue.assert_called_once()
@@ -244,25 +201,14 @@ class TestFinalizeCompletedWorktree:
             forge=fake_forge,
         )
         fake_forge.list_comments.side_effect = RuntimeError("connection error")
-        with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=True,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
-            event = _finalize_completed_worktree(active, task, config)
+        ports = FakeGcRuntimePorts(
+            uncommitted_changes={"worktrees/w1": False},
+            new_commits={("worktrees/w1", "origin/main"): True},
+        )
+        event = _finalize_completed_worktree(active, task, config, ports=ports)
 
         assert event.to_dict()["action"] == "completion_skipped_forge_error"
-        mock_remove_worktree.assert_not_called()
+        assert ports.removed_worktrees == []
 
     def test_completed_also_removes_stale_queued_label(self, tmp_path, fake_forge):
         active = _active(base_branch="origin/main")
@@ -277,24 +223,15 @@ class TestFinalizeCompletedWorktree:
         fake_forge.list_comments.return_value = [
             {"body": outcome.render(), "created_at": "2026-01-01T00:00:00Z"}
         ]
-        with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=True,
-            ),
-            patch("orchestune.dispatch.gc.git.subprocess.run") as mock_run,
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
-        ):
+        ports = FakeGcRuntimePorts(
+            uncommitted_changes={"worktrees/w1": False},
+            new_commits={("worktrees/w1", "origin/main"): True},
+        )
+        with patch("orchestune.dispatch.gc.git.subprocess.run") as mock_run:
             mock_run.return_value = subprocess.CompletedProcess(
                 args=[], returncode=0, stdout="deadbeef\n", stderr=""
             )
-            event = _finalize_completed_worktree(active, task, config)
+            event = _finalize_completed_worktree(active, task, config, ports=ports)
 
         assert event.to_dict()["action"] == "completed"
         fake_forge.add_label.assert_called_once_with(280, "status:done")
@@ -324,24 +261,15 @@ class TestFinalizeCompletedWorktree:
         fake_forge.remove_label.side_effect = lambda issue, label: call_order.append(
             ("remove", label)
         )
-        with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=True,
-            ),
-            patch("orchestune.dispatch.gc.git.subprocess.run") as mock_run,
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
-        ):
+        ports = FakeGcRuntimePorts(
+            uncommitted_changes={"worktrees/w1": False},
+            new_commits={("worktrees/w1", "origin/main"): True},
+        )
+        with patch("orchestune.dispatch.gc.git.subprocess.run") as mock_run:
             mock_run.return_value = subprocess.CompletedProcess(
                 args=[], returncode=0, stdout="deadbeef\n", stderr=""
             )
-            _finalize_completed_worktree(active, task, config)
+            _finalize_completed_worktree(active, task, config, ports=ports)
 
         assert call_order == [
             ("add", "status:done"),
@@ -369,19 +297,10 @@ class TestFinalizeNotNeededWorktree:
             apply=True,
             forge=fake_forge,
         )
-        with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
-            event = _finalize_not_needed_worktree(active, task, config)
+        ports = FakeGcRuntimePorts(uncommitted_changes={"worktrees/w1": False})
+        event = _finalize_not_needed_worktree(active, task, config, ports=ports)
 
-        mock_remove_worktree.assert_called_once_with("worktrees/w1")
+        assert [r["worktree_path"] for r in ports.removed_worktrees] == ["worktrees/w1"]
         fake_forge.add_label.assert_called_once_with(280, "status:not-needed")
         fake_forge.remove_label.assert_any_call(280, "status:in-progress")
         fake_forge.close_issue.assert_called_once()
@@ -412,17 +331,9 @@ class TestFinalizeNotNeededWorktree:
             forge=fake_forge,
         )
         fake_forge.add_label.side_effect = RuntimeError("forge unavailable")
-        with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                return_value=False,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree",
-            ),
-            pytest.raises(RuntimeError, match="forge unavailable"),
-        ):
-            _finalize_not_needed_worktree(active, task, config)
+        ports = FakeGcRuntimePorts(uncommitted_changes={"worktrees/w1": False})
+        with pytest.raises(RuntimeError, match="forge unavailable"):
+            _finalize_not_needed_worktree(active, task, config, ports=ports)
 
         fake_forge.remove_label.assert_not_called()
         fake_forge.close_issue.assert_not_called()
@@ -437,19 +348,10 @@ class TestFinalizeNotNeededWorktree:
             apply=True,
             forge=fake_forge,
         )
-        with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=True,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
-            event = _finalize_not_needed_worktree(active, task, config)
+        ports = FakeGcRuntimePorts(uncommitted_changes={"worktrees/w1": True})
+        event = _finalize_not_needed_worktree(active, task, config, ports=ports)
 
-        mock_remove_worktree.assert_not_called()
+        assert ports.removed_worktrees == []
         fake_forge.remove_label.assert_not_called()
         fake_forge.close_issue.assert_not_called()
         assert event.to_dict()["action"] == "completion_skipped_dirty_worktree"
@@ -463,19 +365,10 @@ class TestFinalizeNotNeededWorktree:
             apply=False,
             forge=fake_forge,
         )
-        with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
-            event = _finalize_not_needed_worktree(active, task, config)
+        ports = FakeGcRuntimePorts(uncommitted_changes={"worktrees/w1": False})
+        event = _finalize_not_needed_worktree(active, task, config, ports=ports)
 
-        mock_remove_worktree.assert_not_called()
+        assert ports.removed_worktrees == []
         fake_forge.remove_label.assert_not_called()
         fake_forge.close_issue.assert_not_called()
         assert event.to_dict()["action"] == "not_needed"
@@ -496,15 +389,8 @@ class TestFinalizeNotNeededWorktree:
             apply=True,
             forge=fake_forge,
         )
-        with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
-            ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
-        ):
-            event = _finalize_not_needed_worktree(active, None, config)
+        ports = FakeGcRuntimePorts(uncommitted_changes={"worktrees/w1": False})
+        event = _finalize_not_needed_worktree(active, None, config, ports=ports)
         assert event.to_dict()["subtask_id"] == ""
 
 
@@ -529,24 +415,16 @@ class TestFinalizeNotNeededWorktreeCloudRoutineReview:
             forge=fake_forge,
         )
         dispatch_review = MagicMock()
-        with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
-            event = _finalize_not_needed_worktree(
-                active,
-                task,
-                config,
-                dispatch_not_needed_review=dispatch_review,
-            )
+        ports = FakeGcRuntimePorts(uncommitted_changes={"worktrees/w1": False})
+        event = _finalize_not_needed_worktree(
+            active,
+            task,
+            config,
+            dispatch_not_needed_review=dispatch_review,
+            ports=ports,
+        )
 
-        mock_remove_worktree.assert_called_once_with("worktrees/w1")
+        assert [r["worktree_path"] for r in ports.removed_worktrees] == ["worktrees/w1"]
         fake_forge.remove_label.assert_called_once_with(280, "status:in-progress")
         fake_forge.close_issue.assert_not_called()
         dispatch_review.assert_called_once_with(280, "task-a", config)
@@ -561,18 +439,12 @@ class TestFinalizeNotNeededWorktreeCloudRoutineReview:
             not_needed_review_state_path=tmp_path / "state.json",
             forge=fake_forge,
         )
-        with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=True,
-            ),
-            patch(
-                "orchestune.integrator.coordinator.ClaudeCodeCloudRoutineDispatchTarget.fire_text",
-                autospec=True,
-            ) as mock_fire_text,
-        ):
-            event = _finalize_not_needed_worktree(active, task, config)
+        ports = FakeGcRuntimePorts(uncommitted_changes={"worktrees/w1": True})
+        with patch(
+            "orchestune.integrator.coordinator.ClaudeCodeCloudRoutineDispatchTarget.fire_text",
+            autospec=True,
+        ) as mock_fire_text:
+            event = _finalize_not_needed_worktree(active, task, config, ports=ports)
 
         mock_fire_text.assert_not_called()
         assert event.to_dict()["action"] == "completion_skipped_dirty_worktree"
@@ -602,25 +474,14 @@ class TestFinalizeBaseBranchRedWorktree:
             apply=True,
             forge=fake_forge,
         )
-        with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=False,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
-            event = _finalize_completed_worktree(active, task, config)
+        ports = FakeGcRuntimePorts(
+            uncommitted_changes={"worktrees/w1": False},
+            new_commits={("worktrees/w1", "origin/main"): False},
+        )
+        event = _finalize_completed_worktree(active, task, config, ports=ports)
 
         assert event.to_dict()["action"] == "blocked_base_branch_red"
-        mock_remove_worktree.assert_called_once_with("worktrees/w1")
+        assert [r["worktree_path"] for r in ports.removed_worktrees] == ["worktrees/w1"]
         fake_forge.add_label.assert_any_call(280, "status:blocked")
         fake_forge.add_label.assert_any_call(280, "ci:base-branch-red")
         fake_forge.remove_label.assert_called_once_with(280, "status:in-progress")
@@ -649,25 +510,14 @@ class TestFinalizeBaseBranchRedWorktree:
             apply=True,
             forge=fake_forge,
         )
-        with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=False,
-            ),
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
-            event = _finalize_completed_worktree(active, task, config)
+        ports = FakeGcRuntimePorts(
+            uncommitted_changes={"worktrees/w1": False},
+            new_commits={("worktrees/w1", "origin/main"): False},
+        )
+        event = _finalize_completed_worktree(active, task, config, ports=ports)
 
         assert event.to_dict()["action"] == "escalated_base_branch_red"
-        mock_remove_worktree.assert_called_once_with("worktrees/w1")
+        assert [r["worktree_path"] for r in ports.removed_worktrees] == ["worktrees/w1"]
         fake_forge.add_label.assert_called_once_with(280, "status:blocked-human-review")
         fake_forge.remove_label.assert_any_call(280, "status:in-progress")
         fake_forge.add_comment.assert_called_once()

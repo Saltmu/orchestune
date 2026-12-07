@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import orchestune.dispatch.gc.completion as completion_mod
 from orchestune.complete.contracts import CompleteStage
 from orchestune.consistency.models import RepairCommand, RepairStatus
 from orchestune.dispatch.config.model import DispatcherConfig
@@ -22,6 +23,7 @@ from orchestune.dispatch.gc.zombies import (
 )
 from orchestune.ledger.run_state import RunState
 from orchestune.models import IssueRecord, Task
+from tests.dispatch_io_ports_support import FakeGcRuntimePorts
 from tests.dispatch_test_support import flat_active_worktree
 
 
@@ -164,15 +166,23 @@ class TestCompleteGcHandoff:
         )
 
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={active.core.worktree_path: False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                return_value=True,
+            patch.object(
+                completion_mod,
+                "worktree_has_new_commits",
+                FakeGcRuntimePorts(
+                    new_commits={
+                        (active.core.worktree_path, active.core.base_branch): True
+                    }
+                ).worktree_has_new_commits,
             ),
-            patch("orchestune.dispatch.gc.completion._verify_outcome") as mock_fetch,
+            patch.object(completion_mod, "_verify_outcome") as mock_fetch,
         ):
             from orchestune.outcome_record import OutcomeRecord
 
@@ -239,11 +249,14 @@ class TestCompleteGcHandoff:
         )
 
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                return_value=True,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={active.core.worktree_path: True}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree") as mock_remove,
+            patch.object(completion_mod, "remove_worktree") as mock_remove,
         ):
             event = _apply_completed_worktree_outcome(
                 active,
@@ -297,15 +310,23 @@ class TestCompleteGcHandoff:
         )
 
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                return_value=True,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={active.core.worktree_path: True}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_new_commits",
+                FakeGcRuntimePorts(
+                    new_commits={
+                        (active.core.worktree_path, active.core.base_branch): False
+                    }
+                ).worktree_has_new_commits,
             ),
-            patch("orchestune.dispatch.gc.completion._verify_outcome") as mock_fetch,
+            patch.object(completion_mod, "_verify_outcome") as mock_fetch,
         ):
             from orchestune.outcome_record import OutcomeRecord
 
@@ -321,11 +342,14 @@ class TestCompleteGcHandoff:
         assert decision.action == "blocked_unknown_reason"
 
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                return_value=True,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={active.core.worktree_path: True}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree") as mock_remove,
+            patch.object(completion_mod, "remove_worktree") as mock_remove,
         ):
             event = _apply_completed_worktree_outcome(
                 active,
@@ -385,11 +409,14 @@ class TestCompleteGcHandoff:
         )
 
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={active.core.worktree_path: False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree") as mock_remove,
+            patch.object(completion_mod, "remove_worktree") as mock_remove,
         ):
             event = _apply_completed_worktree_outcome(
                 active,
@@ -467,12 +494,16 @@ class TestCompleteGcHandoff:
         )
 
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                return_value=True,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={active.core.worktree_path: True}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion._prior_merge_decision",
+            patch.object(
+                completion_mod,
+                "_prior_merge_decision",
                 return_value=CompletedWorktreeDecision(action="already_merged"),
             ) as mock_prior,
         ):
