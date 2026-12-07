@@ -109,3 +109,35 @@ def test_create_template_git_repo_uses_isolated_gitconfig_over_broken_signing(
         gitconfig_path=_isolated_gitconfig,
     )
     assert _git_stdout(repo, "log", "-1", "--format=%G?") == "N"
+
+
+def test_create_template_git_repo_disables_background_maintenance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded_cmds: list[list[str]] = []
+    real_run = subprocess.run
+
+    def spy_run(
+        cmd: list[str], *args: object, **kwargs: object
+    ) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
+        recorded_cmds.append(list(cmd))
+        result: (
+            subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]
+        ) = real_run(  # type: ignore[call-overload]
+            cmd, *args, **kwargs
+        )
+        return result
+
+    monkeypatch.setattr("tests.git_repo_test_support.subprocess.run", spy_run)
+    create_template_git_repo(tmp_path / "tmpl", with_initial_commit=True)
+
+    assert recorded_cmds
+    for cmd in recorded_cmds:
+        assert cmd[:5] == [
+            "git",
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
+        ]
