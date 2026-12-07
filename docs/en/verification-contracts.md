@@ -251,6 +251,24 @@ Verified means the tests above fail for the injected faults listed, in the deter
   uv run pytest tests/test_quint_dispatch_loop_replay.py -v --no-cov
   ```
 
+### `integrator` state-machine Quint model and production replay (#2264 / #2287)
+
+`specs/quint/integrator_attempt.qnt` models the bounded state machine of `orchestune/integrator/` (`TaskBranchSource.resolve_and_fetch`, `ExecutionFailure` / `timeout_retry`, and `AutoMergeChildIntegrationStep` parent-branch CAS rejection), and `tests/quint_integrator_attempt_replay.py` + `tests/test_quint_integrator_attempt_replay.py` replay generated ITF traces in memory without git subprocess I/O.
+
+| Model action (`mbt::actionTaken`) | Production counterpart (`orchestune/integrator/`) | Verified observations |
+| :--- | :--- | :--- |
+| `resolve_branch` | `TaskBranchSource.resolve_and_fetch` | Non-requeue completion on `ABSENT` + verified merged PR (#2253), plus fail-closed rejection on reopen, non-reachability, TOCTOU reappearance, and ambiguous open PRs |
+| `run_merge_and_ci` | `ExecutionFailure.confirmed_safe` / `planned_retry` / `evaluate_history` | `BudgetVerdict.HOLD` without worker requeue on unconfirmed rollback or unknown side effects, and `BudgetVerdict.EXHAUSTED` on retry-limit exhaustion |
+| `push_parent_cas` | `_is_parent_branch_cas_rejection` / `AutoMergeChildIntegrationStep._handle_parent_branch_staleness` | Stale marker on first CAS rejection, `status:blocked-human-review` escalation on consecutive CAS rejections, and marker cleanup on success/non-CAS error |
+| `stutter_terminal` | Terminal state | Terminal phase preservation |
+
+- **Invariants**: `noMergeOnAmbiguousOrUncertain`, `alreadyMergedAbsentNeverRequeues`, `absentMergedFailClosed`, `unconfirmedRollbackNeverRequeues`, `boundedTerminationOrHumanReview`.
+- **Fault-injection controls**: `_synthetic_trace` controls verify that replay catches (1) a #2253 regression dropping already-merged `ABSENT` PR resolution and (2) treating an unconfirmed rollback as safe.
+- **Reproduction**:
+  ```bash
+  uv run pytest tests/test_quint_integrator_attempt_replay.py -v --no-cov
+  ```
+
 #### Phase 2 (planned): 3-stage persistence model for `gc/usage_limit.py`
 
 A planned Phase 2 Quint model will formalize the 3-stage persistence adapter in `orchestune/dispatch/gc/usage_limit.py` (1. bounded launch-log tail read -> 2. persist dedicated retry reservation and target cooldown -> 3. WIP backup, worktree removal, and `status:queued` publication), including the invariant that crashing inside stage 3 and resuming the `pending` reservation under the same `run_identity` never double-counts the retry budget.
