@@ -532,6 +532,7 @@ class Integrator:
             original_root=self.original_root,
             base_branch=self.config.base_branch,
             temp_branch=self.config.temp_branch,
+            outcome_cache=self.config.outcome_cache,
         )
         cycle_state = _CyclePreparationState()
         pipeline = IntegrationPipeline(

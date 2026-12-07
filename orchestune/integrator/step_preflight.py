@@ -32,7 +32,7 @@ from orchestune.integrator.types import (
     IntegrationReport,
     IntegrationStatus,
 )
-from orchestune.outcome_record import OutcomeLookupResult
+from orchestune.outcome_record import OutcomeLookupResult, OutcomeLookupState
 from orchestune.review.semantic_gate import (
     ACTIVE_PENDING_PHASES,
     TERMINAL_PASSED_PHASES,
@@ -140,12 +140,20 @@ def get_cached_child_review_gate_outcome(
     *,
     fetch_outcome=None,
 ) -> OutcomeLookupResult:
-    cached = ctx.child_review_gate_cache.get(issue_number)
-    if cached is not None:
-        return cached
     fetcher = (
         fetch_child_review_gate_outcome if fetch_outcome is None else fetch_outcome
     )
+    if ctx.outcome_cache is not None:
+        cached = ctx.outcome_cache.get_outcome_lookup(issue_number, None)
+        if cached is not None:
+            return cached
+        result = fetcher(ctx.forge, issue_number)
+        if result.state is not OutcomeLookupState.UNKNOWN:
+            ctx.outcome_cache.set_outcome_lookup(issue_number, None, result)
+        return result
+    cached = ctx.child_review_gate_cache.get(issue_number)
+    if cached is not None:
+        return cached
     result = fetcher(ctx.forge, issue_number)
     ctx.child_review_gate_cache[issue_number] = result
     return result
@@ -434,6 +442,8 @@ def close_merged_child_issues(
         try:
             ctx.forge.close_issue(task.issue_number, "completed", comment=comment)
             closed_issues.append(task.issue_number)
+            if ctx.outcome_cache is not None:
+                ctx.outcome_cache.invalidate_issue(task.issue_number)
         except Exception as error:  # noqa: BLE001 - boundary: report child close failure while retaining integration evidence
             print(
                 f"Warning: Failed to close issue #{task.issue_number} after auto-merge: {error} "

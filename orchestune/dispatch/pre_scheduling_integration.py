@@ -14,6 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from orchestune.config_schema import stale_read_gate_conflict
+from orchestune.cycle_cache_contracts import OutcomeCachePort
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.result import PhaseResult, PhaseStatus
 from orchestune.dispatch.semantic_review.postcycle import (
@@ -148,7 +149,9 @@ def _poll_pending_not_needed_reviews(
 
 
 def _build_integrator_config(
-    config: DispatcherConfig, semantic_review_enabled: bool
+    config: DispatcherConfig,
+    semantic_review_enabled: bool,
+    outcome_cache: OutcomeCachePort | None = None,
 ) -> IntegratorConfig:
     integrator_config = IntegratorConfig(
         parent_issue_number=config.parent_issue_number,
@@ -172,6 +175,7 @@ def _build_integrator_config(
         max_integration_timeout_retries=config.max_integration_timeout_retries,
         integration_timeout_backoff_seconds=config.integration_timeout_backoff_seconds,
         progress=config.progress,
+        outcome_cache=outcome_cache,
     )
     if config.semantic_review_mode == "required":
         integrator_config.enable_semantic_review = True
@@ -234,9 +238,20 @@ def _run_semantic_integrator(
     config: DispatcherConfig,
     semantic_review_enabled: bool,
     auth_error: ForgeAuthError | None = None,
+    outcome_cache: OutcomeCachePort | None = None,
 ) -> PhaseResult:
     def work() -> dict:
-        integrator_config = _build_integrator_config(config, semantic_review_enabled)
+        if outcome_cache is None:
+            integrator_config = _build_integrator_config(
+                config,
+                semantic_review_enabled,
+            )
+        else:
+            integrator_config = _build_integrator_config(
+                config,
+                semantic_review_enabled,
+                outcome_cache=outcome_cache,
+            )
         return dict(Integrator(integrator_config).run())
 
     def evaluate_report(report: dict) -> tuple[PhaseStatus, bool]:
@@ -264,6 +279,7 @@ def _pre_scheduling_integration_steps(
     config: DispatcherConfig,
     semantic_review_enabled: bool,
     auth_error: ForgeAuthError | None = None,
+    outcome_cache: OutcomeCachePort | None = None,
 ) -> list[tuple[str, Callable[[], PhaseResult], bool]]:
     return [
         (
@@ -283,10 +299,19 @@ def _pre_scheduling_integration_steps(
         ),
         (
             "run_semantic_integrator",
-            lambda: _run_semantic_integrator(
-                config,
-                semantic_review_enabled,
-                auth_error=auth_error,
+            lambda: (
+                _run_semantic_integrator(
+                    config,
+                    semantic_review_enabled,
+                    auth_error=auth_error,
+                )
+                if outcome_cache is None
+                else _run_semantic_integrator(
+                    config,
+                    semantic_review_enabled,
+                    auth_error=auth_error,
+                    outcome_cache=outcome_cache,
+                )
             ),
             True,
         ),
