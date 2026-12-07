@@ -320,12 +320,12 @@ class TestCycleFetchAndBatchOptimizations:
             adapter.execute_repair(cmd2)
 
         assert mock_fetch.call_count == 1
-        assert fake_forge.get_issue.call_count == 2
-        fake_forge.get_issue.assert_any_call(1)
-        fake_forge.get_issue.assert_any_call(2)
+        assert fake_forge.get_issue.call_count == 1
+        fake_forge.get_issue.assert_called_once_with(1)
 
-        # If get_issue fails, cache is invalidated (fail-closed)
-        adapter._repair_tasks_cache = None
+        # If get_issue fails during lazy reload, cache is cleared (fail-closed)
+        ctx.cache.clear_repair_tasks()
+        adapter._known_repair_issue_ids = None
         fake_forge.get_issue.side_effect = RuntimeError("boom")
         with (
             patch.object(
