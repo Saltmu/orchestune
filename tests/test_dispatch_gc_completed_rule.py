@@ -10,11 +10,13 @@ from unittest.mock import patch
 
 import pytest
 
+import orchestune.dispatch.gc.completion as completion_mod
 from orchestune.dispatch.cycle.events import WorktreeCompletion, WorktreeCompletionHold
 from orchestune.dispatch.gc.rule_chain import _rule_completed
 from orchestune.models import PrRecord
 from tests.dispatch_gc_test_support import _active, _task
 from tests.dispatch_gc_test_support import _rule_ctx as _ctx
+from tests.dispatch_io_ports_support import FakeGcRuntimePorts
 
 pytestmark = pytest.mark.integration
 
@@ -40,10 +42,8 @@ class TestRuleCompleted:
         ctx.run_state.active_worktrees["1"] = active
         fake_forge.list_prs.return_value = prs
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.is_process_alive",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod, "is_process_alive", autospec=True, return_value=False
             ),
             patch(
                 "orchestune.dispatch.gc.cloud_completion.worktree_has_uncommitted_changes",
@@ -95,17 +95,19 @@ class TestRuleCompleted:
             ("add", label)
         )
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.is_process_alive",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod, "is_process_alive", autospec=True, return_value=False
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={"worktrees/w1": False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
+            patch.object(
+                completion_mod, "remove_worktree", FakeGcRuntimePorts().remove_worktree
+            ),
         ):
             _rule_completed(ctx, "1", active, task)
 
@@ -163,10 +165,8 @@ class TestRuleCompleted:
         task = _task(status_labels=("status:in-progress",))
         ctx = _ctx(forge=fake_forge)
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.is_process_alive",
-                autospec=True,
-                return_value=True,
+            patch.object(
+                completion_mod, "is_process_alive", autospec=True, return_value=True
             ),
         ):
             outcome = _rule_completed(ctx, "1", active, task)
@@ -191,10 +191,8 @@ class TestRuleCompleted:
         )
         fake_forge.list_prs.return_value = [stale_pr]
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.is_process_alive",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod, "is_process_alive", autospec=True, return_value=False
             ),
             patch(
                 "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
@@ -235,10 +233,8 @@ class TestRuleCompleted:
         )
         fake_forge.list_prs.return_value = [closed_pr]
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.is_process_alive",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod, "is_process_alive", autospec=True, return_value=False
             ),
             patch(
                 "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
@@ -270,10 +266,8 @@ class TestRuleCompleted:
         ctx = _ctx(forge=fake_forge)
         fake_forge.list_prs.side_effect = RuntimeError("temporary GitHub failure")
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.is_process_alive",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod, "is_process_alive", autospec=True, return_value=False
             ),
             patch(
                 "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
@@ -316,12 +310,16 @@ class TestRuleCompleted:
         )
         fake_forge.list_prs.return_value = [closed_pr]
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={"worktrees/w1": False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
+            patch.object(
+                completion_mod, "remove_worktree", FakeGcRuntimePorts().remove_worktree
+            ),
         ):
             outcome = _rule_completed(ctx, "1", active, task)
 

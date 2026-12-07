@@ -202,6 +202,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "dispatch.gc",
             "dispatch.gc.rule_chain",
             "dispatch.gc.completion",
+            "dispatch.gc.completion_policy",
             "dispatch.gc.completion_status",
             "dispatch.gc.not_needed_close",
             "dispatch.gc.closed_target",
