@@ -96,6 +96,7 @@ MAX_RECLAIMS = 2
 
 INVARIANTS: tuple[str, ...] = (
     "noExternalLockOnSameCycleCompleted",
+    "noExternalLockOnInProgress",
     "unknownOutcomeNeverCachedOrEscalated",
     "staleAbsentDroppedAfterExit",
     "reclaimBudgetBoundedAndHoldsRespected",
@@ -103,6 +104,7 @@ INVARIANTS: tuple[str, ...] = (
 
 WITNESSES: tuple[str, ...] = (
     "reachedPriorMergeSkipsExternalLock",
+    "reachedInProgressSkipsExternalLock",
     "reachedPriorMergeUnlocksWithoutRequeue",
     "reachedCacheEpochDropsStaleAbsent",
     "reachedUnknownOutcomeHoldsWithoutCaching",

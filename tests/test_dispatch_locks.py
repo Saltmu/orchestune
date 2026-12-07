@@ -4,6 +4,11 @@ from unittest.mock import patch
 import pytest
 
 import orchestune.dispatch.locks
+from orchestune.claim.distributed_footprint import (
+    ActiveOccupancy,
+    DistributedOccupancySnapshot,
+    OccupancySource,
+)
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.run import CycleReport
 from orchestune.dispatch.locks import (
@@ -952,9 +957,7 @@ class TestEscalatedExternalLockScan:
         assert result.escalated_issues == frozenset({1654})
         assert result.conflicts[1654]
 
-    @pytest.mark.parametrize(
-        "label", ["status:queued", "status:blocked", "status:in-progress"]
-    )
+    @pytest.mark.parametrize("label", ["status:queued", "status:blocked"])
     def test_non_escalated_task_is_not_recorded(self, label):
         queued = [_task(1654, footprint=("tests/conftest.py",), status_labels=(label,))]
         result = scan_external_locks(
@@ -1070,3 +1073,64 @@ class TestCompletedIssueExclusion:
         )
         fake_forge.remove_label.assert_called_once_with(1, "status:external-lock")
         fake_forge.add_label.assert_not_called()
+
+
+class TestInProgressTaskExclusion:
+    """#2319: 着手済み（status:in-progress）タスクを外部ロック付与対象から除外する。"""
+
+    def test_in_progress_task_skips_branch_pr_remote_lease_and_escalation(self):
+        in_progress = _task(
+            1, footprint=("src/foo.py",), status_labels=("status:in-progress",)
+        )
+        occ = ActiveOccupancy(
+            issue_number=200,
+            owner_kind="interactive",
+            footprint=("src/foo.py",),
+            shared_contract=None,
+            source=OccupancySource.REMOTE_LEASE,
+            has_remote_backing=True,
+            remote_footprint=("src/foo.py",),
+        )
+        pr = PrRecord(
+            number=50,
+            title="PR",
+            body="b",
+            state="OPEN",
+            head_ref="task/issue-50-s",
+            base_ref="main",
+            changed_files=("src/foo.py",),
+        )
+        result = _scan_external_locks(
+            [in_progress],
+            [("fix/issue-99-other", ("src/foo.py",))],
+            [pr],
+            [],
+            view=LockDependencyTestView.from_tasks([in_progress]),
+            distributed_occupancies=DistributedOccupancySnapshot(occupancies=(occ,)),
+        )
+        assert (result.to_lock, result.to_unlock, result.conflicts) == ([], [], {})
+        assert not result.escalated_issues
+
+    def test_in_progress_task_unlocks_existing_lock_without_requeue(
+        self, tmp_path, fake_forge
+    ):
+        cfg = DispatcherConfig(
+            parent_issue_number=100,
+            events_log_path=tmp_path / "e.jsonl",
+            apply=True,
+            forge=fake_forge,
+        )
+        for labels in (
+            ("status:in-progress", "status:external-lock"),
+            ("status:in-progress", "status:queued", "status:external-lock"),
+        ):
+            fake_forge.reset_mock()
+            task = _task(1, footprint=("src/foo.py",), status_labels=labels)
+            res = scan_external_locks(
+                [task], [("fix/issue-99-other", ("src/foo.py",))], [], []
+            )
+            assert res.to_lock == [] and not res.conflicts
+            assert [t.issue_number for t in res.to_unlock] == [1]
+            _apply_external_lock_sync(res, cfg, RunState(active_worktrees={}))
+            fake_forge.remove_label.assert_called_once_with(1, "status:external-lock")
+            fake_forge.add_label.assert_not_called()

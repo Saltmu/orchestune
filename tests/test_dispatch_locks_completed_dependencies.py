@@ -186,7 +186,7 @@ def test_consumer_rechecks_dependency_identity_and_assessment(case):
         task = replace(task, parent_number=None)
     elif case == "not-eligible":
         task = replace(
-            task, status_labels=("status:in-progress", "status:external-lock")
+            task, status_labels=("status:blocked-human-review", "status:external-lock")
         )
     elif case == "not-direct":
         view.assessments[1] = DependencyAssessment()

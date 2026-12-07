@@ -278,10 +278,10 @@ Verified means the tests above fail for the injected faults listed, in the deter
 | `prime_outcome_cache` | `_fetch_outcome_for_active` / `CycleCache` | Caching `ABSENT` at the current epoch while never caching `UNKNOWN` (Forge errors) |
 | `worker_exit_and_cache` | `CycleCache.notify_execution_exited` | Advancing issue epoch on exit and automatically dropping stale `ABSENT` entries |
 | `gc_step` | `has_completion_reservation` / `_fetch_outcome_for_active` / `CycleCache.on_record_applied` / `exceeds_limit` | Preserving active entries under completion reservation or external hold, confirming `done`/`not-needed` with cache invalidation, and escalating to `status:blocked-human-review` when reclaim budget is exceeded |
-| `sync_external_locks` | `scan_external_locks` / `_apply_external_lock_sync` | Skipping `status:external-lock` and lock-notice comments on same-cycle completed issues (#2254) and never re-adding `status:queued` when unlocking them |
+| `sync_external_locks` | `scan_external_locks` / `_apply_external_lock_sync` | Skipping `status:external-lock` and lock-notice comments on same-cycle completed issues (#2254) and in-progress (`status:in-progress`, #2319) tasks, and never re-adding `status:queued` when unlocking them |
 | `stutter_terminal` | Terminal / held state | Phase preservation |
 
-- **Invariants**: `noExternalLockOnSameCycleCompleted`, `unknownOutcomeNeverCachedOrEscalated`, `staleAbsentDroppedAfterExit`, `reclaimBudgetBoundedAndHoldsRespected`.
+- **Invariants**: `noExternalLockOnSameCycleCompleted`, `noExternalLockOnInProgress`, `unknownOutcomeNeverCachedOrEscalated`, `staleAbsentDroppedAfterExit`, `reclaimBudgetBoundedAndHoldsRespected`.
 - **Fault-injection controls**: `_synthetic_trace` controls verify that replay catches (1) a #2254 regression dropping `completed_issue_numbers` in `scan_external_locks` and (2) a #2269 regression omitting `CycleCache.notify_execution_exited`.
 - **Reproduction**:
   ```bash
