@@ -40,6 +40,7 @@ from orchestune.dispatch.gc.git import (
     backup_wip_commit,
     remove_worktree,
 )
+from orchestune.dispatch.io_ports import GcRuntimePorts
 from orchestune.dispatch.launch.state import with_launch
 from orchestune.infra.process_utils import is_process_alive
 from orchestune.labels import StatusLabel
@@ -243,6 +244,8 @@ def _record_reclaim(
     reclaim: ZombieOrTimeoutReclaim,
     config: DispatcherConfig,
     open_prs: Sequence[PrRecord] | None,
+    *,
+    ports: GcRuntimePorts | None = None,
 ) -> bool:
     """#512: 回収回数の台帳（`RunState.task_reclaim_counts`）を更新し永続化する。
 
@@ -273,8 +276,9 @@ def _record_reclaim(
         last_reclaimed_at=reclaim.now,
         pending=True,
     )
+    save_fn = ports.save_run_state if ports is not None else save_run_state
     try:
-        save_run_state(
+        save_fn(
             run_state,
             config.run_state_path,
             now=reclaim.now,
@@ -331,13 +335,17 @@ def _escalate_backup_failure(
     config: DispatcherConfig,
     backup_error: str,
     open_prs: Sequence[PrRecord] | None,
+    *,
+    ports: GcRuntimePorts | None = None,
 ) -> ReclaimedCompletion | None:
     released = False
 
     def _release_entry() -> None:
         nonlocal released
         released = True
-        _settle_reclaim(run_state, reclaim, config, open_prs, release_entry=True)
+        _settle_reclaim(
+            run_state, reclaim, config, open_prs, release_entry=True, ports=ports
+        )
 
     try:
         apply_human_review_escalation(
@@ -362,7 +370,9 @@ def _escalate_backup_failure(
             file=sys.stderr,
         )
         if not released:
-            _settle_reclaim(run_state, reclaim, config, open_prs, release_entry=False)
+            _settle_reclaim(
+                run_state, reclaim, config, open_prs, release_entry=False, ports=ports
+            )
             return None
     return _reclaim_event(reclaim, "escalated_reclaim_limit_exceeded", True)
 
@@ -373,8 +383,12 @@ def _skip_backup_failure(
     config: DispatcherConfig,
     backup_error: str,
     open_prs: Sequence[PrRecord] | None,
+    *,
+    ports: GcRuntimePorts | None = None,
 ) -> None:
-    _settle_reclaim(run_state, reclaim, config, open_prs, release_entry=False)
+    _settle_reclaim(
+        run_state, reclaim, config, open_prs, release_entry=False, ports=ports
+    )
     try:
         config.resolved_forge.add_comment(
             reclaim.active.core.issue_number,
@@ -399,13 +413,17 @@ def _apply_backup_failure(
     escalating: bool,
     backup_error: str,
     open_prs: Sequence[PrRecord] | None = None,
+    *,
+    ports: GcRuntimePorts | None = None,
 ) -> ReclaimedCompletion | None:
     """WIPバックアップコミットの作成に失敗した場合の後始末。"""
     if escalating:
         return _escalate_backup_failure(
-            run_state, reclaim, config, backup_error, open_prs
+            run_state, reclaim, config, backup_error, open_prs, ports=ports
         )
-    _skip_backup_failure(run_state, reclaim, config, backup_error, open_prs)
+    _skip_backup_failure(
+        run_state, reclaim, config, backup_error, open_prs, ports=ports
+    )
     return None
 
 
@@ -501,6 +519,8 @@ def _mark_reclaim_for_retry(
     config: DispatcherConfig,
     open_prs: Sequence[PrRecord] | None,
     error: BaseException,
+    *,
+    ports: GcRuntimePorts | None = None,
 ) -> None:
     """#512/PR#520レビュー7巡目対応(Codex P1): GitHubへの反映に失敗した回収を、
     次サイクルで必ず拾い直せる状態にして残す。
@@ -512,17 +532,19 @@ def _mark_reclaim_for_retry(
         file=sys.stderr,
     )
     active = run_state.active_worktrees.get(reclaim.key)
+    alive_fn = ports.is_process_alive if ports is not None else is_process_alive
     if (
         active is None
         or active.launch.started_at is None
-        or is_process_alive(active.launch.pid)
+        or alive_fn(active.launch.pid)
     ):
         return
     run_state.active_worktrees[reclaim.key] = with_launch(
         active, replace(active.launch, started_at=None)
     )
+    save_fn = ports.save_run_state if ports is not None else save_run_state
     try:
-        save_run_state(
+        save_fn(
             run_state,
             config.run_state_path,
             now=reclaim.now,
@@ -544,6 +566,7 @@ def _settle_reclaim(
     open_prs: Sequence[PrRecord] | None,
     *,
     release_entry: bool,
+    ports: GcRuntimePorts | None = None,
 ) -> bool:
     """今サイクル分の回収を確定させ、その場でディスクへ書く。"""
     if (
@@ -561,8 +584,9 @@ def _settle_reclaim(
         record.pending = False
     if release_entry:
         run_state.active_worktrees.pop(reclaim.key, None)
+    save_fn = ports.save_run_state if ports is not None else save_run_state
     try:
-        save_run_state(
+        save_fn(
             run_state,
             config.run_state_path,
             now=reclaim.now,
@@ -591,12 +615,15 @@ def _cleanup_reclaimed_worktree(
     reclaim: ZombieOrTimeoutReclaim,
     config: DispatcherConfig | None = None,
     run_state: RunState | None = None,
+    *,
+    ports: GcRuntimePorts | None = None,
 ) -> tuple[bool, str | None]:
     """物理worktreeが存在すればWIPバックアップコミットを作成して削除する。"""
     active = reclaim.active
     if not os.path.exists(active.core.worktree_path):
         return False, None
-    backup_error = backup_wip_commit(
+    backup_fn = ports.backup_wip_commit if ports is not None else backup_wip_commit
+    backup_error = backup_fn(
         active.core.worktree_path,
         f"WIP: backup by Orchestune GC ({reclaim.reason})",
     )
@@ -607,7 +634,8 @@ def _cleanup_reclaimed_worktree(
         and _external_hold_event(reclaim, config, run_state) is not None
     ):
         return True, "external_execution_held"
-    remove_worktree(active.core.worktree_path)
+    remove_fn = ports.remove_worktree if ports is not None else remove_worktree
+    remove_fn(active.core.worktree_path)
     return True, None
 
 
@@ -620,19 +648,27 @@ def _execute_reclaim_lifecycle(
     already_escalated: bool,
     settle_once: Callable[[], None],
     is_settled: Callable[[], bool],
+    *,
+    ports: GcRuntimePorts | None = None,
 ) -> CompletionEvent | None:
     active = reclaim.active
     try:
         if held := _external_hold_event(reclaim, config, run_state):
             return held
         worktree_exists, backup_error = _cleanup_reclaimed_worktree(
-            reclaim, config, run_state
+            reclaim, config, run_state, ports=ports
         )
         if backup_error == "external_execution_held":
             return _external_hold_event(reclaim, config, run_state)
         if backup_error is not None:
             return _apply_backup_failure(
-                run_state, reclaim, config, escalating, backup_error, open_prs
+                run_state,
+                reclaim,
+                config,
+                escalating,
+                backup_error,
+                open_prs,
+                ports=ports,
             )
         _notify_reclaim(
             reclaim,
@@ -644,7 +680,9 @@ def _execute_reclaim_lifecycle(
         )
     except Exception as e:  # noqa: BLE001 - 次サイクルでの再回収へ委ねる
         if not is_settled():
-            _mark_reclaim_for_retry(run_state, reclaim, config, open_prs, e)
+            _mark_reclaim_for_retry(
+                run_state, reclaim, config, open_prs, e, ports=ports
+            )
             return None
         print(
             f"Warning: applied the GC reclaim of issue "
@@ -691,6 +729,8 @@ def _apply_zombie_or_timeout_reclaim(
     reclaim: ZombieOrTimeoutReclaim,
     config: DispatcherConfig,
     open_prs: Sequence[PrRecord] | None = None,
+    *,
+    ports: GcRuntimePorts | None = None,
 ) -> CompletionEvent | None:
     """decide層が判定した回収対象に基づき、安全に副作用を適用する。"""
     if _is_completing_or_handoff(reclaim.active):
@@ -707,7 +747,7 @@ def _apply_zombie_or_timeout_reclaim(
             reclaim.active,
             subtask_id=reclaim.subtask_id,
         )
-    return _reclaim_external_or_local(run_state, reclaim, config, open_prs)
+    return _reclaim_external_or_local(run_state, reclaim, config, open_prs, ports=ports)
 
 
 def _reclaim_external_or_local(
@@ -715,6 +755,8 @@ def _reclaim_external_or_local(
     reclaim: ZombieOrTimeoutReclaim,
     config: DispatcherConfig,
     open_prs: Sequence[PrRecord] | None,
+    *,
+    ports: GcRuntimePorts | None = None,
 ) -> CompletionEvent | None:
     held_event = _external_hold_event(reclaim, config, run_state)
     if held_event is not None:
@@ -727,7 +769,9 @@ def _reclaim_external_or_local(
     if not config.apply:
         return _preview_reclaim_event(reclaim)
 
-    if counted and not _record_reclaim(run_state, reclaim, config, open_prs):
+    if counted and not _record_reclaim(
+        run_state, reclaim, config, open_prs, ports=ports
+    ):
         return None
     _stop_reclaimed_process(reclaim)
 
@@ -737,7 +781,7 @@ def _reclaim_external_or_local(
         nonlocal settled
         if not settled:
             settled = _settle_reclaim(
-                run_state, reclaim, config, open_prs, release_entry=True
+                run_state, reclaim, config, open_prs, release_entry=True, ports=ports
             )
 
     return _execute_reclaim_lifecycle(
@@ -749,6 +793,7 @@ def _reclaim_external_or_local(
         already_escalated,
         _settle_once,
         lambda: settled,
+        ports=ports,
     )
 
 
@@ -834,9 +879,13 @@ def _apply_validated_reclaim(
     config: DispatcherConfig,
     open_prs: Sequence[PrRecord] | None,
     event_sink: Callable[[CompletionEvent], None] | None,
+    *,
+    ports: GcRuntimePorts | None = None,
 ) -> RepairResult:
     refreshed = _refresh_reclaim(run_state, reclaim, config, precondition)
-    event = _apply_zombie_or_timeout_reclaim(run_state, refreshed, config, open_prs)
+    event = _apply_zombie_or_timeout_reclaim(
+        run_state, refreshed, config, open_prs, ports=ports
+    )
     if event is not None and event_sink is not None:
         event_sink(event)
     if isinstance(event, ExternalExecutionHeldCompletion):
@@ -889,6 +938,7 @@ def execute_reclaim_repair_command(
     held_worktree_paths: frozenset[str] = frozenset(),
     now: float | None = None,
     event_sink: Callable[[CompletionEvent], None] | None = None,
+    ports: GcRuntimePorts | None = None,
 ) -> RepairResult:
     """Revalidate and apply one typed reclaim through the safe lifecycle."""
     if command.code != COMMAND_RECLAIM:
@@ -919,5 +969,12 @@ def execute_reclaim_repair_command(
             f"reclaim precondition no longer holds for subject {command.subject_id}",
         )
     return _apply_validated_reclaim(
-        command, run_state, reclaim, precondition, config, open_prs, event_sink
+        command,
+        run_state,
+        reclaim,
+        precondition,
+        config,
+        open_prs,
+        event_sink,
+        ports=ports,
     )
