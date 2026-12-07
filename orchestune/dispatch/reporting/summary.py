@@ -17,10 +17,27 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from orchestune.dispatch.cycle.events import (
+    AbandonedExternalExecutionHeldCompletion,
+    ActiveReservationHold,
+    CompletingExcludedCompletion,
     CompletionEvent,
+    ConfirmedExternalExecutionHeldCompletion,
     EarlyDeathRequeuedCompletion,
+    ExternalExecutionHeldCompletion,
     ForgeFailureCompletion,
+    HandoffCollectionCompletion,
+    HandoffPreviewCompletion,
+    InteractiveClaimInspectionRequired,
+    InteractiveClosedTargetHeld,
+    InteractiveExcludedCompletion,
+    PolicyHoldCompletion,
+    PolicyUnavailableCompletion,
+    PriorMergeEvidenceCompletion,
     ReviewTimeoutRequeuedCompletion,
+    TaskWorktreeCompletion,
+    TokenHoldCompletion,
+    UnclaimedReservationHold,
+    UsageLimitCompletion,
     WorktreeCompletion,
     WorktreeCompletionHold,
 )
@@ -342,12 +359,79 @@ def _format_completion_detail(event: CompletionEvent) -> str:
     return ", ".join(parts) if parts else "-"
 
 
-def render_completions_markdown(events: Sequence[CompletionEvent]) -> list[str]:
-    """完了イベントをMarkdown表形式で描画する。"""
+_HIDDEN_COMPLETION_TYPES = (
+    InteractiveExcludedCompletion,
+    CompletingExcludedCompletion,
+)
+
+_DIAGNOSTIC_COMPLETION_TYPES = (
+    InteractiveClaimInspectionRequired,
+    ExternalExecutionHeldCompletion,
+    ConfirmedExternalExecutionHeldCompletion,
+    AbandonedExternalExecutionHeldCompletion,
+    ActiveReservationHold,
+    UnclaimedReservationHold,
+    WorktreeCompletionHold,
+    ForgeFailureCompletion,
+    HandoffPreviewCompletion,
+    PolicyHoldCompletion,
+    PolicyUnavailableCompletion,
+    TokenHoldCompletion,
+    InteractiveClosedTargetHeld,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PartitionedCompletionEvents:
+    """レポート描画向けに分類された CompletionEvent 群。"""
+
+    completions: list[CompletionEvent]
+    diagnostics: list[CompletionEvent]
+    hidden: list[CompletionEvent]
+
+
+def _is_diagnostic_completion_event(event: CompletionEvent) -> bool:
+    if isinstance(event, _DIAGNOSTIC_COMPLETION_TYPES):
+        return True
+    if isinstance(event, TaskWorktreeCompletion):
+        return event.action == "completion_skipped_dirty_worktree"
+    if isinstance(event, HandoffCollectionCompletion):
+        return event.action == "completion_handoff_held"
+    if isinstance(event, UsageLimitCompletion):
+        return event.action == "usage_limit_held"
+    if isinstance(event, PriorMergeEvidenceCompletion):
+        return event.action in ("not_found", "indeterminate")
+    return False
+
+
+def partition_completion_events(
+    events: Sequence[CompletionEvent],
+) -> PartitionedCompletionEvents:
+    """CompletionEvent を完了・診断/保留・非表示の3カテゴリへ分類する。"""
+    completions: list[CompletionEvent] = []
+    diagnostics: list[CompletionEvent] = []
+    hidden: list[CompletionEvent] = []
+    for event in events:
+        if isinstance(event, _HIDDEN_COMPLETION_TYPES):
+            hidden.append(event)
+        elif _is_diagnostic_completion_event(event):
+            diagnostics.append(event)
+        else:
+            completions.append(event)
+    return PartitionedCompletionEvents(
+        completions=completions,
+        diagnostics=diagnostics,
+        hidden=hidden,
+    )
+
+
+def _render_event_table_markdown(
+    heading: str, events: Sequence[CompletionEvent]
+) -> list[str]:
     if not events:
         return []
     lines = [
-        "### ✅ 完了イベント（Completion）",
+        heading,
         "",
         "| Issue | サブタスクID | アクション | 詳細 |",
         "| --- | --- | --- | --- |",
@@ -369,6 +453,23 @@ def render_completions_markdown(events: Sequence[CompletionEvent]) -> list[str]:
         )
     lines.append("")
     return lines
+
+
+def render_completions_markdown(events: Sequence[CompletionEvent]) -> list[str]:
+    """完了・状態遷移イベントをMarkdown表形式で描画する。"""
+    partitioned = partition_completion_events(events)
+    return _render_event_table_markdown(
+        "### ✅ 完了イベント（Completion）", partitioned.completions
+    )
+
+
+def render_diagnostic_events_markdown(events: Sequence[CompletionEvent]) -> list[str]:
+    """進行中タスクに関する診断・保留イベントをMarkdown表形式で描画する。"""
+    partitioned = partition_completion_events(events)
+    return _render_event_table_markdown(
+        "### 🔍 進行中・保留イベント（Diagnostics / Holds）",
+        partitioned.diagnostics,
+    )
 
 
 def render_in_progress_markdown(tasks: Sequence[InProgressTaskSummary]) -> list[str]:

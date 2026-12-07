@@ -37,7 +37,9 @@ from orchestune.dispatch.cycle.run import CycleReport
 from orchestune.dispatch.reporting.summary import (
     InProgressTaskSummary,
     merge_skips,
+    partition_completion_events,
     render_completions_markdown,
+    render_diagnostic_events_markdown,
     render_forge_warnings_markdown,
     render_in_progress_markdown,
     render_skipped_markdown,
@@ -389,6 +391,30 @@ def _resolve_in_progress_tasks(
     return _collect_in_progress_tasks(report)
 
 
+def _render_completion_sections(
+    report: CycleReport, parent_issue_number: int | None
+) -> list[str]:
+    partitioned = partition_completion_events(
+        _scope_completion_events(report, parent_issue_number)
+    )
+    return [
+        *render_completions_markdown(partitioned.completions),
+        *render_diagnostic_events_markdown(partitioned.diagnostics),
+    ]
+
+
+def _has_cycle_events(
+    eff_report: CycleReport, deviation_events: list[DeviationEvent]
+) -> bool:
+    partitioned = partition_completion_events(eff_report.completion_events)
+    return bool(
+        eff_report.selected
+        or deviation_events
+        or partitioned.completions
+        or eff_report.promotion_events
+    )
+
+
 def _format_event_log_comment(
     report: CycleReport,
     deviation_events: list[DeviationEvent],
@@ -421,8 +447,7 @@ def _format_event_log_comment(
             [f"`{event.to_dict()}`" for event in deviation_events],
         )
     )
-    completions = _scope_completion_events(report, parent_issue_number)
-    lines.extend(render_completions_markdown(completions))
+    lines.extend(_render_completion_sections(report, parent_issue_number))
     lines.extend(
         _bullet_section_lines(
             "⬆️ 昇格イベント（Promotion）",
@@ -539,12 +564,7 @@ def _post_event_log_comment_work(
         report, pre_integration_report, config.parent_issue_number
     )
     deviation_events = _noteworthy_deviation_events(eff_report)
-    has_cycle_events = bool(
-        eff_report.selected
-        or deviation_events
-        or eff_report.completion_events
-        or eff_report.promotion_events
-    )
+    has_cycle_events = _has_cycle_events(eff_report, deviation_events)
     in_progress_tasks = _collect_in_progress_tasks(
         eff_report, run_state_path=config.run_state_path
     )
