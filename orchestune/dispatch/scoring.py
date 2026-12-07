@@ -637,6 +637,42 @@ def _resolve_schedule_request(
     )
 
 
+def _apply_schedule_constraints(
+    req: ScheduleRequest,
+    run_state: RunState,
+    ranked: list[tuple[TaskMetadata, SchedulingDecision]],
+    slots: int,
+    cost_model: CostModel,
+) -> tuple[list[TaskMetadata], list[SchedulingDecision]]:
+    budget = _token_budget(
+        run_state, req.now, req.window_seconds, req.max_tokens_per_window, cost_model
+    )
+    reason = _slot_exhausted_reason(
+        run_state, req.now, req.window_seconds, req.max_tokens_per_window
+    )
+    detail = _quota_exhausted_detail(
+        run_state,
+        req.now,
+        req.max_concurrent,
+        req.max_launches_per_window,
+        req.window_seconds,
+        slots,
+    )
+    return _apply_resource_constraints(
+        ranked,
+        slots,
+        budget,
+        req.conflict_graph,
+        req.active_subtask_ids,
+        bounded_score_span=BOUNDED_SCORE_SPAN,
+        slot_exhausted_reason=reason,
+        subtask_issue_numbers=_subtask_issue_numbers(
+            req.known_tasks, req.candidate_tasks
+        ),
+        slot_exhausted_detail=detail,
+    )
+
+
 def _execute_schedule_request(req: ScheduleRequest) -> SchedulingResult:
     run_state = cast(RunState, vars(req)["run_state"])
     eligible, excluded = _partition_candidates(req.candidate_tasks, run_state)
@@ -657,40 +693,13 @@ def _execute_schedule_request(req: ScheduleRequest) -> SchedulingResult:
         req.known_tasks,
         req.derived_inputs,
     )
-    budget = _token_budget(
-        run_state, req.now, req.window_seconds, req.max_tokens_per_window, cost_model
+    selected, decisions = _apply_schedule_constraints(
+        req, run_state, ranked, slots, cost_model
     )
-    reason = _slot_exhausted_reason(
-        run_state, req.now, req.window_seconds, req.max_tokens_per_window
+    result = SchedulingResult(
+        selected=selected, decisions=decisions, quota_slots_available=slots
     )
-    detail = _quota_exhausted_detail(
-        run_state,
-        req.now,
-        req.max_concurrent,
-        req.max_launches_per_window,
-        req.window_seconds,
-        slots,
-    )
-    selected, decisions = _apply_resource_constraints(
-        ranked,
-        slots,
-        budget,
-        req.conflict_graph,
-        req.active_subtask_ids,
-        bounded_score_span=BOUNDED_SCORE_SPAN,
-        slot_exhausted_reason=reason,
-        subtask_issue_numbers=_subtask_issue_numbers(
-            req.known_tasks, req.candidate_tasks
-        ),
-        slot_exhausted_detail=detail,
-    )
-    return _append_excluded_decisions(
-        SchedulingResult(
-            selected=selected, decisions=decisions, quota_slots_available=slots
-        ),
-        excluded,
-        inputs,
-    )
+    return _append_excluded_decisions(result, excluded, inputs)
 
 
 def select_tasks_with_decisions(
