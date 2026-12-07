@@ -224,6 +224,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "dispatch.gc.policy_discovery",
             "dispatch.gc.policy_effects",
             "dispatch.gc.policy_review",
+            "dispatch.launch.plan",
             "dispatch.launch.service",
             "dispatch.launch.attempts",
             "dispatch.launch.state",
