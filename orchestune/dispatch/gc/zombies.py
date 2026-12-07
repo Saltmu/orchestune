@@ -641,6 +641,31 @@ def _cleanup_reclaimed_worktree(
     return True, None
 
 
+def _handle_reclaim_lifecycle_error(
+    run_state: RunState,
+    reclaim: ZombieOrTimeoutReclaim,
+    config: DispatcherConfig,
+    open_prs: Sequence[PrRecord] | None,
+    error: BaseException,
+    is_settled: Callable[[], bool],
+    *,
+    ports: GcRuntimePorts | None = None,
+) -> bool:
+    if not is_settled():
+        _mark_reclaim_for_retry(
+            run_state, reclaim, config, open_prs, error, ports=ports
+        )
+        return False
+    issue_number = reclaim.active.core.issue_number
+    print(
+        f"Warning: applied the GC reclaim of issue "
+        f"#{issue_number} but a later step failed: {error} "
+        f"(run orchestune gc or orchestune recover --issue {issue_number} to inspect)",
+        file=sys.stderr,
+    )
+    return True
+
+
 def _execute_reclaim_lifecycle(
     run_state: RunState,
     reclaim: ZombieOrTimeoutReclaim,
@@ -653,7 +678,6 @@ def _execute_reclaim_lifecycle(
     *,
     ports: GcRuntimePorts | None = None,
 ) -> CompletionEvent | None:
-    active = reclaim.active
     try:
         if held := _external_hold_event(reclaim, config, run_state):
             return held
@@ -664,12 +688,7 @@ def _execute_reclaim_lifecycle(
             return _external_hold_event(reclaim, config, run_state)
         if backup_error is not None:
             return _apply_backup_failure(
-                run_state,
-                reclaim,
-                config,
-                escalating,
-                backup_error,
-                open_prs,
+                *(run_state, reclaim, config, escalating, backup_error, open_prs),
                 ports=ports,
             )
         _notify_reclaim(
@@ -681,17 +700,10 @@ def _execute_reclaim_lifecycle(
             settle_once,
         )
     except Exception as e:  # noqa: BLE001 - 次サイクルでの再回収へ委ねる
-        if not is_settled():
-            _mark_reclaim_for_retry(
-                run_state, reclaim, config, open_prs, e, ports=ports
-            )
+        if not _handle_reclaim_lifecycle_error(
+            run_state, reclaim, config, open_prs, e, is_settled, ports=ports
+        ):
             return None
-        print(
-            f"Warning: applied the GC reclaim of issue "
-            f"#{active.core.issue_number} but a later step failed: {e} "
-            f"(run orchestune gc or orchestune recover --issue {active.core.issue_number} to inspect)",
-            file=sys.stderr,
-        )
     settle_once()
     if not is_settled():
         return _external_hold_event(reclaim, config, run_state)
