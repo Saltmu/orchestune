@@ -1023,3 +1023,18 @@ class TestRemoteCiStateMarkerSummary:
         payload = json.dumps(state.to_dict(), sort_keys=True, separators=(",", ":"))
         legacy_body = f"<!-- orchestune-remote-ci-state:v1 {payload} -->"
         assert restore_latest_remote_ci_state([legacy_body]) == state
+
+    def test_attempt_state_module_exports_and_attempt_reexports(self) -> None:
+        from orchestune.integrator import attempt, attempt_state
+
+        for symbol in (
+            "RemoteCiAttemptStateV1",
+            "format_remote_ci_state_marker",
+            "restore_latest_remote_ci_state",
+            "OpenAttempt",
+            "AttemptSelection",
+            "select_attempt_children",
+            "_attempt_matches",
+            "_reject_finalization_identity",
+        ):
+            assert getattr(attempt, symbol) is getattr(attempt_state, symbol)
