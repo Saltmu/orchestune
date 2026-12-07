@@ -16,6 +16,7 @@ from orchestune.config_schema import (
     VALID_STALE_READ_GATE_MODES,
     stale_read_gate_conflict,
 )
+from orchestune.cycle_cache_contracts import OutcomeCachePort
 from orchestune.dag.similarity import DEFAULT_SIMILARITY_THRESHOLD
 from orchestune.forge import Forge, GitHubForge
 from orchestune.infra.managed_process import ProcessRunner
@@ -203,6 +204,7 @@ class IntegratorConfig:
     # Injection seam for the process runner (default: the owning managed runner).
     process_runner: ProcessRunner | None = None
     progress: IntegrationProgressSink | None = None
+    outcome_cache: OutcomeCachePort | None = None
 
     def __post_init__(self) -> None:
         if self.child_review_gate not in VALID_CHILD_REVIEW_GATE_MODES:
@@ -298,6 +300,7 @@ class IntegrationContext:
     child_review_gate_cache: dict[int, OutcomeLookupResult] = field(
         default_factory=dict
     )
+    outcome_cache: OutcomeCachePort | None = None
 
     @property
     def forge(self) -> Forge:

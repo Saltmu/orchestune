@@ -14,6 +14,7 @@ from typing import Protocol
 
 from orchestune.consistency.models import RepairCommand, RepairResult
 from orchestune.consistency.supervisor import ConsistencyCycleReport
+from orchestune.cycle_cache_contracts import CycleCachePort
 from orchestune.dag.models import SubTask
 from orchestune.dependencies.assessment import DependencyAssessment
 from orchestune.dependencies.resolution import TaskDependencies
@@ -131,6 +132,19 @@ class CycleQueries(Protocol):
         verified_labels: tuple[str, ...],
         execution_active: bool,
     ) -> RecordResult: ...
+
+    @property
+    def cache(self) -> CycleCachePort: ...
+
+    def notify_execution_exited(self, issue_number: int) -> None: ...
+
+    def notify_forge_write(
+        self,
+        *,
+        issue_number: int | None = None,
+        pr_changed: bool = False,
+        branch: str | None = None,
+    ) -> None: ...
 
 
 class CycleActions(Protocol):

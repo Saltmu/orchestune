@@ -455,7 +455,7 @@ class CycleActionAdapter:
         self._now = now
         self._view: CycleContext | None = None
         self._completion_events: list[CompletionEvent] = []
-        self._repair_tasks_cache: dict[int, Any] | None = None
+        self._known_repair_issue_ids: set[int] | None = None
         self._initial_run_state_json = _run_state_snapshot_json(run_state)
 
     def bind_context(self, view: CycleContext) -> None:
@@ -635,26 +635,50 @@ class CycleActionAdapter:
         )
         return tuple(events)
 
-    def _repair_tasks_by_issue(self) -> dict[int, Any]:
-        if self._repair_tasks_cache is None:
-            fresh_issues = _fetch_issues(self._config)
-            tasks_by_issue, _, _ = _build_task_mappings(fresh_issues.all())
-            self._repair_tasks_cache = dict(tasks_by_issue)
-        return self._repair_tasks_cache
+    def _load_all_repair_tasks(self, ctx: CycleContext) -> dict[int, Any]:
+        fresh_issues = _fetch_issues(self._config)
+        tasks_by_issue, _, _ = _build_task_mappings(fresh_issues.all())
+        ctx.cache.set_all_repair_tasks(tasks_by_issue)
+        self._known_repair_issue_ids = set(tasks_by_issue.keys())
+        return ctx.cache.get_all_repair_tasks() or dict(tasks_by_issue)
 
-    def _invalidate_repair_task(self, subject_id: str | None) -> None:
-        if self._repair_tasks_cache is None or subject_id is None:
+    def _repair_tasks_by_issue(self) -> dict[int, Any]:
+        ctx = self._bound_view()
+        cached_all = ctx.cache.get_all_repair_tasks()
+        if cached_all is not None:
+            return cached_all
+        if self._known_repair_issue_ids is None:
+            return self._load_all_repair_tasks(ctx)
+        missing_ids = [
+            issue_number
+            for issue_number in sorted(self._known_repair_issue_ids)
+            if ctx.cache.get_repair_task(issue_number) is None
+        ]
+        for issue_number in missing_ids:
+            try:
+                issue = self._config.resolved_forge.get_issue(issue_number)
+            except Exception:  # noqa: BLE001 - fail-closed: discard cache on refresh failure
+                ctx.cache.clear_repair_tasks()
+                self._known_repair_issue_ids = None
+                return self._load_all_repair_tasks(ctx)
+            if issue is None:
+                self._known_repair_issue_ids.discard(issue_number)
+                continue
+            ctx.cache.set_repair_task(issue_number, parse_task_from_issue(issue))
+        reloaded = {
+            issue_number: task
+            for issue_number in sorted(self._known_repair_issue_ids)
+            if (task := ctx.cache.get_repair_task(issue_number)) is not None
+        }
+        ctx.cache.set_all_repair_tasks(reloaded)
+        return ctx.cache.get_all_repair_tasks() or reloaded
+
+    def _notify_repair_write(self, ctx: CycleContext, subject_id: str | None) -> None:
+        if subject_id is not None and subject_id.isdigit():
+            ctx.notify_forge_write(issue_number=int(subject_id))
             return
-        try:
-            issue_number = int(subject_id)
-            issue = self._config.resolved_forge.get_issue(issue_number)
-        except Exception:  # noqa: BLE001 - fail-closed: discard cache on refresh failure
-            self._repair_tasks_cache = None
-            return
-        if issue is None:
-            self._repair_tasks_cache.pop(issue_number, None)
-            return
-        self._repair_tasks_cache[issue_number] = parse_task_from_issue(issue)
+        ctx.cache.clear_repair_tasks()
+        self._known_repair_issue_ids = None
 
     def _execute_recovery_repair(self, command: RepairCommand) -> RepairResult:
         recovery = RecoveryBookkeepingAdapter(
@@ -686,7 +710,7 @@ class CycleActionAdapter:
             )
             result = handler(command)
             if result.status in {RepairStatus.APPLIED, RepairStatus.FAILED}:
-                self._invalidate_repair_task(command.subject_id)
+                self._notify_repair_write(ctx, command.subject_id)
             return result
         if command.code in {COMMAND_REQUEUE, COMMAND_BOOKKEEPING}:
             return self._execute_recovery_repair(command)
@@ -709,7 +733,7 @@ class CycleActionAdapter:
             ),
         )
         if result.status in {RepairStatus.APPLIED, RepairStatus.FAILED}:
-            self._invalidate_repair_task(command.subject_id)
+            self._notify_repair_write(ctx, command.subject_id)
         return result
 
 

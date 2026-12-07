@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 from orchestune.consistency.models import RepairCommand, RepairResult
+from orchestune.cycle_cache_contracts import CycleCachePort
 from orchestune.dag.models import SubTask
 from orchestune.dependencies.assessment import DependencyAssessment
 from orchestune.dispatch.config.model import DispatcherConfig
@@ -167,6 +168,26 @@ class _RuleExecutionContext:
 
     def assess_dependencies(self, issue_number: int) -> DependencyAssessment | None:
         return self.queries.assess_dependencies(issue_number)
+
+    @property
+    def cache(self) -> CycleCachePort | None:
+        return getattr(self.queries, "cache", None)
+
+    def notify_execution_exited(self, issue_number: int) -> None:
+        fn = getattr(self.queries, "notify_execution_exited", None)
+        if callable(fn):
+            fn(issue_number)
+
+    def notify_forge_write(
+        self,
+        *,
+        issue_number: int | None = None,
+        pr_changed: bool = False,
+        branch: str | None = None,
+    ) -> None:
+        fn = getattr(self.queries, "notify_forge_write", None)
+        if callable(fn):
+            fn(issue_number=issue_number, pr_changed=pr_changed, branch=branch)
 
 
 @dataclass
