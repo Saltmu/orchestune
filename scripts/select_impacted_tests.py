@@ -56,9 +56,14 @@ QUINT_DISPATCH_LOOP_TESTS: tuple[str, ...] = (
     "tests/test_quint_dispatch_loop_replay.py",
 )
 
+QUINT_INTEGRATOR_TESTS: tuple[str, ...] = (
+    "tests/test_quint_integrator_attempt_replay.py",
+)
+
 QUINT_REQUIRED_TESTS: tuple[str, ...] = (
     "tests/test_quint_dependency_replay.py",
     "tests/test_quint_dispatch_loop_replay.py",
+    "tests/test_quint_integrator_attempt_replay.py",
     "tests/test_dependency_liveness_stateful.py",
     "tests/test_status_reconciliation_stateful.py",
     "tests/test_status_events_stateful.py",
@@ -67,6 +72,10 @@ QUINT_REQUIRED_TESTS: tuple[str, ...] = (
 
 # Evaluated in order per changed file; place specific file/subdir rules before broader prefixes.
 QUINT_DOMAIN_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (
+        ("specs/quint/integrator_attempt.qnt", "orchestune/integrator/"),
+        QUINT_INTEGRATOR_TESTS,
+    ),
     (
         ("specs/quint/dispatch_loop.qnt", "orchestune/dispatch/loop.py"),
         QUINT_DISPATCH_LOOP_TESTS,
@@ -90,6 +99,7 @@ QUINT_TRIGGER_PREFIXES: tuple[str, ...] = (
     "orchestune/dag/",
     "orchestune/dependencies/",
     "orchestune/dispatch/",
+    "orchestune/integrator/",
     "orchestune/ledger/",
 )
 

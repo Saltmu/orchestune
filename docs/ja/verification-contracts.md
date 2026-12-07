@@ -251,6 +251,24 @@ verified は、上の表の誤動作を、記述した決定的なシナリオ�
   uv run pytest tests/test_quint_dispatch_loop_replay.py -v --no-cov
   ```
 
+### `integrator` 状態機械 Quint モデルと本番リプレイ（#2264 / #2287）
+
+`specs/quint/integrator_attempt.qnt` は `orchestune/integrator/`（`TaskBranchSource.resolve_and_fetch`、`ExecutionFailure` / `timeout_retry`、`AutoMergeChildIntegrationStep` の親ブランチ CAS 拒否）の有界状態機械をモデル化し、`tests/quint_integrator_attempt_replay.py` および `tests/test_quint_integrator_attempt_replay.py` が git サブプロセスを用いないインメモリハーネスへ ITF トレースをリプレイ検証します。
+
+| モデルアクション (`mbt::actionTaken`) | 本番対応箇所 (`orchestune/integrator/`) | 検証する観測値 |
+| :--- | :--- | :--- |
+| `resolve_branch` | `TaskBranchSource.resolve_and_fetch` | `ABSENT`＋検証済みマージ済み PR（#2253）での非差し戻し正常通過、reopen・非到達・TOCTOU 再出現・曖昧な複数 open PR の fail-closed |
+| `run_merge_and_ci` | `ExecutionFailure.confirmed_safe` / `planned_retry` / `evaluate_history` | 確認不能ロールバック・未知副作用の `BudgetVerdict.HOLD`（`queued` へ差し戻さない）、リトライ上限超過時の `BudgetVerdict.EXHAUSTED` |
+| `push_parent_cas` | `_is_parent_branch_cas_rejection` / `AutoMergeChildIntegrationStep._handle_parent_branch_staleness` | 1 回目 CAS 拒否での stale マーカー付与、2 サイクル連続 CAS 拒否での `status:blocked-human-review` エスカレーション、成功・非 CAS 失敗時のマーカー除去 |
+| `stutter_terminal` | 終端状態 | 終端フェーズの維持 |
+
+- **主要不変条件**: `noMergeOnAmbiguousOrUncertain`, `alreadyMergedAbsentNeverRequeues`, `absentMergedFailClosed`, `unconfirmedRollbackNeverRequeues`, `boundedTerminationOrHumanReview`。
+- **欠陥注入コントロール**: `_synthetic_trace` で (1) #2253 退行（`ABSENT`＋検証済みマージ済み PR を解決失敗にする）、(2) 確認不能ロールバックを安全扱いする欠陥を注入し、`ContractViolation` として検出することを確認します。
+- **再現コマンド**:
+  ```bash
+  uv run pytest tests/test_quint_integrator_attempt_replay.py -v --no-cov
+  ```
+
 #### Phase 2（将来拡張）: `gc/usage_limit.py` の 3 段階永続化モデル
 
 `orchestune/dispatch/gc/usage_limit.py` が担うセッションリミット回収の 3 段階永続化（1. 起動ログ末尾の有界読取 → 2. 専用リトライ予約とターゲットクールダウンの永続化 → 3. WIP バックアップ・worktree 撤去・`status:queued` 公開）および、ステップ 3 途中でのクラッシュ後に同一 `run_identity` の `pending` 予約を再開してもリトライ枠を二重消費しない不変条件は Phase 2 として形式モデル化する計画です。
