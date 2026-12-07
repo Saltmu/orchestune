@@ -8,10 +8,13 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from orchestune.claim.workspace import resolve_checkout_roots, resolve_claim_workspace
 from orchestune.config_contracts import ConfigError
+
+if TYPE_CHECKING:
+    from orchestune.cycle_cache_contracts import OutcomeCachePort
 from orchestune.dispatch import pre_scheduling_integration
 from orchestune.dispatch.config.loader import (
     build_arg_parser as build_arg_parser,
@@ -226,6 +229,7 @@ def _run_integration_boundary(
     decide_review_fn: Callable[[], bool],
     *,
     skip_auth_check: bool = False,
+    outcome_cache: OutcomeCachePort | None = None,
 ) -> tuple[list[PhaseResult], Any | None, bool, ForgeAuthError | None, bool, bool]:
     semantic_review_enabled, auth_error, prep_failure = _prepare_integration_boundary(
         config, decide_review_fn, skip_auth_check=skip_auth_check
@@ -237,13 +241,18 @@ def _run_integration_boundary(
     stopped = prep_failure is not None
     phase_auth_error = False
 
-    for (
-        name,
-        call,
-        enabled,
-    ) in pre_scheduling_integration._pre_scheduling_integration_steps(  # noqa: SLF001 - attribute access preserves test patch targets
-        config, semantic_review_enabled, auth_error
-    ):
+    steps_fn = pre_scheduling_integration._pre_scheduling_integration_steps  # noqa: SLF001 - attribute access preserves test patch targets
+    steps = (
+        steps_fn(config, semantic_review_enabled, auth_error)
+        if outcome_cache is None
+        else steps_fn(
+            config,
+            semantic_review_enabled,
+            auth_error,
+            outcome_cache=outcome_cache,
+        )
+    )
+    for name, call, enabled in steps:
         if stopped or not enabled:
             reason = "prior_failure" if stopped else "semantic_review_disabled"
             config.progress.emit(name, "skipped", reason=reason)
@@ -455,8 +464,13 @@ def _run_integration_with_heartbeat(
     lock_session: DispatchLockSession | None,
     *,
     skip_auth_check: bool,
+    outcome_cache: OutcomeCachePort | None = None,
 ) -> tuple[list[PhaseResult], Any | None, bool, ForgeAuthError | None, bool, bool]:
-    boundary_kwargs = {"skip_auth_check": True} if skip_auth_check else {}
+    boundary_kwargs: dict[str, Any] = {}
+    if skip_auth_check:
+        boundary_kwargs["skip_auth_check"] = True
+    if outcome_cache is not None:
+        boundary_kwargs["outcome_cache"] = outcome_cache
     with lock_session.heartbeat() if lock_session is not None else nullcontext():
         return _run_integration_boundary(
             config, _decide_semantic_review_enabled, **boundary_kwargs
@@ -511,10 +525,12 @@ def _run_dispatcher_apply(
 ) -> _DispatcherRunResult:
     pre_report = run_pre_integration_cycle(config)
     _renew_lock(lock_session)
+    outcome_cache = getattr(pre_report, "outcome_cache", None)
+    heartbeat_kwargs: dict[str, Any] = {"skip_auth_check": skip_auth_check}
+    if outcome_cache is not None:
+        heartbeat_kwargs["outcome_cache"] = outcome_cache
     int_res, int_rep, sem_en, auth_err, stopped, int_auth = (
-        _run_integration_with_heartbeat(
-            config, lock_session, skip_auth_check=skip_auth_check
-        )
+        _run_integration_with_heartbeat(config, lock_session, **heartbeat_kwargs)
     )
     _renew_lock(lock_session)
     sched_rep, def_reason, contended = _run_scheduling_cycle_stage(

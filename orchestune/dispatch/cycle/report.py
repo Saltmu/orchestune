@@ -24,6 +24,7 @@ from orchestune.dispatch.scoring import SchedulingDecision, decision_to_dict
 from orchestune.task_metadata import TaskMetadata
 
 if TYPE_CHECKING:
+    from orchestune.cycle_cache_contracts import OutcomeCachePort
     from orchestune.dispatch.cycle.context import IssuesByStatus
     from orchestune.dispatch.execution_profiles import ExecutionSelection
     from orchestune.models import IssueRecord, PrRecord
@@ -96,6 +97,7 @@ class CycleReport:
     local_cli_preview: LocalCliPreview | None = None
     discovered_children: tuple[IssueRecord, ...] | None = None
     pre_integration_snapshot: PreIntegrationSnapshot | None = None
+    outcome_cache: OutcomeCachePort | None = None
 
 
 def build_event_log_entry(report: CycleReport, now: float) -> dict[str, object]:

@@ -1073,3 +1073,74 @@ def test_review_core_depends_only_on_itself() -> None:
                 and dependency not in pure_read_contracts
             }
             assert not outside, (module, outside)
+
+
+KNOWN_DISPATCH_GLOBAL_MUTABLE_CACHES: dict[tuple[str, str], str] = {
+    ("dispatch.phase.rebase", "_BRANCH_CHANGED_FILES_CACHE"): (
+        "#2273: SHA-keyed immutable git diff LRU cache keyed by (branch, origin_main_sha, branch_sha)"
+    ),
+    ("dispatch.phase.rebase", "_EXTERNAL_LOCK_NOTICE_CACHE"): (
+        "#2273: cross-cycle TTL deduplication cache for external lock notice comments"
+    ),
+}
+
+_MUTABLE_DICT_CALL_NAMES = frozenset({"dict", "OrderedDict", "defaultdict"})
+
+
+def _is_mutable_cache_dict_initializer(value: ast.expr | None) -> bool:
+    if isinstance(value, ast.Dict | ast.DictComp):
+        return True
+    if not isinstance(value, ast.Call):
+        return False
+    if isinstance(value.func, ast.Name):
+        return value.func.id in _MUTABLE_DICT_CALL_NAMES
+    if isinstance(value.func, ast.Attribute):
+        return value.func.attr in _MUTABLE_DICT_CALL_NAMES
+    return False
+
+
+def _dispatch_global_mutable_caches(
+    trees: dict[str, ast.Module] | None = None,
+) -> set[tuple[str, str]]:
+    """Find top-level mutable dict/OrderedDict cache globals under `orchestune/dispatch/`."""
+    found: set[tuple[str, str]] = set()
+    for module, tree in (trees if trees is not None else _package_asts()).items():
+        short_name = module.removeprefix(f"{PACKAGE_NAME}.")
+        if short_name != "dispatch" and not short_name.startswith("dispatch."):
+            continue
+        for node in tree.body:
+            value: ast.expr | None
+            if isinstance(node, ast.Assign):
+                names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+                value = node.value
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                names = [node.target.id]
+                value = node.value
+            else:
+                continue
+            if not _is_mutable_cache_dict_initializer(value):
+                continue
+            for name in names:
+                if "CACHE" in name.upper():
+                    found.add((short_name, name))
+    return found
+
+
+def test_dispatch_global_mutable_caches_match_allowlist() -> None:
+    """New module-global mutable cache dicts under dispatch/ must live in CycleCache (#2273)."""
+    actual = _dispatch_global_mutable_caches()
+    allowed = set(KNOWN_DISPATCH_GLOBAL_MUTABLE_CACHES)
+
+    unexpected = actual - allowed
+    assert unexpected == set(), (
+        "Unexpected module-global mutable cache dicts in orchestune/dispatch/: "
+        f"{sorted(unexpected)}"
+    )
+
+    stale = allowed - actual
+    assert stale == set(), (
+        "Stale entries in KNOWN_DISPATCH_GLOBAL_MUTABLE_CACHES: " f"{sorted(stale)}"
+    )
+
+    for entry, reason in KNOWN_DISPATCH_GLOBAL_MUTABLE_CACHES.items():
+        assert reason.strip(), f"Empty reason for allowed dispatch cache: {entry}"

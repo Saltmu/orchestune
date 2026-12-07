@@ -287,6 +287,7 @@ def execute_locked_cycle(
         )
     with progress_phase(sink, "consistency_postprocessing"):
         dependencies.finish_consistency(runtime, report, ctx, now, config, repair_cycle)
+    report.outcome_cache = getattr(ctx, "cache", None)
     record_cycle_events(dependencies, report, now, config, collector)
     return report
 
