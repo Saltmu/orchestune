@@ -1031,3 +1031,39 @@ class TestRemainingSkipDecisionDetails:
         assert reconciled[1].reason == REASON_LAUNCH_FAILED
         assert reconciled[1].detail == "worktree creation failed"
         assert reconcile_decisions_with_launches([d1, d2], [_task(1)])[1].detail == ""
+
+
+class TestSplitModuleContracts:
+    """#2293: 分離先モジュールと後方互換再エクスポートの契約を固定する。"""
+
+    def test_scoring_constraints_symbols_and_reexports(self):
+        import orchestune.dispatch.scoring as scoring_mod
+        import orchestune.dispatch.scoring_constraints as constraints_mod
+
+        assert constraints_mod._TokenBudget is scoring_mod._TokenBudget
+        assert constraints_mod._select_band_mwis is scoring_mod._select_band_mwis
+        assert constraints_mod._select_band_greedy is scoring_mod._select_band_greedy
+        assert (
+            constraints_mod._apply_resource_constraints
+            is scoring_mod._apply_resource_constraints
+        )
+        assert (
+            constraints_mod.remaining_token_budget is scoring_mod.remaining_token_budget
+        )
+
+    def test_cycle_consistency_adapters_symbols_and_reexports(self):
+        import orchestune.dispatch.cycle.consistency_adapters as adapters_mod
+        import orchestune.dispatch.cycle.run as run_mod
+
+        assert (
+            adapters_mod._SharedObservationAdapter is run_mod._SharedObservationAdapter
+        )
+        assert (
+            adapters_mod._DispatchConsistencyAdapter
+            is run_mod._DispatchConsistencyAdapter
+        )
+        assert adapters_mod._DispatchRepairExecutor is run_mod._DispatchRepairExecutor
+        assert (
+            adapters_mod._merge_consistency_reports
+            is run_mod._merge_consistency_reports
+        )
