@@ -410,6 +410,32 @@ def _resolve_cloud_completion(
     return CompletionResolution.ready(active)
 
 
+def _local_usage_limit_resolution(
+    ctx: _RuleExecutionContext,
+    key: str,
+    active: ActiveWorktree,
+    active_task: TaskMetadata | None,
+    *,
+    ledger: tuple[RunState, tuple[PrRecord, ...]],
+    now: float | None,
+) -> CompletionResolution | None:
+    run_state, prs = ledger
+    usage_limit = handle_usage_limit_exit(
+        run_state,
+        key,
+        active,
+        active_task,
+        ctx.config,
+        now=now if now is not None else time.time(),
+        open_prs=prs,
+    )
+    if usage_limit is None:
+        return None
+    return CompletionResolution.resolved(
+        ActiveWorktreeRuleOutcome(completion_event=usage_limit, terminal=True)
+    )
+
+
 def _resolve_local_completion(
     ctx: _RuleExecutionContext,
     key: str,
@@ -422,7 +448,6 @@ def _resolve_local_completion(
     ports: GcRuntimePorts | None = None,
     now: float | None = None,
 ) -> CompletionResolution:
-    run_state, prs = ledger
     complete_fn = is_worktree_complete_fn or _is_worktree_complete
     is_complete = (
         complete_fn(active, ctx.config, ports=ports)
@@ -432,35 +457,26 @@ def _resolve_local_completion(
     if not is_complete:
         return CompletionResolution.pending()
     _notify_execution_exited(ctx, active.core.issue_number)
-    cache = _cycle_cache_for(ctx)
     failures: list[ForgeFailure] = []
-    status = _local_pr_completion_status(active, ctx.config, failures, cache=cache)
+    status = _local_pr_completion_status(
+        active, ctx.config, failures, cache=_cycle_cache_for(ctx)
+    )
     if status == "abandoned":
         return CompletionResolution.resolved(
             abandoned_outcome_fn(ctx, key, active, active_task)
         )
     if status == "unknown":
-        return CompletionResolution.resolved(
-            _completion_forge_error_hold(
-                active,
-                failed_operations(failures) or "list_prs",
-                failure_descriptions(failures),
-            )
-        )
-    if status == "pending" and (
-        usage_limit := handle_usage_limit_exit(
-            run_state,
-            key,
+        hold = _completion_forge_error_hold(
             active,
-            active_task,
-            ctx.config,
-            now=now if now is not None else time.time(),
-            open_prs=prs,
+            failed_operations(failures) or "list_prs",
+            failure_descriptions(failures),
         )
-    ):
-        return CompletionResolution.resolved(
-            ActiveWorktreeRuleOutcome(completion_event=usage_limit, terminal=True)
-        )
+        return CompletionResolution.resolved(hold)
+    if status == "pending":
+        if held := _local_usage_limit_resolution(
+            ctx, key, active, active_task, ledger=ledger, now=now
+        ):
+            return held
     return CompletionResolution.ready(active)
 
 
