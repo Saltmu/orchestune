@@ -7,9 +7,8 @@ This module does not import ``completion``.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
-from typing import Any
 
+from orchestune.cycle_cache_contracts import CycleCachePort
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.gc.completion_contracts import (
     CompletedWorktreeDecision,
@@ -35,35 +34,14 @@ from orchestune.pr_link_notice import pr_matches_issue
 from orchestune.task_metadata import TaskMetadata
 
 
-@dataclass(slots=True)
-class _GcCycleCache:
-    """同一 GC サイクル（同一 _RuleExecutionContext）内で共有する読み取りキャッシュ。"""
-
-    issue_comments: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
-    outcome_lookups: dict[tuple[int, float | None], OutcomeLookupResult] = field(
-        default_factory=dict
-    )
-    all_prs: tuple[PrRecord, ...] | None = None
-
-    def invalidate_issue(self, issue_number: int) -> None:
-        self.issue_comments.pop(issue_number, None)
-        stale_keys = [
-            key
-            for key, res in self.outcome_lookups.items()
-            if key[0] == issue_number and res.state is OutcomeLookupState.ABSENT
-        ]
-        for key in stale_keys:
-            self.outcome_lookups.pop(key, None)
-
-
 def _get_cached_all_prs(
-    forge: Forge, cache: _GcCycleCache | None = None
+    forge: Forge, cache: CycleCachePort | None = None
 ) -> Sequence[PrRecord]:
-    if cache is not None and cache.all_prs is not None:
-        return cache.all_prs
+    if cache is not None and (cached := cache.get_all_prs()) is not None:
+        return cached
     prs = tuple(forge.list_prs(state="all"))
     if cache is not None:
-        cache.all_prs = prs
+        cache.set_all_prs(prs)
     return prs
 
 
@@ -72,7 +50,7 @@ def _fetch_outcome_for_active(
     forge: Forge,
     error_sink: list[ForgeFailure] | None = None,
     *,
-    cache: _GcCycleCache | None = None,
+    cache: CycleCachePort | None = None,
 ) -> OutcomeLookupResult:
     """Read the active task's Issue-only Outcome declaration.
 
@@ -82,11 +60,17 @@ def _fetch_outcome_for_active(
     Outcome escalation or a reclaim.
     """
     issue_number = active.core.issue_number
-    lookup_key = (issue_number, active.launch.started_at)
-    if cache is not None and lookup_key in cache.outcome_lookups:
-        return cache.outcome_lookups[lookup_key]
-    if cache is not None and issue_number in cache.issue_comments:
-        comments = cache.issue_comments[issue_number]
+    if (
+        cache is not None
+        and (cached := cache.get_outcome_lookup(issue_number, active.launch.started_at))
+        is not None
+    ):
+        return cached
+    cached_comments = (
+        cache.get_issue_comments(issue_number) if cache is not None else None
+    )
+    if cached_comments is not None:
+        comments = cached_comments
     else:
         try:
             comments = list(forge.list_comments(issue_number))
@@ -94,7 +78,7 @@ def _fetch_outcome_for_active(
             warn_forge_failure("list_comments", issue_number, error, error_sink)
             return OutcomeLookupResult(state=OutcomeLookupState.UNKNOWN)
         if cache is not None:
-            cache.issue_comments[issue_number] = comments
+            cache.set_issue_comments(issue_number, comments)
     outcome = parse_from_comments(comments, since=active.launch.started_at)
     result = (
         OutcomeLookupResult(state=OutcomeLookupState.ABSENT)
@@ -102,7 +86,7 @@ def _fetch_outcome_for_active(
         else OutcomeLookupResult(state=OutcomeLookupState.FOUND, record=outcome)
     )
     if cache is not None:
-        cache.outcome_lookups[lookup_key] = result
+        cache.set_outcome_lookup(issue_number, active.launch.started_at, result)
     return result
 
 
@@ -150,7 +134,7 @@ def _local_pr_completion_status(
     config: DispatcherConfig,
     error_sink: list[ForgeFailure] | None = None,
     *,
-    cache: _GcCycleCache | None = None,
+    cache: CycleCachePort | None = None,
 ) -> str:
     lookup = _fetch_outcome_for_active(
         active, config.resolved_forge, error_sink, cache=cache

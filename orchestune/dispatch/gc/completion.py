@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from orchestune.claim.adopt_pr import orphan_marker, validate_escalation_reason
+from orchestune.cycle_cache_contracts import CycleCachePort
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import (
     CompletionEvent,
@@ -53,7 +54,6 @@ from orchestune.dispatch.gc.completion_status import (
     _active_dispatch_handle,
     _call_is_complete,
     _fetch_outcome_for_active,
-    _GcCycleCache,
     _prior_merge_decision,
 )
 from orchestune.dispatch.gc.external_guard import (
@@ -158,7 +158,7 @@ def _resolve_active_outcome(
     subtask_id: str,
     forge: Forge | None,
     *,
-    gc_cache: _GcCycleCache | None = None,
+    gc_cache: CycleCachePort | None = None,
 ) -> tuple[OutcomeRecord | None, CompletedWorktreeDecision | None]:
     if _is_handoff_ready(active):
         outcome, error = (
@@ -200,7 +200,7 @@ def _decide_completed_worktree_outcome(
     issue: IssueRecord | None = None,
     open_prs: Sequence[PrRecord] | None = None,
     *,
-    gc_cache: _GcCycleCache | None = None,
+    gc_cache: CycleCachePort | None = None,
 ) -> CompletedWorktreeDecision:
     subtask_id = active_task.subtask_id if active_task else ""
     is_dirty = worktree_has_uncommitted_changes(active.core.worktree_path)
@@ -897,7 +897,7 @@ def _finalize_completed_worktree(
     progress: CompletionProgress | RunState | None = None,
     *,
     issue: IssueRecord | None = None,
-    gc_cache: _GcCycleCache | None = None,
+    gc_cache: CycleCachePort | None = None,
     **kwargs: Any,
 ) -> CompletionEvent:
     resolved = _resolve_completion_progress(

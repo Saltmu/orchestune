@@ -6,13 +6,13 @@ import logging
 import os
 import sys
 import time
-from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Literal
 
 from orchestune.bounded_limit import exceeds_limit
+from orchestune.cycle_cache_contracts import CycleCachePort
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import (
     AbandonmentPersistenceFailureCompletion,
@@ -48,7 +48,6 @@ from orchestune.dispatch.gc.completion_disposition import (
 )
 from orchestune.dispatch.gc.completion_status import (
     _fetch_outcome_for_active,
-    _GcCycleCache,
     _get_cached_all_prs,
     _local_pr_completion_status,
 )
@@ -93,23 +92,28 @@ from orchestune.task_metadata import TaskMetadata
 
 logger = logging.getLogger(__name__)
 
-_MAX_GC_CACHE_CONTEXTS = 4
-_GC_CYCLE_CACHES: OrderedDict[int, tuple[_RuleExecutionContext, _GcCycleCache]] = (
-    OrderedDict()
-)
+
+def _cycle_cache_for(ctx: _RuleExecutionContext) -> CycleCachePort | None:
+    queries = getattr(ctx, "queries", None)
+    if queries is not None:
+        return getattr(queries, "cache", None)
+    return getattr(ctx, "cache", None)
 
 
-def _gc_cache_for(ctx: _RuleExecutionContext) -> _GcCycleCache:
-    key = id(ctx)
-    entry = _GC_CYCLE_CACHES.get(key)
-    if entry is not None and entry[0] is ctx:
-        _GC_CYCLE_CACHES.move_to_end(key)
-        return entry[1]
-    cache = _GcCycleCache()
-    _GC_CYCLE_CACHES[key] = (ctx, cache)
-    while len(_GC_CYCLE_CACHES) > _MAX_GC_CACHE_CONTEXTS:
-        _GC_CYCLE_CACHES.popitem(last=False)
-    return cache
+def _notify_execution_exited(ctx: _RuleExecutionContext, issue_number: int) -> None:
+    queries = getattr(ctx, "queries", None)
+    if queries is not None:
+        fn = getattr(queries, "notify_execution_exited", None)
+        if callable(fn):
+            fn(issue_number)
+            return
+    fn = getattr(ctx, "notify_execution_exited", None)
+    if callable(fn):
+        fn(issue_number)
+        return
+    cache = _cycle_cache_for(ctx)
+    if cache is not None:
+        cache.notify_execution_exited(issue_number)
 
 
 def _rule_not_needed(
@@ -134,7 +138,7 @@ def _rule_not_needed(
             ctx.run_state, ctx.config, key, active, ctx.record_completion, active_task
         )
     if not _has_not_needed_outcome(
-        active, active_task, ctx.config, cache=_gc_cache_for(ctx)
+        active, active_task, ctx.config, cache=_cycle_cache_for(ctx)
     ):
         return None
     if is_external_execution(active) and (
@@ -154,7 +158,7 @@ def _has_not_needed_outcome(
     task: TaskMetadata | None,
     config: DispatcherConfig,
     *,
-    cache: _GcCycleCache | None = None,
+    cache: CycleCachePort | None = None,
 ) -> bool:
     if task is not None and StatusLabel.NOT_NEEDED in task.status_labels:
         return True
@@ -585,7 +589,7 @@ def _find_recovery_pr(
     active: ActiveWorktree,
     config: DispatcherConfig,
     *,
-    cache: _GcCycleCache | None = None,
+    cache: CycleCachePort | None = None,
 ) -> PrRecord | None:
     all_prs = _get_cached_all_prs(config.resolved_forge, cache)
     observed_pr_number = active.launch.observed_pr_number
@@ -680,7 +684,7 @@ def _open_recovered_pr_ready(
         return None
     failures: list[ForgeFailure] = []
     lookup = _fetch_outcome_for_active(
-        active, ctx.config.resolved_forge, failures, cache=_gc_cache_for(ctx)
+        active, ctx.config.resolved_forge, failures, cache=_cycle_cache_for(ctx)
     )
     if lookup.state is OutcomeLookupState.FOUND:
         return None
@@ -706,7 +710,7 @@ def _resolve_recovered_completion(
 ) -> CompletionResolution:
     """run_stateに起動時刻もexternal idも無い項目を、PRから復元して解決する。"""
     try:
-        recovery_pr = _find_recovery_pr(active, ctx.config, cache=_gc_cache_for(ctx))
+        recovery_pr = _find_recovery_pr(active, ctx.config, cache=_cycle_cache_for(ctx))
     except Exception as error:  # noqa: BLE001 - 判定を保留し、事実だけ表に出す
         return CompletionResolution.resolved(
             _completion_forge_error_hold(
@@ -783,11 +787,11 @@ def _resolve_cloud_completion(
             and fresh_external_hold(active, ctx.config, "completion", ctx.run_state)
             is None
         ):
-            _gc_cache_for(ctx).invalidate_issue(active.core.issue_number)
+            _notify_execution_exited(ctx, active.core.issue_number)
             return CompletionResolution.ready(active)
     if status != "completed":
         return CompletionResolution.pending()
-    _gc_cache_for(ctx).invalidate_issue(active.core.issue_number)
+    _notify_execution_exited(ctx, active.core.issue_number)
     return CompletionResolution.ready(active)
 
 
@@ -799,8 +803,8 @@ def _resolve_local_completion(
 ) -> CompletionResolution:
     if not _is_worktree_complete(active, ctx.config):
         return CompletionResolution.pending()
-    cache = _gc_cache_for(ctx)
-    cache.invalidate_issue(active.core.issue_number)
+    _notify_execution_exited(ctx, active.core.issue_number)
+    cache = _cycle_cache_for(ctx)
     failures: list[ForgeFailure] = []
     status = _local_pr_completion_status(active, ctx.config, failures, cache=cache)
     if status == "abandoned":
@@ -986,7 +990,7 @@ def _rule_completed(
             ctx.prs,
         ),
         issue=ctx.issue_records_by_number.get(active.core.issue_number),
-        gc_cache=_gc_cache_for(ctx),
+        gc_cache=_cycle_cache_for(ctx),
     )
     return _handle_completed_event_outcome(
         ctx, key, completion_active, active_task, completion_event
