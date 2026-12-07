@@ -8,7 +8,12 @@
 
 import json
 
-from orchestune.dispatch.cycle.events import ForgeFailureCompletion
+from orchestune.dispatch.cycle.events import (
+    ForgeFailureCompletion,
+    InteractiveClaimInspectionRequired,
+    InteractiveExcludedCompletion,
+    WorktreeCompletion,
+)
 from orchestune.dispatch.cycle.run import CycleReport
 from orchestune.dispatch.reporting.report import (
     _report_to_dict,
@@ -521,3 +526,78 @@ class TestLockChangesAndSchedulingDecisionDetails:
         write_github_step_summary(report, None, str(summary_file))
         content = summary_file.read_text(encoding="utf-8")
         assert "⏸️ 見送り (`token-budget`: est=600 > rem=300)" in content
+
+
+class TestPreIntegrationCompletionsSection:
+    def test_excludes_non_completion_events_from_pre_integration_completions(
+        self, tmp_path
+    ):
+        summary_file = tmp_path / "step_summary.md"
+        pre_report = _cycle_report(
+            completion_events=[
+                InteractiveExcludedCompletion(
+                    issue_number=2293,
+                    subtask_id="interactive-subtask",
+                    owner_kind="interactive",
+                    reason="interactive claim ownership is excluded",
+                ),
+                InteractiveClaimInspectionRequired(
+                    issue_number=2293,
+                    claim_id="c-2293",
+                    branch="task/issue-2293",
+                    worktree="wt-2293",
+                    pid=None,
+                    process_state="unknown",
+                    reason="PID not recorded",
+                    recovery_command="orchestune recover --issue 2293",
+                ),
+            ]
+        )
+
+        write_github_step_summary(
+            cycle_report=None,
+            integrator_report=None,
+            summary_path=str(summary_file),
+            pre_integration_report=pre_report,
+        )
+
+        content = summary_file.read_text(encoding="utf-8")
+        assert (
+            "### 🏁 統合前サイクル完了検知（Pre-integration Completions）"
+            not in content
+        )
+        assert "gc_reclaim_excluded_interactive" not in content
+        assert "interactive_claim_inspection_required" not in content
+
+    def test_renders_actual_completion_events_in_pre_integration_completions(
+        self, tmp_path
+    ):
+        summary_file = tmp_path / "step_summary.md"
+        pre_report = _cycle_report(
+            completion_events=[
+                InteractiveExcludedCompletion(
+                    issue_number=2293,
+                    subtask_id="interactive-subtask",
+                    owner_kind="interactive",
+                    reason="interactive claim ownership is excluded",
+                ),
+                WorktreeCompletion(
+                    issue_number=2299,
+                    worktree_path="wt-2299",
+                    action="completed",
+                    subtask_id="done-subtask",
+                ),
+            ]
+        )
+
+        write_github_step_summary(
+            cycle_report=None,
+            integrator_report=None,
+            summary_path=str(summary_file),
+            pre_integration_report=pre_report,
+        )
+
+        content = summary_file.read_text(encoding="utf-8")
+        assert "### 🏁 統合前サイクル完了検知（Pre-integration Completions）" in content
+        assert "| `done-subtask` | #2299 | `completed` |" in content
+        assert "gc_reclaim_excluded_interactive" not in content

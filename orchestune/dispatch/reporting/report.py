@@ -13,6 +13,7 @@ from orchestune.dispatch.reporting.summary import (
     REASON_EXTERNAL_LOCK,
     format_skip_detail,
     merge_skips,
+    partition_completion_events,
     render_forge_warnings_markdown,
     render_skipped_markdown,
     skip_record_to_dict,
@@ -314,11 +315,18 @@ def write_github_step_summary(
     pre_integration_report: CycleReport | None = None,
 ) -> None:
     lines = ["## 🤖 Orchestune Dispatch Summary\n"]
-    if pre_integration_report and pre_integration_report.completion_events:
+    pre_completions = (
+        partition_completion_events(
+            pre_integration_report.completion_events
+        ).completions
+        if pre_integration_report
+        else []
+    )
+    if pre_completions:
         lines.append("### 🏁 統合前サイクル完了検知（Pre-integration Completions）")
         lines.append("| サブタスクID | Issue番号 | アクション |")
         lines.append("| --- | --- | --- |")
-        for event in pre_integration_report.completion_events:
+        for event in pre_completions:
             lines.append(
                 f"| `{getattr(event, 'subtask_id', '-')}` | #{getattr(event, 'issue_number', '-')} | `{getattr(event, 'action', 'completed')}` |"
             )

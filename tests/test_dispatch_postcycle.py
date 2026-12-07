@@ -40,6 +40,7 @@ from orchestune.dispatch.reporting.summary import (
     REASON_EXTERNAL_LOCK,
     SkipRecord,
     render_completions_markdown,
+    render_diagnostic_events_markdown,
     render_in_progress_markdown,
 )
 from orchestune.dispatch.result import PhaseResult, PhaseStatus
@@ -1092,20 +1093,20 @@ class TestCycleReportImprovements:
                 recovery_command="orchestune recover --issue 2083",
             ),
         ]
-        rendered = "\n".join(render_completions_markdown(events))
-        assert "| Issue | サブタスクID | アクション | 詳細 |" in rendered
-        assert (
-            "| #2075 | `-` | `already_merged` | PR #2132 (base: `parent/issue-1899`) |"
-            in rendered
-        )
-        assert (
-            "| #2080 | `held-task` | `external_execution_held` | pipe \\| and newline |"
-            in rendered
-        )
-        assert "1,234 tokens" in rendered and "`wt-task`" in rendered
-        assert "claude-sonnet" in rendered
-        assert "command: `orchestune recover --issue 2083`" in rendered
-        assert "{" not in rendered  # no raw dict dump
+        comp = "\n".join(render_completions_markdown(events))
+        diag = "\n".join(render_diagnostic_events_markdown(events))
+        assert "### ✅ 完了イベント（Completion）" in comp
+        assert "| Issue | サブタスクID | アクション | 詳細 |" in comp
+        assert "| #2075 | `-` | `already_merged` |" in comp
+        assert "PR #2132 (base: `parent/issue-1899`)" in comp
+        assert "1,234 tokens" in comp and "`wt-task`" in comp
+        assert "claude-sonnet" in comp
+        assert "#2080" not in comp and "#2083" not in comp
+        assert "### 🔍 進行中・保留イベント（Diagnostics / Holds）" in diag
+        assert "| #2080 | `held-task` | `external_execution_held` |" in diag
+        assert "pipe \\| and newline" in diag
+        assert "command: `orchestune recover --issue 2083`" in diag
+        assert "#2075" not in diag and "#2081" not in diag and "{" not in comp + diag
 
     def test_in_progress_section_deduplicates_selected_and_avoids_volatile_fields(self):
         selected_task = TestPostEventLogComment()._task(2078, "adopt-flow-and-cli")
