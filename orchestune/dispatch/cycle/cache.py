@@ -115,7 +115,7 @@ class CycleCache:
     def set_all_repair_tasks(self, tasks: Mapping[int, Any]) -> None:
         copied = dict(tasks)
         self._repair_tasks = copied
-        self._repair_tasks_by_issue.update(copied)
+        self._repair_tasks_by_issue = dict(copied)
 
     def clear_repair_tasks(self) -> None:
         self._repair_tasks = None
@@ -123,8 +123,7 @@ class CycleCache:
 
     def _invalidate_repair_task(self, issue_number: int) -> None:
         self._repair_tasks_by_issue.pop(issue_number, None)
-        if self._repair_tasks is not None:
-            self._repair_tasks.pop(issue_number, None)
+        self._repair_tasks = None
 
     def get_distributed_conflicts(self) -> Any:
         return self._distributed_conflicts

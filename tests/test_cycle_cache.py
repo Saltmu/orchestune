@@ -119,6 +119,18 @@ class TestCycleCacheCore:
         assert cache.get_all_repair_tasks() == {1: t1, 2: t2}
         assert cache.get_repair_task(2) == t2
 
+        # Replacing full snapshot removes excluded issues from individual lookup
+        cache.set_all_repair_tasks({2: t2})
+        assert cache.get_repair_task(1) is None
+        assert cache.get_repair_task(2) == t2
+
+        # Invalidating a single issue invalidates bulk snapshot while preserving unaffected entries
+        cache.set_all_repair_tasks({1: t1, 2: t2})
+        cache.on_record_applied("launch", 1)
+        assert cache.get_all_repair_tasks() is None
+        assert cache.get_repair_task(1) is None
+        assert cache.get_repair_task(2) == t2
+
         cache.clear_repair_tasks()
         assert cache.get_all_repair_tasks() is None
         assert cache.get_repair_task(1) is None
