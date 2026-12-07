@@ -238,22 +238,20 @@ class _DispatchConsistencyAdapter:
         self._config = config
         self._run_state = run_state
         self._cached_issues = issues
-        self._cached_prs = ctx.pull_requests()
-        self._cached_branches = {
-            task.issue_number: branch
-            for task in ctx.tasks()
-            if (branch := ctx.canonical_branch(task.issue_number)) is not None
-        }
+        self._ctx = ctx
         self._fresh = fresh
         self._completion_evidence: DependencyAssessmentView = ctx
         self._include_status_intents = include_status_intents
-        self._tasks_by_issue: dict[int, TaskMetadata] = {
-            task.issue_number: task for task in ctx.tasks()
-        }
+        self._observed_tasks_by_issue: dict[int, TaskMetadata] | None = None
+
+    def _current_tasks_by_issue(self) -> dict[int, TaskMetadata]:
+        if self._observed_tasks_by_issue is not None:
+            return self._observed_tasks_by_issue
+        return {task.issue_number: task for task in self._ctx.tasks()}
 
     def _source_records(self) -> tuple[IssuesByStatus, Sequence[PrRecord]]:
         if not self._fresh:
-            return self._cached_issues, self._cached_prs
+            return self._cached_issues, self._ctx.pull_requests()
         issues = _fetch_issues(self._config)
         prs = self._config.resolved_forge.list_open_prs(paginate_files=True)
         return issues, prs
@@ -287,15 +285,19 @@ class _DispatchConsistencyAdapter:
             active.core.issue_number: active.core.branch
             for active in self._run_state.active_worktrees.values()
         }
-        for task in self._tasks_by_issue.values():
-            branch = self._cached_branches.get(task.issue_number)
+        issue_numbers = {
+            *(task.issue_number for task in self._ctx.tasks()),
+            *self._current_tasks_by_issue().keys(),
+        }
+        for issue_number in sorted(issue_numbers):
+            branch = self._ctx.canonical_branch(issue_number)
             if branch is not None:
-                branches.setdefault(task.issue_number, branch)
+                branches.setdefault(issue_number, branch)
         return branches
 
     def observe(self) -> ObservedRepositoryState:
         issues, prs = self._source_records()
-        self._tasks_by_issue, _, _ = _build_task_mappings(issues.all())
+        self._observed_tasks_by_issue, _, _ = _build_task_mappings(issues.all())
         observed_at = datetime.now(UTC)
         collector = ObservationCollector(
             repository_id=_repository_id(),
@@ -319,7 +321,7 @@ class _DispatchConsistencyAdapter:
         return tuple(
             sorted(
                 str(task.issue_number)
-                for task in self._tasks_by_issue.values()
+                for task in self._current_tasks_by_issue().values()
                 if StatusLabel.IN_PROGRESS in task.status_labels and task.subtask_id
             )
         )
@@ -343,11 +345,12 @@ class _DispatchConsistencyAdapter:
             for active in self._run_state.active_worktrees.values()
             if active.launch.forced_serial
         }
+        tasks_by_issue = self._current_tasks_by_issue()
         assessments = {
             task.issue_number: self._completion_evidence.assess_dependencies(
                 task.issue_number
             )
-            for task in self._tasks_by_issue.values()
+            for task in tasks_by_issue.values()
         }
         completed_ids = completed_dependency_ids(assessments.values())
         desired_tasks = tuple(
@@ -367,7 +370,7 @@ class _DispatchConsistencyAdapter:
                 forced_serial=task.issue_number in forced_serial_issues,
             )
             for task in sorted(
-                self._tasks_by_issue.values(), key=lambda task: task.issue_number
+                tasks_by_issue.values(), key=lambda task: task.issue_number
             )
             if task.subtask_id
         )
@@ -398,7 +401,7 @@ class _DispatchConsistencyAdapter:
 
     @property
     def tasks_by_issue(self) -> dict[int, TaskMetadata]:
-        return self._tasks_by_issue
+        return self._current_tasks_by_issue()
 
     @property
     def completion_evidence(self) -> CompletionEvidenceView:
