@@ -55,22 +55,17 @@ def test_stopped_cloud_execution_with_open_pr_reaches_completion():
         head_sha="a" * 40,
     )
     ctx = _rule_ctx(prs=[pr])
-    with (
-        patch(
-            "orchestune.dispatch.gc.rule_chain._cloud_worktree_completion_status",
-            return_value="pending",
+    result = _resolve_cloud_completion(
+        ctx,
+        "280",
+        active,
+        _task(),
+        cloud_status_fn=lambda *_a, **_kw: "pending",
+        fresh_external_hold_fn=lambda *_a, **_kw: None,
+        run_git_fn=lambda *_a, **_kw: subprocess.CompletedProcess(
+            [], 0, stdout=f"{pr.head_sha}\trefs/heads/{pr.head_ref}\n"
         ),
-        patch(
-            "orchestune.dispatch.gc.rule_chain.fresh_external_hold", return_value=None
-        ),
-        patch(
-            "orchestune.dispatch.gc.rule_chain.run_git",
-            return_value=subprocess.CompletedProcess(
-                [], 0, stdout=f"{pr.head_sha}\trefs/heads/{pr.head_ref}\n"
-            ),
-        ),
-    ):
-        result = _resolve_cloud_completion(ctx, "280", active, _task())
+    )
     assert result.state == "ready"
 
 
@@ -87,23 +82,17 @@ def test_cloud_pr_stays_pending_when_stop_is_unconfirmed():
         head_sha="a" * 40,
     )
     ctx = _rule_ctx(prs=[pr])
-    with (
-        patch(
-            "orchestune.dispatch.gc.rule_chain._cloud_worktree_completion_status",
-            return_value="pending",
+    result = _resolve_cloud_completion(
+        ctx,
+        "280",
+        active,
+        _task(),
+        cloud_status_fn=lambda *_a, **_kw: "pending",
+        fresh_external_hold_fn=lambda *_a, **_kw: object(),
+        run_git_fn=lambda *_a, **_kw: subprocess.CompletedProcess(
+            [], 0, stdout=f"{pr.head_sha}\trefs/heads/{pr.head_ref}\n"
         ),
-        patch(
-            "orchestune.dispatch.gc.rule_chain.fresh_external_hold",
-            return_value=object(),
-        ),
-        patch(
-            "orchestune.dispatch.gc.rule_chain.run_git",
-            return_value=subprocess.CompletedProcess(
-                [], 0, stdout=f"{pr.head_sha}\trefs/heads/{pr.head_ref}\n"
-            ),
-        ),
-    ):
-        result = _resolve_cloud_completion(ctx, "280", active, _task())
+    )
     assert result.state == "pending"
 
 

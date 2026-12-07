@@ -10,11 +10,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from orchestune.consistency.supervisor import ConsistencyMode
+from orchestune.dispatch import io_ports
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.actions import CycleActionAdapter
 from orchestune.dispatch.cycle.events import WorktreeCompletion
 from orchestune.dispatch.cycle.report import CycleReport
 from orchestune.dispatch.cycle.run import _finish_consistency_runtime, _RepairCycleState
+from orchestune.dispatch.gc import rule_chain, rule_policy
 from orchestune.dispatch.rules import CycleContext
 from orchestune.forge import Forge
 from orchestune.ledger.run_state import RunState
@@ -89,18 +91,21 @@ class TestConfirmedCompletionFacts:
         ctx.config.apply = True
 
         with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
+            patch.object(
+                rule_policy,
+                "_is_worktree_complete",
                 autospec=True,
                 return_value=True,
             ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain._local_pr_completion_status",
+            patch.object(
+                rule_policy,
+                "_local_pr_completion_status",
                 autospec=True,
                 return_value="completed",
             ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
+            patch.object(
+                rule_chain,
+                "_finalize_completed_worktree",
                 autospec=True,
                 return_value=WorktreeCompletion(
                     issue_number=280,
@@ -109,7 +114,7 @@ class TestConfirmedCompletionFacts:
                     subtask_id="",
                 ),
             ),
-            patch("orchestune.dispatch.gc.rule_chain.save_run_state", autospec=True),
+            patch.object(io_ports, "save_run_state", autospec=True),
         ):
             result = ctx.process_active_worktrees()
 
@@ -131,8 +136,9 @@ class TestConfirmedCompletionFacts:
             run_state=RunState(active_worktrees={"280": active}),
         )
 
-        with patch(
-            "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
+        with patch.object(
+            rule_policy,
+            "_is_worktree_complete",
             autospec=True,
             return_value=False,
         ):

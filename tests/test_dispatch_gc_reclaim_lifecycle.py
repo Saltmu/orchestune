@@ -95,24 +95,19 @@ class TestReclaimCounterLifecycle:
             count=2, last_reclaimed_at=_NOW
         )
         task = _task(status_labels=("status:in-progress",))
-        with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
-                autospec=True,
-                return_value=True,
+        outcome = _rule_completed(
+            ctx,
+            "1",
+            active,
+            task,
+            is_worktree_complete_fn=lambda *_a, **_kw: True,
+            finalize_completed_fn=lambda *_a, **_kw: WorktreeCompletion(
+                issue_number=280,
+                worktree_path=active.core.worktree_path,
+                action=action,
+                commit_sha="abc123d",
             ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
-                autospec=True,
-                return_value=WorktreeCompletion(
-                    issue_number=280,
-                    worktree_path=active.core.worktree_path,
-                    action=action,
-                    commit_sha="abc123d",
-                ),
-            ),
-        ):
-            outcome = _rule_completed(ctx, "1", active, task)
+        )
         return ctx, outcome
 
     def test_worker_completion_alone_keeps_the_reclaim_count(self, fake_forge):
@@ -151,17 +146,18 @@ class TestReclaimCounterLifecycle:
         ctx.run_state.task_reclaim_counts[280] = record
         task = _task(status_labels=("status:not-needed",))
 
-        with patch(
-            "orchestune.dispatch.gc.rule_chain._finalize_not_needed_worktree",
-            autospec=True,
-            return_value=TaskWorktreeCompletion(
+        outcome = _rule_not_needed(
+            ctx,
+            "1",
+            active,
+            task,
+            finalize_not_needed_fn=lambda *_a, **_kw: TaskWorktreeCompletion(
                 issue_number=280,
                 subtask_id=task.subtask_id,
                 worktree_path=active.core.worktree_path,
                 action="not_needed",
             ),
-        ):
-            outcome = _rule_not_needed(ctx, "1", active, task)
+        )
 
         assert outcome is not None
         assert ctx.run_state.task_reclaim_counts == {280: record}
@@ -175,24 +171,20 @@ class TestDirtyWorktreeHoldLimit:
     `status:in-progress`のままクオータを占有し続ける。
     """
 
-    def _hold_cycle(self, ctx, active, task):
-        with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
-                autospec=True,
-                return_value=True,
+    def _hold_cycle(self, ctx, active, task, *, ports=None):
+        outcome = _rule_completed(
+            ctx,
+            "1",
+            active,
+            task,
+            ports=ports,
+            is_worktree_complete_fn=lambda *_a, **_kw: True,
+            finalize_completed_fn=lambda *_a, **_kw: WorktreeCompletionHold(
+                issue_number=280,
+                worktree_path=active.core.worktree_path,
+                action="completion_skipped_dirty_worktree",
             ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
-                autospec=True,
-                return_value=WorktreeCompletionHold(
-                    issue_number=280,
-                    worktree_path=active.core.worktree_path,
-                    action="completion_skipped_dirty_worktree",
-                ),
-            ),
-        ):
-            outcome = _rule_completed(ctx, "1", active, task)
+        )
         return (
             outcome,
             ctx.config.resolved_forge.add_label,
@@ -262,23 +254,18 @@ class TestDirtyWorktreeHoldLimit:
         )
         task = _task(status_labels=("status:in-progress",))
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
-                autospec=True,
-                return_value=True,
+        outcome = _rule_completed(
+            ctx,
+            "1",
+            active,
+            task,
+            is_worktree_complete_fn=lambda *_a, **_kw: True,
+            finalize_completed_fn=lambda *_a, **_kw: WorktreeCompletionHold(
+                issue_number=280,
+                worktree_path=active.core.worktree_path,
+                action="completion_skipped_dirty_worktree",
             ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
-                autospec=True,
-                return_value=WorktreeCompletionHold(
-                    issue_number=280,
-                    worktree_path=active.core.worktree_path,
-                    action="completion_skipped_dirty_worktree",
-                ),
-            ),
-        ):
-            outcome = _rule_completed(ctx, "1", active, task)
+        )
 
         assert outcome is not None
         assert (
@@ -306,23 +293,18 @@ class TestDirtyWorktreeHoldLimit:
         )
         task = _task(status_labels=("status:in-progress",))
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
-                autospec=True,
-                return_value=True,
+        outcome = _rule_completed(
+            ctx,
+            "1",
+            active,
+            task,
+            is_worktree_complete_fn=lambda *_a, **_kw: True,
+            finalize_completed_fn=lambda *_a, **_kw: WorktreeCompletionHold(
+                issue_number=280,
+                worktree_path=active.core.worktree_path,
+                action="completion_skipped_dirty_worktree",
             ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
-                autospec=True,
-                return_value=WorktreeCompletionHold(
-                    issue_number=280,
-                    worktree_path=active.core.worktree_path,
-                    action="completion_skipped_dirty_worktree",
-                ),
-            ),
-        ):
-            outcome = _rule_completed(ctx, "1", active, task)
+        )
 
         assert outcome is not None
         assert (
@@ -358,19 +340,14 @@ class TestDirtyWorktreeHoldLimit:
             error="boom",
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain._is_worktree_complete",
-                autospec=True,
-                return_value=True,
-            ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain._finalize_completed_worktree",
-                autospec=True,
-                return_value=held,
-            ),
-        ):
-            outcome = _rule_completed(ctx, "1", active, task)
+        outcome = _rule_completed(
+            ctx,
+            "1",
+            active,
+            task,
+            is_worktree_complete_fn=lambda *_a, **_kw: True,
+            finalize_completed_fn=lambda *_a, **_kw: held,
+        )
 
         assert outcome is not None
         event = outcome.completion_event
@@ -853,14 +830,15 @@ class TestReclaimKeepsIndependentBudgets:
         previous = _budgeted()
         ctx.run_state.task_reclaim_counts[280] = previous
 
-        with patch(
-            "orchestune.dispatch.gc.rule_chain.save_run_state",
-            autospec=True,
-            side_effect=OSError("disk full"),
-        ):
-            TestDirtyWorktreeHoldLimit()._hold_cycle(
-                ctx, active, _task(status_labels=("status:in-progress",))
-            )
+        from tests.dispatch_io_ports_support import FakeGcRuntimePorts
+
+        ports = FakeGcRuntimePorts(save_run_state_error=OSError("disk full"))
+        TestDirtyWorktreeHoldLimit()._hold_cycle(
+            ctx,
+            active,
+            _task(status_labels=("status:in-progress",)),
+            ports=ports,
+        )
 
         record = ctx.run_state.task_reclaim_counts[280]
         assert record.count == 2
@@ -926,9 +904,9 @@ class TestReclaimRecordReplacementIsDetected:
     def test_control_dirty_hold_replacement_is_detected(
         self, monkeypatch, tmp_path, fake_forge
     ):
+        from orchestune.dispatch.gc import rule_policy
+
         _scenario_dirty_hold(tmp_path / "clean", fake_forge)
-        monkeypatch.setattr(
-            "orchestune.dispatch.gc.rule_chain.replace", self._replacing(replace)
-        )
+        monkeypatch.setattr(rule_policy, "replace", self._replacing(replace))
         with expect_violation("P3B-RECLAIM-BUDGET-PRESERVED"):
             _scenario_dirty_hold(tmp_path / "faulty", fake_forge)
