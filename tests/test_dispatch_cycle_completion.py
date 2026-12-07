@@ -14,6 +14,7 @@ from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
+import orchestune.dispatch.phase.rebase as phase_rebase
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.run import (
     run_dispatch_cycle,
@@ -24,6 +25,7 @@ from orchestune.ledger.run_state import (
     load_run_state,
 )
 from orchestune.outcome_record import OutcomeRecord, ReviewSummary
+from tests.dispatch_io_ports_support import FakeGitBranchPort
 from tests.dispatch_test_support import (
     UNUSED_PID,
     flat_active_worktree,
@@ -106,10 +108,10 @@ class TestRunDispatchCycleCompletion:
         fake_forge.remove_label.reset_mock(side_effect=True)
         mock_remove_label = fake_forge.remove_label
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
             patch(
@@ -188,10 +190,10 @@ class TestRunDispatchCycleCompletion:
         mock_add_label = fake_forge.add_label
         fake_forge.remove_label.reset_mock(side_effect=True)
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch(
                 "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
@@ -246,10 +248,10 @@ class TestRunDispatchCycleCompletion:
         mock_add_label = fake_forge.add_label
         fake_forge.remove_label.reset_mock(side_effect=True)
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch(
                 "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
@@ -302,10 +304,10 @@ class TestRunDispatchCycleCompletion:
         fake_forge.list_prs.return_value = []
 
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
             patch(
@@ -358,10 +360,10 @@ class TestRunDispatchCycleCompletion:
         fake_forge.list_prs.return_value = []
 
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
             patch(
@@ -426,10 +428,10 @@ class TestRunDispatchCycleCompletion:
         mock_remove_label = fake_forge.remove_label
 
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
             patch(
@@ -498,10 +500,10 @@ class TestRunDispatchCycleCompletion:
         fake_forge.add_label.reset_mock(side_effect=True)
 
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
             patch(
@@ -546,10 +548,10 @@ class TestRunDispatchCycleCompletion:
         fake_forge.remove_label.reset_mock(side_effect=True)
         mock_remove_label = fake_forge.remove_label
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
             patch(
@@ -607,10 +609,10 @@ class TestRunDispatchCycleCompletion:
         fake_forge.remove_label.reset_mock(side_effect=True)
         mock_remove_label = fake_forge.remove_label
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
             patch(
@@ -671,10 +673,10 @@ class TestRunDispatchCycleCompletion:
         fake_forge.add_comment.reset_mock(side_effect=True)
         mock_add_comment = fake_forge.add_comment
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
             patch(
@@ -744,10 +746,10 @@ class TestRunDispatchCycleCompletion:
                 autospec=True,
                 return_value=False,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
             patch(
@@ -850,10 +852,10 @@ class TestRunDispatchCycleNotNeeded:
         fake_forge.close_issue.reset_mock(side_effect=True)
         mock_close_issue = fake_forge.close_issue
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             # プロセスは生きたまま・PRも存在しない、という「対応不要」の典型状態
             _patch_gc_process_alive(return_value=True),
@@ -907,10 +909,10 @@ class TestRunDispatchCycleNotNeeded:
         fake_forge.close_issue.reset_mock(side_effect=True)
         mock_close_issue = fake_forge.close_issue
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=True),
             patch(
@@ -969,10 +971,10 @@ class TestRunDispatchCycleNotNeeded:
             ("status:queued",),
         )
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
 

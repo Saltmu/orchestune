@@ -1,7 +1,6 @@
 """#1162: per-scan current-tip evidence for completed direct dependencies."""
 
 from dataclasses import replace
-from unittest.mock import patch
 
 import pytest
 
@@ -17,6 +16,7 @@ from orchestune.dispatch.phase.rebase import _decide_external_lock_sync
 from orchestune.ledger.run_state import RunState
 from orchestune.lock_contracts import CompletedDependencyBranchEvidence
 from orchestune.models import PrRecord
+from tests.dispatch_io_ports_support import FakeGitBranchPort
 from tests.dispatch_lock_test_support import LockDependencyTestView
 from tests.test_dispatch_lock_assessment_policy import _FakeLockDependencyView
 from tests.test_dispatch_locks_dependency_exclusion import _task
@@ -196,24 +196,21 @@ def test_consumer_rechecks_dependency_identity_and_assessment(case):
 def _decide(
     tasks, view, forge, remote_branches=("origin/" + BRANCH,), prs=(), parent=100
 ):
-    with (
-        patch(
-            "orchestune.dispatch.phase.rebase.list_remote_branches",
-            return_value=list(remote_branches),
-        ),
-        patch(
-            "orchestune.dispatch.phase.rebase.branch_changed_files",
-            return_value=["src/foo.py"],
-        ),
-    ):
-        return _decide_external_lock_sync(
-            {task.issue_number: task for task in tasks},
-            list(prs),
-            RunState(),
-            view=view,
-            forge=forge,
-            parent_issue_number=parent,
-        )
+    port = FakeGitBranchPort(
+        remote_branches=list(remote_branches),
+        changed_files={
+            (branch, "origin/main"): ["src/foo.py"] for branch in remote_branches
+        },
+    )
+    return _decide_external_lock_sync(
+        {task.issue_number: task for task in tasks},
+        list(prs),
+        RunState(),
+        view=view,
+        forge=forge,
+        parent_issue_number=parent,
+        branch_port=port,
+    )
 
 
 @pytest.mark.parametrize("tip", [SHA, None, "bad", "g" * 40])

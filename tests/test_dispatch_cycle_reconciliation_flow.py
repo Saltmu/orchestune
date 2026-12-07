@@ -11,6 +11,7 @@ from unittest.mock import ANY, patch
 
 import pytest
 
+import orchestune.dispatch.phase.rebase as phase_rebase
 from orchestune.consistency.invariants.status import (
     BLOCKED_WITH_RESOLVED_DEPENDENCIES,
     PRIMARY_STATUS_CONFLICT,
@@ -32,6 +33,7 @@ from orchestune.ledger.run_state import (
 )
 from orchestune.models import IssueRecord, PrRecord
 from orchestune.outcome_record import OutcomeRecord
+from tests.dispatch_io_ports_support import FakeGitBranchPort
 from tests.dispatch_test_factories import make_dispatcher_config
 from tests.dispatch_test_support import (
     flat_active_worktree,
@@ -193,10 +195,10 @@ class TestRunDispatchCycleBlockedPromotion:
         mock_remove_label = fake_forge.remove_label
         _track_forge_labels(fake_forge, done_issue, blocked_issue)
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
 
@@ -242,10 +244,10 @@ class TestRunDispatchCycleBlockedPromotion:
         fake_forge.remove_label.reset_mock(side_effect=True)
         mock_remove_label = fake_forge.remove_label
         _track_forge_labels(fake_forge, done_issue, blocked_issue)
-        with patch(
-            "orchestune.dispatch.phase.rebase.list_remote_branches",
-            autospec=True,
-            return_value=[],
+        with patch.object(
+            phase_rebase,
+            "list_remote_branches",
+            FakeGitBranchPort().list_remote_branches,
         ):
 
             def _list(label, **_):
@@ -289,10 +291,10 @@ class TestRunDispatchCycleBlockedPromotion:
         mock_remove_label = fake_forge.remove_label
         _track_forge_labels(fake_forge, done_issue, blocked_issue)
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
 
@@ -331,10 +333,10 @@ class TestRunDispatchCycleBlockedPromotion:
         fake_forge.remove_label.reset_mock(side_effect=True)
         mock_remove_label = fake_forge.remove_label
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -412,10 +414,10 @@ class TestRunDispatchCycleBlockedPromotion:
         mock_remove_label = fake_forge.remove_label
         _track_forge_labels(fake_forge, in_progress_issue, blocked_issue)
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
             patch(
@@ -501,10 +503,10 @@ class TestRunDispatchCycleBlockedPromotion:
         mock_remove_label = fake_forge.remove_label
         _track_forge_labels(fake_forge, dependency_issue, blocked_issue)
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
 
@@ -545,10 +547,10 @@ class TestRunDispatchCycleBlockedPromotion:
         fake_forge.remove_label.reset_mock(side_effect=True)
         mock_remove_label = fake_forge.remove_label
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
 
@@ -621,10 +623,10 @@ class TestRunDispatchCycleBlockedPromotion:
         fake_forge.close_issue.reset_mock(side_effect=True)
         mock_close_issue = fake_forge.close_issue
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
 
@@ -676,10 +678,10 @@ class TestRunDispatchCycleBlockedPromotion:
             return ExternalLockScanResult(to_lock=[], to_unlock=[])
 
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch(
                 "orchestune.dispatch.cycle.actions.execute_status_repair_command",
@@ -733,10 +735,10 @@ class TestRunDispatchCycleBlockedPromotion:
         fake_forge.add_comment.reset_mock(side_effect=True)
         mock_add_comment = fake_forge.add_comment
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -769,10 +771,10 @@ class TestRunDispatchCycleBlockedPromotion:
                 autospec=True,
                 return_value=False,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch("orchestune.dispatch.worktree.subprocess.run") as mock_run,
         ):
@@ -841,10 +843,10 @@ class TestRunDispatchCycleBlockedPromotion:
             consistency_mode=ConsistencyMode.REPAIR,
         )
         self._reserve_completion(config, 1)
-        with patch(
-            "orchestune.dispatch.phase.rebase.list_remote_branches",
-            autospec=True,
-            return_value=[],
+        with patch.object(
+            phase_rebase,
+            "list_remote_branches",
+            FakeGitBranchPort().list_remote_branches,
         ):
             report = run_dispatch_cycle(config)
             second = run_dispatch_cycle(config)
@@ -867,10 +869,10 @@ class TestRunDispatchCycleBlockedPromotion:
         preview = self._config(tmp_path, apply=False, max_concurrent=0)
         applied = self._config(tmp_path, apply=True, max_concurrent=0)
         self._reserve_completion(preview, 1)
-        with patch(
-            "orchestune.dispatch.phase.rebase.list_remote_branches",
-            autospec=True,
-            return_value=[],
+        with patch.object(
+            phase_rebase,
+            "list_remote_branches",
+            FakeGitBranchPort().list_remote_branches,
         ):
             assert run_dispatch_cycle(preview).promotion_events == []
             save_run_state(RunState(), preview.run_state_path)
@@ -898,10 +900,10 @@ class TestRunDispatchCycleBlockedPromotion:
         )
         config = self._config(tmp_path, apply=False, max_concurrent=0)
         self._reserve_completion(config, 2)
-        with patch(
-            "orchestune.dispatch.phase.rebase.list_remote_branches",
-            autospec=True,
-            return_value=[],
+        with patch.object(
+            phase_rebase,
+            "list_remote_branches",
+            FakeGitBranchPort().list_remote_branches,
         ):
             assert run_dispatch_cycle(config).promotion_events == []
             save_run_state(RunState(), config.run_state_path)
@@ -943,10 +945,10 @@ class TestBaseBranchRedCycleReconciliation:
         fake_forge.add_comment.reset_mock(side_effect=True)
         mock_add_comment = fake_forge.add_comment
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch(
                 "orchestune.dispatch.reconciliation._get_branch_commit_sha",
@@ -996,10 +998,10 @@ class TestBaseBranchRedCycleReconciliation:
         fake_forge.add_comment.reset_mock(side_effect=True)
         mock_add_comment = fake_forge.add_comment
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch(
                 "orchestune.dispatch.reconciliation._get_branch_commit_sha",

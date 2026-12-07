@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import orchestune.dispatch.phase.rebase as phase_rebase
 from orchestune.dispatch.cycle.context import (
     _fetch_issues,
     _group_by_status,
@@ -36,6 +37,7 @@ from orchestune.ledger.run_state import (
     load_run_state,
 )
 from orchestune.models import IssueRecord, PrRecord
+from tests.dispatch_io_ports_support import FakeGitBranchPort
 from tests.dispatch_test_factories import make_dispatcher_config
 from tests.dispatch_test_factories import make_sub_issue as _sub_issue
 from tests.dispatch_test_support import (
@@ -474,10 +476,10 @@ class TestRunDispatchCycle:
         fake_forge.remove_label.reset_mock(side_effect=True)
         mock_remove_label = fake_forge.remove_label
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch("orchestune.infra.git_cli.subprocess.run") as mock_subproc_run,
             patch("orchestune.dispatch.targets.subprocess.Popen") as mock_popen,
@@ -523,10 +525,10 @@ class TestRunDispatchCycle:
                 autospec=True,
                 return_value=False,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch("orchestune.infra.git_cli.subprocess.run") as mock_subproc_run,
             patch("orchestune.dispatch.targets.subprocess.Popen") as mock_popen,
@@ -562,10 +564,10 @@ class TestRunDispatchCycle:
         fake_forge.list_open_prs.reset_mock(side_effect=True)
         fake_forge.list_open_prs.return_value = []
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
             run_dispatch_cycle(config)
@@ -590,10 +592,10 @@ class TestRunDispatchCycle:
         fake_forge.list_open_prs.reset_mock(side_effect=True)
         fake_forge.list_open_prs.return_value = []
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
             run_dispatch_cycle(config)
@@ -628,10 +630,10 @@ class TestRunDispatchCycle:
         fake_forge.list_open_prs.reset_mock(side_effect=True)
         fake_forge.list_open_prs.return_value = []
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=True),
         ):
@@ -675,10 +677,10 @@ class TestRunDispatchCycle:
         fake_forge.get_issue.reset_mock(side_effect=True)
         fake_forge.get_issue.return_value = _full_issue(100, labels=(), subtask_id=None)
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
             mock_list.return_value = [sub_issue_1]
@@ -714,44 +716,41 @@ class TestRunDispatchCycleParentIssueValidation:
         non_epic_issue = self._issue(title="[BUG] some bug", body="no marker here")
         fake_forge.get_issue.reset_mock(side_effect=True)
         fake_forge.get_issue.return_value = non_epic_issue
-        with (
-            patch(
-                "orchestune.dispatch.phase.rebase.ensure_parent_branch", autospec=True
-            ) as mock_ensure,
+        port = FakeGitBranchPort()
+        with patch.object(
+            phase_rebase, "ensure_parent_branch", port.ensure_parent_branch
         ):
             with pytest.raises(RuntimeError, match="181"):
                 run_dispatch_cycle(config)
 
-        mock_ensure.assert_not_called()
+        assert port.ensured_parent_branches == []
 
     def test_raises_when_parent_issue_does_not_exist(self, tmp_path, fake_forge):
         config = self._config(tmp_path)
         fake_forge.get_issue.reset_mock(side_effect=True)
         fake_forge.get_issue.return_value = None
-        with (
-            patch(
-                "orchestune.dispatch.phase.rebase.ensure_parent_branch", autospec=True
-            ) as mock_ensure,
+        port = FakeGitBranchPort()
+        with patch.object(
+            phase_rebase, "ensure_parent_branch", port.ensure_parent_branch
         ):
             with pytest.raises(RuntimeError, match="181"):
                 run_dispatch_cycle(config)
 
-        mock_ensure.assert_not_called()
+        assert port.ensured_parent_branches == []
 
     def test_raises_when_title_prefixed_but_marker_missing(self, tmp_path, fake_forge):
         config = self._config(tmp_path)
         issue = self._issue(title="[EPIC] Some plan", body="no marker here")
         fake_forge.get_issue.reset_mock(side_effect=True)
         fake_forge.get_issue.return_value = issue
-        with (
-            patch(
-                "orchestune.dispatch.phase.rebase.ensure_parent_branch", autospec=True
-            ) as mock_ensure,
+        port = FakeGitBranchPort()
+        with patch.object(
+            phase_rebase, "ensure_parent_branch", port.ensure_parent_branch
         ):
             with pytest.raises(RuntimeError):
                 run_dispatch_cycle(config)
 
-        mock_ensure.assert_not_called()
+        assert port.ensured_parent_branches == []
 
     def test_raises_when_marker_present_but_title_missing_prefix(
         self, tmp_path, fake_forge
@@ -760,15 +759,14 @@ class TestRunDispatchCycleParentIssueValidation:
         issue = self._issue(title="[BUG] some bug", body=f"...\n{PARENT_MARKER}")
         fake_forge.get_issue.reset_mock(side_effect=True)
         fake_forge.get_issue.return_value = issue
-        with (
-            patch(
-                "orchestune.dispatch.phase.rebase.ensure_parent_branch", autospec=True
-            ) as mock_ensure,
+        port = FakeGitBranchPort()
+        with patch.object(
+            phase_rebase, "ensure_parent_branch", port.ensure_parent_branch
         ):
             with pytest.raises(RuntimeError):
                 run_dispatch_cycle(config)
 
-        mock_ensure.assert_not_called()
+        assert port.ensured_parent_branches == []
 
     def test_calls_ensure_parent_branch_for_a_genuine_epic(self, tmp_path, fake_forge):
         config = self._config(tmp_path)
@@ -783,19 +781,18 @@ class TestRunDispatchCycleParentIssueValidation:
         fake_forge.list_issues_by_label.return_value = []
         fake_forge.list_open_prs.reset_mock(side_effect=True)
         fake_forge.list_open_prs.return_value = []
+        port = FakeGitBranchPort()
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.ensure_parent_branch", autospec=True
-            ) as mock_ensure,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase, "ensure_parent_branch", port.ensure_parent_branch
+            ),
+            patch.object(
+                phase_rebase, "list_remote_branches", port.list_remote_branches
             ),
         ):
             run_dispatch_cycle(config)
 
-        mock_ensure.assert_called_once_with(181)
+        assert port.ensured_parent_branches == [(181, None)]
 
     def test_does_not_check_when_apply_is_false(self, tmp_path, fake_forge):
         config = self._config(tmp_path, apply=False)
@@ -808,14 +805,13 @@ class TestRunDispatchCycleParentIssueValidation:
         fake_forge.find_issues_by_parent_metadata.return_value = []
         fake_forge.list_open_prs.reset_mock(side_effect=True)
         fake_forge.list_open_prs.return_value = []
+        port = FakeGitBranchPort()
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.ensure_parent_branch", autospec=True
-            ) as mock_ensure,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase, "ensure_parent_branch", port.ensure_parent_branch
+            ),
+            patch.object(
+                phase_rebase, "list_remote_branches", port.list_remote_branches
             ),
         ):
             run_dispatch_cycle(config)
@@ -824,7 +820,7 @@ class TestRunDispatchCycleParentIssueValidation:
         # 読み取る（previewの正確さのため）ので`get_issue`自体は呼ばれうる。
         # このテストの対象は親ブランチの検証・作成が走らないことなので、
         # `ensure_parent_branch`が呼ばれないことで判定する。
-        mock_ensure.assert_not_called()
+        assert port.ensured_parent_branches == []
 
 
 class TestRunDispatchCycleActorVerification:
@@ -856,10 +852,10 @@ class TestRunDispatchCycleActorVerification:
         fake_forge.get_actor_permission.reset_mock(side_effect=True)
         fake_forge.get_actor_permission.return_value = "read"
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch("orchestune.infra.git_cli.subprocess.run"),
             patch("orchestune.dispatch.targets.subprocess.Popen") as mock_popen,
@@ -901,10 +897,10 @@ class TestRunDispatchCycleActorVerification:
         fake_forge.get_actor_permission.reset_mock(side_effect=True)
         fake_forge.get_actor_permission.return_value = "none"
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -965,10 +961,10 @@ class TestRunDispatchCycleActorVerification:
         fake_forge.list_open_prs.return_value = []
 
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
             run_dispatch_cycle(config)
@@ -1019,10 +1015,10 @@ class TestRunDispatchCycleActorVerification:
         fake_forge.list_open_prs.return_value = []
 
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
             report = run_dispatch_cycle(config)
