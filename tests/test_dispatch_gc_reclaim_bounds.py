@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.gc import zombies
 from orchestune.dispatch.gc.zombies import (
     ZombieOrTimeoutReclaim,
     _apply_zombie_or_timeout_reclaim,
@@ -30,6 +31,7 @@ from tests.dispatch_gc_test_support import (
 from tests.dispatch_gc_test_support import (
     run_gc_reclaims as _collect_zombies_and_timeouts,
 )
+from tests.dispatch_io_ports_support import FakeGcRuntimePorts
 
 pytestmark = pytest.mark.integration
 
@@ -280,31 +282,23 @@ class TestReclaimRetryBound:
         active = _active(worktree_path=str(worktree), pid=4_204_242)
         run_state = RunState(active_worktrees={"280": active})
         config = _config(tmp_path)
+        ports = FakeGcRuntimePorts(
+            alive_pids={4_204_242},
+            save_run_state_error=OSError("no space left on device"),
+        )
 
         with (
             patch("orchestune.dispatch.phase.gc.time.time", return_value=_NOW),
-            patch(
-                "orchestune.dispatch.gc.zombies.is_process_alive",
-                autospec=True,
-                return_value=True,
-            ),
+            patch.object(zombies, "is_process_alive", ports.is_process_alive),
             patch(
                 "orchestune.dispatch.execution_repair.is_process_alive",
                 autospec=True,
                 return_value=True,
             ),
-            patch(
-                "orchestune.dispatch.gc.zombies.save_run_state",
-                autospec=True,
-                side_effect=OSError("no space left on device"),
-            ),
+            patch.object(zombies, "save_run_state", ports.save_run_state),
             patch("orchestune.dispatch.gc.zombies.os.kill") as mock_kill,
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit", autospec=True
-            ) as mock_backup,
-            patch(
-                "orchestune.dispatch.gc.zombies.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
+            patch.object(zombies, "backup_wip_commit", ports.backup_wip_commit),
+            patch.object(zombies, "remove_worktree", ports.remove_worktree),
             patch.object(config.resolved_forge, "add_label") as mock_add_label,
             patch.object(config.resolved_forge, "remove_label") as mock_remove_label,
             patch.object(config.resolved_forge, "add_comment") as mock_add_comment,
@@ -313,8 +307,8 @@ class TestReclaimRetryBound:
 
         assert events == []
         mock_kill.assert_not_called()
-        mock_backup.assert_not_called()
-        mock_remove_worktree.assert_not_called()
+        assert ports.backup_calls == []
+        assert ports.removed_worktrees == []
         mock_add_label.assert_not_called()
         mock_remove_label.assert_not_called()
         mock_add_comment.assert_not_called()
@@ -343,14 +337,11 @@ class TestReclaimRetryBound:
             task_reclaim_counts={280: previous},
         )
         config = _config(tmp_path)
+        ports = FakeGcRuntimePorts(save_run_state_error=OSError("boom"))
 
         with (
             patch("orchestune.dispatch.phase.gc.time.time", return_value=_NOW),
-            patch(
-                "orchestune.dispatch.gc.zombies.save_run_state",
-                autospec=True,
-                side_effect=OSError("boom"),
-            ),
+            patch.object(zombies, "save_run_state", ports.save_run_state),
             patch.object(config.resolved_forge, "add_label"),
             patch.object(config.resolved_forge, "remove_label"),
             patch.object(config.resolved_forge, "add_comment"),
@@ -365,16 +356,13 @@ class TestReclaimRetryBound:
         worktree.mkdir(exist_ok=True)
         run_state.active_worktrees["280"] = _active(worktree_path=str(worktree))
         comments: list[str] = []
+        ports = FakeGcRuntimePorts(
+            backup_errors={str(worktree): "fatal: unable to write new index file"}
+        )
         with (
             patch("orchestune.dispatch.phase.gc.time.time", return_value=_NOW),
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value="fatal: unable to write new index file",
-            ),
-            patch(
-                "orchestune.dispatch.gc.zombies.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
+            patch.object(zombies, "backup_wip_commit", ports.backup_wip_commit),
+            patch.object(zombies, "remove_worktree", ports.remove_worktree),
             patch.object(config.resolved_forge, "add_label") as mock_add_label,
             patch.object(config.resolved_forge, "remove_label"),
             patch.object(
@@ -384,7 +372,7 @@ class TestReclaimRetryBound:
             ),
         ):
             events = _collect_zombies_and_timeouts(run_state, {280: _task()}, config)
-        return events, comments, mock_add_label, mock_remove_worktree
+        return events, comments, mock_add_label, ports
 
     def test_repeated_wip_backup_failures_escalate_at_the_limit(self, tmp_path):
         """PR#520レビュー3巡目対応(Codex P1): WIPバックアップが失敗し続けるタスクも
@@ -393,25 +381,25 @@ class TestReclaimRetryBound:
         config = _config(tmp_path, max_task_reclaims=1)
 
         # 1巡目: 従来どおりスキップ（コメントのみ、帳簿エントリは保持）
-        events, comments, mock_add_label, mock_remove_worktree = (
-            self._reclaim_with_failing_backup(tmp_path, run_state, config)
+        events, comments, mock_add_label, ports = self._reclaim_with_failing_backup(
+            tmp_path, run_state, config
         )
         assert events == []
         mock_add_label.assert_not_called()
-        mock_remove_worktree.assert_not_called()
+        assert ports.removed_worktrees == []
         assert "一時スキップ" in comments[0]
         assert "280" in run_state.active_worktrees
 
         # 2巡目: 上限超過につき人間の確認へ回す
-        events, comments, mock_add_label, mock_remove_worktree = (
-            self._reclaim_with_failing_backup(tmp_path, run_state, config)
+        events, comments, mock_add_label, ports = self._reclaim_with_failing_backup(
+            tmp_path, run_state, config
         )
         assert [event.to_dict()["action"] for event in events] == [
             "escalated_reclaim_limit_exceeded"
         ]
         mock_add_label.assert_called_once_with(280, "status:blocked-human-review")
         # 未コミットの作業データを守るため、worktreeは削除しない
-        mock_remove_worktree.assert_not_called()
+        assert ports.removed_worktrees == []
         assert (tmp_path / "wt-280").exists()
         # 帳簿エントリは解放し、クオータを占有し続けない
         assert run_state.active_worktrees == {}
@@ -435,25 +423,18 @@ class TestReclaimRetryBound:
             task_timeout_seconds=0,
             max_task_reclaims=0,
         )
+        ports = FakeGcRuntimePorts()
 
         with (
             patch("orchestune.dispatch.phase.gc.time.time", return_value=_NOW),
-            patch(
-                "orchestune.dispatch.gc.zombies.is_process_alive",
-                autospec=True,
-                return_value=False,
-            ),
+            patch.object(zombies, "is_process_alive", ports.is_process_alive),
             patch(
                 "orchestune.dispatch.execution_repair.is_process_alive",
                 autospec=True,
                 return_value=False,
             ),
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value=None,
-            ),
-            patch("orchestune.dispatch.gc.zombies.remove_worktree", autospec=True),
+            patch.object(zombies, "backup_wip_commit", ports.backup_wip_commit),
+            patch.object(zombies, "remove_worktree", ports.remove_worktree),
             patch.object(
                 config.resolved_forge,
                 "add_label",
@@ -485,25 +466,18 @@ class TestReclaimRetryBound:
         active = _active(worktree_path=str(worktree))
         run_state = RunState(active_worktrees={"280": active})
         config = _config(tmp_path, task_timeout_seconds=60, max_task_reclaims=0)
+        ports = FakeGcRuntimePorts()
 
         with (
             patch("orchestune.dispatch.phase.gc.time.time", return_value=_NOW),
-            patch(
-                "orchestune.dispatch.gc.zombies.is_process_alive",
-                autospec=True,
-                return_value=False,
-            ),
+            patch.object(zombies, "is_process_alive", ports.is_process_alive),
             patch(
                 "orchestune.dispatch.execution_repair.is_process_alive",
                 autospec=True,
                 return_value=False,
             ),
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value=None,
-            ),
-            patch("orchestune.dispatch.gc.zombies.remove_worktree", autospec=True),
+            patch.object(zombies, "backup_wip_commit", ports.backup_wip_commit),
+            patch.object(zombies, "remove_worktree", ports.remove_worktree),
             patch.object(
                 config.resolved_forge,
                 "add_label",
@@ -528,26 +502,19 @@ class TestReclaimRetryBound:
         active = _active(worktree_path=str(worktree), pid=4_204_242)
         run_state = RunState(active_worktrees={"280": active})
         config = _config(tmp_path, task_timeout_seconds=60, max_task_reclaims=0)
+        ports = FakeGcRuntimePorts(alive_pids={4_204_242})
 
         with (
             patch("orchestune.dispatch.phase.gc.time.time", return_value=_NOW),
-            patch(
-                "orchestune.dispatch.gc.zombies.is_process_alive",
-                autospec=True,
-                return_value=True,
-            ),
+            patch.object(zombies, "is_process_alive", ports.is_process_alive),
             patch(
                 "orchestune.dispatch.execution_repair.is_process_alive",
                 autospec=True,
                 return_value=True,
             ),
             patch("orchestune.dispatch.gc.zombies.os.kill"),
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value=None,
-            ),
-            patch("orchestune.dispatch.gc.zombies.remove_worktree", autospec=True),
+            patch.object(zombies, "backup_wip_commit", ports.backup_wip_commit),
+            patch.object(zombies, "remove_worktree", ports.remove_worktree),
             patch.object(
                 config.resolved_forge,
                 "add_label",
@@ -768,14 +735,13 @@ class TestReclaimRetryBound:
             active_worktrees={"280": _active(worktree_path=str(worktree))}
         )
         config = _config(tmp_path, max_task_reclaims=3)
+        ports = FakeGcRuntimePorts(
+            backup_errors={str(worktree): "fatal: unable to write new index file"}
+        )
 
         with (
             patch("orchestune.dispatch.phase.gc.time.time", return_value=_NOW),
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value="fatal: unable to write new index file",
-            ),
+            patch.object(zombies, "backup_wip_commit", ports.backup_wip_commit),
             patch.object(
                 config.resolved_forge,
                 "add_comment",
@@ -806,14 +772,13 @@ class TestReclaimRetryBound:
         )
         config = _config(tmp_path, max_task_reclaims=0)
         labels: list[tuple[str, str]] = []
+        ports = FakeGcRuntimePorts(
+            backup_errors={str(worktree): "fatal: unable to write new index file"}
+        )
 
         with (
             patch("orchestune.dispatch.phase.gc.time.time", return_value=_NOW),
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value="fatal: unable to write new index file",
-            ),
+            patch.object(zombies, "backup_wip_commit", ports.backup_wip_commit),
             patch.object(
                 config.resolved_forge,
                 "add_label",
@@ -843,14 +808,13 @@ class TestReclaimRetryBound:
             active_worktrees={"280": _active(worktree_path=str(worktree))}
         )
         config = _config(tmp_path, max_task_reclaims=0)
+        ports = FakeGcRuntimePorts(
+            backup_errors={str(worktree): "fatal: unable to write new index file"}
+        )
 
         with (
             patch("orchestune.dispatch.phase.gc.time.time", return_value=_NOW),
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value="fatal: unable to write new index file",
-            ),
+            patch.object(zombies, "backup_wip_commit", ports.backup_wip_commit),
             patch.object(
                 config.resolved_forge,
                 "add_label",
@@ -873,14 +837,13 @@ class TestReclaimRetryBound:
             active_worktrees={"280": _active(worktree_path=str(worktree))}
         )
         config = _config(tmp_path, max_task_reclaims=3)
+        ports = FakeGcRuntimePorts(
+            backup_errors={str(worktree): "fatal: unable to write new index file"}
+        )
 
         with (
             patch("orchestune.dispatch.phase.gc.time.time", return_value=_NOW),
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value="fatal: unable to write new index file",
-            ),
+            patch.object(zombies, "backup_wip_commit", ports.backup_wip_commit),
             patch.object(config.resolved_forge, "add_comment"),
         ):
             assert (

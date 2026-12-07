@@ -36,7 +36,7 @@
     "orchestune.dispatch.gc.policies": 2,
     "orchestune.dispatch.gc.rule_chain": 94,
     "orchestune.dispatch.gc.rule_chain.os": 8,
-    "orchestune.dispatch.gc.zombies": 70,
+    "orchestune.dispatch.gc.zombies": 6,
     "orchestune.dispatch.gc.zombies.os": 14,
     "orchestune.dispatch.gc_cli": 3,
     "orchestune.dispatch.gc_service": 1,
@@ -124,6 +124,6 @@
     "orchestune.worktree_ops.preparation": 46,
     "orchestune.worktree_ops.temp_branches": 3
   },
-  "total": 1715,
+  "total": 1651,
   "version": 1
 }
