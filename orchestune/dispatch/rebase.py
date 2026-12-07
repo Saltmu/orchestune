@@ -6,10 +6,12 @@ import logging
 import os
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 from orchestune.bounded_limit import exceeds_limit
 from orchestune.dag.graph import recompute_dag_for_footprint_change
@@ -36,11 +38,16 @@ from orchestune.dispatch.rules import ActiveWorktreeRuleOutcome, _RuleExecutionC
 from orchestune.dispatch.worktree import _provision_and_launch
 from orchestune.forge import Forge, GitHubForge
 from orchestune.infra.git_cli import resolve_local_or_remote_branch, run_git
-from orchestune.infra.process_utils import default_ci_command, is_process_alive
+from orchestune.infra.process_utils import (
+    default_ci_command,
+    file_lock,
+    is_process_alive,
+)
 from orchestune.integrator.ci_execution import run_ci_stages
 from orchestune.issue_parsing import backfill_recovery_counters
 from orchestune.labels import StatusLabel
-from orchestune.ledger.run_state import ActiveWorktree, RunState
+from orchestune.ledger.completion_reservations import completion_reservation_status
+from orchestune.ledger.run_state import ActiveWorktree, RunState, save_run_state
 from orchestune.ledger.status_labels import transition_status_label
 from orchestune.task_metadata import TaskMetadata
 
@@ -57,6 +64,49 @@ class RebaseContext:
     run_state: RunState
     dependencies: DependencyPolicyView
     config: DispatcherConfig
+
+
+@dataclass(frozen=True)
+class PendingAutoRebase:
+    """Auto-rebase task prepared inside run_state.lock for unlocked execution."""
+
+    key: str
+    issue_number: int
+    worktree_path: str
+    branch: str
+    parent_branch: str
+    resolved_parent: str
+    active_snapshot: ActiveWorktree
+    active_task: TaskMetadata
+    config: DispatcherConfig
+
+
+@dataclass(frozen=True)
+class AutoRebaseOutcome:
+    """Result of an unlocked auto-rebase + CI + relaunch execution."""
+
+    succeeded: bool
+    rebased: ActiveWorktree | None = None
+    error: Exception | None = None
+
+
+_DEFERRED_REBASES: ContextVar[list[PendingAutoRebase] | None] = ContextVar(
+    "_deferred_auto_rebases", default=None
+)
+_LAST_RESOLVED_REBASE_PARENT: ContextVar[tuple[str, str, str] | None] = ContextVar(
+    "_last_resolved_rebase_parent", default=None
+)
+
+
+@contextmanager
+def collect_deferred_auto_rebases() -> Iterator[list[PendingAutoRebase]]:
+    """Collect auto-rebases during a locked cycle so CI runs after lock release."""
+    pending: list[PendingAutoRebase] = []
+    token = _DEFERRED_REBASES.set(pending)
+    try:
+        yield pending
+    finally:
+        _DEFERRED_REBASES.reset(token)
 
 
 def notify_recompute(
@@ -345,12 +395,10 @@ def _decide_rebase_target(
     return decision.target.branch if decision.target is not None else None
 
 
-def _decide_rebase_needed(
+def _resolve_rebase_parent(
     parent_branch: str, child_branch: str, worktree_path: str | Path
-) -> bool:
-    """`parent_branch`が`child_branch`の祖先でない（＝リベースが必要）かを、
-    読み取り専用の`git merge-base --is-ancestor`で判定する。"""
-
+) -> str | None:
+    """Resolve `parent_branch` and return it only when rebase is needed."""
     try:
         resolved_parent = resolve_local_or_remote_branch(
             worktree_path,
@@ -361,7 +409,7 @@ def _decide_rebase_needed(
         logger.warning(
             f"Failed to resolve branch '{parent_branch}' in {worktree_path}: {e}"
         )
-        return False
+        return None
 
     try:
         res = run_git(
@@ -370,17 +418,28 @@ def _decide_rebase_needed(
             check=False,
         )
         if res.returncode == 0:
-            return False
-        elif res.returncode == 1:
-            return True
-        else:
-            logger.warning(
-                f"git merge-base failed with returncode {res.returncode}: {res.stderr.strip()}"
-            )
-            return False
+            return None
+        if res.returncode == 1:
+            return resolved_parent
+        logger.warning(
+            f"git merge-base failed with returncode {res.returncode}: {res.stderr.strip()}"
+        )
+        return None
     except OSError as e:
         logger.warning(f"git merge-base failed with OSError: {e}")
-        return False
+        return None
+
+
+def _decide_rebase_needed(
+    parent_branch: str, child_branch: str, worktree_path: str | Path
+) -> bool:
+    """`parent_branch`が`child_branch`の祖先でない（＝リベースが必要）かを、
+    読み取り専用の`git merge-base --is-ancestor`で判定する。"""
+    resolved = _resolve_rebase_parent(parent_branch, child_branch, worktree_path)
+    if resolved is not None:
+        _LAST_RESOLVED_REBASE_PARENT.set((parent_branch, str(worktree_path), resolved))
+        return True
+    return False
 
 
 def _prepare_wip_backup_for_rebase(
@@ -416,18 +475,30 @@ def _prepare_wip_backup_for_rebase(
     return True
 
 
+class _RebaseStateHandle(Protocol):
+    @property
+    def run_state(self) -> RunState: ...
+    @property
+    def key(self) -> str: ...
+
+
+@dataclass(frozen=True)
+class _RebaseFailureHandle:
+    run_state: RunState
+    key: str
+
+
 def _handle_rebase_failure(
     active: ActiveWorktree,
     parent_branch: str,
     e: Exception,
     config: DispatcherConfig,
-    ctx: RebaseContext,
+    ctx: _RebaseStateHandle,
 ) -> None:
     try:
         run_git(["rebase", "--abort"], cwd=active.core.worktree_path, check=False)
-    except Exception as error:  # noqa: BLE001 - cleanup: best-effort abort must not hide the original rebase failure
-        logger.warning("swallowed broad exception: %s", error)
-        pass
+    except Exception as abort_error:  # noqa: BLE001 - cleanup: best-effort abort must not hide the original rebase failure
+        logger.warning("swallowed broad exception: %s", abort_error)
 
     transition_status_label(
         config.resolved_forge,
@@ -523,25 +594,122 @@ def _relaunch_rebased_worktree(
     )
 
 
-def _apply_auto_rebase(ctx: RebaseContext, parent_branch: str) -> None:
+def _has_completion_reservation(run_state: RunState, issue_number: int) -> bool:
+    reservations = getattr(run_state, "completion_reservations", {})
+    if issue_number in reservations or str(issue_number) in reservations:
+        return True
+    return completion_reservation_status(run_state, issue_number) != "legacy"
+
+
+def stop_orphan_rebased_process(outcome: AutoRebaseOutcome) -> None:
+    if outcome.rebased is None or not outcome.rebased.launch.pid:
+        return
+    try:
+        os.kill(outcome.rebased.launch.pid, 9)
+    except OSError as error:
+        logger.warning("Failed to stop orphan rebased process: %s", error)
+
+
+def execute_auto_rebase_unlocked(pending: PendingAutoRebase) -> AutoRebaseOutcome:
+    """Execute git rebase, local CI, and relaunch outside run_state.lock."""
+    lock_path = Path(pending.worktree_path).with_suffix(".rebase.lock")
+    with file_lock(lock_path):
+        try:
+            run_git(
+                ["rebase", pending.resolved_parent],
+                cwd=pending.worktree_path,
+                check=True,
+            )
+            _run_rebase_ci_check(pending.worktree_path, pending.config)
+            rebased = _relaunch_rebased_worktree(
+                pending.active_snapshot,
+                pending.active_task,
+                pending.config,
+                pending.parent_branch,
+            )
+            return AutoRebaseOutcome(succeeded=True, rebased=rebased)
+        except (subprocess.CalledProcessError, OSError) as error:
+            try:
+                run_git(["rebase", "--abort"], cwd=pending.worktree_path, check=False)
+            except Exception as abort_error:  # noqa: BLE001 - cleanup: best-effort abort must not mask rebase error
+                logger.warning("swallowed broad exception: %s", abort_error)
+            return AutoRebaseOutcome(succeeded=False, error=error)
+
+
+def _matches_pending_rebase_target(
+    current: ActiveWorktree, pending: PendingAutoRebase
+) -> bool:
+    expected = pending.active_snapshot
+    return (
+        current.core.issue_number == pending.issue_number
+        and current.core.branch == pending.branch
+        and current.core.worktree_path == pending.worktree_path
+        and current.launch.launch_phase == "rebasing"
+        and current.claim.claim_id == expected.claim.claim_id
+        and current.claim.owner_token_digest == expected.claim.owner_token_digest
+        and current.claim.claimed_at == expected.claim.claimed_at
+        and current.launch.launch_attempt_id == expected.launch.launch_attempt_id
+        and current.launch.pid == expected.launch.pid
+    )
+
+
+def commit_auto_rebase_outcome(
+    run_state: RunState,
+    pending: PendingAutoRebase,
+    outcome: AutoRebaseOutcome,
+) -> None:
+    """Re-validate fresh run_state under lock and commit or fail-closed."""
+    current = run_state.active_worktrees.get(pending.key)
+    if (
+        current is None
+        or not _matches_pending_rebase_target(current, pending)
+        or _has_completion_reservation(run_state, pending.issue_number)
+    ):
+        logger.warning(
+            "Skipping auto-rebase commit for issue #%s (%s): state changed or completion reserved",
+            pending.issue_number,
+            pending.key,
+        )
+        stop_orphan_rebased_process(outcome)
+        return
+
+    if outcome.succeeded and outcome.rebased is not None:
+        update_launch(
+            current,
+            replace(
+                current.launch,
+                pid=outcome.rebased.launch.pid,
+                external_id=outcome.rebased.launch.external_id,
+                external_url=outcome.rebased.launch.external_url,
+                started_at=outcome.rebased.launch.started_at,
+                launch_phase="launched",
+            ),
+        )
+        current.update_core(
+            replace(current.core, base_branch=outcome.rebased.core.base_branch)
+        )
+    else:
+        _handle_rebase_failure(
+            current,
+            pending.parent_branch,
+            outcome.error or RuntimeError("rebase failed"),
+            pending.config,
+            _RebaseFailureHandle(run_state=run_state, key=pending.key),
+        )
+    save_run_state(run_state, pending.config.run_state_path)
+
+
+def _run_auto_rebase_inline(
+    ctx: RebaseContext,
+    parent_branch: str,
+    resolved: str,
+) -> None:
     active = ctx.active
     active_task = ctx.active_task
     assert active_task is not None
     config = ctx.config
-    if not config.apply or config.integrate_only:
-        return
-
-    if not _prepare_wip_backup_for_rebase(active, config, ctx):
-        return
-
-    resolved_parent = resolve_local_or_remote_branch(
-        active.core.worktree_path,
-        parent_branch,
-        prefer_remote=parent_branch.startswith("parent/"),
-    )
-
     try:
-        run_git(["rebase", resolved_parent], cwd=active.core.worktree_path, check=True)
+        run_git(["rebase", resolved], cwd=active.core.worktree_path, check=True)
         _run_rebase_ci_check(active.core.worktree_path, config)
         rebased = _relaunch_rebased_worktree(active, active_task, config, parent_branch)
         update_launch(
@@ -559,6 +727,53 @@ def _apply_auto_rebase(ctx: RebaseContext, parent_branch: str) -> None:
         _handle_rebase_failure(active, parent_branch, e, config, ctx)
 
 
+def _apply_auto_rebase(
+    ctx: RebaseContext,
+    parent_branch: str,
+    *,
+    resolved_parent: str | None = None,
+) -> None:
+    active = ctx.active
+    active_task = ctx.active_task
+    assert active_task is not None
+    config = ctx.config
+    if not config.apply or config.integrate_only:
+        return
+
+    if not _prepare_wip_backup_for_rebase(active, config, ctx):
+        return
+
+    resolved = (
+        resolved_parent
+        if resolved_parent is not None
+        else resolve_local_or_remote_branch(
+            active.core.worktree_path,
+            parent_branch,
+            prefer_remote=parent_branch.startswith("parent/"),
+        )
+    )
+    collector = _DEFERRED_REBASES.get()
+    if collector is not None:
+        update_launch(active, replace(active.launch, launch_phase="rebasing"))
+        save_run_state(ctx.run_state, config.run_state_path)
+        collector.append(
+            PendingAutoRebase(
+                key=ctx.key,
+                issue_number=active.core.issue_number,
+                worktree_path=active.core.worktree_path,
+                branch=active.core.branch,
+                parent_branch=parent_branch,
+                resolved_parent=resolved,
+                active_snapshot=active,
+                active_task=active_task,
+                config=config,
+            )
+        )
+        return
+
+    _run_auto_rebase_inline(ctx, parent_branch, resolved)
+
+
 def _try_auto_rebase(ctx: RebaseContext) -> bool:
     """decide+applyの薄いラッパー。自動リベースを試行し、実際にリベースを
     実行した場合は True を返す。リベースが不要、あるいは対象がない場合は
@@ -568,12 +783,25 @@ def _try_auto_rebase(ctx: RebaseContext) -> bool:
     if parent_branch is None:
         return False
 
-    if _decide_rebase_needed(
-        parent_branch, ctx.active.core.branch, ctx.active.core.worktree_path
+    token = _LAST_RESOLVED_REBASE_PARENT.set(None)
+    try:
+        if not _decide_rebase_needed(
+            parent_branch, ctx.active.core.branch, ctx.active.core.worktree_path
+        ):
+            return False
+        cached = _LAST_RESOLVED_REBASE_PARENT.get()
+    finally:
+        _LAST_RESOLVED_REBASE_PARENT.reset(token)
+
+    if (
+        cached is not None
+        and cached[0] == parent_branch
+        and cached[1] == str(ctx.active.core.worktree_path)
     ):
+        _apply_auto_rebase(ctx, parent_branch, resolved_parent=cached[2])
+    else:
         _apply_auto_rebase(ctx, parent_branch)
-        return True
-    return False
+    return True
 
 
 def _rule_auto_rebase(
@@ -583,6 +811,8 @@ def _rule_auto_rebase(
     active_task: TaskMetadata | None,
 ) -> ActiveWorktreeRuleOutcome | None:
     """#201: 自動リベース判定＆実行。"""
+    if active.launch.launch_phase == "rebasing":
+        return ActiveWorktreeRuleOutcome(terminal=True)
     if not dispatch_gc.is_process_alive(active.launch.pid):
         return None
     rebase_ctx = RebaseContext(

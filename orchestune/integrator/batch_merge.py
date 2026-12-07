@@ -125,6 +125,12 @@ class StagedTask:
     pre_merge_sha: str
 
 
+@dataclass(slots=True)
+class _StagingTracker:
+    staged_ids: set[str]
+    deferred_ids: set[str]
+
+
 def _resolve_candidate_branch(
     host: BatchMergeHost,
     task: Task,
@@ -212,16 +218,18 @@ def _stage_candidate_task(
     progress: MergeProgressProtocol,
     dependency_states: DependencyIntegrationStates | None,
     verified_base_sha: str,
-    has_staged_tasks: bool,
+    tracker: _StagingTracker,
 ) -> tuple[StagedTask | None, bool]:
     """Attempt to resolve, fetch, and merge one candidate task into the temp branch."""
     pre_merge_sha: str | None = None
     try:
+        if any(dep in tracker.deferred_ids for dep in task.depends_on):
+            return None, True
         blocked_reason = host.check_task_blocking(
             task,
             progress.unavailable,
             dependency_states,
-            merged_ids=set(progress.merged),
+            merged_ids=set(progress.merged) | tracker.staged_ids,
         )
         if blocked_reason:
             progress.blocked_reasons[task.subtask_id] = blocked_reason
@@ -237,7 +245,12 @@ def _stage_candidate_task(
         resolution, source_sha = resolved
 
         return _attempt_candidate_merge(
-            host, task, resolution, source_sha, progress, has_staged_tasks
+            host,
+            task,
+            resolution,
+            source_sha,
+            progress,
+            has_staged_tasks=bool(tracker.staged_ids),
         )
     except (ExecutionDeadlineExceeded, ExecutionCommandTimeout) as error:
         raise host.abort_for_timeout(
@@ -348,6 +361,7 @@ def _stage_batch_candidates(
 ) -> tuple[list[StagedTask], list[Task]]:
     staged_tasks: list[StagedTask] = []
     deferred_conflicts: list[Task] = []
+    tracker = _StagingTracker(staged_ids=set(), deferred_ids=set())
     for task in tasks:
         staged, defer = _stage_candidate_task(
             host,
@@ -356,13 +370,39 @@ def _stage_batch_candidates(
             progress,
             dependency_states,
             pre_batch_sha,
-            has_staged_tasks=bool(staged_tasks),
+            tracker,
         )
         if staged is not None:
             staged_tasks.append(staged)
+            tracker.staged_ids.add(task.subtask_id)
         elif defer:
             deferred_conflicts.append(task)
+            tracker.deferred_ids.add(task.subtask_id)
     return staged_tasks, deferred_conflicts
+
+
+def _record_batch_rollback_failure(
+    host: BatchMergeHost,
+    staged_tasks: list[StagedTask],
+    pre_batch_sha: str,
+    result: CiStageResult,
+    progress: MergeProgressProtocol,
+) -> None:
+    reason = (
+        "CI verification failed. さらに、merge前のコミット"
+        f"({pre_batch_sha})へのrollbackにも失敗しました。"
+        "統合ブランチの状態を手動で確認してください。"
+    )
+    for staged in staged_tasks:
+        host.record_failure(
+            staged.task,
+            reason,
+            True,
+            progress.failed,
+            progress.failed_reasons,
+            progress.unavailable,
+            ci_output=result.message,
+        )
 
 
 def _evaluate_batch_ci(
@@ -379,6 +419,8 @@ def _evaluate_batch_ci(
         staged_tasks[0].task.subtask_id,
         staged_tasks[0].source_sha,
     )
+    if host.execution is not None:
+        host.execution.begin_attempt(target, "dependency")
     result = host.run_ci_stages()
     if result.cause is not None:
         raise host.abort_for_stage(result, pre_batch_sha, target)
@@ -392,21 +434,9 @@ def _evaluate_batch_ci(
 
     host.abort_merge()
     if not host.rollback_to(pre_batch_sha):
-        reason = (
-            "CI verification failed. さらに、merge前のコミット"
-            f"({pre_batch_sha})へのrollbackにも失敗しました。"
-            "統合ブランチの状態を手動で確認してください。"
+        _record_batch_rollback_failure(
+            host, staged_tasks, pre_batch_sha, result, progress
         )
-        for s in staged_tasks:
-            host.record_failure(
-                s.task,
-                reason,
-                True,
-                progress.failed,
-                progress.failed_reasons,
-                progress.unavailable,
-                ci_output=result.message,
-            )
         return
 
     staged_candidates = [s.task for s in staged_tasks]
@@ -434,10 +464,6 @@ def _integrate_batch_or_bisect(
         return
 
     pre_batch_sha = host.current_head_sha()
-    if host.execution is not None and tasks:
-        target = Target(tasks[0].issue_number, tasks[0].subtask_id)
-        host.execution.begin_attempt(target, "dependency")
-
     staged_tasks, deferred = _stage_batch_candidates(
         host, tasks, base_branch, progress, dependency_states, pre_batch_sha
     )
@@ -481,12 +507,13 @@ def _partition_eligible_batch(
     """Partition remaining tasks into currently eligible batch candidates and deferred tasks."""
     batch: list[Task] = []
     deferred: list[Task] = []
+    planned_merged: set[str] = set(progress.merged)
     for task in remaining:
         blocked_reason = host.check_task_blocking(
             task,
             progress.unavailable,
             dependency_states,
-            merged_ids=set(progress.merged),
+            merged_ids=planned_merged,
         )
         if blocked_reason:
             if any(dep in progress.unavailable for dep in task.depends_on):
@@ -497,6 +524,7 @@ def _partition_eligible_batch(
                 deferred.append(task)
         else:
             batch.append(task)
+            planned_merged.add(task.subtask_id)
     return batch, deferred
 
 

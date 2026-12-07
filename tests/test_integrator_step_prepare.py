@@ -322,12 +322,14 @@ class TestDependencyFailureBlocking:
         assert res["blocked"] == ["task-2", "task-3"]
         assert res["merged"] == []
 
-        for branch in ("task/issue-2-task-2", "task/issue-3-task-3"):
-            assert [
-                call
-                for call in integrator_env.run.call_args_list
-                if any(branch in a for a in call.args[0])
-            ] == []
+        # Optimistic batch stages [task-1, task-2, task-3] once, fails CI, and
+        # bisects to isolate task-1; task-2 and task-3 are blocked without extra CI.
+        ci_calls = [
+            call
+            for call in integrator_env.run.call_args_list
+            if any("local-ci." in a for a in call.args[0])
+        ]
+        assert len(ci_calls) == 2
 
         # blockedな2件についてはラベル操作が行われない。
         integrator_env.remove_label.assert_any_call(1, "status:done")
