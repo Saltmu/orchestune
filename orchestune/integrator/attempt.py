@@ -36,6 +36,7 @@ from orchestune.integrator.semantic_claim import (
 from orchestune.integrator.semantic_claim import (
     PushStatus as ClaimPushStatus,
 )
+from orchestune.models import sanitize_marker_summary
 from orchestune.pr_link_notice_trust import TrustContext
 from orchestune.review.semantic_gate import (
     ACTIVE_PENDING_PHASES,
@@ -143,8 +144,18 @@ class RemoteCiAttemptStateV1:
 
 
 def format_remote_ci_state_marker(state: RemoteCiAttemptStateV1) -> str:
+    head = sanitize_marker_summary(state.head_sha[:12])
+    tasks = (
+        sanitize_marker_summary(", ".join(c.subtask_id for c in state.child_sources))
+        or "none"
+    )
+    summary = (
+        f"⏳ Orchestune remote CI state: parent=#{state.parent_issue_number}, "
+        f"head={head} (tasks={tasks})"
+    )
     payload = json.dumps(state.to_dict(), sort_keys=True, separators=(",", ":"))
-    return f"<!-- orchestune-remote-ci-state:v1 {payload} -->"
+    payload = payload.replace("<", "\\u003c").replace(">", "\\u003e")
+    return f"{summary}\n<!-- orchestune-remote-ci-state:v1 {payload} -->"
 
 
 def restore_latest_remote_ci_state(

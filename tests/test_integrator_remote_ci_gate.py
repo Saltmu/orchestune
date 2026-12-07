@@ -944,3 +944,82 @@ class TestRemoteCiMultiCyclePassAndNonFF:
         assert status is None and error is None
         forge.close_pull_request.assert_called_with(905)
         forge.delete_branch.assert_called_with(identity.temp_branch)
+
+
+class TestRemoteCiStateMarkerSummary:
+    def test_format_prepends_human_summary_and_roundtrips(self) -> None:
+        from orchestune.integrator.attempt import (
+            RemoteCiAttemptStateV1,
+            format_remote_ci_state_marker,
+            restore_latest_remote_ci_state,
+        )
+        from orchestune.review.semantic_gate import ChildSourceRef
+
+        state = RemoteCiAttemptStateV1(
+            attempt_id="att-1234567890ab",
+            parent_issue_number=2270,
+            pr_number=2280,
+            base_sha="b" * 40,
+            head_sha="abcdef1234567890" + "0" * 24,
+            child_sources=(
+                ChildSourceRef(2271, "sub-a", "1" * 40),
+                ChildSourceRef(2272, "sub-b", "2" * 40),
+            ),
+            started_at="2026-12-06T00:00:00Z",
+        )
+        rendered = format_remote_ci_state_marker(state)
+        lines = rendered.splitlines()
+        assert len(lines) == 2
+        assert lines[0].startswith("⏳ Orchestune remote CI state:")
+        assert "parent=#2270" in lines[0]
+        assert "head=abcdef123456" in lines[0]
+        assert "tasks=sub-a, sub-b" in lines[0]
+        assert lines[1].startswith("<!-- orchestune-remote-ci-state:v1 ")
+        assert lines[1].endswith(" -->")
+        assert restore_latest_remote_ci_state([rendered]) == state
+
+    def test_format_sanitizes_html_markers_and_newlines_in_summary(self) -> None:
+        from orchestune.integrator.attempt import (
+            RemoteCiAttemptStateV1,
+            format_remote_ci_state_marker,
+            restore_latest_remote_ci_state,
+        )
+        from orchestune.review.semantic_gate import ChildSourceRef
+
+        state = RemoteCiAttemptStateV1(
+            attempt_id="att-1234567890ab",
+            parent_issue_number=10,
+            pr_number=20,
+            base_sha="b" * 40,
+            head_sha="c" * 40,
+            child_sources=(ChildSourceRef(11, "bad\n<!-- fake -->\rtask", "1" * 40),),
+            started_at="2026-12-06T00:00:00Z",
+        )
+        rendered = format_remote_ci_state_marker(state)
+        lines = rendered.splitlines()
+        assert len(lines) == 2
+        assert "<!--" not in lines[0]
+        assert "-->" not in lines[0]
+        assert restore_latest_remote_ci_state([rendered]) == state
+
+    def test_restore_accepts_legacy_marker_only_comment(self) -> None:
+        import json
+
+        from orchestune.integrator.attempt import (
+            RemoteCiAttemptStateV1,
+            restore_latest_remote_ci_state,
+        )
+        from orchestune.review.semantic_gate import ChildSourceRef
+
+        state = RemoteCiAttemptStateV1(
+            attempt_id="att-legacy",
+            parent_issue_number=10,
+            pr_number=20,
+            base_sha="b" * 40,
+            head_sha="c" * 40,
+            child_sources=(ChildSourceRef(11, "T1", "1" * 40),),
+            started_at="2026-12-06T00:00:00Z",
+        )
+        payload = json.dumps(state.to_dict(), sort_keys=True, separators=(",", ":"))
+        legacy_body = f"<!-- orchestune-remote-ci-state:v1 {payload} -->"
+        assert restore_latest_remote_ci_state([legacy_body]) == state

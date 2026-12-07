@@ -56,6 +56,18 @@ def normalize_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def sanitize_marker_summary(value: str, *, max_length: int = 120) -> str:
+    """Single-line human summary text that can never break or mimic a marker."""
+    cleaned = "".join(" " if ord(c) < 32 or ord(c) == 127 else c for c in value)
+    cleaned = " ".join(cleaned.split())
+    while "<!--" in cleaned or "-->" in cleaned or "```" in cleaned:
+        cleaned = cleaned.replace("<!--", "").replace("-->", "").replace("```", "")
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) > max_length:
+        return f"{cleaned[: max_length - 1].rstrip()}…"
+    return cleaned
+
+
 @dataclass(frozen=True)
 class IssueRecord:
     number: int

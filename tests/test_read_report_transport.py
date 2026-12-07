@@ -308,3 +308,80 @@ def test_transport_restores_report_with_crlf_line_endings() -> None:
     )
     assert restored.status == "restored"
     assert restored.report == report
+
+
+def test_transport_prepends_human_summary_line_and_restores() -> None:
+    forge = FakeForge()
+    report = sample_report()
+    saved = save_read_report(
+        forge,
+        42,
+        report,
+        target_head_sha=report.candidate_head_sha,
+        max_comment_bytes=900,
+    )
+    assert saved.status == "saved"
+    total = len(forge.comments)
+    assert total > 1
+    for idx, item in enumerate(forge.comments, start=1):
+        lines = item["body"].splitlines()
+        assert len(lines) == 3
+        assert lines[0].startswith("📄 Orchestune stale-read report chunk ")
+        assert f"{idx}/{total}" in lines[0]
+        assert f"head={report.candidate_head_sha[:12]}" in lines[0]
+        assert f"digest={(report.digest or '')[:12]}" in lines[0]
+        assert "<!--" not in lines[0]
+        assert "-->" not in lines[0]
+        assert lines[1].startswith("<!-- orchestune-read-report:v1 ")
+        assert len(item["body"].encode("utf-8")) <= 900
+
+
+def test_transport_restores_legacy_marker_first_chunks_and_rejects_malformed_prefix() -> (
+    None
+):
+    import base64
+
+    from orchestune.read_dependencies.contracts import READ_REPORT_MARKER
+    from orchestune.read_dependencies.report_codec import (
+        normalize_report,
+        report_digest,
+        serialize_report,
+    )
+
+    report = normalize_report(sample_report())
+    digest = report_digest(report)
+    encoded = base64.b64encode(serialize_report(report).encode("utf-8")).decode("ascii")
+    legacy_body = (
+        f"<!-- {READ_REPORT_MARKER}:v1 digest={digest} "
+        f"head={report.candidate_head_sha} chunk=1/1 -->\n{encoded}"
+    )
+
+    forge = FakeForge()
+    forge.comments.append({"body": legacy_body, "author": {"login": "reviewer"}})
+    restored = restore_read_report(
+        forge,
+        42,
+        report_digest=digest,
+        target_head_sha=report.candidate_head_sha,
+        expected_author="reviewer",
+    )
+    assert restored.status == "restored"
+    assert restored.report == report
+
+    # Multi-line prefix or HTML marker in prefix must be rejected
+    for bad_prefix in (
+        "line1\nline2\n",
+        "<!-- injected -->\n",
+        "bad --> summary\n",
+    ):
+        forge.comments = [
+            {"body": bad_prefix + legacy_body, "author": {"login": "reviewer"}}
+        ]
+        bad_res = restore_read_report(
+            forge,
+            42,
+            report_digest=digest,
+            target_head_sha=report.candidate_head_sha,
+            expected_author="reviewer",
+        )
+        assert bad_res.status == "unknown"

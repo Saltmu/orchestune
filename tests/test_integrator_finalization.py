@@ -795,3 +795,65 @@ def test_cycle_comment_cache_invalidates_on_write(fake_forge):
     # Write must invalidate cache so next read fetches fresh comments
     assert len(cache.get_comments(fake_forge, 1)) == 1
     assert fake_forge.list_comments.call_count == 2
+
+
+def test_receipt_render_prepends_human_summary_and_parses_both_new_and_legacy(
+    fake_forge,
+):
+    rendered = receipts.render_integration_receipt(
+        proof(), BASE, integration_pr_number=100
+    )
+    lines = rendered.splitlines()
+    assert lines[0].startswith("🧾 Orchestune integration receipt:")
+    assert "subtask=task-1" in lines[0]
+    assert f"base={BASE}" in lines[0]
+    assert f"sha={'a' * 12}" in lines[0]
+    assert lines[1] == receipts.RECEIPT_MARKER
+
+    new_comment = {
+        "body": rendered,
+        "user": {"login": "bot"},
+        "id": 10,
+        "created_at": "2026-12-06T00:00:00Z",
+    }
+    res_new = lookup(fake_forge, [new_comment])
+    assert res_new.status.value == "FOUND"
+    assert res_new.receipt.integration_pr_number == 100
+
+    # Legacy format (marker on line 1) remains compatible
+    res_legacy = lookup(fake_forge, [comment()])
+    assert res_legacy.status.value == "FOUND"
+    assert res_legacy.receipt.integration_pr_number == 100
+
+    # Quoted / prefixed new receipt must still be rejected
+    quoted_new = dict(new_comment, body="quoted\n" + rendered)
+    assert lookup(fake_forge, [quoted_new]).status.value == "ABSENT"
+
+
+def test_receipt_summary_sanitizes_html_markers_and_newlines(fake_forge):
+    weird_proof = TaskIntegrationProof(
+        1, "task\n<!-- x -->\r1", "claude/issue-1-task", "a" * 40
+    )
+    rendered = receipts.render_integration_receipt(
+        weird_proof, "parent/<!-- y -->", integration_pr_number=100
+    )
+    first_line = rendered.splitlines()[0]
+    assert "<!--" not in first_line
+    assert "-->" not in first_line
+    assert "\n" not in first_line
+    assert "\r" not in first_line
+    rec = {
+        "body": rendered,
+        "user": {"login": "bot"},
+        "id": 11,
+        "created_at": "2026-12-06T00:00:00Z",
+    }
+    res = receipts.lookup_integration_receipt(
+        fake_forge, 1, "task\n<!-- x -->\r1", "parent/<!-- y -->"
+    )
+    fake_forge.list_all_issue_comments.side_effect = None
+    fake_forge.list_all_issue_comments.return_value = [rec]
+    res = receipts.lookup_integration_receipt(
+        fake_forge, 1, "task\n<!-- x -->\r1", "parent/<!-- y -->"
+    )
+    assert res.status.value == "FOUND"

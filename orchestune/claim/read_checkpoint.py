@@ -18,7 +18,7 @@ from orchestune.claim.contracts import (
 from orchestune.claim.issue_metadata import publish_claim_ownership_to_issue
 from orchestune.forge import Forge, ForgeError
 from orchestune.ledger.active_records import ActiveWorktree
-from orchestune.models import IssueRecord
+from orchestune.models import IssueRecord, sanitize_marker_summary
 from orchestune.read_dependencies.contracts import (
     READ_CHECKPOINT_MARKER,
     CheckpointAvailability,
@@ -36,8 +36,15 @@ _STORAGE_ERRORS = (ForgeError, OSError, subprocess.CalledProcessError)
 
 def checkpoint_marker(checkpoint: ReadCheckpointV1) -> str:
     """Serialize only the versioned checkpoint fields, without local metadata."""
+    availability = sanitize_marker_summary(str(checkpoint.availability))
+    base = (
+        sanitize_marker_summary(checkpoint.input_base_sha[:12])
+        if checkpoint.input_base_sha
+        else "none"
+    )
+    summary = f"📌 Orchestune read checkpoint: availability={availability}, base={base}"
     payload = json.dumps(dataclasses.asdict(checkpoint), sort_keys=True)
-    return f"```{READ_CHECKPOINT_MARKER}\n{payload}\n```\n"
+    return f"{summary}\n```{READ_CHECKPOINT_MARKER}\n{payload}\n```\n"
 
 
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

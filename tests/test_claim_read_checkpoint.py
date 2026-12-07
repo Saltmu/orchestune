@@ -318,3 +318,32 @@ def test_checkpoint_publication_failure_preserves_ownership_and_labels(
     )
     assert resumed.success
     assert not forge.event_comments  # A missing checkpoint on resume is never invented.
+
+
+def test_checkpoint_marker_prepends_human_summary_and_parses_legacy() -> None:
+    recorded = checkpoint_marker(_checkpoint())
+    lines = recorded.splitlines()
+    assert lines[0].startswith("📌 Orchestune read checkpoint:")
+    assert "availability=recorded" in lines[0]
+    assert f"base={BASE[:12]}" in lines[0]
+    assert "<!--" not in lines[0]
+    assert "-->" not in lines[0]
+    assert "```" not in lines[0]
+    assert lines[1] == "```orchestune-read-checkpoint"
+    assert _restore(recorded) == _checkpoint()
+
+    unavailable = dataclasses.replace(
+        _checkpoint(),
+        input_base_sha=None,
+        availability=CheckpointAvailability.UNAVAILABLE,
+    )
+    unavail_marker = checkpoint_marker(unavailable)
+    assert unavail_marker.splitlines()[0] == (
+        "📌 Orchestune read checkpoint: availability=unavailable, base=none"
+    )
+    assert _restore(unavail_marker) == unavailable
+
+    # Legacy format without summary line still restores cleanly
+    legacy_payload = json.dumps(dataclasses.asdict(_checkpoint()), sort_keys=True)
+    legacy_body = f"```orchestune-read-checkpoint\n{legacy_payload}\n```\n"
+    assert _restore(legacy_body) == _checkpoint()

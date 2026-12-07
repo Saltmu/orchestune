@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, cast
 
+from orchestune.models import sanitize_marker_summary
 from orchestune.not_needed_review_contract import NotNeededReview
 from orchestune.read_dependencies.codec import (
     parse_read_evidence,
@@ -159,7 +160,20 @@ class OutcomeRecord:
         if self.read_evidence is not None:
             payload["read_evidence"] = read_evidence_to_dict(self.read_evidence)
         body = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=False)
-        return f"{OUTCOME_MARKER}\n```json\n{body}\n```\n"
+        return f"{self._summary_line()}\n{OUTCOME_MARKER}\n```json\n{body}\n```\n"
+
+    def _summary_line(self) -> str:
+        result = sanitize_marker_summary(self.result)
+        details = [f"issue=#{self.issue}"]
+        if self.head_sha:
+            head = sanitize_marker_summary(self.head_sha[:12])
+            if head:
+                details.append(f"head={head}")
+        if self.reason:
+            reason = sanitize_marker_summary(self.reason)
+            if reason:
+                details.append(f"reason={reason}")
+        return f"📋 Orchestune outcome: result={result} ({', '.join(details)})"
 
 
 class OutcomeLookupState(enum.Enum):
