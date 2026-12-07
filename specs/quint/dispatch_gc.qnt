@@ -294,15 +294,16 @@ module dispatch_gc {
   }
 
   action sync_external_locks = {
-    val completed =
+    val skipLock =
       priorParentMerged
       or recordedCompletion
       or issueStatus == "done"
       or issueStatus == "not_needed"
+      or issueStatus == "in_progress"
     all {
       not(lockSynced),
       lockSynced' = true,
-      if (completed) all {
+      if (skipLock) all {
         externalLockLabel' = false,
         externalLockCommented' = false,
         unlockedExistingLock' = externalLockLabel,
@@ -389,6 +390,13 @@ module dispatch_gc {
       and not(requeuedOnUnlock)
     )
 
+  val noExternalLockOnInProgress =
+    (lockSynced and issueStatus == "in_progress") implies (
+      not(externalLockLabel)
+      and not(externalLockCommented)
+      and not(requeuedOnUnlock)
+    )
+
   val unknownOutcomeNeverCachedOrEscalated =
     (outcomeLive == "unknown") implies (
       cachedOutcome == "none"
@@ -412,6 +420,13 @@ module dispatch_gc {
 
   val reachedPriorMergeSkipsExternalLock =
     priorParentMerged
+    and lockSynced
+    and hasFootprintConflict
+    and not(externalLockLabel)
+    and not(externalLockCommented)
+
+  val reachedInProgressSkipsExternalLock =
+    issueStatus == "in_progress"
     and lockSynced
     and hasFootprintConflict
     and not(externalLockLabel)
