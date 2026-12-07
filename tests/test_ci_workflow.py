@@ -218,6 +218,7 @@ def test_local_ci_scripts_split_coverage_and_heavy_tests_symmetrically():
         "tests/test_quint_dependency_replay.py",
         "tests/test_quint_dispatch_loop_replay.py",
         "tests/test_quint_integrator_attempt_replay.py",
+        "tests/test_quint_dispatch_gc_replay.py",
         "tests/test_dependency_liveness_stateful.py",
         "tests/test_status_reconciliation_stateful.py",
         "tests/test_status_events_stateful.py",
@@ -269,6 +270,7 @@ def test_ci_workflow_shards_ubuntu_and_combines_coverage():
         "tests/test_quint_dependency_replay.py",
         "tests/test_quint_dispatch_loop_replay.py",
         "tests/test_quint_integrator_attempt_replay.py",
+        "tests/test_quint_dispatch_gc_replay.py",
         "tests/test_quint_scenario_cache.py",
         "tests/test_local_ci_env_isolation.py",
         "tests/e2e",
@@ -288,6 +290,7 @@ def test_ci_workflow_shards_ubuntu_and_combines_coverage():
         "--exclude tests/e2e",
         "--exclude tests/test_quint_dispatch_loop_replay.py",
         "--exclude tests/test_quint_integrator_attempt_replay.py",
+        "--exclude tests/test_quint_dispatch_gc_replay.py",
         "--exclude tests/test_quint_scenario_cache.py",
         "--cov=orchestune",
         "--cov-branch",
@@ -332,6 +335,7 @@ def test_ci_workflow_shards_windows_behind_aggregator():
     assert "tests/test_quint_dependency_replay.py" in shard_runs
     assert "tests/test_quint_dispatch_loop_replay.py" in shard_runs
     assert "tests/test_quint_integrator_attempt_replay.py" in shard_runs
+    assert "tests/test_quint_dispatch_gc_replay.py" in shard_runs
     assert "tests/test_quint_scenario_cache.py" in shard_runs
     assert "local-ci.ps1" not in shard_runs
     for step in shard_job["steps"]:

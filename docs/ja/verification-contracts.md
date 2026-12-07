@@ -269,6 +269,25 @@ verified は、上の表の誤動作を、記述した決定的なシナリオ�
   uv run pytest tests/test_quint_integrator_attempt_replay.py -v --no-cov
   ```
 
+### `dispatch/gc` 状態機械 Quint モデルと本番リプレイ（#2264 / #2288）
+
+`specs/quint/dispatch_gc.qnt` は `orchestune/dispatch/gc/`・`orchestune/dispatch/cycle/cache.py`（#2269 `CycleCache`）・`orchestune/dispatch/locks.py`（#2254 外部ロック同期）の有界状態機械をモデル化し、`tests/quint_dispatch_gc_replay.py` および `tests/test_quint_dispatch_gc_replay.py` がインメモリハーネスへ ITF トレースをリプレイ検証します。
+
+| モデルアクション (`mbt::actionTaken`) | 本番対応箇所 (`orchestune/dispatch/`) | 検証する観測値 |
+| :--- | :--- | :--- |
+| `prime_outcome_cache` | `_fetch_outcome_for_active` / `CycleCache` | `ABSENT` の現在 epoch キャッシュ化、`UNKNOWN`（Forge 障害）の非キャッシュ保証 |
+| `worker_exit_and_cache` | `CycleCache.notify_execution_exited` | 終了時の epoch 更新と古い `ABSENT` キャッシュの自動無効化 |
+| `gc_step` | `has_completion_reservation` / `_fetch_outcome_for_active` / `CycleCache.on_record_applied` / `exceeds_limit` | 完了予約・外部実行保留時の active エントリ保護、`done`/`not-needed` 確定とキャッシュ更新、回収上限超過時の `status:blocked-human-review` 終端 |
+| `sync_external_locks` | `scan_external_locks` / `_apply_external_lock_sync` | 同一サイクル完了済み Issue（#2254）への `status:external-lock` 非付与・ロック通知コメント非投稿・既存ロック解除時の `status:queued` 非再付与 |
+| `stutter_terminal` | 終端・保留状態 | フェーズ維持 |
+
+- **主要不変条件**: `noExternalLockOnSameCycleCompleted`, `unknownOutcomeNeverCachedOrEscalated`, `staleAbsentDroppedAfterExit`, `reclaimBudgetBoundedAndHoldsRespected`。
+- **欠陥注入コントロール**: `_synthetic_trace` で (1) #2254 退行（`scan_external_locks` の `completed_issue_numbers` 欠落）、(2) #2269 退行（`CycleCache.notify_execution_exited` 欠落）を注入し、`ContractViolation` として検出することを確認します。
+- **再現コマンド**:
+  ```bash
+  uv run pytest tests/test_quint_dispatch_gc_replay.py -v --no-cov
+  ```
+
 #### Phase 2（将来拡張）: `gc/usage_limit.py` の 3 段階永続化モデル
 
 `orchestune/dispatch/gc/usage_limit.py` が担うセッションリミット回収の 3 段階永続化（1. 起動ログ末尾の有界読取 → 2. 専用リトライ予約とターゲットクールダウンの永続化 → 3. WIP バックアップ・worktree 撤去・`status:queued` 公開）および、ステップ 3 途中でのクラッシュ後に同一 `run_identity` の `pending` 予約を再開してもリトライ枠を二重消費しない不変条件は Phase 2 として形式モデル化する計画です。

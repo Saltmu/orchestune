@@ -269,6 +269,25 @@ Verified means the tests above fail for the injected faults listed, in the deter
   uv run pytest tests/test_quint_integrator_attempt_replay.py -v --no-cov
   ```
 
+### `dispatch/gc` state-machine Quint model and production replay (#2264 / #2288)
+
+`specs/quint/dispatch_gc.qnt` models the bounded state machine of `orchestune/dispatch/gc/`, `orchestune/dispatch/cycle/cache.py` (#2269 `CycleCache`), and `orchestune/dispatch/locks.py` (#2254 external-lock sync), and `tests/quint_dispatch_gc_replay.py` + `tests/test_quint_dispatch_gc_replay.py` replay generated ITF traces in memory without subprocess I/O.
+
+| Model action (`mbt::actionTaken`) | Production counterpart (`orchestune/dispatch/`) | Verified observations |
+| :--- | :--- | :--- |
+| `prime_outcome_cache` | `_fetch_outcome_for_active` / `CycleCache` | Caching `ABSENT` at the current epoch while never caching `UNKNOWN` (Forge errors) |
+| `worker_exit_and_cache` | `CycleCache.notify_execution_exited` | Advancing issue epoch on exit and automatically dropping stale `ABSENT` entries |
+| `gc_step` | `has_completion_reservation` / `_fetch_outcome_for_active` / `CycleCache.on_record_applied` / `exceeds_limit` | Preserving active entries under completion reservation or external hold, confirming `done`/`not-needed` with cache invalidation, and escalating to `status:blocked-human-review` when reclaim budget is exceeded |
+| `sync_external_locks` | `scan_external_locks` / `_apply_external_lock_sync` | Skipping `status:external-lock` and lock-notice comments on same-cycle completed issues (#2254) and never re-adding `status:queued` when unlocking them |
+| `stutter_terminal` | Terminal / held state | Phase preservation |
+
+- **Invariants**: `noExternalLockOnSameCycleCompleted`, `unknownOutcomeNeverCachedOrEscalated`, `staleAbsentDroppedAfterExit`, `reclaimBudgetBoundedAndHoldsRespected`.
+- **Fault-injection controls**: `_synthetic_trace` controls verify that replay catches (1) a #2254 regression dropping `completed_issue_numbers` in `scan_external_locks` and (2) a #2269 regression omitting `CycleCache.notify_execution_exited`.
+- **Reproduction**:
+  ```bash
+  uv run pytest tests/test_quint_dispatch_gc_replay.py -v --no-cov
+  ```
+
 #### Phase 2 (planned): 3-stage persistence model for `gc/usage_limit.py`
 
 A planned Phase 2 Quint model will formalize the 3-stage persistence adapter in `orchestune/dispatch/gc/usage_limit.py` (1. bounded launch-log tail read -> 2. persist dedicated retry reservation and target cooldown -> 3. WIP backup, worktree removal, and `status:queued` publication), including the invariant that crashing inside stage 3 and resuming the `pending` reservation under the same `run_identity` never double-counts the retry budget.
