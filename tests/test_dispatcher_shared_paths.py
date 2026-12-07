@@ -1,13 +1,13 @@
 """#966: dispatcher/claim shared workspace path contract tests."""
 
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
 from orchestune.claim.workspace import resolve_claim_workspace
 from orchestune.dispatch.cycle.run import CycleReport
-from orchestune.dispatch.dispatcher import main
+from orchestune.dispatch.dispatcher import DispatcherRuntime, main
 from tests.dispatch_test_support import (
     stub_forge_check_auth,
     stub_label_actor_permission,
@@ -71,17 +71,11 @@ def test_report_env_resolves_from_explicit_cwd(tmp_path, monkeypatch, value):
     assert config.report_path == (
         report_path if report_path.is_absolute() else tmp_path / report_path
     )
-    with (
-        patch(
-            "orchestune.dispatch.dispatcher.load_and_resolve_config",
-            return_value=config,
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-            return_value=_empty_report(),
-        ),
-    ):
-        assert main([], cwd=tmp_path) == 0
+    runtime = DispatcherRuntime(
+        load_and_resolve_config=Mock(return_value=config),
+        run_dispatch_cycle=Mock(return_value=_empty_report()),
+    )
+    assert main([], cwd=tmp_path, runtime=runtime) == 0
     assert json.loads(config.report_path.read_text())["post_cycle_results"] == []
 
 
@@ -115,29 +109,26 @@ def test_invalid_report_env_is_config_error(tmp_path, monkeypatch, value):
 @pytest.mark.parametrize("cwd_suffix", [Path("."), Path("orchestune")])
 def test_shared_relative_paths_use_primary_repository_root(cwd_suffix):
     worktree_root, repository_root = _test_workspace_roots()
-    with (
-        patch(
-            "orchestune.dispatch.dispatcher.load_config_file",
+    mock_run = Mock(return_value=_empty_report())
+    runtime = DispatcherRuntime(
+        load_config_file=Mock(
             return_value={
                 "run-state-path": "shared/state.json",
                 "worktree-root": "shared/worktrees",
                 "events-log-path": str(repository_root / "shared/events.jsonl"),
-            },
+            }
         ),
-        patch("orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True),
-        patch(
-            "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-            autospec=True,
-            return_value=_empty_report(),
-        ) as mock_run,
-    ):
-        main(
-            [
-                "--parent-issue",
-                "100",
-            ],
-            cwd=worktree_root / cwd_suffix,
-        )
+        build_dispatch_target=Mock(),
+        run_dispatch_cycle=mock_run,
+    )
+    main(
+        [
+            "--parent-issue",
+            "100",
+        ],
+        cwd=worktree_root / cwd_suffix,
+        runtime=runtime,
+    )
 
     config = mock_run.call_args.args[0]
     assert config.run_state_path == (repository_root / "shared/state.json").resolve()
@@ -149,29 +140,26 @@ def test_absolute_shared_paths_are_preserved(tmp_path):
     _, repository_root = _test_workspace_roots()
     state_path = (tmp_path / "state.json").resolve()
     worktree_root = (tmp_path / "worktrees").resolve()
-    with (
-        patch(
-            "orchestune.dispatch.dispatcher.load_config_file",
+    mock_run = Mock(return_value=_empty_report())
+    runtime = DispatcherRuntime(
+        load_config_file=Mock(
             return_value={
                 "run-state-path": str(state_path),
                 "worktree-root": str(worktree_root),
                 "events-log-path": str(tmp_path / "events.jsonl"),
-            },
+            }
         ),
-        patch("orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True),
-        patch(
-            "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-            autospec=True,
-            return_value=_empty_report(),
-        ) as mock_run,
-    ):
-        main(
-            [
-                "--parent-issue",
-                "100",
-            ],
-            cwd=repository_root,
-        )
+        build_dispatch_target=Mock(),
+        run_dispatch_cycle=mock_run,
+    )
+    main(
+        [
+            "--parent-issue",
+            "100",
+        ],
+        cwd=repository_root,
+        runtime=runtime,
+    )
 
     config = mock_run.call_args.args[0]
     assert config.run_state_path == state_path
@@ -180,23 +168,19 @@ def test_absolute_shared_paths_are_preserved(tmp_path):
 
 def test_config_file_shared_paths_use_primary_repository_root():
     _, repository_root = _test_workspace_roots()
-    with (
-        patch(
-            "orchestune.dispatch.dispatcher.load_config_file",
+    mock_run = Mock(return_value=_empty_report())
+    runtime = DispatcherRuntime(
+        load_config_file=Mock(
             return_value={
                 "run-state-path": "configured/state.json",
                 "worktree-root": "configured/worktrees",
                 "events-log-path": "configured/events.jsonl",
-            },
+            }
         ),
-        patch("orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True),
-        patch(
-            "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-            autospec=True,
-            return_value=_empty_report(),
-        ) as mock_run,
-    ):
-        main(["-p", "100"], cwd=repository_root)
+        build_dispatch_target=Mock(),
+        run_dispatch_cycle=mock_run,
+    )
+    main(["-p", "100"], cwd=repository_root, runtime=runtime)
 
     config = mock_run.call_args.args[0]
     assert (
@@ -208,22 +192,22 @@ def test_config_file_shared_paths_use_primary_repository_root():
 def test_dispatch_from_outside_repository_fails_closed(tmp_path):
     state_path = tmp_path / "state.json"
     worktree_root = tmp_path / "worktrees"
-    with (
-        patch(
-            "orchestune.dispatch.dispatcher.load_config_file",
+    runtime = DispatcherRuntime(
+        load_config_file=Mock(
             return_value={
                 "run-state-path": str(state_path),
                 "worktree-root": str(worktree_root),
-            },
+            }
         ),
-        pytest.raises(SystemExit) as error,
-    ):
+    )
+    with pytest.raises(SystemExit) as error:
         main(
             [
                 "--parent-issue",
                 "100",
             ],
             cwd=tmp_path,
+            runtime=runtime,
         )
 
     assert error.value.code == 2

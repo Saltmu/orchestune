@@ -15,13 +15,13 @@ import json
 import tempfile
 import time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.run import CycleReport, run_dispatch_cycle
-from orchestune.dispatch.dispatcher import main
+from orchestune.dispatch.dispatcher import DispatcherRuntime, main
 from orchestune.dispatch.result import PhaseResult, PhaseStatus
 from orchestune.forge import ForgeAuthError
 from orchestune.ledger.run_state import RunState, load_run_state
@@ -108,17 +108,13 @@ class TestDispatcherConfigLoading:
             encoding="utf-8",
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True
-            ) as mock_build,
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ) as mock_run,
-        ):
-            main(["--parent-issue", "181"], cwd=tmp_path)
+        mock_build = Mock()
+        mock_run = Mock(return_value=self._empty_report())
+        runtime = DispatcherRuntime(
+            build_dispatch_target=mock_build,
+            run_dispatch_cycle=mock_run,
+        )
+        main(["--parent-issue", "181"], cwd=tmp_path, runtime=runtime)
 
         mock_build.assert_called_once()
         assert mock_build.call_args.args[0].dispatch_target_name == "local"
@@ -153,17 +149,12 @@ class TestDispatcherConfigLoading:
             encoding="utf-8",
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ) as mock_run,
-        ):
-            main(["--parent-issue", "100"], cwd=tmp_path)
+        mock_run = Mock(return_value=self._empty_report())
+        runtime = DispatcherRuntime(
+            build_dispatch_target=Mock(),
+            run_dispatch_cycle=mock_run,
+        )
+        main(["--parent-issue", "100"], cwd=tmp_path, runtime=runtime)
 
         config = mock_run.call_args.args[0]
         assert config.consistency_mode.value == "repair"
@@ -208,17 +199,12 @@ class TestDispatcherConfigLoading:
             encoding="utf-8",
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ) as mock_run,
-        ):
-            main(["--parent-issue", "100"], cwd=tmp_path)
+        mock_run = Mock(return_value=self._empty_report())
+        runtime = DispatcherRuntime(
+            build_dispatch_target=Mock(),
+            run_dispatch_cycle=mock_run,
+        )
+        main(["--parent-issue", "100"], cwd=tmp_path, runtime=runtime)
 
         assert mock_run.called
         config_arg = mock_run.call_args.args[0]
@@ -240,17 +226,12 @@ class TestDispatcherConfigLoading:
             encoding="utf-8",
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ) as mock_run,
-        ):
-            main(["--parent-issue", "100"], cwd=tmp_path)
+        mock_run = Mock(return_value=self._empty_report())
+        runtime = DispatcherRuntime(
+            build_dispatch_target=Mock(),
+            run_dispatch_cycle=mock_run,
+        )
+        main(["--parent-issue", "100"], cwd=tmp_path, runtime=runtime)
 
         config_arg = mock_run.call_args.args[0]
         assert config_arg.dag_similarity_threshold == 0.1
@@ -260,23 +241,19 @@ class TestDispatcherConfigLoading:
         （既定挙動を変えない）。"""
         from orchestune.dag.similarity import DEFAULT_SIMILARITY_THRESHOLD
 
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ) as mock_run,
-        ):
-            main(
-                [
-                    "--parent-issue",
-                    "100",
-                ],
-                cwd=tmp_path,
-            )
+        mock_run = Mock(return_value=self._empty_report())
+        runtime = DispatcherRuntime(
+            build_dispatch_target=Mock(),
+            run_dispatch_cycle=mock_run,
+        )
+        main(
+            [
+                "--parent-issue",
+                "100",
+            ],
+            cwd=tmp_path,
+            runtime=runtime,
+        )
 
         config_arg = mock_run.call_args.args[0]
         assert config_arg.dag_similarity_threshold == DEFAULT_SIMILARITY_THRESHOLD
@@ -309,17 +286,12 @@ class TestDispatcherConfigLoading:
             encoding="utf-8",
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ) as mock_run,
-        ):
-            main(["--parent-issue", "100"], cwd=tmp_path)
+        mock_run = Mock(return_value=self._empty_report())
+        runtime = DispatcherRuntime(
+            build_dispatch_target=Mock(),
+            run_dispatch_cycle=mock_run,
+        )
+        main(["--parent-issue", "100"], cwd=tmp_path, runtime=runtime)
 
         config_arg = mock_run.call_args.args[0]
         assert len(config_arg.dag_ignore_patterns) == 1
@@ -352,24 +324,21 @@ class TestDispatcherConfigLoading:
             encoding="utf-8",
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True
-            ) as mock_build,
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ) as mock_run,
-        ):
-            main(
-                [
-                    "--parent-issue",
-                    "100",
-                    "--allow-unsafe-agent-execution",
-                ],
-                cwd=tmp_path,
-            )
+        mock_build = Mock()
+        mock_run = Mock(return_value=self._empty_report())
+        runtime = DispatcherRuntime(
+            build_dispatch_target=mock_build,
+            run_dispatch_cycle=mock_run,
+        )
+        main(
+            [
+                "--parent-issue",
+                "100",
+                "--allow-unsafe-agent-execution",
+            ],
+            cwd=tmp_path,
+            runtime=runtime,
+        )
 
         mock_build.assert_called_once()
         assert mock_build.call_args.args[0].dispatch_target_name == "claude-cli"
@@ -384,28 +353,25 @@ class TestDispatcherConfigLoading:
             encoding="utf-8",
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True
-            ) as mock_build,
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ) as mock_run,
-        ):
-            main(
-                [
-                    "--parent-issue",
-                    "100",
-                    "--max-concurrent",
-                    "3",
-                    "--dispatch-target",
-                    "claude-cli",
-                    "--allow-unsafe-agent-execution",
-                ],
-                cwd=tmp_path,
-            )
+        mock_build = Mock()
+        mock_run = Mock(return_value=self._empty_report())
+        runtime = DispatcherRuntime(
+            build_dispatch_target=mock_build,
+            run_dispatch_cycle=mock_run,
+        )
+        main(
+            [
+                "--parent-issue",
+                "100",
+                "--max-concurrent",
+                "3",
+                "--dispatch-target",
+                "claude-cli",
+                "--allow-unsafe-agent-execution",
+            ],
+            cwd=tmp_path,
+            runtime=runtime,
+        )
 
         mock_build.assert_called_once()
         assert mock_build.call_args.args[0].dispatch_target_name == "claude-cli"
@@ -430,23 +396,19 @@ class TestDispatcherConfigLoading:
     def test_ci_command_unset_defaults_to_none(self, tmp_path):
         """#394: `--ci-command`未指定時は`DispatcherConfig.ci_command`が
         `None`のままで、Integrator側の既定値フォールバックに委ねる（後方互換）。"""
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ) as mock_run,
-        ):
-            main(
-                [
-                    "--parent-issue",
-                    "100",
-                ],
-                cwd=tmp_path,
-            )
+        mock_run = Mock(return_value=self._empty_report())
+        runtime = DispatcherRuntime(
+            build_dispatch_target=Mock(),
+            run_dispatch_cycle=mock_run,
+        )
+        main(
+            [
+                "--parent-issue",
+                "100",
+            ],
+            cwd=tmp_path,
+            runtime=runtime,
+        )
 
         config_arg = mock_run.call_args.args[0]
         assert config_arg.ci_command is None
@@ -459,23 +421,19 @@ class TestDispatcherConfigLoading:
             encoding="utf-8",
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ) as mock_run,
-        ):
-            main(
-                [
-                    "--parent-issue",
-                    "100",
-                ],
-                cwd=tmp_path,
-            )
+        mock_run = Mock(return_value=self._empty_report())
+        runtime = DispatcherRuntime(
+            build_dispatch_target=Mock(),
+            run_dispatch_cycle=mock_run,
+        )
+        main(
+            [
+                "--parent-issue",
+                "100",
+            ],
+            cwd=tmp_path,
+            runtime=runtime,
+        )
 
         config_arg = mock_run.call_args.args[0]
         assert config_arg.ci_command == ["npm", "run", "ci"]
@@ -539,24 +497,20 @@ class TestDispatcherConfigLoading:
             encoding="utf-8",
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True
-            ) as mock_build,
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ),
-        ):
-            main(
-                [
-                    "--parent-issue",
-                    "100",
-                    "--allow-unsafe-agent-execution",
-                ],
-                cwd=tmp_path,
-            )
+        mock_build = Mock()
+        runtime = DispatcherRuntime(
+            build_dispatch_target=mock_build,
+            run_dispatch_cycle=Mock(return_value=self._empty_report()),
+        )
+        main(
+            [
+                "--parent-issue",
+                "100",
+                "--allow-unsafe-agent-execution",
+            ],
+            cwd=tmp_path,
+            runtime=runtime,
+        )
 
         assert mock_build.call_args.args[0].dispatch_target_name == dispatch_target
 
@@ -584,12 +538,13 @@ class TestDispatcherConfigLoading:
         r5 = PhaseResult("post_finding_notices", PhaseStatus.SUCCESS)
 
         # ケース1: すべて成功
+        runtime_ok = DispatcherRuntime(
+            run_dispatch_cycle=Mock(return_value=self._empty_report()),
+            process_parent_completion=Mock(return_value=r3),
+            post_event_log_comment=Mock(return_value=r4),
+            post_finding_notices=Mock(return_value=r5),
+        )
         with (
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ),
             patch(
                 "orchestune.dispatch.pre_scheduling_integration._poll_pending_not_needed_reviews",
                 autospec=True,
@@ -600,21 +555,6 @@ class TestDispatcherConfigLoading:
                 autospec=True,
                 return_value=r2,
             ),
-            patch(
-                "orchestune.dispatch.dispatcher._process_parent_completion",
-                autospec=True,
-                return_value=r3,
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher._post_event_log_comment",
-                autospec=True,
-                return_value=r4,
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher._post_finding_notices",
-                autospec=True,
-                return_value=r5,
-            ),
         ):
             code = main(
                 [
@@ -624,6 +564,7 @@ class TestDispatcherConfigLoading:
                     "--allow-unsafe-agent-execution",
                 ],
                 cwd=tmp_path,
+                runtime=runtime_ok,
             )
             assert code == 0
             captured = capsys.readouterr()
@@ -638,11 +579,6 @@ class TestDispatcherConfigLoading:
         # ケース2: RETRYABLE_FAILURE
         with (
             patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ),
-            patch(
                 "orchestune.dispatch.pre_scheduling_integration._poll_pending_not_needed_reviews",
                 autospec=True,
                 return_value=r1,
@@ -651,21 +587,6 @@ class TestDispatcherConfigLoading:
                 "orchestune.dispatch.pre_scheduling_integration._run_semantic_integrator",
                 autospec=True,
                 return_value=r2_retryable,
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher._process_parent_completion",
-                autospec=True,
-                return_value=r3,
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher._post_event_log_comment",
-                autospec=True,
-                return_value=r4,
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher._post_finding_notices",
-                autospec=True,
-                return_value=r5,
             ),
         ):
             code = main(
@@ -676,6 +597,7 @@ class TestDispatcherConfigLoading:
                     "--allow-unsafe-agent-execution",
                 ],
                 cwd=tmp_path,
+                runtime=runtime_ok,
             )
             assert code == 2
             captured = capsys.readouterr()
@@ -689,11 +611,6 @@ class TestDispatcherConfigLoading:
         # ケース3: FATAL_FAILURE
         with (
             patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ),
-            patch(
                 "orchestune.dispatch.pre_scheduling_integration._poll_pending_not_needed_reviews",
                 autospec=True,
                 return_value=r1,
@@ -702,21 +619,6 @@ class TestDispatcherConfigLoading:
                 "orchestune.dispatch.pre_scheduling_integration._run_semantic_integrator",
                 autospec=True,
                 return_value=r2_fatal,
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher._process_parent_completion",
-                autospec=True,
-                return_value=r3,
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher._post_event_log_comment",
-                autospec=True,
-                return_value=r4,
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher._post_finding_notices",
-                autospec=True,
-                return_value=r5,
             ),
         ):
             code = main(
@@ -727,6 +629,7 @@ class TestDispatcherConfigLoading:
                     "--allow-unsafe-agent-execution",
                 ],
                 cwd=tmp_path,
+                runtime=runtime_ok,
             )
             assert code == 1
             captured = capsys.readouterr()
@@ -739,33 +642,29 @@ class TestDispatcherConfigLoading:
         # ケース4: main()のcheck_auth()自体がForgeAuthErrorを投げる場合
         fake_forge.check_auth.reset_mock(side_effect=True)
         fake_forge.check_auth.side_effect = ForgeAuthError("main-auth-failed")
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
+        code = main(
+            [
+                "--apply",
+                "--parent-issue",
+                "100",
+                "--allow-unsafe-agent-execution",
+            ],
+            cwd=tmp_path,
+            runtime=DispatcherRuntime(
+                run_dispatch_cycle=Mock(return_value=self._empty_report()),
             ),
-        ):
-            code = main(
-                [
-                    "--apply",
-                    "--parent-issue",
-                    "100",
-                    "--allow-unsafe-agent-execution",
-                ],
-                cwd=tmp_path,
-            )
-            assert code == 1
-            captured = capsys.readouterr()
-            saved_line = next(
-                line for line in captured.out.splitlines() if "report saved: " in line
-            )
-            out = json.loads(Path(saved_line.split("report saved: ", 1)[1]).read_text())
-            assert "post_cycle_results" in out
-            assert len(out["post_cycle_results"]) == 6
-            for res in out["post_cycle_results"]:
-                assert res["status"] == "fatal_failure"
-                assert "main-auth-failed" in res["error_message"]
+        )
+        assert code == 1
+        captured = capsys.readouterr()
+        saved_line = next(
+            line for line in captured.out.splitlines() if "report saved: " in line
+        )
+        out = json.loads(Path(saved_line.split("report saved: ", 1)[1]).read_text())
+        assert "post_cycle_results" in out
+        assert len(out["post_cycle_results"]) == 6
+        for res in out["post_cycle_results"]:
+            assert res["status"] == "fatal_failure"
+            assert "main-auth-failed" in res["error_message"]
 
     def test_post_event_log_comment_is_called_for_parent_issue(self, tmp_path):
         from orchestune.infra.process_utils import platform_ci_script_relative
@@ -773,12 +672,14 @@ class TestDispatcherConfigLoading:
         script = tmp_path / platform_ci_script_relative()
         script.parent.mkdir(exist_ok=True)
         script.touch()
+        mock_post = Mock(
+            return_value=PhaseResult("post_event_log_comment", PhaseStatus.SUCCESS)
+        )
+        runtime = DispatcherRuntime(
+            run_dispatch_cycle=Mock(return_value=self._empty_report()),
+            post_event_log_comment=mock_post,
+        )
         with (
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ),
             patch(
                 "orchestune.dispatch.pre_scheduling_integration._poll_pending_not_needed_reviews",
                 autospec=True,
@@ -793,11 +694,6 @@ class TestDispatcherConfigLoading:
                     "run_semantic_integrator", PhaseStatus.SUCCESS
                 ),
             ),
-            patch(
-                "orchestune.dispatch.dispatcher._post_event_log_comment",
-                autospec=True,
-                return_value=PhaseResult("post_event_log_comment", PhaseStatus.SUCCESS),
-            ) as mock_post,
         ):
             code = main(
                 [
@@ -807,6 +703,7 @@ class TestDispatcherConfigLoading:
                     "--allow-unsafe-agent-execution",
                 ],
                 cwd=tmp_path,
+                runtime=runtime,
             )
 
         assert code == 0
@@ -821,12 +718,19 @@ class TestDispatcherConfigLoading:
         """#396: `run_dispatch_cycle`が返した`CycleReport`が、そのまま
         `_post_event_log_comment`へ渡されること。"""
         cycle_report = self._empty_report()
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=cycle_report,
+        mock_post = Mock(
+            return_value=PhaseResult("post_event_log_comment", PhaseStatus.SUCCESS)
+        )
+        runtime = DispatcherRuntime(
+            run_dispatch_cycle=Mock(return_value=cycle_report),
+            process_parent_completion=Mock(
+                return_value=PhaseResult(
+                    "process_parent_completion", PhaseStatus.SUCCESS
+                )
             ),
+            post_event_log_comment=mock_post,
+        )
+        with (
             patch(
                 "orchestune.dispatch.pre_scheduling_integration._poll_pending_not_needed_reviews",
                 autospec=True,
@@ -841,18 +745,6 @@ class TestDispatcherConfigLoading:
                     "run_semantic_integrator", PhaseStatus.SUCCESS
                 ),
             ),
-            patch(
-                "orchestune.dispatch.dispatcher._process_parent_completion",
-                autospec=True,
-                return_value=PhaseResult(
-                    "process_parent_completion", PhaseStatus.SUCCESS
-                ),
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher._post_event_log_comment",
-                autospec=True,
-                return_value=PhaseResult("post_event_log_comment", PhaseStatus.SUCCESS),
-            ) as mock_post,
         ):
             code = main(
                 [
@@ -862,6 +754,7 @@ class TestDispatcherConfigLoading:
                     "--allow-unsafe-agent-execution",
                 ],
                 cwd=tmp_path,
+                runtime=runtime,
             )
 
         assert code == 0
@@ -877,12 +770,22 @@ class TestDispatcherConfigLoading:
         """#790: `run_dispatch_cycle`が返した`CycleReport`が、そのまま
         `_post_finding_notices`へ渡されること。"""
         cycle_report = self._empty_report()
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=cycle_report,
+        mock_post_findings = Mock(
+            return_value=PhaseResult("post_finding_notices", PhaseStatus.SUCCESS)
+        )
+        runtime = DispatcherRuntime(
+            run_dispatch_cycle=Mock(return_value=cycle_report),
+            process_parent_completion=Mock(
+                return_value=PhaseResult(
+                    "process_parent_completion", PhaseStatus.SUCCESS
+                )
             ),
+            post_event_log_comment=Mock(
+                return_value=PhaseResult("post_event_log_comment", PhaseStatus.SUCCESS)
+            ),
+            post_finding_notices=mock_post_findings,
+        )
+        with (
             patch(
                 "orchestune.dispatch.pre_scheduling_integration._poll_pending_not_needed_reviews",
                 autospec=True,
@@ -897,23 +800,6 @@ class TestDispatcherConfigLoading:
                     "run_semantic_integrator", PhaseStatus.SUCCESS
                 ),
             ),
-            patch(
-                "orchestune.dispatch.dispatcher._process_parent_completion",
-                autospec=True,
-                return_value=PhaseResult(
-                    "process_parent_completion", PhaseStatus.SUCCESS
-                ),
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher._post_event_log_comment",
-                autospec=True,
-                return_value=PhaseResult("post_event_log_comment", PhaseStatus.SUCCESS),
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher._post_finding_notices",
-                autospec=True,
-                return_value=PhaseResult("post_finding_notices", PhaseStatus.SUCCESS),
-            ) as mock_post_findings,
         ):
             code = main(
                 [
@@ -923,6 +809,7 @@ class TestDispatcherConfigLoading:
                     "--allow-unsafe-agent-execution",
                 ],
                 cwd=tmp_path,
+                runtime=runtime,
             )
 
         assert code == 0
@@ -1000,26 +887,24 @@ class TestDispatcherConfigLoading:
         assert "完全権限実行となります" in err
 
     def test_unsafe_cli_with_allow_unsafe_option_in_main_succeeds(self, tmp_path):
-        with patch(
-            "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-            autospec=True,
-            return_value=self._empty_report(),
-        ):
-            (tmp_path / "orchestune.toml").write_text(
-                'ci-command = "pytest"\n', encoding="utf-8"
-            )
-            code = main(
-                [
-                    "--parent-issue",
-                    "100",
-                    "--apply",
-                    "--dispatch-target",
-                    "claude-cli",
-                    "--allow-unsafe-agent-execution",
-                ],
-                cwd=tmp_path,
-            )
-            assert code == 0
+        (tmp_path / "orchestune.toml").write_text(
+            'ci-command = "pytest"\n', encoding="utf-8"
+        )
+        code = main(
+            [
+                "--parent-issue",
+                "100",
+                "--apply",
+                "--dispatch-target",
+                "claude-cli",
+                "--allow-unsafe-agent-execution",
+            ],
+            cwd=tmp_path,
+            runtime=DispatcherRuntime(
+                run_dispatch_cycle=Mock(return_value=self._empty_report()),
+            ),
+        )
+        assert code == 0
 
     def test_unsafe_cli_with_allow_unsafe_option_in_orchestune_toml_succeeds(
         self, tmp_path, capsys
@@ -1062,24 +947,20 @@ reasoning_effort = "low"
 """,
             encoding="utf-8",
         )
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True
-            ),
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ) as mock_run,
-        ):
-            code = main(
-                [
-                    "--parent-issue",
-                    "100",
-                ],
-                cwd=tmp_path,
-            )
-            assert code == 0
+        mock_run = Mock(return_value=self._empty_report())
+        runtime = DispatcherRuntime(
+            build_dispatch_target=Mock(),
+            run_dispatch_cycle=mock_run,
+        )
+        code = main(
+            [
+                "--parent-issue",
+                "100",
+            ],
+            cwd=tmp_path,
+            runtime=runtime,
+        )
+        assert code == 0
 
         config_arg = mock_run.call_args.args[0]
         assert config_arg.execution_profile_config is not None
