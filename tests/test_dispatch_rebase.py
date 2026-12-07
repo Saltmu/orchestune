@@ -729,3 +729,56 @@ class TestExecuteCycleDeferredRebaseLockRetry:
         final_state = load_run_state_readonly(run_state_path)
         assert final_state.active_worktrees["2"].launch.pid == 4_200_882
         assert final_state.active_worktrees["2"].launch.launch_phase == "launched"
+
+    @pytest.mark.uses_real_file_lock
+    def test_execute_cycle_settles_queued_rebases_when_locked_cycle_raises(
+        self, tmp_path, fake_forge
+    ):
+        from types import SimpleNamespace
+
+        from orchestune.dispatch import rebase as rebase_mod
+        from orchestune.dispatch.cycle import execution as cycle_execution
+        from orchestune.dispatch.rebase import RebaseContext, _apply_auto_rebase
+        from orchestune.infra.process_utils import run_state_lock
+        from orchestune.ledger.run_state import load_run_state_readonly
+
+        run_state_path, config, tasks = self._rebase_env(
+            tmp_path, fake_forge, pids=(4_200_999,)
+        )
+
+        def fake_locked_cycle(deps, cfg, *_args, **_kwargs):
+            state = deps.load_state(cfg.run_state_path)
+            ctx = RebaseContext(
+                state.active_worktrees["1"], tasks["1"], "1", state, MagicMock(), cfg
+            )
+            _apply_auto_rebase(
+                ctx, "parent/issue-100", resolved_parent="origin/parent/issue-100"
+            )
+            raise RuntimeError("event log write failed")
+
+        deps = SimpleNamespace(
+            state_lock=run_state_lock,
+            load_state=load_run_state_readonly,
+            now=lambda: 0.0,
+            reuse_context=None,
+        )
+        with (
+            patch.object(
+                cycle_execution, "execute_locked_cycle", side_effect=fake_locked_cycle
+            ),
+            patch.object(
+                rebase_mod, "_prepare_wip_backup_for_rebase", return_value=True
+            ),
+            patch.object(
+                rebase_mod,
+                "run_git",
+                return_value=SimpleNamespace(returncode=0, stderr=""),
+            ),
+            patch.object(rebase_mod, "_run_rebase_ci_check", return_value=None),
+            pytest.raises(RuntimeError, match="event log write failed"),
+        ):
+            cycle_execution.execute_cycle(deps, config)
+
+        final_state = load_run_state_readonly(run_state_path)
+        assert final_state.active_worktrees["1"].launch.pid == 4_200_999
+        assert final_state.active_worktrees["1"].launch.launch_phase == "launched"

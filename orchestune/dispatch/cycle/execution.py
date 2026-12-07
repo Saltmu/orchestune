@@ -398,20 +398,24 @@ def execute_cycle(
         if pre_integration_snapshot is None and callable(prefetch):
             with progress_phase(sink, "readonly_prefetch"):
                 prefetch()
-        with collect_deferred_auto_rebases() as pending_rebases:
-            with ExitStack() as stack:
-                with progress_phase(sink, "state_lock"):
-                    stack.enter_context(dependencies.state_lock(lock_path))
-                report = execute_locked_cycle(
-                    dependencies,
-                    config,
-                    collector,
-                    stage=stage,
-                    pre_integration_snapshot=pre_integration_snapshot,
-                )
-        if pending_rebases:
-            with progress_phase(sink, "deferred_auto_rebase"):
-                _run_deferred_auto_rebases(
-                    dependencies, lock_path, config, pending_rebases
-                )
+        pending_rebases: list[PendingAutoRebase] = []
+        try:
+            with collect_deferred_auto_rebases() as collected:
+                pending_rebases = collected
+                with ExitStack() as stack:
+                    with progress_phase(sink, "state_lock"):
+                        stack.enter_context(dependencies.state_lock(lock_path))
+                    report = execute_locked_cycle(
+                        dependencies,
+                        config,
+                        collector,
+                        stage=stage,
+                        pre_integration_snapshot=pre_integration_snapshot,
+                    )
+        finally:
+            if pending_rebases:
+                with progress_phase(sink, "deferred_auto_rebase"):
+                    _run_deferred_auto_rebases(
+                        dependencies, lock_path, config, pending_rebases
+                    )
         return report
