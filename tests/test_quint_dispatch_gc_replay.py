@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from orchestune.dispatch.cycle.cache import CycleCache
+from orchestune.dispatch.gc import completion as gc_completion_mod
 from tests import quint_dispatch_gc_replay as gc_replay_mod
 from tests.quint_dispatch_gc_replay import (
     WITNESSES,
@@ -131,4 +132,41 @@ def test_fault_control_detects_missing_cycle_cache_exit_invalidation(
 
     monkeypatch.setattr(CycleCache, "notify_execution_exited", lambda self, issue: None)
     with pytest.raises(ContractViolation, match="cacheEpoch mismatch"):
+        replay_dispatch_gc_trace(trace)
+
+
+def test_fault_control_detects_not_needed_dirty_worktree_hold_regression(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fault injection: skipping dirty-worktree hold on not_needed must fail replay."""
+    trace = _synthetic_trace(
+        [
+            ("init", {"dirtyWorktree": True}),
+            (
+                "worker_exit_and_cache",
+                {
+                    "phase": "exited",
+                    "outcomeLive": "not_needed",
+                    "cacheEpoch": 1,
+                    "cachedOutcome": "none",
+                },
+            ),
+            (
+                "gc_step",
+                {
+                    "phase": "exited",
+                    "activePresent": True,
+                    "recordedCompletion": False,
+                    "reclaimCount": 0,
+                    "lastActionHeld": True,
+                },
+            ),
+        ]
+    )
+    replay_dispatch_gc_trace(trace)
+
+    monkeypatch.setattr(
+        gc_completion_mod, "_decide_not_needed_dirty_worktree", lambda _active: False
+    )
+    with pytest.raises(ContractViolation, match="activePresent mismatch"):
         replay_dispatch_gc_trace(trace)

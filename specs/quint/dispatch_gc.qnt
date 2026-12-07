@@ -212,6 +212,19 @@ module dispatch_gc {
         cachedEpoch' = cachedEpoch,
         reclaimCount' = reclaimCount,
         lastActionHeld' = true,
+      } else if (outcomeLive == "not_needed" and dirtyWorktree) all {
+        // Production `_finalize_not_needed_worktree` returns
+        // `TaskWorktreeCompletion(action="completion_skipped_dirty_worktree")`,
+        // routed to KEEP (active preserved, no completion recorded, no reclaim spent).
+        phase' = phase,
+        issueStatus' = issueStatus,
+        activePresent' = true,
+        recordedCompletion' = recordedCompletion,
+        cacheEpoch' = cacheEpoch,
+        cachedOutcome' = cachedOutcome,
+        cachedEpoch' = cachedEpoch,
+        reclaimCount' = reclaimCount,
+        lastActionHeld' = true,
       } else if (outcomeLive == "not_needed") all {
         phase' = "not_needed",
         issueStatus' = "not_needed",
@@ -232,8 +245,20 @@ module dispatch_gc {
         cachedEpoch' = cachedEpoch,
         reclaimCount' = reclaimCount,
         lastActionHeld' = false,
+      } else if (outcomeLive == "absent" and not(dirtyWorktree)) all {
+        // Production `_decide_action_from_outcome(None, has_new_commits=True)` returns
+        // `completed_without_outcome`, escalating to human review and retiring active.
+        phase' = "blocked_human",
+        issueStatus' = "blocked_human",
+        activePresent' = false,
+        recordedCompletion' = false,
+        cacheEpoch' = cacheEpoch,
+        cachedOutcome' = "absent",
+        cachedEpoch' = cacheEpoch,
+        reclaimCount' = reclaimCount,
+        lastActionHeld' = false,
       } else all {
-        // Dirty worktree hold or ABSENT-outcome reclaim spends bounded reclaim budget.
+        // Dirty worktree hold (done/absent) spends bounded reclaim budget.
         reclaimCount' = nextReclaim,
         recordedCompletion' = recordedCompletion,
         cacheEpoch' = cacheEpoch,
