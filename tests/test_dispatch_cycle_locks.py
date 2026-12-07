@@ -851,6 +851,41 @@ class TestEscalatedExternalLockNotice:
 class TestExecuteCycleLockSplit:
     """Issue #2235: readonly_prefetch and deferred auto-rebase run outside run_state.lock."""
 
+    def _rebase_env(self, tmp_path, fake_forge):
+        from unittest.mock import MagicMock
+
+        from tests.dispatch_test_support import (
+            make_test_active_worktree,
+            make_test_task,
+        )
+
+        wt = tmp_path / "wt1"
+        wt.mkdir()
+        run_state_path = tmp_path / "run_state.json"
+        active = make_test_active_worktree(
+            issue_number=1,
+            branch="task/issue-1-t1",
+            worktree_path=str(wt),
+            base_branch="origin/main",
+            declared_footprint=("a.py",),
+        )
+        task = make_test_task(issue_number=1, footprint=("a.py",))
+        mock_target = MagicMock()
+        mock_target.launch.return_value = MagicMock(
+            pid=4_200_666, external_id="ext-1", external_url="url-1"
+        )
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            run_state_path=run_state_path,
+            events_log_path=tmp_path / "events.jsonl",
+            worktree_root=tmp_path / "worktrees",
+            dispatch_target=mock_target,
+            apply=True,
+            forge=fake_forge,
+        )
+        save_run_state(RunState(active_worktrees={"1": active}), run_state_path)
+        return run_state_path, config, {"1": task}
+
     @pytest.mark.uses_real_file_lock
     def test_execute_cycle_runs_readonly_prefetch_before_acquiring_state_lock(
         self, tmp_path, fake_forge
@@ -879,16 +914,14 @@ class TestExecuteCycleLockSplit:
             assert_run_state_lock_held(lock_path)
             return RunState()
 
-        dependencies = SimpleNamespace(
+        deps = SimpleNamespace(
             state_lock=run_state_lock,
             load_state=load_state,
             now=lambda: 0.0,
             reuse_context=None,
         )
 
-        def fake_locked_cycle(
-            deps, cfg, collector=None, stage=None, pre_integration_snapshot=None
-        ):
+        def fake_locked_cycle(deps, cfg, *_args, **_kwargs):
             deps.load_state(cfg.run_state_path)
             return sentinel
 
@@ -896,7 +929,7 @@ class TestExecuteCycleLockSplit:
             cycle_execution, "execute_locked_cycle", side_effect=fake_locked_cycle
         ):
             result = cycle_execution.execute_cycle(
-                dependencies, config, readonly_prefetch=prefetch
+                deps, config, readonly_prefetch=prefetch
             )
 
         assert result is sentinel
@@ -915,37 +948,9 @@ class TestExecuteCycleLockSplit:
         from orchestune.dispatch.rebase import RebaseContext, _apply_auto_rebase
         from orchestune.infra.process_utils import FileLock
         from orchestune.ledger.run_state import load_run_state_readonly
-        from tests.dispatch_test_support import (
-            make_test_active_worktree,
-            make_test_task,
-        )
 
-        wt_path = tmp_path / "wt1"
-        wt_path.mkdir()
-        run_state_path = tmp_path / "run_state.json"
+        run_state_path, config, tasks = self._rebase_env(tmp_path, fake_forge)
         lock_path = run_state_path.with_suffix(".lock")
-        active = make_test_active_worktree(
-            issue_number=1,
-            branch="task/issue-1-t1",
-            worktree_path=str(wt_path),
-            base_branch="origin/main",
-            declared_footprint=("a.py",),
-        )
-        task = make_test_task(issue_number=1, footprint=("a.py",))
-        mock_target = MagicMock()
-        mock_target.launch.return_value = MagicMock(
-            pid=4_200_666, external_id="ext-3", external_url="url-3"
-        )
-        config = DispatcherConfig(
-            parent_issue_number=100,
-            run_state_path=run_state_path,
-            events_log_path=tmp_path / "events.jsonl",
-            worktree_root=tmp_path / "worktrees",
-            dispatch_target=mock_target,
-            apply=True,
-            forge=fake_forge,
-        )
-        save_run_state(RunState(active_worktrees={"1": active}), run_state_path)
         sentinel = SimpleNamespace(stage="full")
         ci_lock_observations: list[tuple[bool, bool]] = []
 
@@ -957,30 +962,22 @@ class TestExecuteCycleLockSplit:
                 ext.release()
             ci_lock_observations.append((held_before, bool(acquired)))
 
-        def fake_locked_cycle(
-            deps, cfg, collector=None, stage=None, pre_integration_snapshot=None
-        ):
+        def fake_locked_cycle(deps, cfg, *_args, **_kwargs):
             state = deps.load_state(cfg.run_state_path)
             ctx = RebaseContext(
-                active=state.active_worktrees["1"],
-                active_task=task,
-                key="1",
-                run_state=state,
-                dependencies=MagicMock(),
-                config=cfg,
+                state.active_worktrees["1"], tasks["1"], "1", state, MagicMock(), cfg
             )
             _apply_auto_rebase(
                 ctx, "parent/issue-100", resolved_parent="origin/parent/issue-100"
             )
             return sentinel
 
-        dependencies = SimpleNamespace(
+        deps = SimpleNamespace(
             state_lock=run_state_lock,
             load_state=load_run_state_readonly,
             now=lambda: 0.0,
             reuse_context=None,
         )
-
         with (
             patch.object(
                 cycle_execution, "execute_locked_cycle", side_effect=fake_locked_cycle
@@ -995,7 +992,7 @@ class TestExecuteCycleLockSplit:
             ),
             patch.object(rebase_mod, "_run_rebase_ci_check", side_effect=fake_ci_check),
         ):
-            result = cycle_execution.execute_cycle(dependencies, config)
+            result = cycle_execution.execute_cycle(deps, config)
 
         assert result is sentinel
         assert ci_lock_observations == [(False, True)]

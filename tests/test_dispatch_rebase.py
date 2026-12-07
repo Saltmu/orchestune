@@ -11,6 +11,8 @@ from dataclasses import fields
 from inspect import signature
 from unittest.mock import ANY, MagicMock, patch
 
+import pytest
+
 from orchestune.dag.models import FootprintConflict
 from orchestune.dispatch.rebase import notify_force_serial, notify_recompute
 
@@ -539,3 +541,191 @@ class TestAutoRebaseResolutionAndDeferredLockSplit:
         mock_kill.assert_called_once_with(4_200_777, 9)
         mock_save.assert_not_called()
         fake_forge.add_label.assert_not_called()
+
+
+class TestExecuteCycleDeferredRebaseLockRetry:
+    """Issue #2235: lock-reacquisition retry and orphan cleanup for deferred auto-rebase."""
+
+    def _rebase_env(self, tmp_path, fake_forge, issue_ids=(1,), pids=(4_200_666,)):
+        from orchestune.dispatch.config.model import DispatcherConfig
+        from orchestune.ledger.run_state import RunState
+        from tests.dispatch_test_support import (
+            make_test_active_worktree,
+            make_test_task,
+            save_locked_run_state,
+        )
+
+        run_state_path = tmp_path / "run_state.json"
+        actives, tasks = {}, {}
+        for issue_id in issue_ids:
+            wt = tmp_path / f"wt{issue_id}"
+            wt.mkdir(exist_ok=True)
+            actives[str(issue_id)] = make_test_active_worktree(
+                issue_number=issue_id,
+                branch=f"task/issue-{issue_id}-t{issue_id}",
+                worktree_path=str(wt),
+                base_branch="origin/main",
+                declared_footprint=(f"f{issue_id}.py",),
+            )
+            tasks[str(issue_id)] = make_test_task(
+                issue_number=issue_id, footprint=(f"f{issue_id}.py",)
+            )
+        mock_target = MagicMock()
+        mock_target.launch.side_effect = [
+            MagicMock(pid=pid, external_id=f"ext-{i}", external_url=f"url-{i}")
+            for i, pid in enumerate(pids, start=1)
+        ]
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            run_state_path=run_state_path,
+            events_log_path=tmp_path / "events.jsonl",
+            worktree_root=tmp_path / "worktrees",
+            dispatch_target=mock_target,
+            apply=True,
+            forge=fake_forge,
+        )
+        save_locked_run_state(RunState(active_worktrees=actives), run_state_path)
+        return run_state_path, config, tasks
+
+    @pytest.mark.uses_real_file_lock
+    def test_execute_cycle_retries_state_lock_reacquisition_for_deferred_auto_rebase(
+        self, tmp_path, fake_forge
+    ):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from orchestune.dispatch import rebase as rebase_mod
+        from orchestune.dispatch.cycle import execution as cycle_execution
+        from orchestune.dispatch.rebase import RebaseContext, _apply_auto_rebase
+        from orchestune.infra.process_utils import run_state_lock
+        from orchestune.ledger.run_state import load_run_state_readonly
+
+        run_state_path, config, tasks = self._rebase_env(
+            tmp_path, fake_forge, pids=(4_200_777,)
+        )
+        sentinel = SimpleNamespace(stage="full")
+        lock_calls = 0
+
+        @contextmanager
+        def flaky_state_lock(path):
+            nonlocal lock_calls
+            lock_calls += 1
+            if lock_calls == 2:
+                raise RuntimeError("transient contention")
+            with run_state_lock(path):
+                yield
+
+        def fake_locked_cycle(deps, cfg, *_args, **_kwargs):
+            state = deps.load_state(cfg.run_state_path)
+            ctx = RebaseContext(
+                state.active_worktrees["1"], tasks["1"], "1", state, MagicMock(), cfg
+            )
+            _apply_auto_rebase(
+                ctx, "parent/issue-100", resolved_parent="origin/parent/issue-100"
+            )
+            return sentinel
+
+        deps = SimpleNamespace(
+            state_lock=flaky_state_lock,
+            load_state=load_run_state_readonly,
+            now=lambda: 0.0,
+            reuse_context=None,
+        )
+        with (
+            patch.object(
+                cycle_execution, "execute_locked_cycle", side_effect=fake_locked_cycle
+            ),
+            patch.object(cycle_execution.time, "sleep", return_value=None),
+            patch.object(
+                rebase_mod, "_prepare_wip_backup_for_rebase", return_value=True
+            ),
+            patch.object(
+                rebase_mod,
+                "run_git",
+                return_value=SimpleNamespace(returncode=0, stderr=""),
+            ),
+            patch.object(rebase_mod, "_run_rebase_ci_check", return_value=None),
+        ):
+            result = cycle_execution.execute_cycle(deps, config)
+
+        assert result is sentinel
+        assert lock_calls == 3
+        final_state = load_run_state_readonly(run_state_path)
+        assert final_state.active_worktrees["1"].launch.pid == 4_200_777
+        assert final_state.active_worktrees["1"].launch.launch_phase == "launched"
+
+    @pytest.mark.uses_real_file_lock
+    def test_execute_cycle_stops_orphan_and_continues_remaining_rebases_on_persistent_lock_failure(
+        self, tmp_path, fake_forge
+    ):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from orchestune.dispatch import rebase as rebase_mod
+        from orchestune.dispatch.cycle import execution as cycle_execution
+        from orchestune.dispatch.rebase import RebaseContext, _apply_auto_rebase
+        from orchestune.infra.process_utils import run_state_lock
+        from orchestune.ledger.run_state import load_run_state_readonly
+
+        run_state_path, config, tasks = self._rebase_env(
+            tmp_path, fake_forge, issue_ids=(1, 2), pids=(4_200_881, 4_200_882)
+        )
+        sentinel = SimpleNamespace(stage="full")
+        lock_calls = 0
+
+        @contextmanager
+        def failing_then_ok_lock(path):
+            nonlocal lock_calls
+            lock_calls += 1
+            if 2 <= lock_calls <= 6:
+                raise RuntimeError("persistent contention")
+            with run_state_lock(path):
+                yield
+
+        def fake_locked_cycle(deps, cfg, *_args, **_kwargs):
+            state = deps.load_state(cfg.run_state_path)
+            for key in ("1", "2"):
+                ctx = RebaseContext(
+                    state.active_worktrees[key],
+                    tasks[key],
+                    key,
+                    state,
+                    MagicMock(),
+                    cfg,
+                )
+                _apply_auto_rebase(
+                    ctx, "parent/issue-100", resolved_parent="origin/parent/issue-100"
+                )
+            return sentinel
+
+        deps = SimpleNamespace(
+            state_lock=failing_then_ok_lock,
+            load_state=load_run_state_readonly,
+            now=lambda: 0.0,
+            reuse_context=None,
+        )
+        with (
+            patch.object(
+                cycle_execution, "execute_locked_cycle", side_effect=fake_locked_cycle
+            ),
+            patch.object(cycle_execution.time, "sleep", return_value=None),
+            patch.object(
+                rebase_mod, "_prepare_wip_backup_for_rebase", return_value=True
+            ),
+            patch.object(
+                rebase_mod,
+                "run_git",
+                return_value=SimpleNamespace(returncode=0, stderr=""),
+            ),
+            patch.object(rebase_mod, "_run_rebase_ci_check", return_value=None),
+            patch.object(rebase_mod.os, "kill") as mock_kill,
+        ):
+            result = cycle_execution.execute_cycle(deps, config)
+
+        assert result is sentinel
+        mock_kill.assert_called_once_with(4_200_881, 9)
+        final_state = load_run_state_readonly(run_state_path)
+        assert final_state.active_worktrees["2"].launch.pid == 4_200_882
+        assert final_state.active_worktrees["2"].launch.launch_phase == "launched"

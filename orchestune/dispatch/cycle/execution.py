@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import replace
@@ -27,6 +28,7 @@ from orchestune.dispatch.rebase import (
     collect_deferred_auto_rebases,
     commit_auto_rebase_outcome,
     execute_auto_rebase_unlocked,
+    stop_orphan_rebased_process,
 )
 from orchestune.dispatch.reporting.progress import progress_phase
 from orchestune.dispatch.reporting.promotion import confirm_promotion_reports
@@ -313,6 +315,43 @@ def record_cycle_events(
             confirm_promotion_reports(config, report.promotion_events)
 
 
+_REBASE_COMMIT_LOCK_RETRIES = 5
+_REBASE_COMMIT_RETRY_DELAY_SECONDS = 0.2
+
+
+def _commit_deferred_rebase_with_retry(
+    dependencies: CycleExecutionDependencies[RuntimeT, RepairT],
+    lock_path: Path,
+    config: DispatcherConfig,
+    pending: PendingAutoRebase,
+    outcome: AutoRebaseOutcome,
+) -> None:
+    for attempt in range(1, _REBASE_COMMIT_LOCK_RETRIES + 1):
+        try:
+            with dependencies.state_lock(lock_path):
+                latest_state = dependencies.load_state(config.run_state_path)
+                commit_auto_rebase_outcome(latest_state, pending, outcome)
+            return
+        except (RuntimeError, TimeoutError, OSError) as error:
+            if attempt < _REBASE_COMMIT_LOCK_RETRIES:
+                logger.warning(
+                    "Retrying state lock for auto-rebase commit #%s (attempt %s/%s): %s",
+                    pending.issue_number,
+                    attempt,
+                    _REBASE_COMMIT_LOCK_RETRIES,
+                    error,
+                )
+                time.sleep(_REBASE_COMMIT_RETRY_DELAY_SECONDS * attempt)
+                continue
+            logger.warning(
+                "Failed to reacquire state lock for auto-rebase commit #%s after %s attempts: %s",
+                pending.issue_number,
+                _REBASE_COMMIT_LOCK_RETRIES,
+                error,
+            )
+            stop_orphan_rebased_process(outcome)
+
+
 def _run_deferred_auto_rebases(
     dependencies: CycleExecutionDependencies[RuntimeT, RepairT],
     lock_path: Path,
@@ -329,9 +368,9 @@ def _run_deferred_auto_rebases(
                 error,
             )
             outcome = AutoRebaseOutcome(succeeded=False, error=error)
-        with dependencies.state_lock(lock_path):
-            latest_state = dependencies.load_state(config.run_state_path)
-            commit_auto_rebase_outcome(latest_state, pending, outcome)
+        _commit_deferred_rebase_with_retry(
+            dependencies, lock_path, config, pending, outcome
+        )
 
 
 def execute_cycle(

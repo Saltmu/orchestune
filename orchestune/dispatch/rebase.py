@@ -601,7 +601,7 @@ def _has_completion_reservation(run_state: RunState, issue_number: int) -> bool:
     return completion_reservation_status(run_state, issue_number) != "legacy"
 
 
-def _stop_orphan_rebased_process(outcome: AutoRebaseOutcome) -> None:
+def stop_orphan_rebased_process(outcome: AutoRebaseOutcome) -> None:
     if outcome.rebased is None or not outcome.rebased.launch.pid:
         return
     try:
@@ -670,7 +670,7 @@ def commit_auto_rebase_outcome(
             pending.issue_number,
             pending.key,
         )
-        _stop_orphan_rebased_process(outcome)
+        stop_orphan_rebased_process(outcome)
         return
 
     if outcome.succeeded and outcome.rebased is not None:
