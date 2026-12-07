@@ -5,13 +5,19 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
+from orchestune.dispatch import pre_scheduling_integration
 from orchestune.dispatch.cycle.cache import CycleCache
 from orchestune.dispatch.pre_scheduling_integration import (
     _build_integrator_config,
     _pre_scheduling_integration_steps,
     _run_semantic_integrator,
 )
-from orchestune.integrator import IntegrationContext, Integrator, IntegratorConfig
+from orchestune.integrator import (
+    IntegrationContext,
+    Integrator,
+    IntegratorConfig,
+    SingleIssueIntegrator,
+)
 from orchestune.integrator.step_preflight import (
     close_merged_child_issues,
     get_cached_child_review_gate_outcome,
@@ -168,7 +174,8 @@ def test_integrator_run_forwards_outcome_cache_to_context(
         return {"status": "no_done_tasks"}
 
     monkeypatch.setattr(
-        "orchestune.integrator.SingleIssueIntegrator.execute",
+        SingleIssueIntegrator,
+        "execute",
         fake_execute,
     )
 
@@ -222,7 +229,8 @@ def test_pre_scheduling_integration_forwards_outcome_cache(monkeypatch) -> None:
             return {"status": "no_done_tasks"}
 
     monkeypatch.setattr(
-        "orchestune.dispatch.pre_scheduling_integration.Integrator",
+        pre_scheduling_integration,
+        "Integrator",
         FakeIntegrator,
     )
 
