@@ -36,6 +36,7 @@ from orchestune.infra.git_cli import (
 )
 from orchestune.integrator.attempt import (
     OpenAttempt,
+    find_open_attempts,
     trusted_state_authors,
 )
 from orchestune.integrator.attempt_cleanup_effects import AttemptCleanupEffects
@@ -407,6 +408,205 @@ class AttemptCleaner:
             target.done.append(STEP_DELETE)
 
 
+def _orphaned_attempt_identity_and_sha(
+    attempt: OpenAttempt,
+    operation_settled: Callable[[SemanticReviewStateV1, int], bool],
+) -> tuple[str, str, AttemptCleanupReport | None]:
+    if attempt.state is not None:
+        state = attempt.state
+        if not operation_settled(state, attempt.pr_number):
+            return (
+                state.attempt_id,
+                "",
+                AttemptCleanupReport(
+                    "pending",
+                    attempt.pr_number,
+                    state.attempt_id,
+                    attempt.temp_branch,
+                    detail="semantic review operation may still be running",
+                ),
+            )
+        return state.attempt_id, (state.head_sha or attempt.head_sha), None
+    if attempt.remote_ci_state is not None:
+        rstate = attempt.remote_ci_state
+        return rstate.attempt_id, (rstate.head_sha or attempt.head_sha), None
+    if (
+        attempt.state_error
+        and attempt.state_error != "trusted semantic review state is missing"
+    ):
+        blocked = AttemptCleanupReport(
+            "blocked",
+            attempt.pr_number,
+            "",
+            attempt.temp_branch,
+            detail=attempt.state_error,
+        )
+        return "", "", blocked
+    return "", attempt.head_sha, None
+
+
+def _classify_deletion_result(
+    attempt: OpenAttempt, attempt_id: str, result: Deletion
+) -> AttemptCleanupReport:
+    if result in {Deletion.DELETED, Deletion.ALREADY_ABSENT}:
+        return AttemptCleanupReport(
+            "cleaned",
+            attempt.pr_number,
+            attempt_id,
+            attempt.temp_branch,
+            done=(STEP_CLOSE, STEP_DELETE),
+        )
+    detail = (
+        "lease rejected: the branch tip moved; kept"
+        if result is Deletion.TIP_MISMATCH
+        else "deletion denied or failed by the remote"
+    )
+    status = "blocked" if result is Deletion.TIP_MISMATCH else "failed"
+    return AttemptCleanupReport(
+        status,
+        attempt.pr_number,
+        attempt_id,
+        attempt.temp_branch,
+        done=(STEP_CLOSE,),
+        detail=detail,
+    )
+
+
+def _delete_orphaned_branch(
+    repository_root: Path,
+    attempt: OpenAttempt,
+    attempt_id: str,
+    expected_sha: str,
+    delete_ref: Callable[[Path, str, str], Deletion],
+) -> AttemptCleanupReport:
+    if not expected_sha:
+        return AttemptCleanupReport(
+            "blocked",
+            attempt.pr_number,
+            attempt_id,
+            attempt.temp_branch,
+            done=(STEP_CLOSE,),
+            detail="missing head SHA; remote branch kept",
+        )
+    try:
+        result = delete_ref(repository_root, attempt.temp_branch, expected_sha)
+    except ValueError as error:
+        return AttemptCleanupReport(
+            "blocked",
+            attempt.pr_number,
+            attempt_id,
+            attempt.temp_branch,
+            done=(STEP_CLOSE,),
+            detail=f"the recorded head is not a commit: {error}",
+        )
+    return _classify_deletion_result(attempt, attempt_id, result)
+
+
+def _close_orphaned_pr(
+    forge: Forge, attempt: OpenAttempt, attempt_id: str
+) -> AttemptCleanupReport | None:
+    forge.close_pull_request(attempt.pr_number)
+    after = forge.get_pull_request(attempt.pr_number)
+    after_state = getattr(after, "state", None)
+    after_merged_at = getattr(after, "merged_at", None)
+    if isinstance(after_state, str):
+        if after_state.upper() == "MERGED" or (
+            isinstance(after_merged_at, str) and after_merged_at
+        ):
+            return AttemptCleanupReport(
+                "blocked",
+                attempt.pr_number,
+                attempt_id,
+                attempt.temp_branch,
+                detail="the PR was merged; no destructive cleanup",
+            )
+        if after_state.upper() != "CLOSED":
+            return AttemptCleanupReport(
+                "pending",
+                attempt.pr_number,
+                attempt_id,
+                attempt.temp_branch,
+                detail="close not confirmed by the read-back",
+            )
+    others = [
+        pr
+        for pr in forge.list_prs(state="open", head=attempt.temp_branch)
+        if pr.number != attempt.pr_number
+    ]
+    if others:
+        return AttemptCleanupReport(
+            "blocked",
+            attempt.pr_number,
+            attempt_id,
+            attempt.temp_branch,
+            done=(STEP_CLOSE,),
+            detail="the branch is used by another open PR; kept",
+        )
+    return None
+
+
+def _cleanup_one_orphaned_attempt(
+    forge: Forge,
+    repository_root: Path,
+    attempt: OpenAttempt,
+    *,
+    delete_ref: Callable[[Path, str, str], Deletion],
+    operation_settled: Callable[[SemanticReviewStateV1, int], bool],
+) -> AttemptCleanupReport:
+    attempt_id, expected_sha, early = _orphaned_attempt_identity_and_sha(
+        attempt, operation_settled
+    )
+    if early is not None:
+        return early
+    try:
+        hold = _close_orphaned_pr(forge, attempt, attempt_id)
+        if hold is not None:
+            return hold
+        return _delete_orphaned_branch(
+            repository_root, attempt, attempt_id, expected_sha, delete_ref
+        )
+    except ForgeAuthError:
+        raise
+    except Exception as error:  # noqa: BLE001 - boundary: convert cleanup failure into a retryable report
+        print(
+            f"Warning: Failed to clean up orphaned integration PR #{attempt.pr_number}: {error}",
+            file=sys.stderr,
+        )
+        return AttemptCleanupReport(
+            "failed",
+            attempt.pr_number,
+            attempt_id,
+            attempt.temp_branch,
+            detail=f"{type(error).__name__}: {error}",
+        )
+
+
+def cleanup_orphaned_open_attempts(
+    forge: Forge,
+    repository_root: Path,
+    parent_issue_number: int,
+    *,
+    delete_ref: Callable[[Path, str, str], Deletion] | None = None,
+    operation_settled: Callable[[SemanticReviewStateV1, int], bool] | None = None,
+) -> list[AttemptCleanupReport]:
+    """Close and delete open temp integration PRs when no active done tasks remain (#2331)."""
+    attempts = find_open_attempts(forge, parent_issue_number)
+    if not attempts:
+        return []
+    resolved_delete_ref = delete_ref or delete_remote_branch_if_matches
+    resolved_settled = operation_settled or _operation_settled
+    return [
+        _cleanup_one_orphaned_attempt(
+            forge,
+            repository_root,
+            attempt,
+            delete_ref=resolved_delete_ref,
+            operation_settled=resolved_settled,
+        )
+        for attempt in attempts
+    ]
+
+
 __all__ = [
     "AttemptCleaner",
     "AttemptCleanupPorts",
@@ -414,5 +614,6 @@ __all__ = [
     "CleanupClaims",
     "RemoteRefPorts",
     "UNSETTLED_OPERATION_STATUSES",
+    "cleanup_orphaned_open_attempts",
     "list_remote_attempt_refs",
 ]

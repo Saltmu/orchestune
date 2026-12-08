@@ -182,7 +182,9 @@ class TestUnparsableDoneTask:
         assert res["unparsable_done_issues"] == [7]
         integrator_env.add_comment.assert_called_once()
         assert integrator_env.add_comment.call_args[0][0] == 7
-        integrator_env.list_open_prs.assert_not_called()
+        # #2331: NO_DONE_TASKS でも孤立した一時統合 PR の有無だけは確認する（タスク解決や統合PR作成には進まない）。
+        integrator_env.list_open_prs.assert_called_once_with(include_files=False)
+        integrator_env.create_pull_request.assert_not_called()
 
     def test_a_timed_out_flag_comment_is_an_unknown_write_that_holds(
         self, integrator_env: IntegratorEnv, tmp_path
@@ -355,3 +357,379 @@ class TestDependencyFailureBlocking:
         assert "task-2" in res["blocked_reasons"]
         assert "task-1" not in res["blocked_reasons"]
         assert "task-1" in res["blocked_reasons"]["task-2"]
+
+
+class TestOrphanedAttemptCleanupOnNoDoneTasks:
+    """#2331: NO_DONE_TASKS 時にも取り残された一時統合 PR を安全にクリーンアップする。"""
+
+    def test_closes_and_deletes_orphaned_fast_path_passed_attempt(
+        self, integrator_env: IntegratorEnv, fake_forge, monkeypatch, tmp_path
+    ):
+        from orchestune.infra.git_cli import ConditionalBranchDeletionResult
+        from orchestune.integrator import attempt_cleanup
+        from orchestune.integrator.attempt import build_attempt_identity
+        from orchestune.models import PrRecord
+        from orchestune.review.semantic_gate import (
+            ChildSourceRef,
+            SemanticReviewPhase,
+            SemanticReviewStateV1,
+            format_semantic_review_state_marker,
+        )
+
+        base_sha = "a" * 40
+        head_sha = "b" * 40
+        source_sha = "c" * 40
+        child = ChildSourceRef(1, "task-1", source_sha)
+        identity = build_attempt_identity(100, base_sha, (child,))
+        state = SemanticReviewStateV1(
+            attempt_id=identity.attempt_id,
+            parent_issue_number=100,
+            base_sha=base_sha,
+            head_sha=head_sha,
+            ci_verified_sha=head_sha,
+            phase=SemanticReviewPhase.FAST_PATH_PASSED,
+            round=0,
+            pr_number=2330,
+            child_sources=(child,),
+        )
+        pr = PrRecord(
+            number=2330,
+            head_ref=identity.temp_branch,
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="OPEN",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        closed_pr = PrRecord(
+            number=2330,
+            head_ref=identity.temp_branch,
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="CLOSED",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        fake_forge.list_open_prs.return_value = [pr]
+        fake_forge.list_comments.return_value = [
+            {
+                "body": format_semantic_review_state_marker(state),
+                "user": {"login": "bot"},
+            }
+        ]
+        fake_forge.get_pull_request.return_value = closed_pr
+
+        deleted: list[tuple[object, str, str]] = []
+
+        def _delete(root, branch, sha):
+            deleted.append((root, branch, sha))
+            return ConditionalBranchDeletionResult.DELETED
+
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "delete_remote_branch_if_matches",
+            _delete,
+        )
+        integrator_env.set_done_issues(
+            make_done_issue(1, subtask_id="task-1", state="CLOSED")
+        )
+
+        res = Integrator(
+            IntegratorConfig(
+                parent_issue_number=100, apply=True, repository_root=tmp_path
+            )
+        ).run()
+
+        assert res["status"] == "no_done_tasks"
+        fake_forge.close_pull_request.assert_called_once_with(2330)
+        assert deleted == [(tmp_path, identity.temp_branch, head_sha)]
+
+    def test_skips_cleanup_when_semantic_operation_is_in_flight(
+        self, integrator_env: IntegratorEnv, fake_forge, monkeypatch, tmp_path
+    ):
+        from orchestune.infra.git_cli import ConditionalBranchDeletionResult
+        from orchestune.integrator import attempt_cleanup
+        from orchestune.integrator.attempt import build_attempt_identity
+        from orchestune.models import PrRecord
+        from orchestune.review.semantic_gate import (
+            ChildSourceRef,
+            SemanticOperationStatus,
+            SemanticReviewPhase,
+            SemanticReviewStateV1,
+            format_semantic_review_state_marker,
+        )
+
+        base_sha = "a" * 40
+        head_sha = "b" * 40
+        child = ChildSourceRef(1, "task-1", "c" * 40)
+        identity = build_attempt_identity(100, base_sha, (child,))
+        state = SemanticReviewStateV1(
+            attempt_id=identity.attempt_id,
+            parent_issue_number=100,
+            base_sha=base_sha,
+            head_sha=head_sha,
+            ci_verified_sha=head_sha,
+            phase=SemanticReviewPhase.FIX_IN_PROGRESS,
+            round=1,
+            pr_number=2330,
+            child_sources=(child,),
+            operation_id="op-1",
+            operation_status=SemanticOperationStatus.RUNNING,
+        )
+        pr = PrRecord(
+            number=2330,
+            head_ref=identity.temp_branch,
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="OPEN",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        fake_forge.list_open_prs.return_value = [pr]
+        fake_forge.list_comments.return_value = [
+            {
+                "body": format_semantic_review_state_marker(state),
+                "user": {"login": "bot"},
+            }
+        ]
+        deleted: list[tuple[object, str, str]] = []
+
+        def _delete(root, branch, sha):
+            deleted.append((root, branch, sha))
+            return ConditionalBranchDeletionResult.DELETED
+
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "delete_remote_branch_if_matches",
+            _delete,
+        )
+
+        res = Integrator(
+            IntegratorConfig(
+                parent_issue_number=100, apply=True, repository_root=tmp_path
+            )
+        ).run()
+
+        assert res["status"] == "no_done_tasks"
+        fake_forge.close_pull_request.assert_not_called()
+        assert deleted == []
+
+    def test_dry_run_does_not_close_or_delete_orphaned_attempt(
+        self, integrator_env: IntegratorEnv, fake_forge, monkeypatch, tmp_path
+    ):
+        from orchestune.integrator import attempt_cleanup
+        from orchestune.models import PrRecord
+
+        pr = PrRecord(
+            number=2330,
+            head_ref="integration/temp-parent-issue-100-abcdef012345",
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="OPEN",
+            head_sha="b" * 40,
+            changed_files=(),
+        )
+        fake_forge.list_open_prs.return_value = [pr]
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "delete_remote_branch_if_matches",
+            lambda *a: pytest.fail("dry-run must not delete remote branch"),
+        )
+
+        res = Integrator(
+            IntegratorConfig(
+                parent_issue_number=100, apply=False, repository_root=tmp_path
+            )
+        ).run()
+
+        assert res["status"] == "no_done_tasks"
+        fake_forge.close_pull_request.assert_not_called()
+
+    def test_cleans_up_orphaned_remote_ci_and_unmarked_attempts_but_holds_corrupt_state(
+        self, integrator_env: IntegratorEnv, fake_forge, monkeypatch, tmp_path
+    ):
+        from orchestune.infra.git_cli import ConditionalBranchDeletionResult
+        from orchestune.integrator import attempt_cleanup
+        from orchestune.integrator.attempt import (
+            RemoteCiAttemptStateV1,
+            build_attempt_identity,
+            format_remote_ci_state_marker,
+        )
+        from orchestune.models import PrRecord
+        from orchestune.review.semantic_gate import ChildSourceRef
+
+        base_sha = "a" * 40
+        head_sha = "b" * 40
+        child = ChildSourceRef(1, "task-1", "c" * 40)
+        identity_ci = build_attempt_identity(100, base_sha, (child,))
+        rstate = RemoteCiAttemptStateV1(
+            attempt_id=identity_ci.attempt_id,
+            parent_issue_number=100,
+            base_sha=base_sha,
+            head_sha=head_sha,
+            pr_number=2331,
+            child_sources=(child,),
+            started_at="2026-12-07T00:00:00Z",
+        )
+        pr_ci = PrRecord(
+            number=2331,
+            head_ref=identity_ci.temp_branch,
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="OPEN",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        pr_unmarked = PrRecord(
+            number=2332,
+            head_ref="integration/temp-parent-issue-100-111122223333",
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="OPEN",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        pr_corrupt = PrRecord(
+            number=2333,
+            head_ref="integration/temp-parent-issue-100-444455556666",
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="OPEN",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        fake_forge.list_open_prs.return_value = [pr_ci, pr_unmarked, pr_corrupt]
+
+        def _comments(pr_num: int):
+            if pr_num == 2331:
+                return [
+                    {
+                        "body": format_remote_ci_state_marker(rstate),
+                        "user": {"login": "bot"},
+                    }
+                ]
+            if pr_num == 2333:
+                return [
+                    {
+                        "body": "<!-- orchestune:semantic-review-state:v1 {not-json -->",
+                        "user": {"login": "bot"},
+                    }
+                ]
+            return []
+
+        fake_forge.list_comments.side_effect = _comments
+        fake_forge.get_pull_request.side_effect = lambda num: PrRecord(
+            number=num,
+            head_ref=f"integration/temp-parent-issue-100-{num}",
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="CLOSED",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        deleted: list[str] = []
+
+        def _delete(_root, branch, _sha):
+            deleted.append(branch)
+            return ConditionalBranchDeletionResult.DELETED
+
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "delete_remote_branch_if_matches",
+            _delete,
+        )
+
+        res = Integrator(
+            IntegratorConfig(
+                parent_issue_number=100, apply=True, repository_root=tmp_path
+            )
+        ).run()
+
+        assert res["status"] == "no_done_tasks"
+        closed_prs = [
+            call.args[0] for call in fake_forge.close_pull_request.call_args_list
+        ]
+        assert closed_prs == [2331, 2332]
+        assert deleted == [identity_ci.temp_branch, pr_unmarked.head_ref]
+
+    def test_merged_pr_or_shared_branch_skips_branch_deletion(
+        self, integrator_env: IntegratorEnv, fake_forge, monkeypatch, tmp_path
+    ):
+        from orchestune.integrator import attempt_cleanup
+        from orchestune.models import PrRecord
+
+        head_sha = "b" * 40
+        pr_merged = PrRecord(
+            number=2334,
+            head_ref="integration/temp-parent-issue-100-aaaa11112222",
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="OPEN",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        pr_shared = PrRecord(
+            number=2335,
+            head_ref="integration/temp-parent-issue-100-bbbb11112222",
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="OPEN",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        other_open = PrRecord(
+            number=9999,
+            head_ref=pr_shared.head_ref,
+            base_ref="main",
+            is_cross_repository=False,
+            state="OPEN",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        fake_forge.list_open_prs.return_value = [pr_merged, pr_shared]
+        fake_forge.get_pull_request.side_effect = lambda num: PrRecord(
+            number=num,
+            head_ref=pr_merged.head_ref if num == 2334 else pr_shared.head_ref,
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="MERGED" if num == 2334 else "CLOSED",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        fake_forge.list_prs.side_effect = lambda **kw: (
+            [other_open] if kw.get("head") == pr_shared.head_ref else []
+        )
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "delete_remote_branch_if_matches",
+            lambda *a: pytest.fail("must not delete merged or shared branch"),
+        )
+
+        res = Integrator(
+            IntegratorConfig(
+                parent_issue_number=100, apply=True, repository_root=tmp_path
+            )
+        ).run()
+
+        assert res["status"] == "no_done_tasks"
+
+    def test_transient_cleanup_error_keeps_no_done_tasks_while_auth_error_propagates(
+        self, integrator_env: IntegratorEnv, fake_forge, tmp_path
+    ):
+        from orchestune.forge import ForgeAuthError
+
+        fake_forge.list_open_prs.side_effect = RuntimeError("transient API outage")
+        res = Integrator(
+            IntegratorConfig(
+                parent_issue_number=100, apply=True, repository_root=tmp_path
+            )
+        ).run()
+        assert res["status"] == "no_done_tasks"
+
+        fake_forge.list_open_prs.side_effect = ForgeAuthError("bad token")
+        with pytest.raises(ForgeAuthError):
+            Integrator(
+                IntegratorConfig(
+                    parent_issue_number=100, apply=True, repository_root=tmp_path
+                )
+            ).run()
