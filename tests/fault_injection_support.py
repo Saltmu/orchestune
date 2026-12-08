@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -24,6 +25,7 @@ FaultErrorFactory = BaseException | Callable[[], BaseException]
 
 _ARGS_SUMMARY_MAX_LEN = 200
 _FORGE_PROTOCOLS = (IssueForge, PullRequestForge, RepoAdminForge, Forge)
+_ORIGINAL_RUN_GIT = git_cli.run_git
 
 
 class SimulatedCrash(BaseException):
@@ -77,6 +79,16 @@ def _summarize_args(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str:
 
 def _noop_sleep(_seconds: float) -> None:
     return None
+
+
+def _is_run_git_alias(attr_val: Any, current_run_git: Any) -> bool:
+    if attr_val is current_run_git or attr_val is _ORIGINAL_RUN_GIT:
+        return True
+    return (
+        callable(attr_val)
+        and getattr(attr_val, "__module__", None) == git_cli.__name__
+        and getattr(attr_val, "__name__", None) == "run_git"
+    )
 
 
 @dataclass
@@ -258,8 +270,25 @@ class FaultInjectingGitRunner:
             input_text=input_text,
         )
 
-    def install(self, monkeypatch: pytest.MonkeyPatch) -> FaultInjectingGitRunner:
+    def install(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        modules: Sequence[Any] = (),
+    ) -> FaultInjectingGitRunner:
+        current = git_cli.run_git
         monkeypatch.setattr(git_cli, "run_git", self)
+        targets: list[Any] = [
+            mod
+            for name, mod in list(sys.modules.items())
+            if mod is not None
+            and mod is not git_cli
+            and (name == "orchestune" or name.startswith("orchestune."))
+        ]
+        targets.extend(modules)
+        for mod in targets:
+            for attr_name, attr_val in list(vars(mod).items()):
+                if _is_run_git_alias(attr_val, current):
+                    monkeypatch.setattr(mod, attr_name, self)
         return self
 
 

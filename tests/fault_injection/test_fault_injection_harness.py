@@ -12,6 +12,7 @@ import pytest
 from orchestune.forge import Forge, ForgeError
 from orchestune.infra import git_cli
 from orchestune.infra.git_cli import GitResult
+from orchestune.integrator import automerge_step
 from tests.fake_forge_support import FakeForge
 from tests.fault_injection_support import (
     FaultInjectingForge,
@@ -200,6 +201,25 @@ class TestFaultInjectingGitRunner:
 
         plan.assert_triggered("git:push", min_count=1)
         plan.assert_triggered("git:*", min_count=2)
+
+    def test_install_patches_already_imported_production_aliases(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        plan = FaultPlan().add(
+            FaultRule(
+                target="git:push",
+                error=SimulatedCrash("push intercepted at call site"),
+                timing="before",
+            )
+        )
+        runner = FaultInjectingGitRunner(plan).install(monkeypatch)
+
+        assert automerge_step.run_git is runner
+        with pytest.raises(SimulatedCrash, match="push intercepted at call site"):
+            automerge_step.run_git(["push", "origin", "parent/issue-2350"], cwd=None)
+
+        assert runner.calls == []
+        plan.assert_triggered("git:push", min_count=1)
 
     def test_default_in_memory_response_without_delegate(
         self, monkeypatch: pytest.MonkeyPatch
