@@ -287,9 +287,13 @@ def find_existing_open_pr_for_issue(
     )
 
 
-def _is_branch_checked_out_in_worktree(repo_root: Path, branch: str) -> bool:
+def _is_branch_checked_out_in_worktree(
+    repo_root: Path, branch: str, git_runner: Callable[..., Any] = run_git
+) -> bool:
     try:
-        res = run_git(["worktree", "list", "--porcelain"], cwd=repo_root, check=False)
+        res = git_runner(
+            ["worktree", "list", "--porcelain"], cwd=repo_root, check=False
+        )
     except OSError:
         return False
     return (
@@ -297,28 +301,44 @@ def _is_branch_checked_out_in_worktree(repo_root: Path, branch: str) -> bool:
     )
 
 
-def sync_local_branch_to_remote(repo_root: Path, branch: str) -> None:
-    """Fast-forward a stale local branch to `origin/<branch>` if unattached and safe."""
+def _branch_sync_conflict(branch: str, message: str) -> ClaimFailure:
+    return ClaimFailure(
+        reason=ClaimFailureReason.CLAIM_CONFLICT,
+        message=message,
+        conflicting_branch=branch,
+        next_actions=(
+            f"Inspect local vs remote commits on `{branch}` (`git log --oneline {branch}..origin/{branch}` and `origin/{branch}..{branch}`).",
+            f"Reconcile or delete the stale local branch `{branch}` before re-claiming.",
+        ),
+    )
+
+
+def _show_ref_sha(
+    repo_root: Path, ref: str, git_runner: Callable[..., Any]
+) -> str | None:
+    res = git_runner(["show-ref", "--verify", ref], cwd=repo_root, check=False)
+    return res.stdout.strip().split()[0] if res.returncode == 0 else None
+
+
+def sync_local_branch_to_remote(
+    repo_root: Path, branch: str, *, git_runner: Callable[..., Any] = run_git
+) -> ClaimFailure | None:
+    """Fast-forward a stale local branch to `origin/<branch>`, or fail closed on divergence."""
     try:
-        remote_res = run_git(
-            ["show-ref", "--verify", f"refs/remotes/origin/{branch}"],
-            cwd=repo_root,
-            check=False,
+        remote_sha = _show_ref_sha(
+            repo_root, f"refs/remotes/origin/{branch}", git_runner
         )
-        local_res = run_git(
-            ["show-ref", "--verify", f"refs/heads/{branch}"],
-            cwd=repo_root,
-            check=False,
-        )
-        if remote_res.returncode != 0 or local_res.returncode != 0:
-            return
-        remote_sha = remote_res.stdout.strip().split()[0]
-        local_sha = local_res.stdout.strip().split()[0]
-        if remote_sha == local_sha or _is_branch_checked_out_in_worktree(
-            repo_root, branch
-        ):
-            return
-        anc = run_git(
+        local_sha = _show_ref_sha(repo_root, f"refs/heads/{branch}", git_runner)
+        if remote_sha is None or local_sha is None:
+            return None
+        if remote_sha == local_sha:
+            return None
+        if _is_branch_checked_out_in_worktree(repo_root, branch, git_runner):
+            return _branch_sync_conflict(
+                branch,
+                f"Local branch '{branch}' is checked out in another worktree and out of sync with origin/{branch}.",
+            )
+        anc = git_runner(
             [
                 "merge-base",
                 "--is-ancestor",
@@ -328,14 +348,41 @@ def sync_local_branch_to_remote(repo_root: Path, branch: str) -> None:
             cwd=repo_root,
             check=False,
         )
-        if anc.returncode == 0:
-            run_git(
-                ["branch", "-f", branch, f"refs/remotes/origin/{branch}"],
-                cwd=repo_root,
-                check=False,
+        if anc.returncode != 0:
+            return _branch_sync_conflict(
+                branch,
+                f"Local branch '{branch}' has diverged from origin/{branch}; refusing to overwrite local commits.",
             )
-    except OSError:
-        return
+        upd = git_runner(
+            ["branch", "-f", branch, f"refs/remotes/origin/{branch}"],
+            cwd=repo_root,
+            check=False,
+        )
+        if upd.returncode != 0:
+            return _branch_sync_conflict(
+                branch,
+                f"Failed to fast-forward local branch '{branch}' to origin/{branch}.",
+            )
+    except OSError as exc:
+        return _branch_sync_conflict(
+            branch, f"Failed to inspect local branch '{branch}': {exc}"
+        )
+    return None
+
+
+def ensure_reservation_branch(
+    reservation: Any,
+    canonical_branch: str,
+    run_state: RunState,
+    state_path: Path,
+    save_fn: Callable[[RunState, Path], Any],
+) -> Any:
+    if reservation.core.branch == canonical_branch:
+        return reservation
+    updated = reservation.with_core(replace(reservation.core, branch=canonical_branch))
+    run_state.active_worktrees[str(updated.core.issue_number)] = updated
+    save_fn(run_state, state_path)
+    return updated
 
 
 def run_with_existing_pr_context(

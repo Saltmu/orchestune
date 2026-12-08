@@ -16,6 +16,7 @@ from orchestune.claim.contracts import (
     ClaimFailure,
     ClaimFailureReason,
     ClaimOutcome,
+    ClaimRequest,
     ClaimStage,
     OwnerKind,
 )
@@ -1010,3 +1011,107 @@ def test_claim_next_apply_adopts_existing_pr_branch_and_syncs_stale_local_branch
         ["git", "-C", str(outcome.worktree_path), "rev-parse", "HEAD"], text=True
     ).strip()
     assert wt_head == remote_sha
+
+
+@pytest.mark.integration
+def test_claim_next_divergent_local_branch_fails_closed_preserving_local_commits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import subprocess
+
+    from orchestune.claim.service import claim_task
+    from orchestune.models import IssueRecord, PrRecord
+
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True
+    )
+    (repo / "README.md").write_text("init\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", str(origin)], check=True
+    )
+    subprocess.run(["git", "-C", str(repo), "push", "-u", "origin", "main"], check=True)
+
+    pr_branch = "claude/issue-782-t-782"
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", pr_branch], check=True)
+    (repo / "base.txt").write_text("base\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "base.txt"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "push", "-u", "origin", pr_branch], check=True
+    )
+
+    # Advance remote via another clone
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", str(origin), str(other)], check=True)
+    subprocess.run(["git", "-C", str(other), "config", "user.name", "Test"], check=True)
+    subprocess.run(
+        ["git", "-C", str(other), "config", "user.email", "t@example.com"], check=True
+    )
+    subprocess.run(["git", "-C", str(other), "checkout", pr_branch], check=True)
+    (other / "remote.txt").write_text("remote\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(other), "add", "remote.txt"], check=True)
+    subprocess.run(["git", "-C", str(other), "commit", "-m", "remote"], check=True)
+    subprocess.run(["git", "-C", str(other), "push", "origin", pr_branch], check=True)
+    remote_sha = subprocess.check_output(
+        ["git", "-C", str(other), "rev-parse", "HEAD"], text=True
+    ).strip()
+
+    # Create unpushed local commit on the same branch so local diverges from origin
+    (repo / "local_only.txt").write_text("local\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "local_only.txt"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "local"], check=True)
+    local_sha = subprocess.check_output(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
+    ).strip()
+    subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True)
+
+    issue = IssueRecord(
+        number=782,
+        title="Divergent branch task",
+        body="```yaml\nsubtask_id: t-782\nfootprint: [remote.txt]\n```",
+        state="OPEN",
+        labels=(StatusLabel.QUEUED.value,),
+        created_at="2026-12-03T00:00:00Z",
+    )
+    existing_pr = PrRecord(
+        number=458,
+        head_ref=pr_branch,
+        changed_files=("remote.txt",),
+        base_ref="main",
+        state="OPEN",
+        is_cross_repository=False,
+        head_sha=remote_sha,
+    )
+
+    class _FakeForge:
+        def get_issue(self, issue_number: int) -> IssueRecord | None:
+            return issue if issue_number == 782 else None
+
+        def list_open_prs(self) -> list[PrRecord]:
+            return [existing_pr]
+
+        def list_all_issue_comments(self, _issue_number: int) -> list[dict[str, Any]]:
+            return []
+
+    outcome = claim_task(
+        ClaimRequest(
+            issue_number=782, state_path=repo / ".orchestune" / "run_state.json"
+        ),
+        forge=cast(Any, _FakeForge()),
+        cwd=repo,
+    )
+    assert outcome.success is False
+    assert outcome.failure is not None
+    assert outcome.failure.reason is ClaimFailureReason.CLAIM_CONFLICT
+    assert outcome.failure.conflicting_branch == pr_branch
+    preserved_sha = subprocess.check_output(
+        ["git", "-C", str(repo), "rev-parse", f"refs/heads/{pr_branch}"], text=True
+    ).strip()
+    assert preserved_sha == local_sha

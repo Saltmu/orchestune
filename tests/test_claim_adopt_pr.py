@@ -646,3 +646,43 @@ def test_queued_task_with_multiple_open_prs_does_not_auto_adopt_ambiguous_branch
     assert outcome.success, outcome.failure
     assert outcome.branch != pr.head_ref
     assert outcome.existing_pr_number is None
+
+
+@pytest.mark.integration
+def test_queued_task_with_noncanonical_pr_branch_preserves_exact_branch_in_reservation(
+    claim_env,
+):
+    forge = MockForge(
+        {
+            42: _make_issue(
+                number=42,
+                labels=("status:queued",),
+                body="```yaml\nsubtask_id: task\nfootprint: [a.py]\n```\n",
+            )
+        }
+    )
+    noncanonical_pr = PrRecord(
+        number=14,
+        head_ref="fix/resume-work",
+        changed_files=(),
+        base_ref="main",
+        state="OPEN",
+        is_cross_repository=False,
+        closes_issue_numbers=(42,),
+        head_sha="a" * 40,
+    )
+    with (
+        patch.object(forge, "list_open_prs", return_value=[noncanonical_pr]),
+        patch.object(service, "_perform_git_fetch", return_value=None),
+    ):
+        outcome = claim_task(
+            ClaimRequest(issue_number=42, state_path=claim_env["state_path"]),
+            forge=forge,
+            cwd=claim_env["repo_root"],
+            default_base="main",
+        )
+    assert outcome.success, outcome.failure
+    assert outcome.branch == "fix/resume-work"
+    assert outcome.existing_pr_number == 14
+    state = load_run_state(claim_env["state_path"])
+    assert state.active_worktrees["42"].core.branch == "fix/resume-work"
