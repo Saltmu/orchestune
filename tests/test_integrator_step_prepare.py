@@ -430,6 +430,8 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
         from orchestune.integrator.semantic_claim import (
             ClaimResult,
             ClaimStatus,
+            PushResult,
+            PushStatus,
             SemanticClaim,
         )
 
@@ -445,6 +447,12 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
             attempt_cleanup,
             "acquire_semantic_claim",
             lambda *a, **kw: ClaimResult(ClaimStatus.ACQUIRED, claim_obj),
+        )
+
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "renew_semantic_claim",
+            lambda *a, **kw: PushResult(PushStatus.PUSHED, claim_obj),
         )
         monkeypatch.setattr(
             attempt_cleanup,
@@ -529,6 +537,8 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
         from orchestune.integrator.semantic_claim import (
             ClaimResult,
             ClaimStatus,
+            PushResult,
+            PushStatus,
             SemanticClaim,
         )
 
@@ -544,6 +554,12 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
             attempt_cleanup,
             "acquire_semantic_claim",
             lambda *a, **kw: ClaimResult(ClaimStatus.ACQUIRED, claim_obj),
+        )
+
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "renew_semantic_claim",
+            lambda *a, **kw: PushResult(PushStatus.PUSHED, claim_obj),
         )
         monkeypatch.setattr(
             attempt_cleanup,
@@ -690,6 +706,8 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
         from orchestune.integrator.semantic_claim import (
             ClaimResult,
             ClaimStatus,
+            PushResult,
+            PushStatus,
             SemanticClaim,
         )
 
@@ -705,6 +723,12 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
             attempt_cleanup,
             "acquire_semantic_claim",
             lambda *a, **kw: ClaimResult(ClaimStatus.ACQUIRED, claim_obj),
+        )
+
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "renew_semantic_claim",
+            lambda *a, **kw: PushResult(PushStatus.PUSHED, claim_obj),
         )
         monkeypatch.setattr(
             attempt_cleanup,
@@ -926,6 +950,8 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
         from orchestune.integrator.semantic_claim import (
             ClaimResult,
             ClaimStatus,
+            PushResult,
+            PushStatus,
             SemanticClaim,
         )
 
@@ -941,6 +967,12 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
             attempt_cleanup,
             "acquire_semantic_claim",
             lambda *a, **kw: ClaimResult(ClaimStatus.ACQUIRED, claim_obj),
+        )
+
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "renew_semantic_claim",
+            lambda *a, **kw: PushResult(PushStatus.PUSHED, claim_obj),
         )
         monkeypatch.setattr(
             attempt_cleanup,
@@ -973,6 +1005,8 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
         from orchestune.integrator.semantic_claim import (
             ClaimResult,
             ClaimStatus,
+            PushResult,
+            PushStatus,
             SemanticClaim,
         )
         from orchestune.models import PrRecord
@@ -1093,3 +1127,37 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
         assert res["status"] == "no_done_tasks"
         fake_forge.close_pull_request.assert_not_called()
         assert released == [identity.attempt_id]
+
+        # 3. Revalidation raises -> claim is still released in finally.
+        fake_forge.list_comments.side_effect = None
+        fake_forge.list_comments.return_value = [
+            {
+                "body": format_semantic_review_state_marker(settled_state),
+                "user": {"login": "bot"},
+            }
+        ]
+        fake_forge.get_pull_request.side_effect = RuntimeError("transient read error")
+        released.clear()
+        res = Integrator(
+            IntegratorConfig(
+                parent_issue_number=100, apply=True, repository_root=tmp_path
+            )
+        ).run()
+        assert res["status"] == "no_done_tasks"
+        assert released == [identity.attempt_id]
+
+        # 4. Claim lost on renew before close -> stops without closing.
+        fake_forge.get_pull_request.side_effect = None
+        fake_forge.get_pull_request.return_value = pr
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "renew_semantic_claim",
+            lambda *a, **kw: PushResult(PushStatus.REJECTED, None, "lost"),
+        )
+        res = Integrator(
+            IntegratorConfig(
+                parent_issue_number=100, apply=True, repository_root=tmp_path
+            )
+        ).run()
+        assert res["status"] == "no_done_tasks"
+        fake_forge.close_pull_request.assert_not_called()

@@ -636,33 +636,75 @@ class _OrphanedCleanupRuntime:
     clock: Callable[[], datetime]
 
 
-def _acquire_and_revalidate(
+def _renew_orphaned_claim(
+    repository_root: Path,
+    claim: Any | None,
+    attempt: OpenAttempt,
+    attempt_id: str,
+    runtime: _OrphanedCleanupRuntime,
+) -> tuple[Any | None, AttemptCleanupReport | None]:
+    if claim is None:
+        return None, None
+    result = runtime.claims.renew(
+        repository_root, claim, now=runtime.clock(), ttl_seconds=_CLAIM_TTL_SECONDS
+    )
+    if result.status is not PushStatus.PUSHED or result.claim is None:
+        return (
+            None,
+            AttemptCleanupReport(
+                "pending",
+                attempt.pr_number,
+                attempt_id,
+                attempt.temp_branch,
+                detail=f"claim lost: {result.detail}",
+            ),
+        )
+    return result.claim, None
+
+
+def _run_claimed_writes(
     forge: Forge,
     repository_root: Path,
     attempt: OpenAttempt,
     attempt_id: str,
+    expected_sha: str,
+    claim: Any | None,
     runtime: _OrphanedCleanupRuntime,
-) -> tuple[Any | None, str, AttemptCleanupReport | None]:
-    assert attempt.state is not None
-    claim, claim_hold = _acquire_orphaned_claim(
-        repository_root, attempt.state, runtime.claims, runtime.holder, runtime.clock
+    *,
+    already_closed: bool,
+) -> tuple[Any | None, AttemptCleanupReport]:
+    claim, renew_hold = _renew_orphaned_claim(
+        repository_root, claim, attempt, attempt_id, runtime
     )
-    if claim_hold is not None:
-        return (
-            None,
-            "",
-            AttemptCleanupReport(
-                claim_hold.status,
-                attempt.pr_number,
-                attempt_id,
-                attempt.temp_branch,
-                detail=claim_hold.detail,
-            ),
-        )
-    expected_sha, reval_hold = _revalidate_claimed_attempt(
-        forge, attempt, attempt.state, runtime.operation_settled
+    if renew_hold is not None:
+        return claim, renew_hold
+    hold = _close_orphaned_pr(forge, attempt, attempt_id, already_closed=already_closed)
+    if hold is not None:
+        return claim, hold
+    claim, renew_hold = _renew_orphaned_claim(
+        repository_root, claim, attempt, attempt_id, runtime
     )
-    return claim, expected_sha, reval_hold
+    if renew_hold is not None:
+        return claim, renew_hold
+    return claim, _delete_orphaned_branch(
+        repository_root, attempt, attempt_id, expected_sha, runtime.delete_ref
+    )
+
+
+def _cleanup_failure_report(
+    attempt: OpenAttempt, attempt_id: str, error: Exception
+) -> AttemptCleanupReport:
+    print(
+        f"Warning: Failed to clean up orphaned integration PR #{attempt.pr_number}: {error}",
+        file=sys.stderr,
+    )
+    return AttemptCleanupReport(
+        "failed",
+        attempt.pr_number,
+        attempt_id,
+        attempt.temp_branch,
+        detail=f"{type(error).__name__}: {error}",
+    )
 
 
 def _execute_orphaned_cleanup(
@@ -678,33 +720,35 @@ def _execute_orphaned_cleanup(
     claim: Any | None = None
     try:
         if attempt.state is not None:
-            claim, expected_sha, hold = _acquire_and_revalidate(
-                forge, repository_root, attempt, attempt_id, runtime
+            claim, hold = _acquire_orphaned_claim(
+                repository_root,
+                attempt.state,
+                runtime.claims,
+                runtime.holder,
+                runtime.clock,
             )
             if hold is not None:
                 return hold
-        hold = _close_orphaned_pr(
-            forge, attempt, attempt_id, already_closed=already_closed
+            expected_sha, hold = _revalidate_claimed_attempt(
+                forge, attempt, attempt.state, runtime.operation_settled
+            )
+            if hold is not None:
+                return hold
+        claim, report = _run_claimed_writes(
+            forge,
+            repository_root,
+            attempt,
+            attempt_id,
+            expected_sha,
+            claim,
+            runtime,
+            already_closed=already_closed,
         )
-        if hold is not None:
-            return hold
-        return _delete_orphaned_branch(
-            repository_root, attempt, attempt_id, expected_sha, runtime.delete_ref
-        )
+        return report
     except ForgeAuthError:
         raise
     except Exception as error:  # noqa: BLE001 - boundary: convert cleanup failure into a retryable report
-        print(
-            f"Warning: Failed to clean up orphaned integration PR #{attempt.pr_number}: {error}",
-            file=sys.stderr,
-        )
-        return AttemptCleanupReport(
-            "failed",
-            attempt.pr_number,
-            attempt_id,
-            attempt.temp_branch,
-            detail=f"{type(error).__name__}: {error}",
-        )
+        return _cleanup_failure_report(attempt, attempt_id, error)
     finally:
         _release_orphaned_claim(
             repository_root, claim, attempt_id, runtime.claims, runtime.clock
