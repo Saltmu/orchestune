@@ -11,13 +11,16 @@ from unittest.mock import patch
 
 import pytest
 
+import orchestune.dispatch.phase.rebase as phase_rebase
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.run import run_dispatch_cycle
+from orchestune.dispatch.gc import zombies
 from orchestune.ledger.run_state import (
     RunState,
     load_run_state,
 )
 from tests.dispatch_gc_test_support import _issue
+from tests.dispatch_io_ports_support import FakeGcRuntimePorts, FakeGitBranchPort
 from tests.dispatch_test_support import flat_active_worktree
 from tests.dispatch_test_support import save_locked_run_state as save_run_state
 
@@ -55,12 +58,14 @@ class TestGC:
         )
         save_run_state(run_state, config.run_state_path)
 
+        ports = FakeGcRuntimePorts()
+
         with (
             patch.object(fake_forge, "list_issues_by_label") as mock_list,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch.object(fake_forge, "list_open_prs", return_value=[]),
             # 完了判定によるdirty-worktree保留とは分離し、GC回収自体を検証する。
@@ -74,11 +79,7 @@ class TestGC:
                 autospec=True,
                 return_value=[],
             ),
-            patch(
-                "orchestune.dispatch.gc.zombies.is_process_alive",
-                autospec=True,
-                return_value=False,
-            ),
+            patch.object(zombies, "is_process_alive", ports.is_process_alive),
             patch(
                 "orchestune.dispatch.execution_repair.is_process_alive",
                 autospec=True,
@@ -87,9 +88,7 @@ class TestGC:
             patch.object(fake_forge, "add_label") as mock_add_label,
             patch.object(fake_forge, "remove_label") as mock_remove_label,
             patch.object(fake_forge, "add_comment") as mock_add_comment,
-            patch(
-                "orchestune.dispatch.gc.zombies.remove_worktree", autospec=True
-            ) as mock_remove_wt,
+            patch.object(zombies, "remove_worktree", ports.remove_worktree),
             patch("orchestune.dispatch.worktree.subprocess.run") as mock_run,
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -111,7 +110,7 @@ class TestGC:
         assert any("add" in cmd for cmd in git_calls)
         assert any("commit" in cmd for cmd in git_calls)
 
-        mock_remove_wt.assert_called_once_with(str(wt_path))
+        assert [r["worktree_path"] for r in ports.removed_worktrees] == [str(wt_path)]
         mock_remove_label.assert_called_with(1, "status:in-progress")
         mock_add_label.assert_called_with(1, "status:queued")
         mock_add_comment.assert_called_once()
@@ -148,13 +147,14 @@ class TestGC:
             }
         )
         save_run_state(run_state, config.run_state_path)
+        ports = FakeGcRuntimePorts()
 
         with (
             patch.object(fake_forge, "list_issues_by_label") as mock_list,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch.object(fake_forge, "list_open_prs", return_value=[]),
             # 完了判定によるdirty-worktree保留とは分離し、GC回収自体を検証する。
@@ -168,11 +168,7 @@ class TestGC:
                 autospec=True,
                 return_value=[],
             ),
-            patch(
-                "orchestune.dispatch.gc.zombies.is_process_alive",
-                autospec=True,
-                return_value=False,
-            ),
+            patch.object(zombies, "is_process_alive", ports.is_process_alive),
             patch(
                 "orchestune.dispatch.execution_repair.is_process_alive",
                 autospec=True,
@@ -181,9 +177,7 @@ class TestGC:
             patch.object(fake_forge, "add_label") as mock_add_label,
             patch.object(fake_forge, "remove_label") as mock_remove_label,
             patch.object(fake_forge, "add_comment") as mock_add_comment,
-            patch(
-                "orchestune.dispatch.gc.zombies.remove_worktree", autospec=True
-            ) as mock_remove_wt,
+            patch.object(zombies, "remove_worktree", ports.remove_worktree),
             patch("orchestune.dispatch.worktree.subprocess.run") as mock_run,
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -195,7 +189,7 @@ class TestGC:
 
             run_dispatch_cycle(config)
 
-        mock_remove_wt.assert_called_once_with(str(wt_path))
+        assert [r["worktree_path"] for r in ports.removed_worktrees] == [str(wt_path)]
         mock_remove_label.assert_called_with(1, "status:in-progress")
         mock_add_label.assert_called_with(1, "status:queued")
         mock_add_comment.assert_called_once()
@@ -232,13 +226,14 @@ class TestGC:
             }
         )
         save_run_state(run_state, config.run_state_path)
+        ports = FakeGcRuntimePorts()
 
         with (
             patch.object(fake_forge, "list_issues_by_label") as mock_list,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch.object(fake_forge, "list_open_prs", return_value=[]),
             patch(
@@ -246,11 +241,7 @@ class TestGC:
                 autospec=True,
                 return_value=False,
             ),
-            patch(
-                "orchestune.dispatch.gc.zombies.is_process_alive",
-                autospec=True,
-                return_value=False,
-            ),
+            patch.object(zombies, "is_process_alive", ports.is_process_alive),
             patch(
                 "orchestune.dispatch.execution_repair.is_process_alive",
                 autospec=True,
@@ -259,9 +250,7 @@ class TestGC:
             patch.object(fake_forge, "add_label") as mock_add_label,
             patch.object(fake_forge, "remove_label") as mock_remove_label,
             patch.object(fake_forge, "add_comment") as mock_add_comment,
-            patch(
-                "orchestune.dispatch.gc.zombies.remove_worktree", autospec=True
-            ) as mock_remove_wt,
+            patch.object(zombies, "remove_worktree", ports.remove_worktree),
             patch("orchestune.dispatch.worktree.subprocess.run") as mock_run,
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -273,7 +262,7 @@ class TestGC:
 
             run_dispatch_cycle(config)
 
-        mock_remove_wt.assert_not_called()
+        assert ports.removed_worktrees == []
         mock_remove_label.assert_not_called()
         mock_add_label.assert_not_called()
         mock_add_comment.assert_not_called()
@@ -313,13 +302,14 @@ class TestGC:
             }
         )
         save_run_state(run_state, config.run_state_path)
+        ports = FakeGcRuntimePorts(alive_pids={4_212_345})
 
         with (
             patch.object(fake_forge, "list_issues_by_label") as mock_list,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch.object(fake_forge, "list_open_prs", return_value=[]),
             patch(
@@ -327,11 +317,7 @@ class TestGC:
                 autospec=True,
                 return_value=False,
             ),
-            patch(
-                "orchestune.dispatch.gc.zombies.is_process_alive",
-                autospec=True,
-                return_value=True,
-            ),
+            patch.object(zombies, "is_process_alive", ports.is_process_alive),
             patch(
                 "orchestune.dispatch.execution_repair.is_process_alive",
                 autospec=True,
@@ -340,9 +326,7 @@ class TestGC:
             patch.object(fake_forge, "add_label") as mock_add_label,
             patch.object(fake_forge, "remove_label") as mock_remove_label,
             patch.object(fake_forge, "add_comment") as mock_add_comment,
-            patch(
-                "orchestune.dispatch.gc.zombies.remove_worktree", autospec=True
-            ) as mock_remove_wt,
+            patch.object(zombies, "remove_worktree", ports.remove_worktree),
             patch("orchestune.dispatch.worktree.subprocess.run") as mock_run,
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -354,7 +338,7 @@ class TestGC:
 
             run_dispatch_cycle(config)
 
-        mock_remove_wt.assert_called_once_with(str(wt_path))
+        assert [r["worktree_path"] for r in ports.removed_worktrees] == [str(wt_path)]
         mock_remove_label.assert_called_with(1, "status:in-progress")
         mock_add_label.assert_called_with(1, "status:queued")
         mock_add_comment.assert_called_once()
@@ -390,13 +374,14 @@ class TestGC:
             }
         )
         save_run_state(run_state, config.run_state_path)
+        ports = FakeGcRuntimePorts()
 
         with (
             patch.object(fake_forge, "list_issues_by_label") as mock_list,
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch.object(fake_forge, "list_open_prs", return_value=[]),
             # 完了判定によるdirty-worktree保留とは分離し、GC失敗時の保護を検証する。
@@ -410,11 +395,7 @@ class TestGC:
                 autospec=True,
                 return_value=[],
             ),
-            patch(
-                "orchestune.dispatch.gc.zombies.is_process_alive",
-                autospec=True,
-                return_value=False,
-            ),
+            patch.object(zombies, "is_process_alive", ports.is_process_alive),
             patch(
                 "orchestune.dispatch.execution_repair.is_process_alive",
                 autospec=True,
@@ -423,9 +404,7 @@ class TestGC:
             patch.object(fake_forge, "add_label") as mock_add_label,
             patch.object(fake_forge, "remove_label") as mock_remove_label,
             patch.object(fake_forge, "add_comment") as mock_add_comment,
-            patch(
-                "orchestune.dispatch.gc.zombies.remove_worktree", autospec=True
-            ) as mock_remove_wt,
+            patch.object(zombies, "remove_worktree", ports.remove_worktree),
             patch("orchestune.dispatch.worktree.subprocess.run") as mock_run,
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -439,7 +418,7 @@ class TestGC:
 
             run_dispatch_cycle(config)
 
-        mock_remove_wt.assert_not_called()
+        assert ports.removed_worktrees == []
         mock_remove_label.assert_not_called()
         mock_add_label.assert_not_called()
         mock_add_comment.assert_called_once()

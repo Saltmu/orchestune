@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+import orchestune.dispatch.phase.rebase as phase_rebase
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.run import run_dispatch_cycle
 from orchestune.dispatch.targets import DispatchHandle, DispatchTarget
@@ -485,12 +486,14 @@ def test_closed_loop_flow():
 
     # Git operations remain patched because they are not Forge methods.
     patches = [
-        patch(
-            "orchestune.dispatch.phase.rebase.list_remote_branches",
+        patch.object(
+            phase_rebase,
+            "list_remote_branches",
             dummy_github.list_remote_branches,
         ),
-        patch(
-            "orchestune.dispatch.phase.rebase.branch_changed_files",
+        patch.object(
+            phase_rebase,
+            "branch_changed_files",
             dummy_github.branch_changed_files,
         ),
     ]
@@ -739,12 +742,14 @@ def test_closed_loop_dag_recomputation_serialization():
 
     # Git operations remain patched because they are not Forge methods.
     patches = [
-        patch(
-            "orchestune.dispatch.phase.rebase.list_remote_branches",
+        patch.object(
+            phase_rebase,
+            "list_remote_branches",
             dummy_github.list_remote_branches,
         ),
-        patch(
-            "orchestune.dispatch.phase.rebase.branch_changed_files",
+        patch.object(
+            phase_rebase,
+            "branch_changed_files",
             dummy_github.branch_changed_files,
         ),
     ]

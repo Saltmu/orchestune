@@ -164,9 +164,9 @@ def test_moved_child_tip_is_not_labeled_or_closed(fake_forge, tmp_path: Path):
     )
 
     with (
-        patch("orchestune.integrator.steps.run_git", autospec=True),
+        patch("orchestune.integrator.automerge_step.run_git", autospec=True),
         patch(
-            "orchestune.integrator.steps.delete_remote_branch_if_matches",
+            "orchestune.integrator.automerge_step.delete_remote_branch_if_matches",
             autospec=True,
             return_value=ConditionalBranchDeletionResult.TIP_MISMATCH,
         ) as conditional_delete,
@@ -207,12 +207,12 @@ def test_fallback_receipt_finalizes_without_deleting_either_branch(
 
     with (
         patch(
-            "orchestune.integrator.steps.ensure_integration_receipt",
+            "orchestune.integrator.automerge_step.ensure_integration_receipt",
             autospec=True,
             return_value=True,
         ),
         patch(
-            "orchestune.integrator.steps.delete_remote_branch_if_matches",
+            "orchestune.integrator.automerge_step.delete_remote_branch_if_matches",
             autospec=True,
         ) as conditional_delete,
     ):
@@ -724,9 +724,9 @@ def test_denied_deletion_in_the_merge_cycle_is_counted_and_not_finalized(
     )
 
     with (
-        patch("orchestune.integrator.steps.run_git", autospec=True),
+        patch("orchestune.integrator.automerge_step.run_git", autospec=True),
         patch(
-            "orchestune.integrator.steps.delete_remote_branch_if_matches",
+            "orchestune.integrator.automerge_step.delete_remote_branch_if_matches",
             autospec=True,
             return_value=ConditionalBranchDeletionResult.DENIED,
         ),
@@ -818,8 +818,8 @@ def test_batch_child_branch_deletion_partial_denied_does_not_rollback_other_dele
 ):
     from unittest.mock import MagicMock
 
+    from orchestune.integrator import automerge_step as integrator_steps
     from orchestune.integrator import step_preflight
-    from orchestune.integrator import steps as integrator_steps
 
     tasks = [
         make_task(1, subtask_id="t1", status_labels=("status:done",)),
@@ -893,8 +893,8 @@ def test_batch_child_branch_deletion_already_absent_counts_as_finalized(
 ):
     from unittest.mock import MagicMock
 
+    from orchestune.integrator import automerge_step as integrator_steps
     from orchestune.integrator import step_preflight
-    from orchestune.integrator import steps as integrator_steps
 
     tasks = [
         make_task(1, subtask_id="t1", status_labels=("status:done",)),

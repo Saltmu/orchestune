@@ -19,6 +19,7 @@ from orchestune.consistency.models import (
     RepairStatus,
 )
 from orchestune.consistency.repairs.execution import COMMAND_RECLAIM
+from orchestune.dispatch import execution_repair
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.gc.zombies import (
     ZombieOrTimeoutReclaim,
@@ -30,6 +31,7 @@ from tests.dispatch_gc_test_support import _active, _task
 from tests.dispatch_gc_test_support import (
     decide_gc_reclaims as _decide_zombie_or_timeout_reclaims,
 )
+from tests.dispatch_io_ports_support import FakeGcRuntimePorts
 
 pytestmark = pytest.mark.integration
 
@@ -76,31 +78,26 @@ class TestApplyZombieOrTimeoutReclaim:
             forge=fake_forge,
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value=None,
-            ) as backup,
-            patch(
-                "orchestune.dispatch.gc.zombies.remove_worktree", autospec=True
-            ) as remove,
-            patch(
-                "orchestune.dispatch.execution_repair.is_process_alive",
-                autospec=True,
-                return_value=False,
-            ),
+        ports = FakeGcRuntimePorts()
+
+        with patch(
+            "orchestune.dispatch.execution_repair.is_process_alive",
+            autospec=True,
+            return_value=False,
         ):
             result = execute_reclaim_repair_command(
                 command,
                 run_state,
                 reclaim,
                 config,
+                ports=ports,
             )
 
         assert result.status is RepairStatus.APPLIED
-        backup.assert_called_once()
-        remove.assert_called_once_with(active.core.worktree_path)
+        assert len(ports.backup_calls) == 1
+        assert [r["worktree_path"] for r in ports.removed_worktrees] == [
+            active.core.worktree_path
+        ]
         assert run_state.active_worktrees == {}
 
     def test_typed_reclaim_command_defers_after_active_execution_changes(
@@ -288,25 +285,23 @@ class TestApplyZombieOrTimeoutReclaim:
             forge=fake_forge,
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value=None,
-            ) as mock_backup,
-            patch("orchestune.dispatch.gc.zombies.os.kill") as mock_kill,
-            patch(
-                "orchestune.dispatch.gc.zombies.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
-            event = _apply_zombie_or_timeout_reclaim(run_state, reclaim, config)
+        ports = FakeGcRuntimePorts()
 
-        mock_backup.assert_called_once_with(
-            active.core.worktree_path,
-            "WIP: backup by Orchestune GC (process disappeared)",
-        )
+        with patch("orchestune.dispatch.gc.zombies.os.kill") as mock_kill:
+            event = _apply_zombie_or_timeout_reclaim(
+                run_state, reclaim, config, ports=ports
+            )
+
+        assert ports.backup_calls == [
+            (
+                active.core.worktree_path,
+                "WIP: backup by Orchestune GC (process disappeared)",
+            )
+        ]
         mock_kill.assert_not_called()
-        mock_remove_worktree.assert_called_once_with(active.core.worktree_path)
+        assert [r["worktree_path"] for r in ports.removed_worktrees] == [
+            active.core.worktree_path
+        ]
         fake_forge.remove_label.assert_called_once_with(280, "status:in-progress")
         fake_forge.add_label.assert_called_once_with(280, "status:queued")
         fake_forge.add_comment.assert_called_once()
@@ -342,17 +337,10 @@ class TestApplyZombieOrTimeoutReclaim:
         fake_forge.add_label.side_effect = lambda issue, label: call_order.append(
             ("add", label)
         )
+        ports = FakeGcRuntimePorts()
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value=None,
-            ),
-            patch("orchestune.dispatch.gc.zombies.os.kill"),
-            patch("orchestune.dispatch.gc.zombies.remove_worktree", autospec=True),
-        ):
-            _apply_zombie_or_timeout_reclaim(run_state, reclaim, config)
+        with patch("orchestune.dispatch.gc.zombies.os.kill"):
+            _apply_zombie_or_timeout_reclaim(run_state, reclaim, config, ports=ports)
 
         assert call_order == [
             ("add", "status:queued"),
@@ -376,17 +364,10 @@ class TestApplyZombieOrTimeoutReclaim:
             apply=True,
             forge=fake_forge,
         )
+        ports = FakeGcRuntimePorts()
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value=None,
-            ),
-            patch("orchestune.dispatch.gc.zombies.os.kill"),
-            patch("orchestune.dispatch.gc.zombies.remove_worktree", autospec=True),
-        ):
-            _apply_zombie_or_timeout_reclaim(run_state, reclaim, config)
+        with patch("orchestune.dispatch.gc.zombies.os.kill"):
+            _apply_zombie_or_timeout_reclaim(run_state, reclaim, config, ports=ports)
 
         fake_forge.add_label.assert_called_once_with(280, "status:queued")
         fake_forge.remove_label.assert_any_call(280, "status:in-progress")
@@ -410,17 +391,12 @@ class TestApplyZombieOrTimeoutReclaim:
             apply=True,
             forge=fake_forge,
         )
+        ports = FakeGcRuntimePorts()
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value=None,
-            ),
-            patch("orchestune.dispatch.gc.zombies.os.kill"),
-            patch("orchestune.dispatch.gc.zombies.remove_worktree", autospec=True),
-        ):
-            event = _apply_zombie_or_timeout_reclaim(run_state, reclaim, config)
+        with patch("orchestune.dispatch.gc.zombies.os.kill"):
+            event = _apply_zombie_or_timeout_reclaim(
+                run_state, reclaim, config, ports=ports
+            )
 
         fake_forge.add_label.assert_not_called()
         fake_forge.remove_label.assert_not_called()
@@ -441,17 +417,10 @@ class TestApplyZombieOrTimeoutReclaim:
             apply=True,
             forge=fake_forge,
         )
+        ports = FakeGcRuntimePorts()
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value=None,
-            ),
-            patch("orchestune.dispatch.gc.zombies.os.kill") as mock_kill,
-            patch("orchestune.dispatch.gc.zombies.remove_worktree", autospec=True),
-        ):
-            _apply_zombie_or_timeout_reclaim(run_state, reclaim, config)
+        with patch("orchestune.dispatch.gc.zombies.os.kill") as mock_kill:
+            _apply_zombie_or_timeout_reclaim(run_state, reclaim, config, ports=ports)
 
         mock_kill.assert_called_once_with(4_200_111, 9)
 
@@ -480,20 +449,15 @@ class TestApplyZombieOrTimeoutReclaim:
         def fake_kill(pid, sig):
             call_order.append("kill")
 
-        def fake_backup(worktree_path, message):
-            call_order.append("backup")
-            return None
+        class _RecordingPorts(FakeGcRuntimePorts):
+            def backup_wip_commit(self, worktree_path, commit_message):
+                call_order.append("backup")
+                return super().backup_wip_commit(worktree_path, commit_message)
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                side_effect=fake_backup,
-            ),
-            patch("orchestune.dispatch.gc.zombies.os.kill", side_effect=fake_kill),
-            patch("orchestune.dispatch.gc.zombies.remove_worktree", autospec=True),
-        ):
-            _apply_zombie_or_timeout_reclaim(run_state, reclaim, config)
+        ports = _RecordingPorts()
+
+        with patch("orchestune.dispatch.gc.zombies.os.kill", side_effect=fake_kill):
+            _apply_zombie_or_timeout_reclaim(run_state, reclaim, config, ports=ports)
 
         assert call_order == ["kill", "backup"]
 
@@ -513,16 +477,10 @@ class TestApplyZombieOrTimeoutReclaim:
             forge=fake_forge,
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value=None,
-            ),
-            patch("orchestune.dispatch.gc.zombies.os.kill") as mock_kill,
-            patch("orchestune.dispatch.gc.zombies.remove_worktree", autospec=True),
-        ):
-            _apply_zombie_or_timeout_reclaim(run_state, reclaim, config)
+        ports = FakeGcRuntimePorts()
+
+        with patch("orchestune.dispatch.gc.zombies.os.kill") as mock_kill:
+            _apply_zombie_or_timeout_reclaim(run_state, reclaim, config, ports=ports)
 
         mock_kill.assert_not_called()
 
@@ -539,17 +497,10 @@ class TestApplyZombieOrTimeoutReclaim:
             apply=True,
             forge=fake_forge,
         )
+        ports = FakeGcRuntimePorts()
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value=None,
-            ),
-            patch("orchestune.dispatch.gc.zombies.os.kill") as mock_kill,
-            patch("orchestune.dispatch.gc.zombies.remove_worktree", autospec=True),
-        ):
-            _apply_zombie_or_timeout_reclaim(run_state, reclaim, config)
+        with patch("orchestune.dispatch.gc.zombies.os.kill") as mock_kill:
+            _apply_zombie_or_timeout_reclaim(run_state, reclaim, config, ports=ports)
 
         mock_kill.assert_not_called()
 
@@ -566,23 +517,16 @@ class TestApplyZombieOrTimeoutReclaim:
             apply=True,
             forge=fake_forge,
         )
+        ports = FakeGcRuntimePorts()
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value=None,
-            ),
-            patch(
-                "orchestune.dispatch.gc.zombies.os.kill", side_effect=Exception("boom")
-            ),
-            patch(
-                "orchestune.dispatch.gc.zombies.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
+        with patch(
+            "orchestune.dispatch.gc.zombies.os.kill", side_effect=Exception("boom")
         ):
-            event = _apply_zombie_or_timeout_reclaim(run_state, reclaim, config)
+            event = _apply_zombie_or_timeout_reclaim(
+                run_state, reclaim, config, ports=ports
+            )
 
-        mock_remove_worktree.assert_called_once()
+        assert len(ports.removed_worktrees) == 1
         fake_forge.remove_label.assert_called_once()
         fake_forge.add_label.assert_called_once()
         fake_forge.add_comment.assert_called_once()
@@ -602,19 +546,14 @@ class TestApplyZombieOrTimeoutReclaim:
             apply=True,
             forge=fake_forge,
         )
+        ports = FakeGcRuntimePorts()
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit", autospec=True
-            ) as mock_backup,
-            patch(
-                "orchestune.dispatch.gc.zombies.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
-            event = _apply_zombie_or_timeout_reclaim(run_state, reclaim, config)
+        event = _apply_zombie_or_timeout_reclaim(
+            run_state, reclaim, config, ports=ports
+        )
 
-        mock_backup.assert_not_called()
-        mock_remove_worktree.assert_not_called()
+        assert ports.backup_calls == []
+        assert ports.removed_worktrees == []
         fake_forge.remove_label.assert_called_once_with(280, "status:in-progress")
         fake_forge.add_label.assert_called_once_with(280, "status:queued")
         assert (
@@ -635,19 +574,12 @@ class TestApplyZombieOrTimeoutReclaim:
             apply=True,
             forge=fake_forge,
         )
+        ports = FakeGcRuntimePorts(backup_errors={str(tmp_path): "git commit failed"})
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value="git commit failed",
-            ),
-            patch("orchestune.dispatch.gc.zombies.os.kill") as mock_kill,
-            patch(
-                "orchestune.dispatch.gc.zombies.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
-            event = _apply_zombie_or_timeout_reclaim(run_state, reclaim, config)
+        with patch("orchestune.dispatch.gc.zombies.os.kill") as mock_kill:
+            event = _apply_zombie_or_timeout_reclaim(
+                run_state, reclaim, config, ports=ports
+            )
 
         assert event is None
         fake_forge.add_comment.assert_called_once()
@@ -655,7 +587,7 @@ class TestApplyZombieOrTimeoutReclaim:
         fake_forge.remove_label.assert_not_called()
         fake_forge.add_label.assert_not_called()
         mock_kill.assert_not_called()
-        mock_remove_worktree.assert_not_called()
+        assert ports.removed_worktrees == []
         assert run_state.active_worktrees == {"280": active}
 
     def test_dry_run_returns_event_without_side_effects(self, tmp_path, fake_forge):
@@ -669,21 +601,16 @@ class TestApplyZombieOrTimeoutReclaim:
             apply=False,
             forge=fake_forge,
         )
+        ports = FakeGcRuntimePorts()
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit", autospec=True
-            ) as mock_backup,
-            patch("orchestune.dispatch.gc.zombies.os.kill") as mock_kill,
-            patch(
-                "orchestune.dispatch.gc.zombies.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
-            event = _apply_zombie_or_timeout_reclaim(run_state, reclaim, config)
+        with patch("orchestune.dispatch.gc.zombies.os.kill") as mock_kill:
+            event = _apply_zombie_or_timeout_reclaim(
+                run_state, reclaim, config, ports=ports
+            )
 
-        mock_backup.assert_not_called()
+        assert ports.backup_calls == []
         mock_kill.assert_not_called()
-        mock_remove_worktree.assert_not_called()
+        assert ports.removed_worktrees == []
         fake_forge.remove_label.assert_not_called()
         fake_forge.add_label.assert_not_called()
         fake_forge.add_comment.assert_not_called()
@@ -755,23 +682,18 @@ class TestApplyZombieOrTimeoutReclaim:
 
         # decideからapply実行までの間にworktreeが作成されたことを模する。
         worktree_dir.mkdir()
+        ports = FakeGcRuntimePorts()
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit",
-                autospec=True,
-                return_value=None,
-            ) as mock_backup,
-            patch(
-                "orchestune.dispatch.gc.zombies.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
-            event = _apply_zombie_or_timeout_reclaim(run_state, reclaims[0], config)
-
-        mock_backup.assert_called_once_with(
-            str(worktree_dir), "WIP: backup by Orchestune GC (timeout exceeded)"
+        event = _apply_zombie_or_timeout_reclaim(
+            run_state, reclaims[0], config, ports=ports
         )
-        mock_remove_worktree.assert_called_once_with(str(worktree_dir))
+
+        assert ports.backup_calls == [
+            (str(worktree_dir), "WIP: backup by Orchestune GC (timeout exceeded)")
+        ]
+        assert [r["worktree_path"] for r in ports.removed_worktrees] == [
+            str(worktree_dir)
+        ]
         assert event is not None
 
     def test_apply_skips_backup_when_worktree_removed_after_decide(
@@ -815,19 +737,14 @@ class TestApplyZombieOrTimeoutReclaim:
 
         # decideからapply実行までの間にworktreeが削除されたことを模する。
         worktree_dir.rmdir()
+        ports = FakeGcRuntimePorts()
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit", autospec=True
-            ) as mock_backup,
-            patch(
-                "orchestune.dispatch.gc.zombies.remove_worktree", autospec=True
-            ) as mock_remove_worktree,
-        ):
-            event = _apply_zombie_or_timeout_reclaim(run_state, reclaims[0], config)
+        event = _apply_zombie_or_timeout_reclaim(
+            run_state, reclaims[0], config, ports=ports
+        )
 
-        mock_backup.assert_not_called()
-        mock_remove_worktree.assert_not_called()
+        assert ports.backup_calls == []
+        assert ports.removed_worktrees == []
         fake_forge.remove_label.assert_called_once_with(280, "status:in-progress")
         fake_forge.add_label.assert_called_once_with(280, "status:queued")
         assert (
@@ -856,20 +773,15 @@ class TestApplyZombieOrTimeoutReclaim:
             apply=True,
             forge=fake_forge,
         )
+        ports = FakeGcRuntimePorts()
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit", autospec=True
-            ) as mock_backup,
-            patch(
-                "orchestune.dispatch.gc.zombies.remove_worktree", autospec=True
-            ) as mock_remove,
-            patch("os.kill") as mock_kill,
-        ):
-            event = _apply_zombie_or_timeout_reclaim(run_state, reclaim, config)
+        with patch("os.kill") as mock_kill:
+            event = _apply_zombie_or_timeout_reclaim(
+                run_state, reclaim, config, ports=ports
+            )
 
-        mock_backup.assert_not_called()
-        mock_remove.assert_not_called()
+        assert ports.backup_calls == []
+        assert ports.removed_worktrees == []
         mock_kill.assert_not_called()
         fake_forge.remove_label.assert_not_called()
         fake_forge.add_label.assert_not_called()
@@ -918,3 +830,44 @@ class TestApplyZombieOrTimeoutReclaim:
         assert len(sink_events) == 1
         assert sink_events[0].to_dict()["action"] == "gc_reclaim_excluded_interactive"
         assert "280" in run_state.active_worktrees
+
+    def test_execute_reclaim_repair_command_uses_injected_gc_runtime_ports(
+        self, tmp_path, fake_forge
+    ):
+        """#2299: execute_reclaim_repair_command は注入された GcRuntimePorts 経由で
+        WIP バックアップ・worktree 削除・run_state 保存を実行する。"""
+        active = _active(worktree_path=str(tmp_path))
+        run_state = RunState(active_worktrees={"280": active})
+        reclaim = self._reclaim(active, finding_codes=(LOCAL_PROCESS_DEAD,))
+        command = RepairCommand(
+            code=COMMAND_RECLAIM,
+            scope=ConsistencyScope.TASK,
+            subject_id="280",
+            idempotency_key="execution:280:reclaim",
+            parameters=(("finding_codes", (LOCAL_PROCESS_DEAD,)),),
+        )
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=tmp_path / "run_state.json",
+            apply=True,
+            forge=fake_forge,
+        )
+        ports = FakeGcRuntimePorts()
+
+        with patch.object(execution_repair, "is_process_alive", ports.is_process_alive):
+            result = execute_reclaim_repair_command(
+                command,
+                run_state,
+                reclaim,
+                config,
+                ports=ports,
+            )
+
+        assert result.status is RepairStatus.APPLIED
+        assert len(ports.backup_calls) == 1
+        assert ports.backup_calls[0][0] == str(tmp_path)
+        assert len(ports.removed_worktrees) == 1
+        assert ports.removed_worktrees[0]["worktree_path"] == str(tmp_path)
+        assert len(ports.saved_run_states) == 2
+        assert run_state.active_worktrees == {}

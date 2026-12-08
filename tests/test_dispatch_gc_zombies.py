@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.gc import zombies
 from orchestune.ledger.run_state import RunState
 from tests.dispatch_gc_test_support import _active, _task
 from tests.dispatch_gc_test_support import (
@@ -20,6 +21,7 @@ from tests.dispatch_gc_test_support import (
 from tests.dispatch_gc_test_support import (
     run_gc_reclaims as _collect_zombies_and_timeouts,
 )
+from tests.dispatch_io_ports_support import FakeGcRuntimePorts
 
 pytestmark = pytest.mark.integration
 
@@ -85,12 +87,12 @@ class TestCollectZombiesAndTimeouts:
             forge=fake_forge,
         )
 
+        ports = FakeGcRuntimePorts()
+
         with (
             patch("orchestune.dispatch.phase.gc.time.time", return_value=2_000.0),
-            patch(
-                "orchestune.dispatch.gc.zombies.backup_wip_commit", return_value=None
-            ),
-            patch("orchestune.dispatch.gc.zombies.remove_worktree") as mock_remove,
+            patch.object(zombies, "backup_wip_commit", ports.backup_wip_commit),
+            patch.object(zombies, "remove_worktree", ports.remove_worktree),
         ):
             events = _collect_zombies_and_timeouts(
                 run_state, {active.core.issue_number: task}, config
@@ -99,7 +101,7 @@ class TestCollectZombiesAndTimeouts:
         assert len(events) == 1
         assert events[0].to_dict()["reason"] == "claimed but never launched"
         assert run_state.active_worktrees == {}
-        assert mock_remove.called
+        assert len(ports.removed_worktrees) == 1
         fake_forge.remove_label.assert_called_once_with(280, "status:in-progress")
         fake_forge.add_label.assert_called_once_with(280, "status:queued")
 

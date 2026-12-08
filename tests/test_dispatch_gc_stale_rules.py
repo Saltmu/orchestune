@@ -6,6 +6,8 @@ test_dispatch_gc_completed_rule.py、エンドツーエンド統合テストは
 test_dispatch_gc_integration.py を参照。
 """
 
+import os
+from dataclasses import dataclass, field
 from unittest.mock import patch
 
 import pytest
@@ -13,6 +15,7 @@ import pytest
 from orchestune.consistency.models import RepairStatus
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.events import TaskWorktreeCompletion
+from orchestune.dispatch.gc import rule_chain
 from orchestune.dispatch.gc.rule_chain import (
     _apply_stale_active_entry_discard,
     _rule_not_needed,
@@ -21,8 +24,17 @@ from orchestune.dispatch.phase.gc import run_gc_phase
 from orchestune.ledger.run_state import RunState
 from orchestune.outcome_record import OutcomeRecord
 from tests.dispatch_gc_test_support import _active, _ctx, _task
+from tests.dispatch_io_ports_support import FakeGcRuntimePorts
 
 pytestmark = pytest.mark.integration
+
+
+@dataclass
+class _FakePortsWithKill(FakeGcRuntimePorts):
+    killed_pids: list[tuple[int, int]] = field(default_factory=list)
+
+    def kill_process(self, pid: int, sig: int) -> None:
+        self.killed_pids.append((pid, sig))
 
 
 class TestApplyStaleActiveEntryDiscard:
@@ -39,32 +51,17 @@ class TestApplyStaleActiveEntryDiscard:
             forge=fake_forge,
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain.backup_wip_commit",
-                autospec=True,
-                return_value=None,
-            ) as mock_backup,
-            patch(
-                "orchestune.dispatch.gc.rule_chain.is_process_alive",
-                autospec=True,
-                return_value=True,
-            ),
-            patch("orchestune.dispatch.gc.rule_chain.os.kill") as mock_kill,
-            patch(
-                "orchestune.dispatch.gc.rule_chain.remove_worktree", autospec=True
-            ) as mock_remove,
-        ):
-            discarded = _apply_stale_active_entry_discard(
-                run_state, "280", active, "test reason", config
-            )
+        ports = _FakePortsWithKill(alive_pids={4_212_345})
+        discarded = _apply_stale_active_entry_discard(
+            run_state, "280", active, "test reason", config, ports=ports
+        )
 
         assert discarded is True
-        mock_backup.assert_called_once_with(
-            str(tmp_path), "WIP: backup by Orchestune GC (stale active entry)"
-        )
-        mock_kill.assert_called_once_with(4_212_345, 9)
-        mock_remove.assert_called_once_with(str(tmp_path))
+        assert ports.backup_calls == [
+            (str(tmp_path), "WIP: backup by Orchestune GC (stale active entry)")
+        ]
+        assert ports.killed_pids == [(4_212_345, 9)]
+        assert [r["worktree_path"] for r in ports.removed_worktrees] == [str(tmp_path)]
         assert run_state.active_worktrees == {}
 
     def test_dead_process_skips_kill_but_still_removes_worktree(
@@ -79,29 +76,14 @@ class TestApplyStaleActiveEntryDiscard:
             forge=fake_forge,
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain.backup_wip_commit",
-                autospec=True,
-                return_value=None,
-            ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain.is_process_alive",
-                autospec=True,
-                return_value=False,
-            ),
-            patch("orchestune.dispatch.gc.rule_chain.os.kill") as mock_kill,
-            patch(
-                "orchestune.dispatch.gc.rule_chain.remove_worktree", autospec=True
-            ) as mock_remove,
-        ):
-            discarded = _apply_stale_active_entry_discard(
-                run_state, "280", active, "test reason", config
-            )
+        ports = _FakePortsWithKill()
+        discarded = _apply_stale_active_entry_discard(
+            run_state, "280", active, "test reason", config, ports=ports
+        )
 
         assert discarded is True
-        mock_kill.assert_not_called()
-        mock_remove.assert_called_once_with(str(tmp_path))
+        assert ports.killed_pids == []
+        assert [r["worktree_path"] for r in ports.removed_worktrees] == [str(tmp_path)]
         assert run_state.active_worktrees == {}
 
     def test_missing_worktree_skips_backup_and_removal(self, tmp_path, fake_forge):
@@ -114,29 +96,16 @@ class TestApplyStaleActiveEntryDiscard:
             forge=fake_forge,
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain.backup_wip_commit", autospec=True
-            ) as mock_backup,
-            patch(
-                "orchestune.dispatch.gc.rule_chain.is_process_alive",
-                autospec=True,
-                return_value=True,
-            ),
-            patch("orchestune.dispatch.gc.rule_chain.os.kill") as mock_kill,
-            patch(
-                "orchestune.dispatch.gc.rule_chain.remove_worktree", autospec=True
-            ) as mock_remove,
-        ):
-            discarded = _apply_stale_active_entry_discard(
-                run_state, "280", active, "test reason", config
-            )
+        ports = _FakePortsWithKill(alive_pids={4_212_345})
+        discarded = _apply_stale_active_entry_discard(
+            run_state, "280", active, "test reason", config, ports=ports
+        )
 
         assert discarded is True
-        mock_backup.assert_not_called()
-        mock_remove.assert_not_called()
+        assert ports.backup_calls == []
+        assert ports.removed_worktrees == []
         # プロセスが生存中なら、worktreeの有無に関わらず停止は行う。
-        mock_kill.assert_called_once_with(4_212_345, 9)
+        assert ports.killed_pids == [(4_212_345, 9)]
         assert run_state.active_worktrees == {}
 
     def test_backup_failure_skips_discard_and_preserves_entry(
@@ -151,29 +120,17 @@ class TestApplyStaleActiveEntryDiscard:
             forge=fake_forge,
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain.backup_wip_commit",
-                autospec=True,
-                return_value="fatal: unable to write new index file",
-            ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain.is_process_alive",
-                autospec=True,
-                return_value=True,
-            ),
-            patch("orchestune.dispatch.gc.rule_chain.os.kill") as mock_kill,
-            patch(
-                "orchestune.dispatch.gc.rule_chain.remove_worktree", autospec=True
-            ) as mock_remove,
-        ):
-            discarded = _apply_stale_active_entry_discard(
-                run_state, "280", active, "test reason", config
-            )
+        ports = _FakePortsWithKill(
+            alive_pids={4_212_345},
+            backup_errors={str(tmp_path): "fatal: unable to write new index file"},
+        )
+        discarded = _apply_stale_active_entry_discard(
+            run_state, "280", active, "test reason", config, ports=ports
+        )
 
         assert discarded is False
-        mock_kill.assert_not_called()
-        mock_remove.assert_not_called()
+        assert ports.killed_pids == []
+        assert ports.removed_worktrees == []
         fake_forge.add_comment.assert_called_once()
         assert "test reason" in fake_forge.add_comment.call_args.args[1]
         # バックアップ失敗時は帳簿を温存し、次サイクルでの再試行に委ねる。
@@ -189,23 +146,15 @@ class TestApplyStaleActiveEntryDiscard:
             forge=fake_forge,
         )
 
-        with (
-            patch(
-                "orchestune.dispatch.gc.rule_chain.backup_wip_commit", autospec=True
-            ) as mock_backup,
-            patch("orchestune.dispatch.gc.rule_chain.os.kill") as mock_kill,
-            patch(
-                "orchestune.dispatch.gc.rule_chain.remove_worktree", autospec=True
-            ) as mock_remove,
-        ):
-            discarded = _apply_stale_active_entry_discard(
-                run_state, "280", active, "test reason", config
-            )
+        ports = _FakePortsWithKill(alive_pids={4_212_345})
+        discarded = _apply_stale_active_entry_discard(
+            run_state, "280", active, "test reason", config, ports=ports
+        )
 
         assert discarded is True
-        mock_backup.assert_not_called()
-        mock_kill.assert_not_called()
-        mock_remove.assert_not_called()
+        assert ports.backup_calls == []
+        assert ports.killed_pids == []
+        assert ports.removed_worktrees == []
         assert run_state.active_worktrees == {"280": active}
 
 
@@ -234,20 +183,14 @@ class TestSupervisorOwnedStaleEntry:
                 autospec=True,
                 return_value=True,
             ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain.backup_wip_commit",
-                autospec=True,
-                return_value=None,
+            patch.object(
+                rule_chain, "backup_wip_commit", autospec=True, return_value=None
             ),
-            patch(
-                "orchestune.dispatch.gc.rule_chain.is_process_alive",
-                autospec=True,
-                return_value=True,
+            patch.object(
+                rule_chain, "is_process_alive", autospec=True, return_value=True
             ),
-            patch("orchestune.dispatch.gc.rule_chain.os.kill") as kill,
-            patch(
-                "orchestune.dispatch.gc.rule_chain.remove_worktree", autospec=True
-            ) as remove,
+            patch.object(os, "kill") as kill,
+            patch.object(rule_chain, "remove_worktree", autospec=True) as remove,
         ):
             outcome = run_gc_phase(
                 run_state, {280: task}, config, [], open_prs=[], now=1_000.0
@@ -262,7 +205,8 @@ class TestSupervisorOwnedStaleEntry:
         ]
         assert run_state.active_worktrees == {}
         kill.assert_called_once_with(4_212_345, 9)
-        remove.assert_called_once_with(str(worktree))
+        remove.assert_called_once()
+        assert remove.call_args.args == (str(worktree),)
 
     def test_live_in_progress_label_cancels_stale_cleanup(self, tmp_path, fake_forge):
         active = _active(worktree_path=str(tmp_path / "active"), pid=4_212_345)
@@ -290,10 +234,8 @@ class TestSupervisorOwnedStaleEntry:
                 autospec=True,
                 return_value=True,
             ),
-            patch("orchestune.dispatch.gc.rule_chain.os.kill") as kill,
-            patch(
-                "orchestune.dispatch.gc.rule_chain.remove_worktree", autospec=True
-            ) as remove,
+            patch.object(os, "kill") as kill,
+            patch.object(rule_chain, "remove_worktree", autospec=True) as remove,
         ):
             outcome = run_gc_phase(
                 run_state,
@@ -339,10 +281,8 @@ class TestSupervisorOwnedStaleEntry:
                 autospec=True,
                 return_value=True,
             ),
-            patch("orchestune.dispatch.gc.rule_chain.os.kill") as kill,
-            patch(
-                "orchestune.dispatch.gc.rule_chain.remove_worktree", autospec=True
-            ) as remove,
+            patch.object(os, "kill") as kill,
+            patch.object(rule_chain, "remove_worktree", autospec=True) as remove,
         ):
             outcome = run_gc_phase(
                 run_state,
@@ -391,17 +331,18 @@ class TestRuleNotNeededOutcomeStaleness:
             }
         ]
 
-        with patch(
-            "orchestune.dispatch.gc.rule_chain._finalize_not_needed_worktree",
-            autospec=True,
-            return_value=TaskWorktreeCompletion(
+        outcome = _rule_not_needed(
+            ctx,
+            "280",
+            active,
+            task,
+            finalize_not_needed_fn=lambda *_args, **_kwargs: TaskWorktreeCompletion(
                 issue_number=280,
                 subtask_id=task.subtask_id,
                 worktree_path=active.core.worktree_path,
                 action="not_needed",
             ),
-        ):
-            outcome = _rule_not_needed(ctx, "280", active, task)
+        )
 
         assert outcome is not None
         assert outcome.completion_event.to_dict()["action"] == "not_needed"
@@ -487,17 +428,7 @@ class TestExternalDoneLedgerRelease:
             forge=fake_forge,
         )
 
-        from unittest.mock import MagicMock
-
-        from orchestune.dispatch.gc import rule_chain
-
-        mock_backup = MagicMock()
-        mock_remove = MagicMock()
-        monkeypatch.setattr(
-            rule_chain, "worktree_has_uncommitted_changes", lambda _p: True
-        )
-        monkeypatch.setattr(rule_chain, "backup_wip_commit", mock_backup)
-        monkeypatch.setattr(rule_chain, "remove_worktree", mock_remove)
+        ports = FakeGcRuntimePorts(uncommitted_changes={str(worktree): True})
         discarded = _apply_stale_active_entry_discard(
             run_state,
             "280",
@@ -505,11 +436,12 @@ class TestExternalDoneLedgerRelease:
             "label is status:done",
             config,
             status_labels=("status:done",),
+            ports=ports,
         )
 
         assert discarded is True
-        mock_backup.assert_not_called()
-        mock_remove.assert_not_called()
+        assert ports.backup_calls == []
+        assert ports.removed_worktrees == []
         assert worktree.exists()
         assert run_state.active_worktrees == {}
         assert len(run_state.recovery_receipts) == 1
@@ -597,8 +529,6 @@ class TestExternalDoneLedgerRelease:
             forge=fake_forge,
         )
 
-        from unittest.mock import MagicMock
-
         from orchestune.consistency.invariants.execution import RUN_STATE_STALE
         from orchestune.consistency.models import (
             ConsistencyScope,
@@ -606,38 +536,36 @@ class TestExternalDoneLedgerRelease:
             RepairStatus,
         )
         from orchestune.consistency.repairs.execution import COMMAND_RECLAIM
-        from orchestune.dispatch.gc import rule_chain
         from orchestune.dispatch.phase.gc import build_gc_reclaim_handler
 
-        mock_remove = MagicMock()
-        monkeypatch.setattr(rule_chain, "remove_worktree", mock_remove)
-        outcome = run_gc_phase(
-            run_state, {280: task}, config, [], open_prs=[], now=1_000.0
-        )
-        direct_events = []
-        handler_with_sink = build_gc_reclaim_handler(
-            run_state,
-            {280: task},
-            config,
-            direct_events,
-            open_prs=[],
-            now=1_000.0,
-        )
-        res = handler_with_sink(
-            RepairCommand(
-                code=COMMAND_RECLAIM,
-                scope=ConsistencyScope.TASK,
-                idempotency_key="reclaim:280",
-                subject_id="280",
-                parameters=(("finding_codes", RUN_STATE_STALE),),
+        with patch.object(rule_chain, "remove_worktree", autospec=True) as mock_remove:
+            outcome = run_gc_phase(
+                run_state, {280: task}, config, [], open_prs=[], now=1_000.0
             )
-        )
-        assert res.status is RepairStatus.SKIPPED
-        assert [e.to_dict()["action"] for e in direct_events] == [
-            "gc_reclaim_excluded_interactive"
-        ]
+            direct_events = []
+            handler_with_sink = build_gc_reclaim_handler(
+                run_state,
+                {280: task},
+                config,
+                direct_events,
+                open_prs=[],
+                now=1_000.0,
+            )
+            res = handler_with_sink(
+                RepairCommand(
+                    code=COMMAND_RECLAIM,
+                    scope=ConsistencyScope.TASK,
+                    idempotency_key="reclaim:280",
+                    subject_id="280",
+                    parameters=(("finding_codes", RUN_STATE_STALE),),
+                )
+            )
+            assert res.status is RepairStatus.SKIPPED
+            assert [e.to_dict()["action"] for e in direct_events] == [
+                "gc_reclaim_excluded_interactive"
+            ]
 
-        mock_remove.assert_not_called()
+            mock_remove.assert_not_called()
         assert worktree.exists()
         assert "280" in run_state.active_worktrees
         assert outcome.completion_events is not None

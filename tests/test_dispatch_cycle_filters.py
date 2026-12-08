@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import orchestune.dispatch.phase.rebase as phase_rebase
 from orchestune.claim.contracts import ClaimStage, ReservationKind
 from orchestune.dag.models import FootprintConflict
 from orchestune.dependencies.resolution import TaskDependencies
@@ -27,6 +28,7 @@ from orchestune.ledger.run_state import (
     RunState,
 )
 from orchestune.models import IssueRecord
+from tests.dispatch_io_ports_support import FakeGitBranchPort
 from tests.dispatch_test_support import (
     flat_active_worktree,
     stub_label_actor_permission,
@@ -185,13 +187,15 @@ class TestRunDispatchCycleFootprintRecompute:
         mock_add_label = fake_forge.add_label
         fake_forge.remove_label.reset_mock(side_effect=True)
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.ensure_parent_branch", autospec=True
+            patch.object(
+                phase_rebase,
+                "ensure_parent_branch",
+                FakeGitBranchPort().ensure_parent_branch,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             patch("orchestune.dispatch.targets.subprocess.Popen"),
             _patch_gc_process_alive(return_value=True),
@@ -275,10 +279,10 @@ class TestRunDispatchCycleFootprintRecompute:
         fake_forge.add_comment.reset_mock(side_effect=True)
         mock_add_comment = fake_forge.add_comment
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=True),
             patch(
@@ -369,13 +373,15 @@ class TestRunDispatchCycleFootprintRecompute:
         fake_forge.add_comment.reset_mock(side_effect=True)
         mock_add_comment = fake_forge.add_comment
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.ensure_parent_branch", autospec=True
+            patch.object(
+                phase_rebase,
+                "ensure_parent_branch",
+                FakeGitBranchPort().ensure_parent_branch,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=True),
             patch(
@@ -470,13 +476,15 @@ class TestRunDispatchCycleFootprintRecompute:
         fake_forge.list_issues_by_label.reset_mock(side_effect=True)
         fake_forge.list_issues_by_label.return_value = []
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.ensure_parent_branch", autospec=True
+            patch.object(
+                phase_rebase,
+                "ensure_parent_branch",
+                FakeGitBranchPort().ensure_parent_branch,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=True),
             patch(
@@ -541,13 +549,15 @@ class TestRunDispatchCycleFootprintRecompute:
         fake_forge.add_comment.reset_mock(side_effect=True)
         mock_add_comment = fake_forge.add_comment
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.ensure_parent_branch", autospec=True
+            patch.object(
+                phase_rebase,
+                "ensure_parent_branch",
+                FakeGitBranchPort().ensure_parent_branch,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=True),
             patch(

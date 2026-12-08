@@ -14,6 +14,8 @@ from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
+import orchestune.dispatch.gc.completion as completion_mod
+import orchestune.dispatch.phase.rebase as phase_rebase
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.run import (
     run_dispatch_cycle,
@@ -24,6 +26,7 @@ from orchestune.ledger.run_state import (
     load_run_state,
 )
 from orchestune.outcome_record import OutcomeRecord, ReviewSummary
+from tests.dispatch_io_ports_support import FakeGcRuntimePorts, FakeGitBranchPort
 from tests.dispatch_test_support import (
     UNUSED_PID,
     flat_active_worktree,
@@ -106,24 +109,28 @@ class TestRunDispatchCycleCompletion:
         fake_forge.remove_label.reset_mock(side_effect=True)
         mock_remove_label = fake_forge.remove_label
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={str(tmp_path / "w1"): False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=True,
+            patch.object(
+                completion_mod,
+                "worktree_has_new_commits",
+                FakeGcRuntimePorts(
+                    new_commits={(str(tmp_path / "w1"), "origin/main"): True}
+                ).worktree_has_new_commits,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
+            patch.object(
+                completion_mod, "remove_worktree", autospec=True
             ) as mock_remove_worktree,
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -188,27 +195,32 @@ class TestRunDispatchCycleCompletion:
         mock_add_label = fake_forge.add_label
         fake_forge.remove_label.reset_mock(side_effect=True)
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={str(tmp_path / "w1"): False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_new_commits",
+                wraps=FakeGcRuntimePorts(
+                    new_commits={(str(tmp_path / "w1"), "origin/main"): False}
+                ).worktree_has_new_commits,
             ) as mock_local_commits,
-            patch(
-                "orchestune.dispatch.gc.completion.remote_branch_commit_sha_if_ahead",
+            patch.object(
+                completion_mod,
+                "remote_branch_commit_sha_if_ahead",
                 autospec=True,
                 return_value="remote-commit",
             ) as mock_remote_commits,
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
+            patch.object(completion_mod, "remove_worktree", autospec=True),
         ):
             mock_list.side_effect = lambda label, **_: (
                 [in_progress_issue] if label == "status:in-progress" else []
@@ -246,26 +258,28 @@ class TestRunDispatchCycleCompletion:
         mock_add_label = fake_forge.add_label
         fake_forge.remove_label.reset_mock(side_effect=True)
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={str(tmp_path / "w1"): False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.remote_branch_commit_sha_if_ahead",
+            patch.object(
+                completion_mod,
+                "remote_branch_commit_sha_if_ahead",
                 autospec=True,
                 return_value=None,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.apply_human_review_escalation",
-                autospec=True,
+            patch.object(
+                completion_mod, "apply_human_review_escalation", autospec=True
             ) as mock_escalate,
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
+            patch.object(completion_mod, "remove_worktree", autospec=True),
         ):
             mock_list.side_effect = lambda label, **_: (
                 [in_progress_issue] if label == "status:in-progress" else []
@@ -302,26 +316,29 @@ class TestRunDispatchCycleCompletion:
         fake_forge.list_prs.return_value = []
 
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={str(tmp_path / "w1"): False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_new_commits",
+                FakeGcRuntimePorts(
+                    new_commits={(str(tmp_path / "w1"), "origin/main"): False}
+                ).worktree_has_new_commits,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
-            patch(
-                "orchestune.dispatch.gc.completion.apply_human_review_escalation",
-                autospec=True,
+            patch.object(completion_mod, "remove_worktree", autospec=True),
+            patch.object(
+                completion_mod, "apply_human_review_escalation", autospec=True
             ) as mock_escalate,
         ):
             report = run_dispatch_cycle(config)
@@ -358,26 +375,29 @@ class TestRunDispatchCycleCompletion:
         fake_forge.list_prs.return_value = []
 
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={str(tmp_path / "w1"): False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_new_commits",
+                FakeGcRuntimePorts(
+                    new_commits={(str(tmp_path / "w1"), "origin/main"): False}
+                ).worktree_has_new_commits,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
-            patch(
-                "orchestune.dispatch.gc.completion.apply_human_review_escalation",
-                autospec=True,
+            patch.object(completion_mod, "remove_worktree", autospec=True),
+            patch.object(
+                completion_mod, "apply_human_review_escalation", autospec=True
             ) as mock_escalate,
         ):
             report = run_dispatch_cycle(config)
@@ -426,23 +446,27 @@ class TestRunDispatchCycleCompletion:
         mock_remove_label = fake_forge.remove_label
 
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={str(tmp_path / "w1"): False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_new_commits",
+                FakeGcRuntimePorts(
+                    new_commits={(str(tmp_path / "w1"), "origin/main"): False}
+                ).worktree_has_new_commits,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
+            patch.object(completion_mod, "remove_worktree", autospec=True),
         ):
             report = run_dispatch_cycle(config)
 
@@ -498,26 +522,29 @@ class TestRunDispatchCycleCompletion:
         fake_forge.add_label.reset_mock(side_effect=True)
 
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={str(tmp_path / "w1"): False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_new_commits",
+                FakeGcRuntimePorts(
+                    new_commits={(str(tmp_path / "w1"), "origin/main"): False}
+                ).worktree_has_new_commits,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
-            patch(
-                "orchestune.dispatch.gc.completion.apply_human_review_escalation",
-                autospec=True,
+            patch.object(completion_mod, "remove_worktree", autospec=True),
+            patch.object(
+                completion_mod, "apply_human_review_escalation", autospec=True
             ) as mock_escalate,
         ):
             report = run_dispatch_cycle(config)
@@ -546,19 +573,21 @@ class TestRunDispatchCycleCompletion:
         fake_forge.remove_label.reset_mock(side_effect=True)
         mock_remove_label = fake_forge.remove_label
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=True,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={str(tmp_path / "w1"): True}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
+            patch.object(
+                completion_mod, "remove_worktree", autospec=True
             ) as mock_remove_worktree,
             patch(
                 "orchestune.dispatch.rebase.check_footprint_deviation",
@@ -607,24 +636,28 @@ class TestRunDispatchCycleCompletion:
         fake_forge.remove_label.reset_mock(side_effect=True)
         mock_remove_label = fake_forge.remove_label
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={str(tmp_path / "w1"): False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=True,
+            patch.object(
+                completion_mod,
+                "worktree_has_new_commits",
+                FakeGcRuntimePorts(
+                    new_commits={(str(tmp_path / "w1"), "origin/main"): True}
+                ).worktree_has_new_commits,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
+            patch.object(
+                completion_mod, "remove_worktree", autospec=True
             ) as mock_remove_worktree,
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -671,24 +704,28 @@ class TestRunDispatchCycleCompletion:
         fake_forge.add_comment.reset_mock(side_effect=True)
         mock_add_comment = fake_forge.add_comment
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={str(tmp_path / "w1"): False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_new_commits",
+                FakeGcRuntimePorts(
+                    new_commits={(str(tmp_path / "w1"), "origin/main"): False}
+                ).worktree_has_new_commits,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
+            patch.object(
+                completion_mod, "remove_worktree", autospec=True
             ) as mock_remove_worktree,
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -744,23 +781,27 @@ class TestRunDispatchCycleCompletion:
                 autospec=True,
                 return_value=False,
             ),
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=False),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={str(tmp_path / "w1"): False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_new_commits",
-                autospec=True,
-                return_value=True,
+            patch.object(
+                completion_mod,
+                "worktree_has_new_commits",
+                FakeGcRuntimePorts(
+                    new_commits={(str(tmp_path / "w1"), "origin/main"): True}
+                ).worktree_has_new_commits,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
+            patch.object(completion_mod, "remove_worktree", autospec=True),
             patch("orchestune.infra.git_cli.subprocess.run") as mock_subproc_run,
             patch("orchestune.dispatch.targets.subprocess.Popen") as mock_popen,
         ):
@@ -850,20 +891,22 @@ class TestRunDispatchCycleNotNeeded:
         fake_forge.close_issue.reset_mock(side_effect=True)
         mock_close_issue = fake_forge.close_issue
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             # プロセスは生きたまま・PRも存在しない、という「対応不要」の典型状態
             _patch_gc_process_alive(return_value=True),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={str(tmp_path / "w1"): False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
+            patch.object(
+                completion_mod, "remove_worktree", autospec=True
             ) as mock_remove_worktree,
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -907,19 +950,21 @@ class TestRunDispatchCycleNotNeeded:
         fake_forge.close_issue.reset_mock(side_effect=True)
         mock_close_issue = fake_forge.close_issue
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
             _patch_gc_process_alive(return_value=True),
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={str(tmp_path / "w1"): False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
+            patch.object(
+                completion_mod, "remove_worktree", autospec=True
             ) as mock_remove_worktree,
         ):
             mock_list.side_effect = lambda label, **_: (
@@ -969,10 +1014,10 @@ class TestRunDispatchCycleNotNeeded:
             ("status:queued",),
         )
         with (
-            patch(
-                "orchestune.dispatch.phase.rebase.list_remote_branches",
-                autospec=True,
-                return_value=[],
+            patch.object(
+                phase_rebase,
+                "list_remote_branches",
+                FakeGitBranchPort().list_remote_branches,
             ),
         ):
 

@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import orchestune.dispatch.gc.completion as completion_mod
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.gc.cloud_completion import _finalize_abandoned_cloud_worktree
 from orchestune.dispatch.gc.completion_status import _local_pr_completion_status
@@ -19,6 +20,7 @@ from orchestune.ledger.run_state import RunState, TaskReclaimRecord
 from orchestune.models import PrRecord
 from orchestune.outcome_record import OutcomeRecord
 from tests.dispatch_gc_test_support import _active, _task
+from tests.dispatch_io_ports_support import FakeGcRuntimePorts
 
 pytestmark = pytest.mark.integration
 
@@ -45,12 +47,16 @@ class TestFinalizeAbandonedCloudWorktree:
         )
 
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={"worktrees/w1": False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
+            patch.object(
+                completion_mod, "remove_worktree", FakeGcRuntimePorts().remove_worktree
+            ),
         ):
             event = _finalize_abandoned_cloud_worktree(active, task, config)
 
@@ -76,12 +82,16 @@ class TestFinalizeAbandonedCloudWorktree:
         )
 
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={"worktrees/w1": False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
+            patch.object(
+                completion_mod, "remove_worktree", FakeGcRuntimePorts().remove_worktree
+            ),
         ):
             event = _finalize_abandoned_cloud_worktree(active, task, config)
 
@@ -110,12 +120,16 @@ class TestFinalizeAbandonedCloudWorktree:
         )
 
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={"worktrees/w1": False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
+            patch.object(
+                completion_mod, "remove_worktree", FakeGcRuntimePorts().remove_worktree
+            ),
         ):
             event = _finalize_abandoned_cloud_worktree(
                 active, task, config, run_state=run_state
@@ -148,12 +162,16 @@ class TestFinalizeAbandonedCloudWorktree:
         )
 
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={"worktrees/w1": False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
+            patch.object(
+                completion_mod, "remove_worktree", FakeGcRuntimePorts().remove_worktree
+            ),
         ):
             event = _finalize_abandoned_cloud_worktree(
                 active, task, config, run_state=run_state
@@ -189,12 +207,16 @@ class TestFinalizeAbandonedCloudWorktree:
             callback_called = True
 
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={"worktrees/w1": False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
+            patch.object(
+                completion_mod, "remove_worktree", FakeGcRuntimePorts().remove_worktree
+            ),
         ):
             event = _finalize_abandoned_cloud_worktree(
                 active,
@@ -234,12 +256,16 @@ class TestFinalizeAbandonedCloudWorktree:
         fake_forge.add_comment.side_effect = RuntimeError("Comment API timeout")
 
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={"worktrees/w1": False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
+            patch.object(
+                completion_mod, "remove_worktree", FakeGcRuntimePorts().remove_worktree
+            ),
         ):
             event = _finalize_abandoned_cloud_worktree(
                 active,
@@ -280,12 +306,16 @@ class TestFinalizeAbandonedCloudWorktree:
             order.append("label_applied")
 
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={"worktrees/w1": False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
+            patch.object(
+                completion_mod, "remove_worktree", FakeGcRuntimePorts().remove_worktree
+            ),
         ):
             event = _finalize_abandoned_cloud_worktree(
                 active,
@@ -320,12 +350,16 @@ class TestFinalizeAbandonedCloudWorktree:
         )
 
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={"worktrees/w1": False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
+            patch.object(
+                completion_mod, "remove_worktree", FakeGcRuntimePorts().remove_worktree
+            ),
         ):
             event = _finalize_abandoned_cloud_worktree(
                 active,
@@ -361,15 +395,14 @@ class TestFinalizeAbandonedCloudWorktree:
         def _fail_reserved():
             raise OSError("Disk full")
 
+        ports = FakeGcRuntimePorts(uncommitted_changes={"worktrees/w1": False})
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                ports.worktree_has_uncommitted_changes,
             ),
-            patch(
-                "orchestune.dispatch.gc.completion.remove_worktree", autospec=True
-            ) as mock_rm,
+            patch.object(completion_mod, "remove_worktree", ports.remove_worktree),
         ):
             with pytest.raises(OSError, match="Disk full"):
                 _finalize_abandoned_cloud_worktree(
@@ -382,7 +415,7 @@ class TestFinalizeAbandonedCloudWorktree:
 
         assert run_state.task_reclaim_counts[280].count == 1
         assert run_state.task_reclaim_counts[280].pending is False
-        mock_rm.assert_not_called()
+        assert ports.removed_worktrees == []
         fake_forge.add_label.assert_not_called()
 
     def test_reclaim_settles_even_if_old_label_removal_fails(
@@ -414,12 +447,16 @@ class TestFinalizeAbandonedCloudWorktree:
         fake_forge.remove_label.side_effect = RuntimeError("Failed to remove old label")
 
         with (
-            patch(
-                "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-                autospec=True,
-                return_value=False,
+            patch.object(
+                completion_mod,
+                "worktree_has_uncommitted_changes",
+                FakeGcRuntimePorts(
+                    uncommitted_changes={"worktrees/w1": False}
+                ).worktree_has_uncommitted_changes,
             ),
-            patch("orchestune.dispatch.gc.completion.remove_worktree", autospec=True),
+            patch.object(
+                completion_mod, "remove_worktree", FakeGcRuntimePorts().remove_worktree
+            ),
         ):
             with pytest.raises(RuntimeError, match="Failed to remove old label"):
                 _finalize_abandoned_cloud_worktree(

@@ -13,12 +13,12 @@
 
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock
 
 import pytest
 
 from orchestune.dispatch.cycle.run import CycleReport
-from orchestune.dispatch.dispatcher import main
+from orchestune.dispatch.dispatcher import DispatcherRuntime, main
 from orchestune.dispatch.result import PhaseResult, PhaseStatus
 from tests.dispatch_test_support import (
     stub_forge_check_auth,
@@ -386,45 +386,39 @@ class TestMainDispatchTargetAutoDetection:
 
     def test_defaults_to_auto_outside_github_actions(self, tmp_path, monkeypatch):
         monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True
-            ) as mock_build,
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ),
-        ):
-            main(
-                [
-                    "--parent-issue",
-                    "100",
-                ],
-                cwd=tmp_path,
-            )
+        mock_build = Mock()
+        mock_run = Mock(return_value=self._empty_report())
+        runtime = DispatcherRuntime(
+            build_dispatch_target=mock_build,
+            run_dispatch_cycle=mock_run,
+        )
+        main(
+            [
+                "--parent-issue",
+                "100",
+            ],
+            cwd=tmp_path,
+            runtime=runtime,
+        )
 
         assert mock_build.call_args.args[0].dispatch_target_name == "auto"
 
     def test_defaults_to_cloud_routine_in_github_actions(self, tmp_path, monkeypatch):
         monkeypatch.setenv("GITHUB_ACTIONS", "true")
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True
-            ) as mock_build,
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ),
-        ):
-            main(
-                [
-                    "--parent-issue",
-                    "100",
-                ],
-                cwd=tmp_path,
-            )
+        mock_build = Mock()
+        mock_run = Mock(return_value=self._empty_report())
+        runtime = DispatcherRuntime(
+            build_dispatch_target=mock_build,
+            run_dispatch_cycle=mock_run,
+        )
+        main(
+            [
+                "--parent-issue",
+                "100",
+            ],
+            cwd=tmp_path,
+            runtime=runtime,
+        )
 
         assert mock_build.call_args.args[0].dispatch_target_name == "cloud-routine"
 
@@ -432,25 +426,22 @@ class TestMainDispatchTargetAutoDetection:
         self, tmp_path, monkeypatch
     ):
         monkeypatch.setenv("GITHUB_ACTIONS", "true")
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True
-            ) as mock_build,
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ),
-        ):
-            main(
-                [
-                    "--parent-issue",
-                    "100",
-                    "--dispatch-target",
-                    "local",
-                ],
-                cwd=tmp_path,
-            )
+        mock_build = Mock()
+        mock_run = Mock(return_value=self._empty_report())
+        runtime = DispatcherRuntime(
+            build_dispatch_target=mock_build,
+            run_dispatch_cycle=mock_run,
+        )
+        main(
+            [
+                "--parent-issue",
+                "100",
+                "--dispatch-target",
+                "local",
+            ],
+            cwd=tmp_path,
+            runtime=runtime,
+        )
 
         assert mock_build.call_args.args[0].dispatch_target_name == "local"
 
@@ -458,23 +449,20 @@ class TestMainDispatchTargetAutoDetection:
         (tmp_path / "orchestune.toml").write_text(
             "reviewer-bot = 'codex'\n", encoding="utf-8"
         )
-        with (
-            patch(
-                "orchestune.dispatch.dispatcher.build_dispatch_target", autospec=True
-            ) as mock_build,
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                autospec=True,
-                return_value=self._empty_report(),
-            ),
-        ):
-            main(
-                [
-                    "--parent-issue",
-                    "100",
-                ],
-                cwd=tmp_path,
-            )
+        mock_build = Mock()
+        mock_run = Mock(return_value=self._empty_report())
+        runtime = DispatcherRuntime(
+            build_dispatch_target=mock_build,
+            run_dispatch_cycle=mock_run,
+        )
+        main(
+            [
+                "--parent-issue",
+                "100",
+            ],
+            cwd=tmp_path,
+            runtime=runtime,
+        )
 
         assert mock_build.call_args.args[0].reviewer_bot == "codex"
 
@@ -493,22 +481,20 @@ class TestMainDispatchTargetAutoDetection:
             'default_execution_profile = "deep-reasoning"\n[execution_profiles.deep-reasoning.local]\n',
             encoding="utf-8",
         )
-        with patch(
-            "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-            autospec=True,
-            return_value=self._empty_report(),
-        ) as mock_cycle:
-            main(
-                [
-                    "--parent-issue",
-                    "100",
-                    "--dispatch-target",
-                    "local",
-                    "--profile",
-                    "deep-reasoning",
-                ],
-                cwd=tmp_path,
-            )
+        mock_cycle = Mock(return_value=self._empty_report())
+        runtime = DispatcherRuntime(run_dispatch_cycle=mock_cycle)
+        main(
+            [
+                "--parent-issue",
+                "100",
+                "--dispatch-target",
+                "local",
+                "--profile",
+                "deep-reasoning",
+            ],
+            cwd=tmp_path,
+            runtime=runtime,
+        )
 
         config = mock_cycle.call_args.args[0]
         assert config.profile == "deep-reasoning"

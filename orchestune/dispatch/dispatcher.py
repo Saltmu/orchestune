@@ -118,6 +118,23 @@ class _DispatcherRunResult:
     auth_error: bool = False
 
 
+@dataclass(frozen=True)
+class DispatcherRuntime:
+    """DI container for L4 dispatcher entrypoints (None falls back to module defaults)."""
+
+    load_and_resolve_config: Callable[..., DispatcherConfig] | None = None
+    load_config_file: Callable[[Path], dict[str, Any]] | None = None
+    build_dispatch_target: Callable[..., Any] | None = None
+    resolve_shared_paths: Callable[[Any, Path | None], tuple[Path, Path]] | None = None
+    run_dispatch_cycle: Callable[..., CycleReport] | None = None
+    run_pre_integration_cycle: Callable[[DispatcherConfig], CycleReport] | None = None
+    decide_semantic_review_enabled: Callable[[], bool] | None = None
+    process_parent_completion: Callable[..., PhaseResult] | None = None
+    post_event_log_comment: Callable[..., PhaseResult] | None = None
+    post_finding_notices: Callable[..., PhaseResult] | None = None
+    select_progress_sink: Callable[[str], DispatchProgressSink] | None = None
+
+
 def _resolve_dispatch_shared_paths(
     args: Any,
     cwd: Path | None,
@@ -140,16 +157,21 @@ def _post_cycle_steps(
     integrator_report: Any | None = None,
     *,
     prev_cycle_idle: bool = False,
+    runtime: DispatcherRuntime | None = None,
 ) -> list[tuple[str, Callable[[], PhaseResult], bool]]:
+    rt = runtime or DispatcherRuntime()
+    process_parent_fn = rt.process_parent_completion or _process_parent_completion
+    post_event_log_fn = rt.post_event_log_comment or _post_event_log_comment
+    post_finding_fn = rt.post_finding_notices or _post_finding_notices
     return [
         (
             "process_parent_completion",
-            lambda: _process_parent_completion(config, auth_error=auth_error),
+            lambda: process_parent_fn(config, auth_error=auth_error),
             True,
         ),
         (
             "post_event_log_comment",
-            lambda: _post_event_log_comment(
+            lambda: post_event_log_fn(
                 config,
                 report,
                 auth_error=auth_error,
@@ -161,7 +183,7 @@ def _post_cycle_steps(
         ),
         (
             "post_finding_notices",
-            lambda: _post_finding_notices(
+            lambda: post_finding_fn(
                 config,
                 report,
                 auth_error=auth_error,
@@ -413,21 +435,19 @@ def _run_post_cycle_phases(
     integrator_report: Any | None = None,
     *,
     prev_cycle_idle: bool = False,
+    runtime: DispatcherRuntime | None = None,
 ) -> tuple[list[PhaseResult], bool]:
     post_results: list[PhaseResult] = []
     phase_auth_error = False
-    step_kwargs: dict[str, Any] = {
-        "pre_integration_report": pre_integration_report,
-        "integrator_report": integrator_report,
-    }
-    if prev_cycle_idle:
-        step_kwargs["prev_cycle_idle"] = True
     for name, call, enabled in _post_cycle_steps(
         config,
         scheduling_report,
         semantic_review_enabled,
         auth_error,
-        **step_kwargs,
+        pre_integration_report=pre_integration_report,
+        integrator_report=integrator_report,
+        prev_cycle_idle=prev_cycle_idle,
+        runtime=runtime,
     ):
         if post_stopped or not enabled:
             reason = "prior_failure" if post_stopped else "disabled"
@@ -447,12 +467,17 @@ def _renew_lock(lock_session: DispatchLockSession | None) -> None:
         lock_session.renew_if_needed()
 
 
-def _run_dry_run_dispatcher(config: DispatcherConfig) -> _DispatcherRunResult:
-    report = run_dispatch_cycle(config)
+def _run_dry_run_dispatcher(
+    config: DispatcherConfig, *, runtime: DispatcherRuntime | None = None
+) -> _DispatcherRunResult:
+    rt = runtime or DispatcherRuntime()
+    report = (rt.run_dispatch_cycle or run_dispatch_cycle)(config)
     preview = local_cli_preview_from_target(config.dispatch_target)
     if preview is not None:
         report.local_cli_preview = preview
-    for name, _call, _enabled in _post_cycle_steps(config, report, False, None):
+    for name, _call, _enabled in _post_cycle_steps(
+        config, report, False, None, runtime=rt
+    ):
         config.progress.emit(name, "skipped", reason="dry_run")
     return _DispatcherRunResult(
         report=report, post_cycle_results=[], integrator_run_report=None
@@ -462,41 +487,20 @@ def _run_dry_run_dispatcher(config: DispatcherConfig) -> _DispatcherRunResult:
 def _run_integration_with_heartbeat(
     config: DispatcherConfig,
     lock_session: DispatchLockSession | None,
-    *,
     skip_auth_check: bool,
-    outcome_cache: OutcomeCachePort | None = None,
+    pre_report: Any = None,
+    runtime: DispatcherRuntime | None = None,
 ) -> tuple[list[PhaseResult], Any | None, bool, ForgeAuthError | None, bool, bool]:
+    rt = runtime or DispatcherRuntime()
+    decide_fn = rt.decide_semantic_review_enabled or _decide_semantic_review_enabled
+    outcome_cache = getattr(pre_report, "outcome_cache", None)
     boundary_kwargs: dict[str, Any] = {}
     if skip_auth_check:
         boundary_kwargs["skip_auth_check"] = True
     if outcome_cache is not None:
         boundary_kwargs["outcome_cache"] = outcome_cache
     with lock_session.heartbeat() if lock_session is not None else nullcontext():
-        return _run_integration_boundary(
-            config, _decide_semantic_review_enabled, **boundary_kwargs
-        )
-
-
-def _build_dispatcher_run_result(
-    scheduling_report: Any,
-    integration_results: list[PhaseResult],
-    post_results: list[PhaseResult],
-    integrator_report: Any | None,
-    pre_integration_report: Any,
-    deferred_reason: str | None,
-    lock_contended: bool,
-    auth_error_flag: bool,
-) -> _DispatcherRunResult:
-    return _DispatcherRunResult(
-        report=scheduling_report,
-        post_cycle_results=[*integration_results, *post_results],
-        integrator_run_report=integrator_report,
-        pre_integration_report=pre_integration_report,
-        integration_results=integration_results,
-        scheduling_deferred_reason=deferred_reason,
-        lock_contended=lock_contended,
-        auth_error=auth_error_flag,
-    )
+        return _run_integration_boundary(config, decide_fn, **boundary_kwargs)
 
 
 def _run_dispatcher(
@@ -505,14 +509,16 @@ def _run_dispatcher(
     lock_session: DispatchLockSession | None = None,
     skip_auth_check: bool = False,
     prev_cycle_idle: bool = False,
+    runtime: DispatcherRuntime | None = None,
 ) -> _DispatcherRunResult:
     if not config.apply:
-        return _run_dry_run_dispatcher(config)
+        return _run_dry_run_dispatcher(config, runtime=runtime)
     return _run_dispatcher_apply(
         config,
         lock_session=lock_session,
         skip_auth_check=skip_auth_check,
         prev_cycle_idle=prev_cycle_idle,
+        runtime=runtime,
     )
 
 
@@ -522,20 +528,20 @@ def _run_dispatcher_apply(
     lock_session: DispatchLockSession | None,
     skip_auth_check: bool,
     prev_cycle_idle: bool,
+    runtime: DispatcherRuntime | None = None,
 ) -> _DispatcherRunResult:
-    pre_report = run_pre_integration_cycle(config)
+    rt = runtime or DispatcherRuntime()
+    pre_report = (rt.run_pre_integration_cycle or run_pre_integration_cycle)(config)
     _renew_lock(lock_session)
-    outcome_cache = getattr(pre_report, "outcome_cache", None)
-    heartbeat_kwargs: dict[str, Any] = {"skip_auth_check": skip_auth_check}
-    if outcome_cache is not None:
-        heartbeat_kwargs["outcome_cache"] = outcome_cache
     int_res, int_rep, sem_en, auth_err, stopped, int_auth = (
-        _run_integration_with_heartbeat(config, lock_session, **heartbeat_kwargs)
+        _run_integration_with_heartbeat(
+            config, lock_session, skip_auth_check, pre_report, rt
+        )
     )
     _renew_lock(lock_session)
     sched_rep, def_reason, contended = _run_scheduling_cycle_stage(
         config,
-        run_dispatch_cycle,
+        rt.run_dispatch_cycle or run_dispatch_cycle,
         pre_report,
         stopped,
         auth_err,
@@ -543,26 +549,26 @@ def _run_dispatcher_apply(
         integrator_report=int_rep,
     )
     _renew_lock(lock_session)
-    post_kwargs = {"prev_cycle_idle": True} if prev_cycle_idle else {}
     post_res, post_auth = _run_post_cycle_phases(
         config,
         sched_rep,
         sem_en,
         auth_err,
         pre_report,
-        post_stopped=stopped,
-        integrator_report=int_rep,
-        **post_kwargs,
-    )
-    return _build_dispatcher_run_result(
-        sched_rep,
-        int_res,
-        post_res,
+        stopped,
         int_rep,
-        pre_report,
-        def_reason,
-        contended,
-        auth_err is not None or int_auth or post_auth,
+        prev_cycle_idle=prev_cycle_idle,
+        runtime=rt,
+    )
+    return _DispatcherRunResult(
+        report=sched_rep,
+        post_cycle_results=[*int_res, *post_res],
+        integrator_run_report=int_rep,
+        pre_integration_report=pre_report,
+        integration_results=int_res,
+        scheduling_deferred_reason=def_reason,
+        lock_contended=contended,
+        auth_error=auth_err is not None or int_auth or post_auth,
     )
 
 
@@ -621,36 +627,25 @@ def _post_cycle_exit_code(
     return exit_code
 
 
-def main(argv: list[str] | None = None, cwd: Path | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    cwd: Path | None = None,
+    *,
+    runtime: DispatcherRuntime | None = None,
+) -> int:
+    rt = runtime or DispatcherRuntime()
     parser = _build_arg_parser()
     parsed = parser.parse_args(argv)
-    sink = select_progress_sink(new_run_id())
+    sink = (rt.select_progress_sink or select_progress_sink)(new_run_id())
     try:
-        return _main_with_sink(cwd, sink, parser, parsed)
+        return _main_with_sink(cwd, sink, parser, parsed, runtime=runtime)
     finally:
         sink.close()
 
 
-def _main_with_sink(
-    cwd: Path | None,
-    sink: DispatchProgressSink,
-    parser: argparse.ArgumentParser,
-    parsed: argparse.Namespace,
-) -> int:
-    sink.emit("configuration", "started")
-    try:
-        config = load_and_resolve_config(
-            cwd=cwd,
-            load_config_fn=load_config_file,
-            build_target_fn=build_dispatch_target,
-            resolve_paths_fn=_resolve_dispatch_shared_paths,
-            parsed_args=parsed,
-        )
-    except (ConfigError, ValueError) as e:
-        sink.emit("configuration", "failed")
-        _config_error(parser, str(e))
-
-    sink.parent_issue = config.parent_issue_number
+def _validate_apply_ci_command(
+    cwd: Path | None, config: DispatcherConfig, parser: argparse.ArgumentParser
+) -> None:
     if config.apply and config.ci_command is None:
         _, checkout = resolve_checkout_roots(cwd or Path.cwd())
         if not (checkout / platform_ci_script_relative()).is_file():
@@ -658,6 +653,32 @@ def _main_with_sink(
                 parser,
                 'Set ci-command = "pytest" in orchestune.toml or [tool.orchestune] in pyproject.toml; the default CI script is missing. There is no --ci-command CLI option.',
             )
+
+
+def _main_with_sink(
+    cwd: Path | None,
+    sink: DispatchProgressSink,
+    parser: argparse.ArgumentParser,
+    parsed: argparse.Namespace,
+    *,
+    runtime: DispatcherRuntime | None = None,
+) -> int:
+    rt = runtime or DispatcherRuntime()
+    sink.emit("configuration", "started")
+    try:
+        config = (rt.load_and_resolve_config or load_and_resolve_config)(
+            cwd=cwd,
+            load_config_fn=rt.load_config_file or load_config_file,
+            build_target_fn=rt.build_dispatch_target or build_dispatch_target,
+            resolve_paths_fn=rt.resolve_shared_paths or _resolve_dispatch_shared_paths,
+            parsed_args=parsed,
+        )
+    except (ConfigError, ValueError) as e:
+        sink.emit("configuration", "failed")
+        _config_error(parser, str(e))
+
+    sink.parent_issue = config.parent_issue_number
+    _validate_apply_ci_command(cwd, config, parser)
     try:
         loop_options = resolve_loop_options(
             parsed, apply=config.apply, report_path=config.report_path
@@ -668,13 +689,14 @@ def _main_with_sink(
     sink.apply = config.apply
     sink.emit("configuration", "completed")
     config.progress = sink
+    rt_kwargs: dict[str, Any] = {"runtime": runtime} if runtime is not None else {}
     try:
         if loop_options is not None:
-            return _run_loop_apply(cwd, config, loop_options)
+            return _run_loop_apply(cwd, config, loop_options, **rt_kwargs)
         if not config.apply:
             with _cycle_output(config, sink) as output:
-                return _execute_and_save(config, output)
-        return _run_single_apply(cwd, config, sink)
+                return _execute_and_save(config, output, **rt_kwargs)
+        return _run_single_apply(cwd, config, sink, **rt_kwargs)
     except KeyboardInterrupt:
         sink.emit("execution", "failed", reason="interrupted; report not created")
         raise
@@ -684,15 +706,22 @@ def _main_with_sink(
 
 
 def _run_loop_apply(
-    cwd: Path | None, config: DispatcherConfig, loop_options: Any
+    cwd: Path | None,
+    config: DispatcherConfig,
+    loop_options: Any,
+    *,
+    runtime: DispatcherRuntime | None = None,
 ) -> int:
     repo_root = (
         None if config.dispatch_remote_lock == "off" else _resolve_lock_repo_root(cwd)
     )
+    runner = (
+        _make_loop_cycle_runner()
+        if runtime is None
+        else _make_loop_cycle_runner(runtime=runtime)
+    )
     with active_lock_repo_root(repo_root):
-        return run_dispatch_loop(
-            config, loop_options, run_cycle=_make_loop_cycle_runner()
-        )
+        return run_dispatch_loop(config, loop_options, run_cycle=runner)
 
 
 def _resolve_lock_repo_root(cwd: Path | None) -> Path | None:
@@ -700,7 +729,11 @@ def _resolve_lock_repo_root(cwd: Path | None) -> Path | None:
 
 
 def _run_single_apply(
-    cwd: Path | None, config: DispatcherConfig, sink: DispatchProgressSink
+    cwd: Path | None,
+    config: DispatcherConfig,
+    sink: DispatchProgressSink,
+    *,
+    runtime: DispatcherRuntime | None = None,
 ) -> int:
     lock_session = DispatchLockSession(
         repository_root=_resolve_lock_repo_root(cwd),
@@ -714,9 +747,12 @@ def _run_single_apply(
     except DispatchLockError as exc:
         safe_stderr(f"Error: {exc}")
         return 2
+    rt_kwargs: dict[str, Any] = {"runtime": runtime} if runtime is not None else {}
     try:
         with _cycle_output(config, sink) as output:
-            return _execute_and_save(config, output, lock_session=lock_session)
+            return _execute_and_save(
+                config, output, lock_session=lock_session, **rt_kwargs
+            )
     finally:
         lock_session.release(warn_fn=safe_stderr)
 
@@ -760,8 +796,11 @@ def _run_loop_cycle(
     *,
     skip_auth_check: bool = False,
     prev_cycle_idle: bool = False,
+    runtime: DispatcherRuntime | None = None,
 ) -> CycleExecutionOutcome:
-    sink = select_progress_sink(new_run_id())
+    rt = runtime or DispatcherRuntime()
+    sink = (rt.select_progress_sink or select_progress_sink)(new_run_id())
+    rt_kwargs: dict[str, Any] = {"runtime": runtime} if runtime is not None else {}
     try:
         sink.parent_issue = config.parent_issue_number
         sink.apply = config.apply
@@ -773,6 +812,7 @@ def _run_loop_cycle(
                 lock_session=current_lock_session(),
                 skip_auth_check=skip_auth_check,
                 prev_cycle_idle=prev_cycle_idle,
+                **rt_kwargs,
             )
     except Exception as exc:  # noqa: BLE001 - report reservation failures count as cycle errors
         safe_stderr(f"Error: {exc}")
@@ -781,7 +821,9 @@ def _run_loop_cycle(
         sink.close()
 
 
-def _make_loop_cycle_runner() -> Callable[[DispatcherConfig], CycleExecutionOutcome]:
+def _make_loop_cycle_runner(
+    *, runtime: DispatcherRuntime | None = None
+) -> Callable[[DispatcherConfig], CycleExecutionOutcome]:
     auth_verified = False
     prev_cycle_idle = False
 
@@ -792,6 +834,8 @@ def _make_loop_cycle_runner() -> Callable[[DispatcherConfig], CycleExecutionOutc
             kwargs["skip_auth_check"] = True
         if prev_cycle_idle:
             kwargs["prev_cycle_idle"] = True
+        if runtime is not None:
+            kwargs["runtime"] = runtime
         outcome = _run_loop_cycle(config, **kwargs)
         auth_verified = False if outcome.auth_error else _cycle_auth_verified(outcome)
         prev_cycle_idle = _is_idle_cycle_outcome(outcome)
@@ -842,16 +886,12 @@ def build_parent_integration(
 
 
 def _integration_status(report: dict[str, Any] | None) -> str | None:
-    if report is None:
-        return None
-    return _status_text(report.get("status"))
+    return _status_text(report.get("status")) if report is not None else None
 
 
 def _status_text(status: Any) -> str | None:
     value = getattr(status, "value", status)
-    if isinstance(value, str) and value:
-        return value
-    return None
+    return value if isinstance(value, str) and value else None
 
 
 def _project_saved_failures(report: dict[str, Any]) -> list[dict[str, Any]]:
@@ -867,9 +907,11 @@ def _project_saved_failures(report: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _dict_list(report: dict[str, Any], key: str) -> list[dict[str, Any]]:
     raw = report.get(key)
-    if not isinstance(raw, list):
-        return []
-    return [item for item in raw if isinstance(item, dict)]
+    return (
+        [item for item in raw if isinstance(item, dict)]
+        if isinstance(raw, list)
+        else []
+    )
 
 
 def _child_review_item(report: dict[str, Any], raw: dict[str, Any]) -> dict[str, Any]:
@@ -877,15 +919,13 @@ def _child_review_item(report: dict[str, Any], raw: dict[str, Any]) -> dict[str,
     if reason not in CHILD_REVIEW_REPORT_REASONS:
         return {}
     item: dict[str, Any] = {"kind": "child_review_gate", "reason": reason}
-    number = _positive_int(raw.get("issue_number"))
-    if number is not None:
-        item["issue_number"] = number
-    sha = _plain_token(raw.get("expected_sha"))
-    if sha is not None:
-        item["expected_sha"] = sha
-    pr_number = _positive_int(report.get("integration_pr_number"))
-    if pr_number is not None:
-        item["integration_pr_number"] = pr_number
+    for key, val in (
+        ("issue_number", _positive_int(raw.get("issue_number"))),
+        ("expected_sha", _plain_token(raw.get("expected_sha"))),
+        ("integration_pr_number", _positive_int(report.get("integration_pr_number"))),
+    ):
+        if val is not None:
+            item[key] = val
     return item
 
 
@@ -910,20 +950,20 @@ def _execution_item(raw: dict[str, Any]) -> dict[str, Any]:
 
 def _execution_target(raw: dict[str, Any]) -> dict[str, Any]:
     target: dict[str, Any] = {}
-    number = _positive_int(raw.get("issue_number"))
-    if number is not None:
+    if (number := _positive_int(raw.get("issue_number"))) is not None:
         target["issue_number"] = number
     for key in _TARGET_FIELDS[1:]:
-        token = _plain_token(raw.get(key))
-        if token is not None:
+        if (token := _plain_token(raw.get(key))) is not None:
             target[key] = token
     return target
 
 
 def _positive_int(value: Any) -> int | None:
-    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-        return value
-    return None
+    return (
+        value
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0
+        else None
+    )
 
 
 def _whole_number(value: Any) -> bool:
@@ -931,9 +971,13 @@ def _whole_number(value: Any) -> bool:
 
 
 def _plain_token(value: Any) -> str | None:
-    if not isinstance(value, str) or not value:
-        return None
-    if "/" in value or "\\" in value or value.startswith("."):
+    if (
+        not isinstance(value, str)
+        or not value
+        or "/" in value
+        or "\\" in value
+        or value.startswith(".")
+    ):
         return None
     return value
 
@@ -943,9 +987,10 @@ def _execute_and_save(
     output: ReportOutput,
     *,
     lock_session: DispatchLockSession | None = None,
+    runtime: DispatcherRuntime | None = None,
 ) -> int:
     return _execute_and_save_with_outcome(
-        config, output, lock_session=lock_session
+        config, output, lock_session=lock_session, runtime=runtime
     ).exit_code
 
 
@@ -1003,6 +1048,7 @@ def _dispatcher_run_kwargs(
     lock_session: DispatchLockSession | None,
     skip_auth_check: bool,
     prev_cycle_idle: bool,
+    runtime: DispatcherRuntime | None = None,
 ) -> dict[str, Any]:
     run_kwargs: dict[str, Any] = {}
     if lock_session is not None:
@@ -1011,7 +1057,27 @@ def _dispatcher_run_kwargs(
         run_kwargs["skip_auth_check"] = True
     if prev_cycle_idle:
         run_kwargs["prev_cycle_idle"] = True
+    if runtime is not None:
+        run_kwargs["runtime"] = runtime
     return run_kwargs
+
+
+def _try_save_cycle_report(
+    config: DispatcherConfig,
+    result: _DispatcherRunResult,
+    output: ReportOutput,
+    code: int,
+) -> tuple[Path | None, str | None, int]:
+    try:
+        with progress_phase(config.progress, "report_save"):
+            _save_cycle_report(config, result, output)
+        config.progress.emit(
+            "report", "completed", reason=f"report saved: {output.path}"
+        )
+        return output.path, None, code
+    except Exception as exc:  # noqa: BLE001 - boundary: normalize phase, execution, and report callback failures into existing status/exit results
+        safe_stderr(f"report save failed: {output.path}: {exc}")
+        return None, str(exc), 1
 
 
 def _execute_and_save_with_outcome(
@@ -1021,8 +1087,11 @@ def _execute_and_save_with_outcome(
     lock_session: DispatchLockSession | None = None,
     skip_auth_check: bool = False,
     prev_cycle_idle: bool = False,
+    runtime: DispatcherRuntime | None = None,
 ) -> CycleExecutionOutcome:
-    run_kwargs = _dispatcher_run_kwargs(lock_session, skip_auth_check, prev_cycle_idle)
+    run_kwargs = _dispatcher_run_kwargs(
+        lock_session, skip_auth_check, prev_cycle_idle, runtime
+    )
     try:
         result = _run_dispatcher(config, **run_kwargs)
     except Exception as exc:  # noqa: BLE001 - preserve auth errors and normalize other cycle failures
@@ -1030,19 +1099,9 @@ def _execute_and_save_with_outcome(
     code = _post_cycle_exit_code(
         result.post_cycle_results, lock_contended=result.lock_contended
     )
-    saved_path = None
-    error_message = None
-    try:
-        with progress_phase(config.progress, "report_save"):
-            _save_cycle_report(config, result, output)
-            saved_path = output.path
-        config.progress.emit(
-            "report", "completed", reason=f"report saved: {output.path}"
-        )
-    except Exception as exc:  # noqa: BLE001 - boundary: normalize phase, execution, and report callback failures into existing status/exit results
-        safe_stderr(f"report save failed: {output.path}: {exc}")
-        error_message = str(exc)
-        code = 1
+    saved_path, error_message, code = _try_save_cycle_report(
+        config, result, output, code
+    )
     try:
         _emit_dispatcher_report(result)
     except Exception as exc:  # noqa: BLE001 - boundary: normalize phase, execution, and report callback failures into existing status/exit results

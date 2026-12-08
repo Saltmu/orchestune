@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import orchestune.dispatch.gc.completion as completion_mod
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.gc.completion_status import (
     _fetch_outcome_for_active,
@@ -15,6 +16,7 @@ from orchestune.dispatch.gc.rule_chain import _rule_completed, _rule_not_needed
 from orchestune.models import IssueRecord, PrRecord
 from orchestune.outcome_record import OutcomeLookupState, OutcomeRecord
 from tests.dispatch_gc_test_support import _active, _rule_ctx, _task
+from tests.dispatch_io_ports_support import FakeGcRuntimePorts
 from tests.dispatch_test_support import flat_active_worktree
 
 
@@ -105,10 +107,8 @@ def test_issue_comment_lookup_failure_holds_before_closed_pr_reclaim(
         )
     ]
 
-    with patch(
-        "orchestune.dispatch.gc.completion.is_process_alive",
-        autospec=True,
-        return_value=False,
+    with patch.object(
+        completion_mod, "is_process_alive", FakeGcRuntimePorts().is_process_alive
     ):
         outcome = _rule_completed(ctx, "280", active, task)
 
@@ -144,21 +144,25 @@ def test_not_needed_finalization_failure_keeps_active_entry_for_retry(
     if failure == "close":
         fake_forge.close_issue.side_effect = RuntimeError("close response lost")
     if failure == "worktree":
-        remove_worktree = patch(
-            "orchestune.dispatch.gc.completion.remove_worktree",
+        remove_worktree = patch.object(
+            completion_mod,
+            "remove_worktree",
             side_effect=RuntimeError("worktree removal failed"),
         )
     else:
-        remove_worktree = patch("orchestune.dispatch.gc.completion.remove_worktree")
+        remove_worktree = patch.object(
+            completion_mod, "remove_worktree", FakeGcRuntimePorts().remove_worktree
+        )
 
     with (
         patch(
             "orchestune.dispatch.gc.rule_chain._has_not_needed_outcome",
             return_value=True,
         ),
-        patch(
-            "orchestune.dispatch.gc.completion.worktree_has_uncommitted_changes",
-            return_value=False,
+        patch.object(
+            completion_mod,
+            "worktree_has_uncommitted_changes",
+            FakeGcRuntimePorts().worktree_has_uncommitted_changes,
         ),
         remove_worktree,
         pytest.raises(RuntimeError),

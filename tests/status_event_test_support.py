@@ -488,7 +488,7 @@ EVENT_BY_SOURCE: dict[str, tuple[Route, ...]] = {
         _r(_E.REQUEUE, _K.RECOVERY, "in-progress-to-queued"),
         _r(_E.ESCALATE, _K.PLAIN, "in-progress-to-human-review"),
     ),
-    "integrator/steps.py::AutoMergeChildIntegrationStep._restore_blocked_label": (
+    "integrator/automerge_step.py::AutoMergeChildIntegrationStep._restore_blocked_label": (
         _r(_E.ESCALATE, _K.PLAIN, "in-progress", "queued-and-blocked"),
     ),
 }

@@ -11,7 +11,7 @@ from orchestune.infra.git_cli import get_clean_git_env
 
 def _run_template_git(args: list[str], cwd: Path, env: dict[str, str]) -> None:
     subprocess.run(
-        ["git", *args],
+        ["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", *args],
         cwd=str(cwd),
         env=env,
         check=True,

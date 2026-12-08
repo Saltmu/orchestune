@@ -136,7 +136,7 @@ def _parent_integration(cfg, *, apply: bool, report=None):
 @pytest.mark.parametrize("apply", [False, True])
 def test_cli_saves_exact_old_schema_and_no_stdout_json(tmp_path, capsys, apply):
     from orchestune.dispatch import dispatcher as dispatcher_module
-    from orchestune.dispatch.dispatcher import main
+    from orchestune.dispatch.dispatcher import DispatcherRuntime, main
     from orchestune.dispatch.reporting.report import _report_to_dict
     from orchestune.dispatch.result import PhaseResult, PhaseStatus
 
@@ -144,19 +144,16 @@ def test_cli_saves_exact_old_schema_and_no_stdout_json(tmp_path, capsys, apply):
     cfg.apply = apply
     report = _report()
     phase = PhaseResult("run_semantic_integrator", PhaseStatus.SUCCESS)
+    runtime = DispatcherRuntime(
+        load_and_resolve_config=Mock(return_value=cfg),
+        run_dispatch_cycle=Mock(return_value=report),
+        run_pre_integration_cycle=Mock(return_value=report),
+        decide_semantic_review_enabled=Mock(return_value=False),
+        process_parent_completion=Mock(return_value=phase),
+        post_event_log_comment=Mock(return_value=phase),
+        post_finding_notices=Mock(return_value=phase),
+    )
     with (
-        patch(
-            "orchestune.dispatch.dispatcher.load_and_resolve_config", return_value=cfg
-        ),
-        patch("orchestune.dispatch.dispatcher.run_dispatch_cycle", return_value=report),
-        patch(
-            "orchestune.dispatch.dispatcher.run_pre_integration_cycle",
-            return_value=report,
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher._decide_semantic_review_enabled",
-            return_value=False,
-        ),
         patch(
             "orchestune.dispatch.pre_scheduling_integration._advance_pending_semantic_reviews",
             return_value=phase,
@@ -165,19 +162,9 @@ def test_cli_saves_exact_old_schema_and_no_stdout_json(tmp_path, capsys, apply):
             "orchestune.dispatch.pre_scheduling_integration._run_semantic_integrator",
             return_value=phase,
         ),
-        patch(
-            "orchestune.dispatch.dispatcher._process_parent_completion",
-            return_value=phase,
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher._post_event_log_comment", return_value=phase
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher._post_finding_notices", return_value=phase
-        ),
         patch.object(dispatcher_module, "_utc_now", return_value=_OBSERVED_AT),
     ):
-        assert main([]) == 0
+        assert main([], runtime=runtime) == 0
     expected = _report_to_dict(report)
     expected["post_cycle_results"] = [phase.to_dict()] * 5 if apply else []
     if apply:
@@ -190,26 +177,20 @@ def test_cli_saves_exact_old_schema_and_no_stdout_json(tmp_path, capsys, apply):
 
 
 def test_postcycle_exception_keeps_completed_results_and_skips_rest(tmp_path, capsys):
-    from orchestune.dispatch.dispatcher import main
+    from orchestune.dispatch.dispatcher import DispatcherRuntime, main
     from orchestune.dispatch.result import PhaseResult, PhaseStatus
 
     cfg = config(tmp_path, tmp_path / "result.json")
     cfg.apply = True
+    later = Mock()
+    runtime = DispatcherRuntime(
+        load_and_resolve_config=Mock(return_value=cfg),
+        run_dispatch_cycle=Mock(return_value=_report()),
+        run_pre_integration_cycle=Mock(return_value=_report()),
+        decide_semantic_review_enabled=Mock(return_value=True),
+        process_parent_completion=later,
+    )
     with (
-        patch(
-            "orchestune.dispatch.dispatcher.load_and_resolve_config", return_value=cfg
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher.run_dispatch_cycle", return_value=_report()
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher.run_pre_integration_cycle",
-            return_value=_report(),
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher._decide_semantic_review_enabled",
-            return_value=True,
-        ),
         patch(
             "orchestune.dispatch.pre_scheduling_integration._poll_pending_not_needed_reviews",
             return_value=PhaseResult(
@@ -226,9 +207,8 @@ def test_postcycle_exception_keeps_completed_results_and_skips_rest(tmp_path, ca
             "orchestune.dispatch.pre_scheduling_integration._run_semantic_integrator",
             side_effect=ValueError("unexpected"),
         ),
-        patch("orchestune.dispatch.dispatcher._process_parent_completion") as later,
     ):
-        assert main([]) == 1
+        assert main([], runtime=runtime) == 1
     results = json.loads(cfg.report_path.read_text())["post_cycle_results"]
     assert [r["status"] for r in results] == ["success", "success", "fatal_failure"]
     assert results[2]["error_message"] == "unexpected"
@@ -237,28 +217,21 @@ def test_postcycle_exception_keeps_completed_results_and_skips_rest(tmp_path, ca
 
 
 def test_cycle_exception_creates_no_report(tmp_path, capsys):
-    from orchestune.dispatch.dispatcher import main
+    from orchestune.dispatch.dispatcher import DispatcherRuntime, main
 
     cfg = config(tmp_path, tmp_path / "result.json")
-    with (
-        patch(
-            "orchestune.dispatch.dispatcher.load_and_resolve_config", return_value=cfg
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-            side_effect=ValueError("cycle broken"),
-        ),
-    ):
-        assert main([]) == 1
+    runtime = DispatcherRuntime(
+        load_and_resolve_config=Mock(return_value=cfg),
+        run_dispatch_cycle=Mock(side_effect=ValueError("cycle broken")),
+    )
+    assert main([], runtime=runtime) == 1
     assert not cfg.report_path.exists()
     assert "report not created" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("failure", ["mkdir", "probe", "atomic", "convert"])
 def test_output_failures_never_claim_saved(tmp_path, capsys, failure):
-    from contextlib import ExitStack
-
-    from orchestune.dispatch.dispatcher import main
+    from orchestune.dispatch.dispatcher import DispatcherRuntime, main
 
     cfg = config(tmp_path, tmp_path / "result.json")
     targets = {
@@ -267,23 +240,13 @@ def test_output_failures_never_claim_saved(tmp_path, capsys, failure):
         "atomic": "orchestune.dispatch.reporting.report_output.write_json_atomic",
         "convert": "orchestune.dispatch.dispatcher._report_to_dict",
     }
-    with ExitStack() as stack:
-        stack.enter_context(
-            patch(
-                "orchestune.dispatch.dispatcher.load_and_resolve_config",
-                return_value=cfg,
-            )
-        )
-        cycle = stack.enter_context(
-            patch(
-                "orchestune.dispatch.dispatcher.run_dispatch_cycle",
-                return_value=_report(),
-            )
-        )
-        stack.enter_context(
-            patch(targets[failure], side_effect=OSError("disk failure"))
-        )
-        assert main([]) == 1
+    cycle = Mock(return_value=_report())
+    runtime = DispatcherRuntime(
+        load_and_resolve_config=Mock(return_value=cfg),
+        run_dispatch_cycle=cycle,
+    )
+    with patch(targets[failure], side_effect=OSError("disk failure")):
+        assert main([], runtime=runtime) == 1
     if failure in {"mkdir", "probe"}:
         cycle.assert_not_called()
     assert not cfg.report_path.exists()
@@ -293,7 +256,7 @@ def test_output_failures_never_claim_saved(tmp_path, capsys, failure):
 
 
 def test_save_failure_overrides_retryable_and_reports_both(tmp_path, capsys):
-    from orchestune.dispatch.dispatcher import main
+    from orchestune.dispatch.dispatcher import DispatcherRuntime, main
     from orchestune.dispatch.result import PhaseResult, PhaseStatus
 
     cfg = config(tmp_path, tmp_path / "result.json")
@@ -305,48 +268,32 @@ def test_save_failure_overrides_retryable_and_reports_both(tmp_path, capsys):
         retryable=True,
     )
     success = PhaseResult("later", PhaseStatus.SUCCESS)
+    runtime = DispatcherRuntime(
+        load_and_resolve_config=Mock(return_value=cfg),
+        run_dispatch_cycle=Mock(return_value=_report()),
+        run_pre_integration_cycle=Mock(return_value=_report()),
+        decide_semantic_review_enabled=Mock(return_value=False),
+        process_parent_completion=Mock(return_value=success),
+        post_event_log_comment=Mock(return_value=success),
+        post_finding_notices=Mock(return_value=success),
+    )
     with (
-        patch(
-            "orchestune.dispatch.dispatcher.load_and_resolve_config", return_value=cfg
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher.run_dispatch_cycle", return_value=_report()
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher.run_pre_integration_cycle",
-            return_value=_report(),
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher._decide_semantic_review_enabled",
-            return_value=False,
-        ),
         patch(
             "orchestune.dispatch.pre_scheduling_integration._run_semantic_integrator",
             return_value=retry,
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher._process_parent_completion",
-            return_value=success,
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher._post_event_log_comment",
-            return_value=success,
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher._post_finding_notices", return_value=success
         ),
         patch(
             "orchestune.dispatch.reporting.report_output.write_json_atomic",
             side_effect=OSError("full"),
         ),
     ):
-        assert main([]) == 1
+        assert main([], runtime=runtime) == 1
     err = capsys.readouterr().err
     assert "retry later" in err and "report save failed" in err
 
 
 def test_stdout_failure_does_not_stop_cli_save(tmp_path, monkeypatch):
-    from orchestune.dispatch.dispatcher import main
+    from orchestune.dispatch.dispatcher import DispatcherRuntime, main
 
     class Broken:
         def write(self, value):
@@ -354,19 +301,12 @@ def test_stdout_failure_does_not_stop_cli_save(tmp_path, monkeypatch):
 
     cfg = config(tmp_path, tmp_path / "result.json")
     monkeypatch.setattr("sys.stdout", Broken())
-    with (
-        patch(
-            "orchestune.dispatch.dispatcher.load_and_resolve_config", return_value=cfg
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher.run_dispatch_cycle", return_value=_report()
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher.run_pre_integration_cycle",
-            return_value=_report(),
-        ),
-    ):
-        assert main([]) == 0
+    runtime = DispatcherRuntime(
+        load_and_resolve_config=Mock(return_value=cfg),
+        run_dispatch_cycle=Mock(return_value=_report()),
+        run_pre_integration_cycle=Mock(return_value=_report()),
+    )
+    assert main([], runtime=runtime) == 0
     assert cfg.report_path.exists()
 
 
@@ -375,34 +315,28 @@ def test_cli_closes_owned_progress_stream_even_on_config_error(tmp_path, config_
     from io import StringIO
 
     from orchestune.config_contracts import ConfigError
-    from orchestune.dispatch.dispatcher import main
+    from orchestune.dispatch.dispatcher import DispatcherRuntime, main
 
     stream = StringIO()
     cfg = config(tmp_path, tmp_path / "result.json")
-    with (
-        patch(
-            "orchestune.dispatch.reporting.progress._stdout_stream",
-            return_value=(stream, True),
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher.load_and_resolve_config",
+    runtime = DispatcherRuntime(
+        load_and_resolve_config=Mock(
             side_effect=ConfigError("invalid") if config_error else None,
             return_value=cfg,
         ),
-        patch(
-            "orchestune.dispatch.dispatcher.run_dispatch_cycle", return_value=_report()
-        ),
-        patch(
-            "orchestune.dispatch.dispatcher.run_pre_integration_cycle",
-            return_value=_report(),
-        ),
+        run_dispatch_cycle=Mock(return_value=_report()),
+        run_pre_integration_cycle=Mock(return_value=_report()),
+    )
+    with patch(
+        "orchestune.dispatch.reporting.progress._stdout_stream",
+        return_value=(stream, True),
     ):
         if config_error:
             with pytest.raises(SystemExit) as exc:
-                main([])
+                main([], runtime=runtime)
             assert exc.value.code == 2
         else:
-            assert main([]) == 0
+            assert main([], runtime=runtime) == 0
     assert stream.closed
 
 
@@ -417,20 +351,18 @@ class _TtyStream(StringIO):
 
 def _run_main_with_tty_sink(tmp_path, stream, cycle):
     from orchestune.dispatch import dispatcher as dispatcher_module
-    from orchestune.dispatch.dispatcher import main
+    from orchestune.dispatch.dispatcher import DispatcherRuntime, main
     from orchestune.dispatch.reporting.progress_output import RichDispatchProgress
 
     cfg = config(tmp_path, tmp_path / "result.json")
     sink = RichDispatchProgress("run-tty", None, None, stream=stream, env={})
-    with (
-        patch("orchestune.dispatch.dispatcher.select_progress_sink", return_value=sink),
-        patch(
-            "orchestune.dispatch.dispatcher.load_and_resolve_config", return_value=cfg
-        ),
-        patch("orchestune.dispatch.dispatcher.run_dispatch_cycle", side_effect=cycle),
-        patch.object(dispatcher_module, "_utc_now", return_value=_OBSERVED_AT),
-    ):
-        return cfg, sink, main([])
+    runtime = DispatcherRuntime(
+        select_progress_sink=Mock(return_value=sink),
+        load_and_resolve_config=Mock(return_value=cfg),
+        run_dispatch_cycle=Mock(side_effect=cycle),
+    )
+    with patch.object(dispatcher_module, "_utc_now", return_value=_OBSERVED_AT):
+        return cfg, sink, main([], runtime=runtime)
 
 
 HIDE_CURSOR, SHOW_CURSOR = "\x1b[?25l", "\x1b[?25h"
