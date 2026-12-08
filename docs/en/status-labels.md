@@ -172,7 +172,7 @@ stateDiagram-v2
     blocked --> blocked_recompute: Conflict Graph recompute from footprint deviation\n(notify_recompute)
 
     queued --> in_progress: Launch succeeded\n(_apply_task_launches)
-    queued --> blocked: YAML parse error\n(_apply_yaml_error_blocking)
+    queued --> blocked_human_review: YAML parse error\n(_apply_yaml_error_blocking)
     queued --> blocked_human_review: Duplicate launch detected\n(_apply_duplicate_skip)
     blocked --> blocked_human_review: Duplicate launch detected\n(_apply_duplicate_skip)
 

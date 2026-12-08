@@ -806,7 +806,9 @@ class TestApplyTaskLaunchesLabelOrdering:
 
 
 class TestApplyYamlErrorBlockingLabelOrdering:
-    def test_adds_blocked_before_removing_queued(self, tmp_path, fake_forge):
+    def test_adds_blocked_human_review_before_removing_queued(
+        self, tmp_path, fake_forge
+    ):
         from orchestune.dispatch.launch.service import _apply_yaml_error_blocking
 
         task = _task(1, subtask_id="task-1", yaml_error=True, forge=fake_forge)
@@ -828,7 +830,11 @@ class TestApplyYamlErrorBlockingLabelOrdering:
         ):
             _apply_yaml_error_blocking([task], config)
 
-        assert call_order == [("add", "status:blocked"), ("remove", "status:queued")]
+        assert call_order == [
+            ("add", "status:blocked-human-review"),
+            ("remove", "status:queued"),
+            ("remove", "status:blocked"),
+        ]
 
 
 class TestLaunchSelectedTasks:

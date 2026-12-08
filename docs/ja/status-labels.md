@@ -162,7 +162,7 @@ stateDiagram-v2
     blocked --> blocked_recompute: footprint逸脱によるConflict Graph再計算\n(notify_recompute)
 
     queued --> in_progress: 起動成功\n(_apply_task_launches)
-    queued --> blocked: YAMLパースエラー\n(_apply_yaml_error_blocking)
+    queued --> blocked_human_review: YAMLパースエラー\n(_apply_yaml_error_blocking)
     queued --> blocked_human_review: 重複起動検知\n(_apply_duplicate_skip)
     blocked --> blocked_human_review: 重複起動検知\n(_apply_duplicate_skip)
 

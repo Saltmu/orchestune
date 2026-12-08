@@ -153,12 +153,12 @@ def _apply_yaml_error_blocking(
         transition_status_label(
             config.resolved_forge,
             task.issue_number,
-            StatusLabel.BLOCKED,
-            (StatusLabel.QUEUED,),
+            StatusLabel.BLOCKED_HUMAN_REVIEW,
+            (StatusLabel.QUEUED, StatusLabel.BLOCKED),
         )
         config.resolved_forge.add_comment(
             task.issue_number,
-            "YAMLのパースに失敗したため、タスクをブロックしました。フォーマットを確認してください。",
+            "YAMLのパースに失敗したため、タスクを人間のレビュー待ちにしました。フォーマットを確認してください。",
         )
 
 
@@ -300,20 +300,14 @@ def _handle_launch_failure(
     task: TaskMetadata, launch, config: DispatcherConfig
 ) -> None:
     target_label, old_labels, comment = _resolve_launch_failure_transition(task, launch)
-    if target_label is StatusLabel.BLOCKED_HUMAN_REVIEW:
-        transition_status_label(
-            config.resolved_forge,
-            task.issue_number,
-            StatusLabel.BLOCKED_HUMAN_REVIEW,
-            old_labels,
-        )
-    else:
-        transition_status_label(
-            config.resolved_forge,
-            task.issue_number,
-            StatusLabel.BLOCKED,
-            old_labels,
-        )
+    transition_status_label(
+        config.resolved_forge,
+        task.issue_number,
+        StatusLabel.BLOCKED_HUMAN_REVIEW
+        if target_label is StatusLabel.BLOCKED_HUMAN_REVIEW
+        else target_label,
+        old_labels,
+    )
     config.resolved_forge.add_comment(task.issue_number, comment)
 
 

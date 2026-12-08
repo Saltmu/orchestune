@@ -218,21 +218,22 @@ EVENT_BY_SOURCE: dict[str, tuple[Route, ...]] = {
         ),
     ),
     "dispatch/launch/service.py::_apply_yaml_error_blocking": (
-        _r(_E.BLOCK, _K.PLAIN, "queued", "replay", "stale-both"),
+        _r(_E.ESCALATE, _K.PLAIN, "queued", "replay", "stale-both"),
     ),
     "dispatch/launch/service.py::_apply_invalid_footprint_blocking": (
         _r(_E.ESCALATE, _K.PLAIN, "queued", "replay"),
     ),
     "dispatch/launch/service.py::_handle_launch_failure": (
         _r(
-            _E.BLOCK,
+            _E.ESCALATE,
             _K.PLAIN,
             "claim-failed",
             "agent-failed",
             "blocked-again",
             "aux-recompute",
+            "invalid-after-claim",
+            "invalid",
         ),
-        _r(_E.ESCALATE, _K.PLAIN, "invalid-after-claim", "invalid"),
     ),
     "dispatch/launch/service.py::_record_successful_launch": (
         _r(

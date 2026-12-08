@@ -203,9 +203,9 @@ def _resolve_launch_failure_transition(
             f"エラー内容:\n```\n{launch.error_message}\n```",
         )
     return (
-        StatusLabel.BLOCKED,
+        StatusLabel.BLOCKED_HUMAN_REVIEW,
         old_labels,
-        f"Git worktreeの作成またはエージェントの起動に失敗しました。\n"
+        f"Git worktreeの作成またはエージェントの起動に失敗したため、人間のレビュー待ちにしました (`status:blocked-human-review`)。\n"
         f"エラー内容:\n```\n{launch.error_message}\n```",
     )
 

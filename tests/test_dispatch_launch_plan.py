@@ -138,7 +138,7 @@ def test_build_duplicate_skip_message_and_failure_transition():
         task,
         SimpleNamespace(claim_id=None, validation_error=False, error_message="boom"),
     )
-    assert err_target == StatusLabel.BLOCKED
+    assert err_target == StatusLabel.BLOCKED_HUMAN_REVIEW
     assert StatusLabel.IN_PROGRESS not in old_labels_no_claim
     assert "boom" in err_comment
 
