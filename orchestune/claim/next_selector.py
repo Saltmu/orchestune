@@ -27,6 +27,7 @@ from orchestune.claim.contracts import (
     SkipSummaryEntry,
 )
 from orchestune.claim.distributed_footprint import (
+    ActiveOccupancy,
     DistributedOccupancySnapshot,
     OccupancySource,
     collect_distributed_occupancies,
@@ -50,12 +51,14 @@ from orchestune.claim.remote_lease import (
     renew_remote_lease,
 )
 from orchestune.claim.workspace import resolve_claim_workspace
+from orchestune.dag.contracts import is_contract_writer
 from orchestune.dependencies.assessment import (
     DependencyAssessment,
     assess_dependencies,
 )
 from orchestune.dependencies.policy import has_pending_dependencies
 from orchestune.dependencies.resolution import resolve_task_dependencies
+from orchestune.footprint_paths import canonicalize_footprint
 from orchestune.forge import Forge, GitHubForge
 from orchestune.infra.git_cli import (
     RemoteRefReadError,
@@ -96,6 +99,52 @@ def has_origin_remote(repository_root: str | Path) -> bool:
     return res.returncode == 0 and "origin" in res.stdout.splitlines()
 
 
+def _format_occupancy_conflict(
+    task: TaskMetadata,
+    occ: ActiveOccupancy,
+    candidate_footprint: set[str],
+    candidate_is_writer: bool,
+) -> str:
+    if occ.is_unparseable_lease:
+        return (
+            f"unparseable remote lease (#{occ.issue_number})"
+            if occ.issue_number > 0
+            else "unparseable remote lease"
+        )
+    holder = f"#{occ.issue_number}"
+    if occ.worker_id:
+        holder += f" (worker={occ.worker_id})"
+    if (
+        occ.issue_number == task.issue_number
+        and occ.source is OccupancySource.REMOTE_LEASE
+    ):
+        return f"{holder}: self lease"
+    reasons: list[str] = []
+    if occ.is_repository_reservation or not candidate_footprint:
+        reasons.append("repository reservation")
+    else:
+        overlap_paths = sorted(candidate_footprint & set(occ.footprint))
+        if overlap_paths:
+            reasons.append(", ".join(overlap_paths))
+        if (
+            candidate_is_writer
+            and occ.writes_shared_contract
+            and task.shared_contract is not None
+            and task.shared_contract in occ.all_shared_contracts()
+        ):
+            reasons.append(f"shared_contract={task.shared_contract}")
+    return f"{holder}: {'; '.join(reasons)}" if reasons else holder
+
+
+def _conflict_detail(task: TaskMetadata, conflicts: Sequence[ActiveOccupancy]) -> str:
+    candidate_footprint = set(canonicalize_footprint(task.footprint))
+    candidate_is_writer = is_contract_writer(task)
+    return "; ".join(
+        _format_occupancy_conflict(task, occ, candidate_footprint, candidate_is_writer)
+        for occ in conflicts
+    )
+
+
 def _skip_reason_for_task(
     task: TaskMetadata,
     *,
@@ -124,12 +173,24 @@ def _skip_reason_for_task(
         task, distributed, candidate_owner_kind="interactive"
     )
     if conflicts:
+        has_direct_remote = any(
+            c.source is OccupancySource.REMOTE_LEASE
+            and (c.is_unparseable_lease or c.issue_number == task.issue_number)
+            for c in conflicts
+        )
+        has_remote = any(c.source is OccupancySource.REMOTE_LEASE for c in conflicts)
         reason = (
             "remote_lease_held"
-            if any(c.source is OccupancySource.REMOTE_LEASE for c in conflicts)
-            else "footprint_conflict"
+            if has_direct_remote
+            else (
+                "remote_lease_footprint_conflict"
+                if has_remote
+                else "footprint_conflict"
+            )
         )
-        return SkipSummaryEntry(task.issue_number, reason)
+        return SkipSummaryEntry(
+            task.issue_number, reason, _conflict_detail(task, conflicts)
+        )
     return None
 
 
