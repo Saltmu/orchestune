@@ -733,3 +733,128 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
                     parent_issue_number=100, apply=True, repository_root=tmp_path
                 )
             ).run()
+
+    def test_preserves_branches_protected_by_hold_records(
+        self, integrator_env: IntegratorEnv, fake_forge, monkeypatch, tmp_path
+    ):
+        import json
+
+        from orchestune.integrator import attempt_cleanup
+        from orchestune.models import PrRecord
+
+        head_sha = "b" * 40
+        pr = PrRecord(
+            number=2336,
+            head_ref="integration/temp-parent-issue-100-cccc11112222",
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="OPEN",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        fake_forge.list_open_prs.return_value = [pr]
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "delete_remote_branch_if_matches",
+            lambda *a: pytest.fail("must not delete held branch"),
+        )
+
+        holds_dir = tmp_path / "worktrees" / ".holds"
+        holds_dir.mkdir(parents=True)
+        hold_file = holds_dir / "hold.json"
+        hold_file.write_text(json.dumps({"temp_branch": pr.head_ref}), encoding="utf-8")
+
+        res = Integrator(
+            IntegratorConfig(
+                parent_issue_number=100, apply=True, repository_root=tmp_path
+            )
+        ).run()
+        assert res["status"] == "no_done_tasks"
+        fake_forge.close_pull_request.assert_not_called()
+
+        # Corrupt hold record also fails closed.
+        hold_file.write_text("{not-json", encoding="utf-8")
+        res = Integrator(
+            IntegratorConfig(
+                parent_issue_number=100, apply=True, repository_root=tmp_path
+            )
+        ).run()
+        assert res["status"] == "no_done_tasks"
+        fake_forge.close_pull_request.assert_not_called()
+
+    def test_rediscovers_closed_attempt_whose_branch_cleanup_was_incomplete(
+        self, integrator_env: IntegratorEnv, fake_forge, monkeypatch, tmp_path
+    ):
+        from orchestune.infra.git_cli import ConditionalBranchDeletionResult
+        from orchestune.integrator import attempt_cleanup
+        from orchestune.integrator.attempt import build_attempt_identity
+        from orchestune.models import PrRecord
+        from orchestune.review.semantic_gate import (
+            ChildSourceRef,
+            SemanticReviewPhase,
+            SemanticReviewStateV1,
+            format_semantic_review_state_marker,
+        )
+
+        base_sha = "a" * 40
+        head_sha = "b" * 40
+        child = ChildSourceRef(1, "task-1", "c" * 40)
+        identity = build_attempt_identity(100, base_sha, (child,))
+        state = SemanticReviewStateV1(
+            attempt_id=identity.attempt_id,
+            parent_issue_number=100,
+            base_sha=base_sha,
+            head_sha=head_sha,
+            ci_verified_sha=head_sha,
+            phase=SemanticReviewPhase.FAST_PATH_PASSED,
+            round=0,
+            pr_number=2337,
+            child_sources=(child,),
+        )
+        closed_pr = PrRecord(
+            number=2337,
+            head_ref=identity.temp_branch,
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="CLOSED",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        fake_forge.list_open_prs.return_value = []
+        fake_forge.list_prs.side_effect = lambda **kw: (
+            [closed_pr]
+            if kw.get("state") == "all" and kw.get("head") == identity.temp_branch
+            else []
+        )
+        fake_forge.list_comments.return_value = [
+            {
+                "body": format_semantic_review_state_marker(state),
+                "user": {"login": "bot"},
+            }
+        ]
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "list_remote_attempt_refs",
+            lambda _root, _parent: {identity.temp_branch: head_sha},
+        )
+        deleted: list[tuple[object, str, str]] = []
+
+        def _delete(root, branch, sha):
+            deleted.append((root, branch, sha))
+            return ConditionalBranchDeletionResult.DELETED
+
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "delete_remote_branch_if_matches",
+            _delete,
+        )
+
+        res = Integrator(
+            IntegratorConfig(
+                parent_issue_number=100, apply=True, repository_root=tmp_path
+            )
+        ).run()
+
+        assert res["status"] == "no_done_tasks"
+        fake_forge.close_pull_request.assert_not_called()
+        assert deleted == [(tmp_path, identity.temp_branch, head_sha)]
