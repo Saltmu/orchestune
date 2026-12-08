@@ -809,3 +809,77 @@ def test_queued_task_does_not_adopt_unrelated_issue_substring_pr() -> None:
             return [unrelated_pr]
 
     assert find_existing_open_pr_for_issue(_Forge(), 42, subtask_id="task") is None
+
+
+def test_existing_pr_lookup_preserves_rest_only_claims(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    from typing import Any
+
+    from orchestune.claim.next_selector import find_existing_open_pr_for_issue
+    from orchestune.forge import GitHubForge
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> str:
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "pr", "list"]:
+            raise subprocess.CalledProcessError(
+                1,
+                cmd,
+                stderr="GraphQL: HTTP 403 Forbidden (https://api.github.com/graphql)",
+            )
+        if "pulls?state=open&per_page=100" in cmd[-1]:
+            return json.dumps(
+                [
+                    [
+                        {
+                            "number": 321,
+                            "state": "open",
+                            "title": "Existing PR",
+                            "body": "",
+                            "head": {
+                                "ref": "task/issue-42-demo",
+                                "sha": "c" * 40,
+                                "repo": {"full_name": "Saltmu/orchestune"},
+                            },
+                            "base": {
+                                "ref": "main",
+                                "repo": {"full_name": "Saltmu/orchestune"},
+                            },
+                        }
+                    ]
+                ]
+            )
+        if "issues/42/comments" in cmd[-1]:
+            return json.dumps([[]])
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+    forge = GitHubForge()
+    forge._graphql_unavailable = True
+
+    with patch.object(forge, "_run", side_effect=fake_run):
+        ctx = find_existing_open_pr_for_issue(forge, 42, subtask_id="demo")
+        assert ctx is not None
+        assert ctx.pr_number == 321
+        assert ctx.branch == "task/issue-42-demo"
+        assert ctx.head_sha == "c" * 40
+        assert ctx.base_ref == "main"
+        assert all(c[:3] != ["gh", "pr", "list"] for c in calls)
+
+        forge._graphql_unavailable = False
+        ctx_fallback = find_existing_open_pr_for_issue(forge, 42, subtask_id="demo")
+        assert ctx_fallback is not None
+        assert ctx_fallback.pr_number == 321
+
+
+def test_existing_pr_lookup_handles_called_process_error_gracefully() -> None:
+    import subprocess
+
+    from orchestune.claim.next_selector import find_existing_open_pr_for_issue
+
+    class _FailingForge:
+        def list_open_prs(self) -> list[PrRecord]:
+            raise subprocess.CalledProcessError(1, ["gh", "pr", "list"], stderr="boom")
+
+    assert find_existing_open_pr_for_issue(_FailingForge(), 42) is None

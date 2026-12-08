@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import subprocess
@@ -53,6 +54,8 @@ from orchestune.dependencies.assessment import (
 from orchestune.dependencies.policy import has_pending_dependencies
 from orchestune.dependencies.resolution import resolve_task_dependencies
 from orchestune.forge import Forge, ForgeError, GitHubForge
+from orchestune.forge.graphql_fallback import error_detail
+from orchestune.forge.issues_rest import is_graphql_unavailable
 from orchestune.infra.git_cli import (
     RemoteRefReadError,
     fetch_remote_ref_blob,
@@ -62,7 +65,7 @@ from orchestune.infra.git_cli import (
 from orchestune.issue_parsing import parse_task_from_issue
 from orchestune.labels import NOT_NEEDED_REVIEW_PENDING, StatusLabel
 from orchestune.ledger.run_state import RunState, load_run_state
-from orchestune.models import Task
+from orchestune.models import PrRecord, Task
 from orchestune.task_metadata import CycleTask, TaskMetadata
 
 logger = logging.getLogger(__name__)
@@ -227,7 +230,14 @@ def _extract_rollback_reason(forge: Any, issue_number: int) -> str | None:
         return None
     try:
         comments = list_comments(issue_number)
-    except (ForgeError, NotImplementedError, OSError, RuntimeError, ValueError):
+    except (
+        ForgeError,
+        NotImplementedError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        subprocess.SubprocessError,
+    ):
         return None
     for comment in reversed(list(comments)):
         body = str(comment.get("body", "")).strip()
@@ -246,6 +256,103 @@ def _extract_rollback_reason(forge: Any, issue_number: int) -> str | None:
     return None
 
 
+def _list_open_prs_rest(forge: Any) -> list[PrRecord] | None:
+    run = getattr(forge, "_run", None)
+    if not callable(run):
+        return None
+    raw = json.loads(
+        run(
+            [
+                "gh",
+                "api",
+                "--paginate",
+                "--slurp",
+                "repos/{owner}/{repo}/pulls?state=open&per_page=100",
+            ]
+        )
+    )
+    if not isinstance(raw, list):
+        return None
+    items = (
+        [item for page in raw for item in page if isinstance(item, dict)]
+        if all(isinstance(page, list) for page in raw)
+        else [item for item in raw if isinstance(item, dict)]
+    )
+    records: list[PrRecord] = []
+    for item in items:
+        num = item.get("number")
+        if not isinstance(num, int) or isinstance(num, bool):
+            continue
+        raw_head = item.get("head")
+        raw_base = item.get("base")
+        head = raw_head if isinstance(raw_head, dict) else {}
+        base = raw_base if isinstance(raw_base, dict) else {}
+        head_repo = head.get("repo")
+        base_repo = base.get("repo")
+        is_cross: bool | None = None
+        if head_repo is None and isinstance(base_repo, dict):
+            is_cross = True
+        elif isinstance(head_repo, dict) and isinstance(base_repo, dict):
+            is_cross = head_repo.get("full_name") != base_repo.get("full_name")
+        records.append(
+            PrRecord(
+                number=num,
+                head_ref=str(head.get("ref") or ""),
+                changed_files=(),
+                state=str(item.get("state") or "open").upper(),
+                base_ref=str(base.get("ref") or ""),
+                is_cross_repository=is_cross,
+                title=str(item.get("title") or ""),
+                body=str(item.get("body") or ""),
+                head_sha=str(head.get("sha") or ""),
+                closing_references_known=False,
+            )
+        )
+    return records
+
+
+def _fetch_open_prs_for_claim(forge: Any) -> Sequence[Any] | None:
+    graphql_unavailable = bool(getattr(forge, "_graphql_unavailable", False))
+    list_open_prs = getattr(forge, "list_open_prs", None)
+    list_prs = getattr(forge, "list_prs", None)
+    prs: Sequence[Any] | None = None
+    if not graphql_unavailable:
+        try:
+            if callable(list_open_prs):
+                prs = list_open_prs()
+            elif callable(list_prs):
+                prs = list_prs(state="open")
+            else:
+                return None
+        except subprocess.CalledProcessError as exc:
+            if not is_graphql_unavailable(error_detail(exc)):
+                return None
+            graphql_unavailable = True
+        except (
+            ForgeError,
+            NotImplementedError,
+            OSError,
+            RuntimeError,
+            ValueError,
+            subprocess.SubprocessError,
+        ):
+            return None
+    if graphql_unavailable:
+        try:
+            return _list_open_prs_rest(forge)
+        except (
+            ForgeError,
+            NotImplementedError,
+            OSError,
+            RuntimeError,
+            ValueError,
+            subprocess.SubprocessError,
+            json.JSONDecodeError,
+        ):
+            return None
+    return prs
+
+
 def find_existing_open_pr_for_issue(
     forge: Any,
     issue_number: int,
@@ -253,16 +360,8 @@ def find_existing_open_pr_for_issue(
     subtask_id: str | None = None,
 ) -> ExistingOpenPrContext | None:
     """Return unique same-repo open PR metadata for `issue_number`, or None."""
-    list_open_prs = getattr(forge, "list_open_prs", None)
-    list_prs = getattr(forge, "list_prs", None)
-    try:
-        if callable(list_open_prs):
-            prs = list_open_prs()
-        elif callable(list_prs):
-            prs = list_prs(state="open")
-        else:
-            return None
-    except (ForgeError, NotImplementedError, OSError, RuntimeError, ValueError):
+    prs = _fetch_open_prs_for_claim(forge)
+    if prs is None:
         return None
     matches = [
         pr
