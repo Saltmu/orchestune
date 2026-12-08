@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import subprocess
@@ -12,8 +11,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from orchestune.branch_naming import branch_matches_task, build_task_branch_name
+from orchestune.branch_naming import build_task_branch_name
 from orchestune.claim.admission import _detect_parent_issue_failure
+from orchestune.claim.adopt_pr import (
+    ExistingOpenPrContext,
+    find_existing_open_pr_for_issue,
+)
 from orchestune.claim.contracts import (
     ClaimFailure,
     ClaimFailureReason,
@@ -53,9 +56,7 @@ from orchestune.dependencies.assessment import (
 )
 from orchestune.dependencies.policy import has_pending_dependencies
 from orchestune.dependencies.resolution import resolve_task_dependencies
-from orchestune.forge import Forge, ForgeError, GitHubForge
-from orchestune.forge.graphql_fallback import error_detail
-from orchestune.forge.issues_rest import is_graphql_unavailable
+from orchestune.forge import Forge, GitHubForge
 from orchestune.infra.git_cli import (
     RemoteRefReadError,
     fetch_remote_ref_blob,
@@ -65,7 +66,7 @@ from orchestune.infra.git_cli import (
 from orchestune.issue_parsing import parse_task_from_issue
 from orchestune.labels import NOT_NEEDED_REVIEW_PENDING, StatusLabel
 from orchestune.ledger.run_state import RunState, load_run_state
-from orchestune.models import PrRecord, Task
+from orchestune.models import Task
 from orchestune.task_metadata import CycleTask, TaskMetadata
 
 logger = logging.getLogger(__name__)
@@ -206,184 +207,6 @@ def _build_lease_record(
         shared_contract=task.shared_contract,
         acquired_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         expires_at=expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
-    )
-
-
-_ROLLBACK_MARKERS = ("仮マージ", "差し戻", "rollback", "rolled back")
-_MAX_ROLLBACK_REASON_CHARS = 240
-
-
-@dataclass(frozen=True, slots=True)
-class ExistingOpenPrContext:
-    """Metadata for a single same-repository open PR linked to a queued issue."""
-
-    pr_number: int
-    branch: str
-    head_sha: str | None = None
-    rollback_reason: str | None = None
-    base_ref: str = ""
-
-
-def _extract_rollback_reason(forge: Any, issue_number: int) -> str | None:
-    list_comments = getattr(forge, "list_all_issue_comments", None)
-    if not callable(list_comments):
-        return None
-    try:
-        comments = list_comments(issue_number)
-    except (
-        ForgeError,
-        NotImplementedError,
-        OSError,
-        RuntimeError,
-        ValueError,
-        subprocess.SubprocessError,
-    ):
-        return None
-    for comment in reversed(list(comments)):
-        body = str(comment.get("body", "")).strip()
-        if not body or not any(marker in body.lower() for marker in _ROLLBACK_MARKERS):
-            continue
-        lines = [line.strip() for line in body.splitlines() if line.strip()]
-        reason_line = next(
-            (
-                ln
-                for ln in lines
-                if ln.startswith("理由:") or ln.lower().startswith("reason:")
-            ),
-            lines[0],
-        )
-        return reason_line[:_MAX_ROLLBACK_REASON_CHARS]
-    return None
-
-
-def _list_open_prs_rest(forge: Any) -> list[PrRecord] | None:
-    run = getattr(forge, "_run", None)
-    if not callable(run):
-        return None
-    raw = json.loads(
-        run(
-            [
-                "gh",
-                "api",
-                "--paginate",
-                "--slurp",
-                "repos/{owner}/{repo}/pulls?state=open&per_page=100",
-            ]
-        )
-    )
-    if not isinstance(raw, list):
-        return None
-    items = (
-        [item for page in raw for item in page if isinstance(item, dict)]
-        if all(isinstance(page, list) for page in raw)
-        else [item for item in raw if isinstance(item, dict)]
-    )
-    records: list[PrRecord] = []
-    for item in items:
-        num = item.get("number")
-        if not isinstance(num, int) or isinstance(num, bool):
-            continue
-        raw_head = item.get("head")
-        raw_base = item.get("base")
-        head = raw_head if isinstance(raw_head, dict) else {}
-        base = raw_base if isinstance(raw_base, dict) else {}
-        head_repo = head.get("repo")
-        base_repo = base.get("repo")
-        is_cross: bool | None = None
-        if head_repo is None and isinstance(base_repo, dict):
-            is_cross = True
-        elif isinstance(head_repo, dict) and isinstance(base_repo, dict):
-            is_cross = head_repo.get("full_name") != base_repo.get("full_name")
-        records.append(
-            PrRecord(
-                number=num,
-                head_ref=str(head.get("ref") or ""),
-                changed_files=(),
-                state=str(item.get("state") or "open").upper(),
-                base_ref=str(base.get("ref") or ""),
-                is_cross_repository=is_cross,
-                title=str(item.get("title") or ""),
-                body=str(item.get("body") or ""),
-                head_sha=str(head.get("sha") or ""),
-                closing_references_known=False,
-            )
-        )
-    return records
-
-
-def _fetch_open_prs_for_claim(forge: Any) -> Sequence[Any] | None:
-    graphql_unavailable = bool(getattr(forge, "_graphql_unavailable", False))
-    list_open_prs = getattr(forge, "list_open_prs", None)
-    list_prs = getattr(forge, "list_prs", None)
-    prs: Sequence[Any] | None = None
-    if not graphql_unavailable:
-        try:
-            if callable(list_open_prs):
-                prs = list_open_prs()
-            elif callable(list_prs):
-                prs = list_prs(state="open")
-            else:
-                return None
-        except subprocess.CalledProcessError as exc:
-            if not is_graphql_unavailable(error_detail(exc)):
-                return None
-            graphql_unavailable = True
-        except (
-            ForgeError,
-            NotImplementedError,
-            OSError,
-            RuntimeError,
-            ValueError,
-            subprocess.SubprocessError,
-        ):
-            return None
-    if graphql_unavailable:
-        try:
-            return _list_open_prs_rest(forge)
-        except (
-            ForgeError,
-            NotImplementedError,
-            OSError,
-            RuntimeError,
-            ValueError,
-            subprocess.SubprocessError,
-            json.JSONDecodeError,
-        ):
-            return None
-    return prs
-
-
-def find_existing_open_pr_for_issue(
-    forge: Any,
-    issue_number: int,
-    *,
-    subtask_id: str | None = None,
-) -> ExistingOpenPrContext | None:
-    """Return unique same-repo open PR metadata for `issue_number`, or None."""
-    prs = _fetch_open_prs_for_claim(forge)
-    if prs is None:
-        return None
-    matches = [
-        pr
-        for pr in prs
-        if getattr(pr, "state", "OPEN").upper() == "OPEN"
-        and getattr(pr, "is_cross_repository", None) is not True
-        and getattr(pr, "head_ref", "")
-        and (
-            issue_number in getattr(pr, "closes_issue_numbers", ())
-            or branch_matches_task(pr.head_ref, issue_number, subtask_id)
-        )
-    ]
-    if len(matches) != 1:
-        return None
-    pr = matches[0]
-    head_sha = getattr(pr, "head_sha", None) or None
-    return ExistingOpenPrContext(
-        pr_number=pr.number,
-        branch=pr.head_ref,
-        head_sha=head_sha,
-        rollback_reason=_extract_rollback_reason(forge, issue_number),
-        base_ref=getattr(pr, "base_ref", "") or "",
     )
 
 
