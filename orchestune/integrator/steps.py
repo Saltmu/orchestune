@@ -13,6 +13,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from orchestune.forge import ForgeAuthError
 from orchestune.infra.execution_deadline import (
     ExecutionCommandTimeout,
     ExecutionDeadlineExceeded,
@@ -32,6 +33,9 @@ from orchestune.integrator.attempt import (
 )
 from orchestune.integrator.attempt import (
     mark_tasks_included as _mark_tasks_included,  # noqa: F401 - compatibility re-export
+)
+from orchestune.integrator.attempt_cleanup import (
+    cleanup_orphaned_open_attempts,
 )
 from orchestune.integrator.automerge_step import (
     AutoMergeChildIntegrationStep,
@@ -141,6 +145,8 @@ class PrepareTasksStep(IntegrationComponent):
         ]
 
         if not ctx.active_done_tasks:
+            if ctx.config.apply:
+                self._cleanup_orphaned_open_attempts(ctx)
             return {"status": IntegrationStatus.NO_DONE_TASKS}
 
         if ctx.config.apply:
@@ -149,6 +155,21 @@ class PrepareTasksStep(IntegrationComponent):
             )
 
         return {"status": IntegrationStatus.SUCCESS}
+
+    @staticmethod
+    def _cleanup_orphaned_open_attempts(ctx: IntegrationContext) -> None:
+        try:
+            cleanup_orphaned_open_attempts(
+                ctx.forge, ctx.original_root, ctx.config.parent_issue_number
+            )
+        except (ForgeAuthError, ExecutionDeadlineExceeded, ExecutionCommandTimeout):
+            raise
+        except Exception as error:  # noqa: BLE001 - boundary: keep NO_DONE_TASKS non-fatal on transient cleanup errors
+            print(
+                "Warning: Failed to clean up orphaned integration attempts for "
+                f"parent #{ctx.config.parent_issue_number}: {error}",
+                file=sys.stderr,
+            )
 
     def _warn_and_flag_unparsable_done_tasks(self, ctx: IntegrationContext) -> None:
         for task in ctx.unparsable_done_tasks:

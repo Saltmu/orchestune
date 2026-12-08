@@ -182,7 +182,9 @@ class TestUnparsableDoneTask:
         assert res["unparsable_done_issues"] == [7]
         integrator_env.add_comment.assert_called_once()
         assert integrator_env.add_comment.call_args[0][0] == 7
-        integrator_env.list_open_prs.assert_not_called()
+        # #2331: NO_DONE_TASKS でも孤立した一時統合 PR の有無だけは確認する（タスク解決や統合PR作成には進まない）。
+        integrator_env.list_open_prs.assert_called_once_with(include_files=False)
+        integrator_env.create_pull_request.assert_not_called()
 
     def test_a_timed_out_flag_comment_is_an_unknown_write_that_holds(
         self, integrator_env: IntegratorEnv, tmp_path

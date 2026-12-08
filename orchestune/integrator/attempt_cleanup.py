@@ -22,7 +22,7 @@ import re
 import sys
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +36,8 @@ from orchestune.infra.git_cli import (
 )
 from orchestune.integrator.attempt import (
     OpenAttempt,
+    find_open_attempts,
+    restore_attempt,
     trusted_state_authors,
 )
 from orchestune.integrator.attempt_cleanup_effects import AttemptCleanupEffects
@@ -63,6 +65,7 @@ from orchestune.review.semantic_gate import (
     SemanticOperationStatus,
     SemanticReviewStateV1,
 )
+from orchestune.worktree_ops.temp_branches import load_holds
 
 _CLAIM_TTL_SECONDS = 300
 UNSETTLED_OPERATION_STATUSES = IN_FLIGHT_OPERATION_STATUSES | {
@@ -407,6 +410,474 @@ class AttemptCleaner:
             target.done.append(STEP_DELETE)
 
 
+def _orphaned_attempt_identity_and_sha(
+    attempt: OpenAttempt,
+    operation_settled: Callable[[SemanticReviewStateV1, int], bool],
+) -> tuple[str, str, AttemptCleanupReport | None]:
+    if attempt.state is not None:
+        state = attempt.state
+        if not operation_settled(state, attempt.pr_number):
+            return (
+                state.attempt_id,
+                "",
+                AttemptCleanupReport(
+                    "pending",
+                    attempt.pr_number,
+                    state.attempt_id,
+                    attempt.temp_branch,
+                    detail="semantic review operation may still be running",
+                ),
+            )
+        return state.attempt_id, (state.head_sha or attempt.head_sha), None
+    if attempt.remote_ci_state is not None:
+        rstate = attempt.remote_ci_state
+        return rstate.attempt_id, (rstate.head_sha or attempt.head_sha), None
+    if (
+        attempt.state_error
+        and attempt.state_error != "trusted semantic review state is missing"
+    ):
+        blocked = AttemptCleanupReport(
+            "blocked",
+            attempt.pr_number,
+            "",
+            attempt.temp_branch,
+            detail=attempt.state_error,
+        )
+        return "", "", blocked
+    return "", attempt.head_sha, None
+
+
+def _classify_deletion_result(
+    attempt: OpenAttempt, attempt_id: str, result: Deletion
+) -> AttemptCleanupReport:
+    if result in {Deletion.DELETED, Deletion.ALREADY_ABSENT}:
+        return AttemptCleanupReport(
+            "cleaned",
+            attempt.pr_number,
+            attempt_id,
+            attempt.temp_branch,
+            done=(STEP_CLOSE, STEP_DELETE),
+        )
+    detail = (
+        "lease rejected: the branch tip moved; kept"
+        if result is Deletion.TIP_MISMATCH
+        else "deletion denied or failed by the remote"
+    )
+    status = "blocked" if result is Deletion.TIP_MISMATCH else "failed"
+    return AttemptCleanupReport(
+        status,
+        attempt.pr_number,
+        attempt_id,
+        attempt.temp_branch,
+        done=(STEP_CLOSE,),
+        detail=detail,
+    )
+
+
+def _delete_orphaned_branch(
+    repository_root: Path,
+    attempt: OpenAttempt,
+    attempt_id: str,
+    expected_sha: str,
+    delete_ref: Callable[[Path, str, str], Deletion],
+) -> AttemptCleanupReport:
+    if not expected_sha:
+        return AttemptCleanupReport(
+            "blocked",
+            attempt.pr_number,
+            attempt_id,
+            attempt.temp_branch,
+            done=(STEP_CLOSE,),
+            detail="missing head SHA; remote branch kept",
+        )
+    try:
+        result = delete_ref(repository_root, attempt.temp_branch, expected_sha)
+    except ValueError as error:
+        return AttemptCleanupReport(
+            "blocked",
+            attempt.pr_number,
+            attempt_id,
+            attempt.temp_branch,
+            done=(STEP_CLOSE,),
+            detail=f"the recorded head is not a commit: {error}",
+        )
+    return _classify_deletion_result(attempt, attempt_id, result)
+
+
+def _close_orphaned_pr(
+    forge: Forge,
+    attempt: OpenAttempt,
+    attempt_id: str,
+    *,
+    already_closed: bool = False,
+) -> AttemptCleanupReport | None:
+    if not already_closed:
+        forge.close_pull_request(attempt.pr_number)
+        after = forge.get_pull_request(attempt.pr_number)
+        after_state = getattr(after, "state", None)
+        after_merged_at = getattr(after, "merged_at", None)
+        if isinstance(after_state, str):
+            if after_state.upper() == "MERGED" or (
+                isinstance(after_merged_at, str) and after_merged_at
+            ):
+                return AttemptCleanupReport(
+                    "blocked",
+                    attempt.pr_number,
+                    attempt_id,
+                    attempt.temp_branch,
+                    detail="the PR was merged; no destructive cleanup",
+                )
+            if after_state.upper() != "CLOSED":
+                return AttemptCleanupReport(
+                    "pending",
+                    attempt.pr_number,
+                    attempt_id,
+                    attempt.temp_branch,
+                    detail="close not confirmed by the read-back",
+                )
+    others = [
+        pr
+        for pr in forge.list_prs(state="open", head=attempt.temp_branch)
+        if pr.number != attempt.pr_number
+    ]
+    if others:
+        return AttemptCleanupReport(
+            "blocked",
+            attempt.pr_number,
+            attempt_id,
+            attempt.temp_branch,
+            done=(STEP_CLOSE,),
+            detail="the branch is used by another open PR; kept",
+        )
+    return None
+
+
+def _acquire_orphaned_claim(
+    repository_root: Path,
+    state: SemanticReviewStateV1,
+    claims: CleanupClaims,
+    holder: str,
+    clock: Callable[[], datetime],
+) -> tuple[Any | None, AttemptCleanupReport | None]:
+    result = claims.acquire(
+        repository_root,
+        parent_issue_number=state.parent_issue_number,
+        attempt_id=state.attempt_id,
+        holder=holder,
+        now=clock(),
+        ttl_seconds=_CLAIM_TTL_SECONDS,
+    )
+    if result.status is not ClaimStatus.ACQUIRED or result.claim is None:
+        detail = f"claim unavailable: {result.detail or result.status.value}"
+        return None, AttemptCleanupReport(
+            "pending", state.pr_number, state.attempt_id, "", detail=detail
+        )
+    return result.claim, None
+
+
+def _release_orphaned_claim(
+    repository_root: Path,
+    claim: Any | None,
+    attempt_id: str,
+    claims: CleanupClaims,
+    clock: Callable[[], datetime],
+) -> None:
+    if claim is None:
+        return
+    try:
+        claims.release(repository_root, claim, now=clock())
+    except Exception as error:  # noqa: BLE001 - cleanup: a failed claim release expires later
+        print(
+            f"Warning: failed to release cleanup claim for attempt {attempt_id}; "
+            f"it will expire: {error}",
+            file=sys.stderr,
+        )
+
+
+def _revalidate_claimed_attempt(
+    forge: Forge,
+    attempt: OpenAttempt,
+    state: SemanticReviewStateV1,
+    operation_settled: Callable[[SemanticReviewStateV1, int], bool],
+) -> tuple[str, AttemptCleanupReport | None]:
+    current_pr = forge.get_pull_request(attempt.pr_number)
+    if isinstance(getattr(current_pr, "head_ref", None), str) and current_pr.head_ref:
+        reloaded = restore_attempt(
+            forge, TrustContext(forge), state.parent_issue_number, current_pr
+        )
+        rstate = reloaded.state
+        if rstate is None:
+            return "", AttemptCleanupReport(
+                "blocked",
+                attempt.pr_number,
+                state.attempt_id,
+                attempt.temp_branch,
+                detail=reloaded.state_error or "semantic review state disappeared",
+            )
+        if not operation_settled(rstate, attempt.pr_number):
+            return "", AttemptCleanupReport(
+                "pending",
+                attempt.pr_number,
+                rstate.attempt_id,
+                attempt.temp_branch,
+                detail="semantic review operation started before cleanup",
+            )
+        return (rstate.head_sha or reloaded.head_sha), None
+    return (state.head_sha or attempt.head_sha), None
+
+
+@dataclass(frozen=True)
+class _OrphanedCleanupRuntime:
+    held_branches: set[str]
+    delete_ref: Callable[[Path, str, str], Deletion]
+    operation_settled: Callable[[SemanticReviewStateV1, int], bool]
+    claims: CleanupClaims
+    holder: str
+    clock: Callable[[], datetime]
+
+
+@dataclass
+class _ClaimBox:
+    claim: Any | None = None
+
+
+def _renew_orphaned_claim(
+    repository_root: Path,
+    claim_box: _ClaimBox,
+    attempt: OpenAttempt,
+    attempt_id: str,
+    runtime: _OrphanedCleanupRuntime,
+) -> AttemptCleanupReport | None:
+    if claim_box.claim is None:
+        return None
+    result = runtime.claims.renew(
+        repository_root,
+        claim_box.claim,
+        now=runtime.clock(),
+        ttl_seconds=_CLAIM_TTL_SECONDS,
+    )
+    if result.status is not PushStatus.PUSHED or result.claim is None:
+        claim_box.claim = None
+        return AttemptCleanupReport(
+            "pending",
+            attempt.pr_number,
+            attempt_id,
+            attempt.temp_branch,
+            detail=f"claim lost: {result.detail}",
+        )
+    claim_box.claim = result.claim
+    return None
+
+
+def _run_claimed_writes(
+    forge: Forge,
+    repository_root: Path,
+    attempt: OpenAttempt,
+    attempt_id: str,
+    expected_sha: str,
+    claim_box: _ClaimBox,
+    runtime: _OrphanedCleanupRuntime,
+    *,
+    already_closed: bool,
+) -> AttemptCleanupReport:
+    hold = _renew_orphaned_claim(
+        repository_root, claim_box, attempt, attempt_id, runtime
+    )
+    if hold is not None:
+        return hold
+    hold = _close_orphaned_pr(forge, attempt, attempt_id, already_closed=already_closed)
+    if hold is not None:
+        return hold
+    hold = _renew_orphaned_claim(
+        repository_root, claim_box, attempt, attempt_id, runtime
+    )
+    if hold is not None:
+        return hold
+    return _delete_orphaned_branch(
+        repository_root, attempt, attempt_id, expected_sha, runtime.delete_ref
+    )
+
+
+def _cleanup_failure_report(
+    attempt: OpenAttempt, attempt_id: str, error: Exception
+) -> AttemptCleanupReport:
+    print(
+        f"Warning: Failed to clean up orphaned integration PR #{attempt.pr_number}: {error}",
+        file=sys.stderr,
+    )
+    return AttemptCleanupReport(
+        "failed",
+        attempt.pr_number,
+        attempt_id,
+        attempt.temp_branch,
+        detail=f"{type(error).__name__}: {error}",
+    )
+
+
+def _execute_orphaned_cleanup(
+    forge: Forge,
+    repository_root: Path,
+    attempt: OpenAttempt,
+    attempt_id: str,
+    expected_sha: str,
+    runtime: _OrphanedCleanupRuntime,
+    *,
+    already_closed: bool,
+) -> AttemptCleanupReport:
+    claim_box = _ClaimBox()
+    try:
+        if attempt.state is not None:
+            claim_box.claim, hold = _acquire_orphaned_claim(
+                repository_root,
+                attempt.state,
+                runtime.claims,
+                runtime.holder,
+                runtime.clock,
+            )
+            if hold is not None:
+                return hold
+            expected_sha, hold = _revalidate_claimed_attempt(
+                forge, attempt, attempt.state, runtime.operation_settled
+            )
+            if hold is not None:
+                return hold
+        return _run_claimed_writes(
+            forge,
+            repository_root,
+            attempt,
+            attempt_id,
+            expected_sha,
+            claim_box,
+            runtime,
+            already_closed=already_closed,
+        )
+    except ForgeAuthError:
+        raise
+    except Exception as error:  # noqa: BLE001 - boundary: convert cleanup failure into a retryable report
+        return _cleanup_failure_report(attempt, attempt_id, error)
+    finally:
+        _release_orphaned_claim(
+            repository_root, claim_box.claim, attempt_id, runtime.claims, runtime.clock
+        )
+
+
+def _cleanup_one_orphaned_attempt(
+    forge: Forge,
+    repository_root: Path,
+    attempt: OpenAttempt,
+    runtime: _OrphanedCleanupRuntime,
+    *,
+    already_closed: bool = False,
+) -> AttemptCleanupReport:
+    if attempt.temp_branch in runtime.held_branches:
+        return AttemptCleanupReport(
+            "blocked",
+            attempt.pr_number,
+            "",
+            attempt.temp_branch,
+            detail="the branch is protected by an integration hold record; kept",
+        )
+    attempt_id, expected_sha, early = _orphaned_attempt_identity_and_sha(
+        attempt, runtime.operation_settled
+    )
+    if early is not None:
+        return early
+    return _execute_orphaned_cleanup(
+        forge,
+        repository_root,
+        attempt,
+        attempt_id,
+        expected_sha,
+        runtime,
+        already_closed=already_closed,
+    )
+
+
+def _discover_closed_incomplete_attempts(
+    forge: Forge,
+    repository_root: Path,
+    parent_issue_number: int,
+    open_branches: set[str],
+    list_refs: Callable[[Path, int], dict[str, str] | None],
+) -> list[OpenAttempt]:
+    refs = list_refs(repository_root, parent_issue_number)
+    if not refs:
+        return []
+    trust = TrustContext(forge)
+    parent_branch = f"parent/issue-{parent_issue_number}"
+    closed_attempts: list[OpenAttempt] = []
+    for branch in sorted(refs):
+        if branch in open_branches:
+            continue
+        matches = [
+            pr
+            for pr in forge.list_prs(state="all", head=branch)
+            if pr.head_ref == branch
+            and pr.base_ref == parent_branch
+            and pr.is_cross_repository is False
+        ]
+        if (
+            len(matches) == 1
+            and matches[0].state.upper() == "CLOSED"
+            and not matches[0].merged_at
+        ):
+            closed_attempts.append(
+                restore_attempt(forge, trust, parent_issue_number, matches[0])
+            )
+    return closed_attempts
+
+
+def cleanup_orphaned_open_attempts(
+    forge: Forge,
+    repository_root: Path,
+    parent_issue_number: int,
+    *,
+    delete_ref: Callable[[Path, str, str], Deletion] | None = None,
+    list_refs: Callable[[Path, int], dict[str, str] | None] | None = None,
+    operation_settled: Callable[[SemanticReviewStateV1, int], bool] | None = None,
+    claims: CleanupClaims | None = None,
+    holder: str = "integrator:no-done-tasks",
+    clock: Callable[[], datetime] | None = None,
+) -> list[AttemptCleanupReport]:
+    """Close and delete orphaned temp integration PRs/branches on NO_DONE_TASKS (#2331)."""
+    holds = load_holds(repository_root)
+    if holds is None:
+        return []
+    held_branches = {
+        h["temp_branch"] for h in holds if isinstance(h.get("temp_branch"), str)
+    }
+    open_attempts = find_open_attempts(forge, parent_issue_number)
+    open_branches = {a.temp_branch for a in open_attempts}
+    resolved_list_refs = list_refs or list_remote_attempt_refs
+    closed_attempts = _discover_closed_incomplete_attempts(
+        forge, repository_root, parent_issue_number, open_branches, resolved_list_refs
+    )
+    if not open_attempts and not closed_attempts:
+        return []
+    runtime = _OrphanedCleanupRuntime(
+        held_branches=held_branches,
+        delete_ref=delete_ref or delete_remote_branch_if_matches,
+        operation_settled=operation_settled or _operation_settled,
+        claims=claims
+        or CleanupClaims(
+            acquire_semantic_claim, renew_semantic_claim, release_semantic_claim
+        ),
+        holder=holder,
+        clock=clock or (lambda: datetime.now(UTC)),
+    )
+    work = [(a, False) for a in open_attempts] + [(a, True) for a in closed_attempts]
+    return [
+        _cleanup_one_orphaned_attempt(
+            forge,
+            repository_root,
+            attempt,
+            runtime,
+            already_closed=already_closed,
+        )
+        for attempt, already_closed in work
+    ]
+
+
 __all__ = [
     "AttemptCleaner",
     "AttemptCleanupPorts",
@@ -414,5 +885,6 @@ __all__ = [
     "CleanupClaims",
     "RemoteRefPorts",
     "UNSETTLED_OPERATION_STATUSES",
+    "cleanup_orphaned_open_attempts",
     "list_remote_attempt_refs",
 ]
