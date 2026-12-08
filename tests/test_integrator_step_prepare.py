@@ -425,6 +425,32 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
             deleted.append((root, branch, sha))
             return ConditionalBranchDeletionResult.DELETED
 
+        from datetime import UTC, datetime, timedelta
+
+        from orchestune.integrator.semantic_claim import (
+            ClaimResult,
+            ClaimStatus,
+            SemanticClaim,
+        )
+
+        claim_obj = SemanticClaim(
+            100,
+            "attempt-id",
+            "h",
+            1,
+            datetime.now(UTC) + timedelta(minutes=5),
+            "0" * 40,
+        )
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "acquire_semantic_claim",
+            lambda *a, **kw: ClaimResult(ClaimStatus.ACQUIRED, claim_obj),
+        )
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "release_semantic_claim",
+            lambda *a, **kw: None,
+        )
         monkeypatch.setattr(
             attempt_cleanup,
             "delete_remote_branch_if_matches",
@@ -498,6 +524,32 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
             deleted.append((root, branch, sha))
             return ConditionalBranchDeletionResult.DELETED
 
+        from datetime import UTC, datetime, timedelta
+
+        from orchestune.integrator.semantic_claim import (
+            ClaimResult,
+            ClaimStatus,
+            SemanticClaim,
+        )
+
+        claim_obj = SemanticClaim(
+            100,
+            "attempt-id",
+            "h",
+            1,
+            datetime.now(UTC) + timedelta(minutes=5),
+            "0" * 40,
+        )
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "acquire_semantic_claim",
+            lambda *a, **kw: ClaimResult(ClaimStatus.ACQUIRED, claim_obj),
+        )
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "release_semantic_claim",
+            lambda *a, **kw: None,
+        )
         monkeypatch.setattr(
             attempt_cleanup,
             "delete_remote_branch_if_matches",
@@ -633,6 +685,32 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
             deleted.append(branch)
             return ConditionalBranchDeletionResult.DELETED
 
+        from datetime import UTC, datetime, timedelta
+
+        from orchestune.integrator.semantic_claim import (
+            ClaimResult,
+            ClaimStatus,
+            SemanticClaim,
+        )
+
+        claim_obj = SemanticClaim(
+            100,
+            "attempt-id",
+            "h",
+            1,
+            datetime.now(UTC) + timedelta(minutes=5),
+            "0" * 40,
+        )
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "acquire_semantic_claim",
+            lambda *a, **kw: ClaimResult(ClaimStatus.ACQUIRED, claim_obj),
+        )
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "release_semantic_claim",
+            lambda *a, **kw: None,
+        )
         monkeypatch.setattr(
             attempt_cleanup,
             "delete_remote_branch_if_matches",
@@ -843,6 +921,32 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
             deleted.append((root, branch, sha))
             return ConditionalBranchDeletionResult.DELETED
 
+        from datetime import UTC, datetime, timedelta
+
+        from orchestune.integrator.semantic_claim import (
+            ClaimResult,
+            ClaimStatus,
+            SemanticClaim,
+        )
+
+        claim_obj = SemanticClaim(
+            100,
+            "attempt-id",
+            "h",
+            1,
+            datetime.now(UTC) + timedelta(minutes=5),
+            "0" * 40,
+        )
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "acquire_semantic_claim",
+            lambda *a, **kw: ClaimResult(ClaimStatus.ACQUIRED, claim_obj),
+        )
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "release_semantic_claim",
+            lambda *a, **kw: None,
+        )
         monkeypatch.setattr(
             attempt_cleanup,
             "delete_remote_branch_if_matches",
@@ -858,3 +962,134 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
         assert res["status"] == "no_done_tasks"
         fake_forge.close_pull_request.assert_not_called()
         assert deleted == [(tmp_path, identity.temp_branch, head_sha)]
+
+    def test_acquires_claim_and_revalidates_state_before_closing(
+        self, integrator_env: IntegratorEnv, fake_forge, monkeypatch, tmp_path
+    ):
+        from datetime import UTC, datetime, timedelta
+
+        from orchestune.integrator import attempt_cleanup
+        from orchestune.integrator.attempt import build_attempt_identity
+        from orchestune.integrator.semantic_claim import (
+            ClaimResult,
+            ClaimStatus,
+            SemanticClaim,
+        )
+        from orchestune.models import PrRecord
+        from orchestune.review.semantic_gate import (
+            ChildSourceRef,
+            SemanticOperationStatus,
+            SemanticReviewPhase,
+            SemanticReviewStateV1,
+            format_semantic_review_state_marker,
+        )
+
+        base_sha = "a" * 40
+        head_sha = "b" * 40
+        child = ChildSourceRef(1, "task-1", "c" * 40)
+        identity = build_attempt_identity(100, base_sha, (child,))
+        settled_state = SemanticReviewStateV1(
+            attempt_id=identity.attempt_id,
+            parent_issue_number=100,
+            base_sha=base_sha,
+            head_sha=head_sha,
+            ci_verified_sha=head_sha,
+            phase=SemanticReviewPhase.FAST_PATH_PASSED,
+            round=0,
+            pr_number=2338,
+            child_sources=(child,),
+        )
+        in_flight_state = SemanticReviewStateV1(
+            attempt_id=identity.attempt_id,
+            parent_issue_number=100,
+            base_sha=base_sha,
+            head_sha=head_sha,
+            ci_verified_sha=head_sha,
+            phase=SemanticReviewPhase.FIX_IN_PROGRESS,
+            round=1,
+            pr_number=2338,
+            child_sources=(child,),
+            operation_id="op-2",
+            operation_status=SemanticOperationStatus.RUNNING,
+        )
+        pr = PrRecord(
+            number=2338,
+            head_ref=identity.temp_branch,
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="OPEN",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        fake_forge.list_open_prs.return_value = [pr]
+        fake_forge.get_pull_request.return_value = pr
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "delete_remote_branch_if_matches",
+            lambda *a: pytest.fail(
+                "must not delete branch when claim held or unsettled"
+            ),
+        )
+
+        # 1. Claim held by another worker -> skip without closing.
+        fake_forge.list_comments.return_value = [
+            {
+                "body": format_semantic_review_state_marker(settled_state),
+                "user": {"login": "bot"},
+            }
+        ]
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "acquire_semantic_claim",
+            lambda *a, **kw: ClaimResult(ClaimStatus.HELD_BY_OTHER, None, "held"),
+        )
+        res = Integrator(
+            IntegratorConfig(
+                parent_issue_number=100, apply=True, repository_root=tmp_path
+            )
+        ).run()
+        assert res["status"] == "no_done_tasks"
+        fake_forge.close_pull_request.assert_not_called()
+
+        # 2. Claim acquired, but state became unsettled before revalidation -> skip and release claim.
+        claim_obj = SemanticClaim(
+            100,
+            identity.attempt_id,
+            "h",
+            1,
+            datetime.now(UTC) + timedelta(minutes=5),
+            "0" * 40,
+        )
+        released: list[str] = []
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "acquire_semantic_claim",
+            lambda *a, **kw: ClaimResult(ClaimStatus.ACQUIRED, claim_obj),
+        )
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "release_semantic_claim",
+            lambda _root, claim, **kw: released.append(claim.attempt_id),
+        )
+        fake_forge.list_comments.side_effect = [
+            [
+                {
+                    "body": format_semantic_review_state_marker(settled_state),
+                    "user": {"login": "bot"},
+                }
+            ],
+            [
+                {
+                    "body": format_semantic_review_state_marker(in_flight_state),
+                    "user": {"login": "bot"},
+                }
+            ],
+        ]
+        res = Integrator(
+            IntegratorConfig(
+                parent_issue_number=100, apply=True, repository_root=tmp_path
+            )
+        ).run()
+        assert res["status"] == "no_done_tasks"
+        fake_forge.close_pull_request.assert_not_called()
+        assert released == [identity.attempt_id]
