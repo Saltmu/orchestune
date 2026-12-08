@@ -504,6 +504,43 @@ def _delete_orphaned_branch(
     return _classify_deletion_result(attempt, attempt_id, result)
 
 
+def _verify_pr_closed_before_delete(
+    forge: Forge,
+    attempt: OpenAttempt,
+    attempt_id: str,
+    *,
+    already_closed: bool,
+) -> AttemptCleanupReport | None:
+    after = forge.get_pull_request(attempt.pr_number)
+    after_state = getattr(after, "state", None)
+    after_merged_at = getattr(after, "merged_at", None)
+    merged = (isinstance(after_merged_at, str) and bool(after_merged_at)) or (
+        isinstance(after_state, str) and after_state.upper() == "MERGED"
+    )
+    if merged:
+        return AttemptCleanupReport(
+            "blocked",
+            attempt.pr_number,
+            attempt_id,
+            attempt.temp_branch,
+            detail="the PR was merged; no destructive cleanup",
+        )
+    if isinstance(after_state, str) and after_state.upper() != "CLOSED":
+        detail = (
+            "the PR is no longer closed"
+            if already_closed
+            else "close not confirmed by the read-back"
+        )
+        return AttemptCleanupReport(
+            "pending",
+            attempt.pr_number,
+            attempt_id,
+            attempt.temp_branch,
+            detail=detail,
+        )
+    return None
+
+
 def _close_orphaned_pr(
     forge: Forge,
     attempt: OpenAttempt,
@@ -513,28 +550,11 @@ def _close_orphaned_pr(
 ) -> AttemptCleanupReport | None:
     if not already_closed:
         forge.close_pull_request(attempt.pr_number)
-        after = forge.get_pull_request(attempt.pr_number)
-        after_state = getattr(after, "state", None)
-        after_merged_at = getattr(after, "merged_at", None)
-        if isinstance(after_state, str):
-            if after_state.upper() == "MERGED" or (
-                isinstance(after_merged_at, str) and after_merged_at
-            ):
-                return AttemptCleanupReport(
-                    "blocked",
-                    attempt.pr_number,
-                    attempt_id,
-                    attempt.temp_branch,
-                    detail="the PR was merged; no destructive cleanup",
-                )
-            if after_state.upper() != "CLOSED":
-                return AttemptCleanupReport(
-                    "pending",
-                    attempt.pr_number,
-                    attempt_id,
-                    attempt.temp_branch,
-                    detail="close not confirmed by the read-back",
-                )
+    hold = _verify_pr_closed_before_delete(
+        forge, attempt, attempt_id, already_closed=already_closed
+    )
+    if hold is not None:
+        return hold
     others = [
         pr
         for pr in forge.list_prs(state="open", head=attempt.temp_branch)

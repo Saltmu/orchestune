@@ -841,3 +841,151 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
         ).run()
         assert res["status"] == "no_done_tasks"
         assert released_claims == [renewed_claim]
+
+    def test_recovered_closed_attempt_revalidates_pr_state_before_branch_delete(
+        self, integrator_env: IntegratorEnv, fake_forge, monkeypatch, tmp_path
+    ):
+        from datetime import UTC, datetime, timedelta
+
+        from orchestune.infra.git_cli import ConditionalBranchDeletionResult
+        from orchestune.integrator import attempt_cleanup
+        from orchestune.integrator.attempt import build_attempt_identity
+        from orchestune.integrator.semantic_claim import (
+            ClaimResult,
+            ClaimStatus,
+            PushResult,
+            PushStatus,
+            SemanticClaim,
+        )
+        from orchestune.models import PrRecord
+        from orchestune.review.semantic_gate import (
+            ChildSourceRef,
+            SemanticReviewPhase,
+            SemanticReviewStateV1,
+            format_semantic_review_state_marker,
+        )
+
+        base_sha = "a" * 40
+        head_sha = "b" * 40
+        child = ChildSourceRef(1, "task-1", "c" * 40)
+        identity = build_attempt_identity(100, base_sha, (child,))
+        state = SemanticReviewStateV1(
+            attempt_id=identity.attempt_id,
+            parent_issue_number=100,
+            base_sha=base_sha,
+            head_sha=head_sha,
+            ci_verified_sha=head_sha,
+            phase=SemanticReviewPhase.FAST_PATH_PASSED,
+            round=0,
+            pr_number=2340,
+            child_sources=(child,),
+        )
+        closed_pr = PrRecord(
+            number=2340,
+            head_ref=identity.temp_branch,
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="CLOSED",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        reopened_pr = PrRecord(
+            number=2340,
+            head_ref=identity.temp_branch,
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="OPEN",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        merged_pr = PrRecord(
+            number=2340,
+            head_ref=identity.temp_branch,
+            base_ref="parent/issue-100",
+            is_cross_repository=False,
+            state="MERGED",
+            merged_at="2026-12-08T00:00:00Z",
+            head_sha=head_sha,
+            changed_files=(),
+        )
+        fake_forge.list_open_prs.return_value = []
+        fake_forge.list_prs.side_effect = lambda **kw: (
+            [closed_pr]
+            if kw.get("state") == "all" and kw.get("head") == identity.temp_branch
+            else []
+        )
+        fake_forge.list_comments.return_value = [
+            {
+                "body": format_semantic_review_state_marker(state),
+                "user": {"login": "bot"},
+            }
+        ]
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "list_remote_attempt_refs",
+            lambda _root, _parent: {identity.temp_branch: head_sha},
+        )
+        claim_obj = SemanticClaim(
+            100,
+            identity.attempt_id,
+            "h",
+            1,
+            datetime.now(UTC) + timedelta(minutes=5),
+            "0" * 40,
+        )
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "acquire_semantic_claim",
+            lambda *a, **kw: ClaimResult(ClaimStatus.ACQUIRED, claim_obj),
+        )
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "renew_semantic_claim",
+            lambda *a, **kw: PushResult(PushStatus.PUSHED, claim_obj),
+        )
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "release_semantic_claim",
+            lambda *a, **kw: None,
+        )
+        deleted: list[tuple[object, str, str]] = []
+
+        def _delete(root, branch, sha):
+            deleted.append((root, branch, sha))
+            return ConditionalBranchDeletionResult.DELETED
+
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "delete_remote_branch_if_matches",
+            _delete,
+        )
+
+        # 1. Reopened (OPEN) before branch delete -> keep branch, do not call close.
+        fake_forge.get_pull_request.return_value = reopened_pr
+        reports_open = attempt_cleanup.cleanup_orphaned_open_attempts(
+            fake_forge, tmp_path, 100
+        )
+        assert len(reports_open) == 1
+        assert reports_open[0].status == "pending"
+        assert deleted == []
+        fake_forge.close_pull_request.assert_not_called()
+
+        # 2. Merged (MERGED) before branch delete -> block, keep branch.
+        fake_forge.get_pull_request.return_value = merged_pr
+        reports_merged = attempt_cleanup.cleanup_orphaned_open_attempts(
+            fake_forge, tmp_path, 100
+        )
+        assert len(reports_merged) == 1
+        assert reports_merged[0].status == "blocked"
+        assert deleted == []
+        fake_forge.close_pull_request.assert_not_called()
+
+        # 3. Confirmed CLOSED -> delete branch without calling close_pull_request.
+        fake_forge.get_pull_request.return_value = closed_pr
+        reports_closed = attempt_cleanup.cleanup_orphaned_open_attempts(
+            fake_forge, tmp_path, 100
+        )
+        assert len(reports_closed) == 1
+        assert reports_closed[0].status == "cleaned"
+        assert deleted == [(tmp_path, identity.temp_branch, head_sha)]
+        fake_forge.close_pull_request.assert_not_called()
