@@ -247,6 +247,42 @@ class TestHandleLaunchFailureStripsClaimLabel:
             (call.args[0], call.args[1]) for call in mock_remove.call_args_list
         ]
 
+    def test_escalates_to_blocked_human_review_on_launch_failure(
+        self, tmp_path, fake_forge
+    ):
+        from unittest.mock import patch
+
+        from orchestune.dispatch.launch.service import _handle_launch_failure
+        from orchestune.dispatch.worktree import LaunchResult
+        from orchestune.labels import StatusLabel
+
+        task = _task(1, forge=fake_forge)
+        launch = LaunchResult(
+            issue_number=1,
+            branch="claude/issue-1-task-1",
+            worktree_path="worktrees/w1",
+            pid=None,
+            launched=False,
+            error_message="git worktree add failed",
+            claim_id=None,
+        )
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=tmp_path / "run_state.json",
+            worktree_root=tmp_path / "worktrees",
+            forge=fake_forge,
+        )
+
+        with (
+            patch.object(fake_forge, "add_label") as mock_add,
+            patch.object(fake_forge, "remove_label") as mock_remove,
+        ):
+            _handle_launch_failure(task, launch, config)
+
+        mock_add.assert_called_once_with(1, StatusLabel.BLOCKED_HUMAN_REVIEW)
+        mock_remove.assert_called_once_with(1, StatusLabel.QUEUED)
+
 
 class TestDecideInvalidFootprintTasks:
     """decide層: 副作用なしでFootprint不正のタスクのみを判定する。"""
@@ -441,3 +477,117 @@ class TestRetiredModelTierBlocksLaunchAndClaim:
         assert decision.failure.reason == ClaimFailureReason.INVALID_FOOTPRINT
         assert decision.failure.exit_code == ClaimExitCode.INVALID_FOOTPRINT
         assert retired_model_tier_message() in decision.failure.message
+
+
+class TestLaunchFailureNoQueuedBlockedLoop:
+    """#2322: YAMLパース失敗やLaunch起動失敗後に整合性評価してもqueuedに戻らない。"""
+
+    def test_yaml_error_escalation_is_not_repromoted_to_queued(
+        self, tmp_path, fake_forge
+    ):
+        from unittest.mock import patch
+
+        from orchestune.consistency.invariants.status import (
+            BLOCKED_WITH_RESOLVED_DEPENDENCIES,
+        )
+        from orchestune.dispatch.launch.service import _apply_yaml_error_blocking
+        from orchestune.labels import StatusLabel
+        from tests.consistency_status_test_support import (
+            _codes,
+            _desired,
+            _desired_task,
+            _evaluate,
+            _observed,
+            _task_scope,
+        )
+
+        labels = {StatusLabel.QUEUED}
+        with (
+            patch.object(
+                fake_forge,
+                "add_label",
+                side_effect=lambda _i, lbl: labels.add(StatusLabel(lbl)),
+            ),
+            patch.object(
+                fake_forge,
+                "remove_label",
+                side_effect=lambda _i, lbl: labels.discard(StatusLabel(lbl)),
+            ),
+            patch.object(fake_forge, "add_comment"),
+        ):
+            task = _task(1, subtask_id="task-1", yaml_error=True, forge=fake_forge)
+            config = DispatcherConfig(
+                parent_issue_number=100,
+                events_log_path=tmp_path / "events.jsonl",
+                run_state_path=tmp_path / "run_state.json",
+                worktree_root=tmp_path / "worktrees",
+                forge=fake_forge,
+            )
+            _apply_yaml_error_blocking([task], config)
+
+        assert labels == {StatusLabel.BLOCKED_HUMAN_REVIEW}
+        report = _evaluate(
+            _observed(_task_scope(1, labels=tuple(lbl.value for lbl in labels))),
+            _desired(_desired_task("task-1", 1)),
+        )
+        assert BLOCKED_WITH_RESOLVED_DEPENDENCIES not in _codes(report)
+
+    def test_worktree_or_agent_launch_failure_is_not_repromoted_to_queued(
+        self, tmp_path, fake_forge
+    ):
+        from unittest.mock import patch
+
+        from orchestune.consistency.invariants.status import (
+            BLOCKED_WITH_RESOLVED_DEPENDENCIES,
+        )
+        from orchestune.dispatch.launch.service import _handle_launch_failure
+        from orchestune.dispatch.worktree import LaunchResult
+        from orchestune.labels import StatusLabel
+        from tests.consistency_status_test_support import (
+            _codes,
+            _desired,
+            _desired_task,
+            _evaluate,
+            _observed,
+            _task_scope,
+        )
+
+        labels = {StatusLabel.QUEUED}
+        with (
+            patch.object(
+                fake_forge,
+                "add_label",
+                side_effect=lambda _i, lbl: labels.add(StatusLabel(lbl)),
+            ),
+            patch.object(
+                fake_forge,
+                "remove_label",
+                side_effect=lambda _i, lbl: labels.discard(StatusLabel(lbl)),
+            ),
+            patch.object(fake_forge, "add_comment"),
+        ):
+            task = _task(1, subtask_id="task-1", forge=fake_forge)
+            launch = LaunchResult(
+                issue_number=1,
+                branch="task/issue-1-task-1",
+                worktree_path="worktrees/w1",
+                pid=None,
+                launched=False,
+                error_message="git worktree add failed",
+                claim_id=None,
+            )
+            config = DispatcherConfig(
+                parent_issue_number=100,
+                events_log_path=tmp_path / "events.jsonl",
+                run_state_path=tmp_path / "run_state.json",
+                worktree_root=tmp_path / "worktrees",
+                forge=fake_forge,
+            )
+            _handle_launch_failure(task, launch, config)
+
+        assert labels == {StatusLabel.BLOCKED_HUMAN_REVIEW}
+        report = _evaluate(
+            _observed(_task_scope(1, labels=tuple(lbl.value for lbl in labels))),
+            _desired(_desired_task("task-1", 1)),
+        )
+        assert BLOCKED_WITH_RESOLVED_DEPENDENCIES not in _codes(report)

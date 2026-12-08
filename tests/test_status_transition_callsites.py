@@ -87,7 +87,7 @@ CALL_SITES: dict[str, int] = {
     "claim/service.py::_apply_status_label": 1,
     "dispatch/launch/service.py::_apply_yaml_error_blocking": 1,
     "dispatch/launch/service.py::_apply_invalid_footprint_blocking": 1,
-    "dispatch/launch/service.py::_handle_launch_failure": 2,
+    "dispatch/launch/service.py::_handle_launch_failure": 1,
     "dispatch/launch/service.py::_record_successful_launch": 1,
     "dispatch/launch/attempts.py::reconcile_attempt": 1,
     "dispatch/reconciliation.py::_resolve_one_blocked_recompute_issue": 1,
@@ -285,13 +285,13 @@ def _launch() -> list[Case]:
     fail = _for("dispatch/launch/service.py::_handle_launch_failure", "launch_failure")
     ok = _for("dispatch/launch/service.py::_record_successful_launch", "launch_success")
     return [
-        yaml("queued", (Q,), B, (Q,), NRM, {B}),
-        yaml("replay", (B,), B, (Q,), SLF, {B}),
-        yaml("stale-both", (Q, B), B, (Q,), REP, {B}),
+        yaml("queued", (Q,), H, (Q, B), NRM, {H}),
+        yaml("replay", (H,), H, (Q, B), SLF, {H}),
+        yaml("stale-both", (Q, B), H, (Q, B), REP, {H}),
         footprint("queued", (Q,), H, (Q,), NRM, {H}),
         footprint("replay", (H,), H, (Q,), SLF, {H}),
-        fail("claim-failed", (Q,), B, (Q,), NRM, {B}),
-        fail("agent-failed", (P,), B, (Q, P), NRM, {B}, snapshot=(Q,), claimed=True),
+        fail("claim-failed", (Q,), H, (Q,), NRM, {H}),
+        fail("agent-failed", (P,), H, (Q, P), NRM, {H}, snapshot=(Q,), claimed=True),
         fail(
             "invalid-after-claim",
             (P,),
@@ -304,8 +304,8 @@ def _launch() -> list[Case]:
             validation=True,
         ),
         fail("invalid", (Q,), H, (Q,), NRM, {H}, validation=True),
-        fail("blocked-again", (B,), B, (B,), SLF, {B}),
-        fail("aux-recompute", (Q, RC), B, (Q,), AUX, {B, RC}),
+        fail("blocked-again", (B,), H, (B,), NRM, {H}),
+        fail("aux-recompute", (Q, RC), H, (Q,), AUX, {H, RC}),
         ok("queued", (Q,), P, (Q,), NRM, {P}),
         ok("blocked", (B,), P, (B,), NRM, {P}),
         ok("queued-and-blocked", (Q, B), P, (Q, B), REP, {P}),

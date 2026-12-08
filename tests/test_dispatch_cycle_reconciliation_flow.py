@@ -707,7 +707,7 @@ class TestRunDispatchCycleBlockedPromotion:
             {"issue_number": 2, "subtask_id": "task-b", "intent_id": ANY}
         ]
 
-    def test_yaml_error_transitions_to_blocked(self, tmp_path, fake_forge):
+    def test_yaml_error_transitions_to_blocked_human_review(self, tmp_path, fake_forge):
         config = make_dispatcher_config(tmp_path, apply=True)
         body = (
             "## Footprint\n"
@@ -749,10 +749,12 @@ class TestRunDispatchCycleBlockedPromotion:
 
             assert report.selected == []
             mock_remove_label.assert_any_call(9, "status:queued")
-            mock_add_label.assert_any_call(9, "status:blocked")
+            mock_add_label.assert_any_call(9, "status:blocked-human-review")
             mock_add_comment.assert_called_once_with(9, ANY)
 
-    def test_worktree_launch_failure_transitions_to_blocked(self, tmp_path, fake_forge):
+    def test_worktree_launch_failure_transitions_to_blocked_human_review(
+        self, tmp_path, fake_forge
+    ):
         config = make_dispatcher_config(tmp_path, apply=True)
         issue = _full_issue(1)
         fake_forge.list_issues_by_label.reset_mock(side_effect=True)
@@ -789,7 +791,7 @@ class TestRunDispatchCycleBlockedPromotion:
 
             assert report.selected == []
             mock_remove_label.assert_any_call(1, "status:queued")
-            mock_add_label.assert_any_call(1, "status:blocked")
+            mock_add_label.assert_any_call(1, "status:blocked-human-review")
             mock_add_comment.assert_called_once_with(1, ANY)
 
     @staticmethod
