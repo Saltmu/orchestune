@@ -91,6 +91,7 @@ def _find_existing(
             continue
         if record != request.outcome_record or comment.get("body") not in (
             request.outcome_record.render(),
+            request.outcome_record.render_summary_json_legacy(),
             request.outcome_record.render_legacy(),
         ):
             raise OutcomePostingConflictError(

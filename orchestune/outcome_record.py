@@ -167,6 +167,10 @@ class OutcomeRecord:
         body = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=False)
         return f"{OUTCOME_MARKER}\n```json\n{body}\n```\n"
 
+    def render_summary_json_legacy(self) -> str:
+        """旧形式（先頭1行サマリ＋露出JSON）の正規コメント本文を生成する。"""
+        return f"{self._summary_line()}\n{self.render_legacy()}"
+
     def _payload_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "result": self.result,
