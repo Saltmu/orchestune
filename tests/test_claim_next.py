@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -762,3 +762,251 @@ def test_post_acquisition_refresh_exception_rolls_back_lease(
         )
 
     assert released == [205]
+
+
+def test_claim_next_preview_surfaces_existing_open_pr_and_rollback_context(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from orchestune.models import IssueRecord, PrRecord
+
+    candidate = IssueRecord(
+        number=780,
+        title="Rolled back task 780",
+        body="```yaml\nsubtask_id: t-780\nfootprint: [cand.py]\nparent_issue_number: 1952\n```",
+        state="OPEN",
+        labels=(StatusLabel.QUEUED.value,),
+        created_at="2026-12-03T00:00:00Z",
+    )
+    existing_pr = PrRecord(
+        number=456,
+        head_ref="claude/issue-780-t-780",
+        changed_files=("cand.py",),
+        base_ref="parent/issue-1952",
+        state="OPEN",
+        is_cross_repository=False,
+        head_sha="d" * 40,
+    )
+
+    class _FakeForge:
+        def list_sub_issues(self, parent_issue_number: int) -> list[IssueRecord]:
+            return [candidate] if parent_issue_number == 1952 else []
+
+        def list_issues_by_label(self, _label: str) -> list[IssueRecord]:
+            return []
+
+        def list_open_prs(self) -> list[PrRecord]:
+            return [existing_pr]
+
+        def list_all_issue_comments(self, issue_number: int) -> list[dict[str, Any]]:
+            assert issue_number == 780
+            return [
+                {
+                    "body": (
+                        "仮マージCIでエラーが検出されたため、マージを取り消し差し戻しました。\n"
+                        "理由: pytest failed in test_claim_next.py\n"
+                    )
+                }
+            ]
+
+    monkeypatch.setattr(next_selector_mod, "has_origin_remote", lambda _r: True)
+    monkeypatch.setattr(next_selector_mod, "list_remote_leases", lambda _r: ())
+
+    outcome = next_selector_mod.run_claim_next_for_workspace(
+        repository_root=tmp_path,
+        run_state=RunState(),
+        forge=_FakeForge(),
+        parent_issue_number=1952,
+        apply=False,
+        ttl_seconds=3600,
+        claim_fn=lambda req: ClaimOutcome(success=True, issue_number=req.issue_number),
+    )
+    assert outcome.success is True
+    assert outcome.issue_number == 780
+    assert outcome.branch == "claude/issue-780-t-780"
+    assert outcome.existing_pr_number == 456
+    assert outcome.existing_pr_branch == "claude/issue-780-t-780"
+    assert outcome.existing_pr_head_sha == "d" * 40
+    assert outcome.existing_pr_rollback_reason is not None
+    assert "pytest failed" in outcome.existing_pr_rollback_reason
+
+
+def test_claim_next_cli_json_and_text_emit_existing_pr_fields(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _fake_claim_next(**_kwargs: Any) -> ClaimOutcome:
+        return ClaimOutcome(
+            success=True,
+            issue_number=780,
+            claim_id="claim-780",
+            branch="claude/issue-780-t-780",
+            worktree_path=Path("/tmp/wt-780"),
+            base_ref="parent/issue-1952",
+            owner_kind=OwnerKind.INTERACTIVE,
+            existing_pr_number=456,
+            existing_pr_branch="claude/issue-780-t-780",
+            existing_pr_head_sha="d" * 40,
+            existing_pr_rollback_reason="理由: pytest failed",
+        )
+
+    monkeypatch.setattr(claim_cli_mod, "claim_next_task", _fake_claim_next)
+    monkeypatch.setattr(claim_cli_mod, "_token_directory", lambda _s: Path("/tmp/tok"))
+
+    rc_json = claim_cli_mod.main(["--next", "-p", "1952", "--apply", "--json"])
+    assert rc_json == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["existing_pr_number"] == 456
+    assert payload["existing_pr_branch"] == "claude/issue-780-t-780"
+    assert payload["existing_pr_head_sha"] == "d" * 40
+    assert payload["existing_pr_rollback_reason"] == "理由: pytest failed"
+
+    rc_text = claim_cli_mod.main(["--next", "-p", "1952", "--apply"])
+    assert rc_text == 0
+    stdout = capsys.readouterr().out
+    assert "Existing PR: #456 (branch: claude/issue-780-t-780)" in stdout
+    assert "Rollback context: 理由: pytest failed" in stdout
+
+
+@pytest.mark.integration
+def test_claim_next_apply_adopts_existing_pr_branch_and_syncs_stale_local_branch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import subprocess
+
+    from orchestune.claim.service import claim_task
+    from orchestune.models import IssueRecord, PrRecord
+
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True
+    )
+    (repo / "README.md").write_text("init\n")
+    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", str(origin)], check=True
+    )
+    subprocess.run(["git", "-C", str(repo), "push", "-u", "origin", "main"], check=True)
+
+    # Create parent/issue-1952 and existing PR branch with a newer commit on origin.
+    subprocess.run(
+        ["git", "-C", str(repo), "checkout", "-b", "parent/issue-1952"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "push", "-u", "origin", "parent/issue-1952"],
+        check=True,
+    )
+    pr_branch = "claude/issue-781-t-781"
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", pr_branch], check=True)
+    (repo / "stale.txt").write_text("v1\n")
+    subprocess.run(["git", "-C", str(repo), "add", "stale.txt"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "v1"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "push", "-u", "origin", pr_branch], check=True
+    )
+
+    # Advance origin/<pr_branch> via a temporary clone while local repo stays stale at v1.
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", str(origin), str(other)], check=True)
+    subprocess.run(["git", "-C", str(other), "config", "user.name", "Test"], check=True)
+    subprocess.run(
+        ["git", "-C", str(other), "config", "user.email", "t@example.com"], check=True
+    )
+    subprocess.run(["git", "-C", str(other), "checkout", pr_branch], check=True)
+    (other / "remote_fix.txt").write_text("v2\n")
+    subprocess.run(["git", "-C", str(other), "add", "remote_fix.txt"], check=True)
+    subprocess.run(["git", "-C", str(other), "commit", "-m", "v2"], check=True)
+    subprocess.run(["git", "-C", str(other), "push", "origin", pr_branch], check=True)
+    remote_sha = subprocess.check_output(
+        ["git", "-C", str(other), "rev-parse", "HEAD"], text=True
+    ).strip()
+
+    subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True)
+
+    candidate = IssueRecord(
+        number=781,
+        title="Rolled back task 781",
+        body="```yaml\nsubtask_id: t-781\nfootprint: [remote_fix.txt]\nparent_issue_number: 1952\n```",
+        state="OPEN",
+        labels=(StatusLabel.QUEUED.value,),
+        created_at="2026-12-03T00:00:00Z",
+    )
+    existing_pr = PrRecord(
+        number=457,
+        head_ref=pr_branch,
+        changed_files=("remote_fix.txt",),
+        base_ref="parent/issue-1952",
+        state="OPEN",
+        is_cross_repository=False,
+        head_sha=remote_sha,
+    )
+
+    class _FakeForge:
+        def list_sub_issues(self, parent_issue_number: int) -> list[IssueRecord]:
+            return [candidate] if parent_issue_number == 1952 else []
+
+        def list_issues_by_label(self, _label: str) -> list[IssueRecord]:
+            return []
+
+        def get_issue(self, issue_number: int) -> IssueRecord | None:
+            return candidate if issue_number == 781 else None
+
+        def list_open_prs(self) -> list[PrRecord]:
+            return [existing_pr]
+
+        def list_all_issue_comments(self, _issue_number: int) -> list[dict[str, Any]]:
+            return [
+                {
+                    "body": "仮マージCIでエラーが検出されたため差し戻しました。\n理由: ruff failed"
+                }
+            ]
+
+        def add_label(self, issue_number: int, label: str) -> None:
+            pass
+
+        def remove_label(self, issue_number: int, label: str) -> None:
+            pass
+
+        def add_comment(self, issue_number: int, body: str) -> None:
+            pass
+
+        def update_issue_body(self, issue_number: int, body: str) -> None:
+            pass
+
+        def get_authenticated_user(self) -> str:
+            return "worker"
+
+    monkeypatch.setattr(next_selector_mod, "list_remote_leases", lambda _r: ())
+    monkeypatch.setattr(
+        next_selector_mod,
+        "acquire_remote_lease",
+        lambda _r, rec, **_kw: LeaseOperationResult(
+            status=LeaseOpStatus.ACQUIRED,
+            ref=lease_ref_for_issue(rec.issue_number),
+            commit_sha="e" * 40,
+            record=rec,
+        ),
+    )
+
+    state_path = repo / ".orchestune" / "run_state.json"
+    forge = _FakeForge()
+    outcome = next_selector_mod.claim_next_task(
+        parent_issue_number=1952,
+        apply=True,
+        state_path=state_path,
+        forge=cast(Any, forge),
+        cwd=repo,
+        claim_task_fn=claim_task,
+    )
+    assert outcome.success is True, outcome.failure
+    assert outcome.branch == pr_branch
+    assert outcome.existing_pr_number == 457
+    assert outcome.existing_pr_branch == pr_branch
+    assert outcome.worktree_path is not None
+    wt_head = subprocess.check_output(
+        ["git", "-C", str(outcome.worktree_path), "rev-parse", "HEAD"], text=True
+    ).strip()
+    assert wt_head == remote_sha

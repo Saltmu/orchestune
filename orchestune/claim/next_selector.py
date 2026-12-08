@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from orchestune.branch_naming import build_task_branch_name
+from orchestune.branch_naming import branch_matches_task, build_task_branch_name
 from orchestune.claim.admission import _detect_parent_issue_failure
 from orchestune.claim.contracts import (
     ClaimFailure,
@@ -52,7 +52,7 @@ from orchestune.dependencies.assessment import (
 )
 from orchestune.dependencies.policy import has_pending_dependencies
 from orchestune.dependencies.resolution import resolve_task_dependencies
-from orchestune.forge import Forge, GitHubForge
+from orchestune.forge import Forge, ForgeError, GitHubForge
 from orchestune.infra.git_cli import (
     RemoteRefReadError,
     fetch_remote_ref_blob,
@@ -63,6 +63,7 @@ from orchestune.issue_parsing import parse_task_from_issue
 from orchestune.labels import NOT_NEEDED_REVIEW_PENDING, StatusLabel
 from orchestune.ledger.run_state import RunState, load_run_state
 from orchestune.models import Task
+from orchestune.pr_link_notice import pr_matches_issue
 from orchestune.task_metadata import CycleTask, TaskMetadata
 
 logger = logging.getLogger(__name__)
@@ -206,7 +207,170 @@ def _build_lease_record(
     )
 
 
-def _preview_outcome(selection: NextClaimSelection) -> ClaimOutcome:
+_ROLLBACK_MARKERS = ("仮マージ", "差し戻", "rollback", "rolled back")
+_MAX_ROLLBACK_REASON_CHARS = 240
+
+
+@dataclass(frozen=True, slots=True)
+class ExistingOpenPrContext:
+    """Metadata for a single same-repository open PR linked to a queued issue."""
+
+    pr_number: int
+    branch: str
+    head_sha: str | None = None
+    rollback_reason: str | None = None
+
+
+def _extract_rollback_reason(forge: Any, issue_number: int) -> str | None:
+    list_comments = getattr(forge, "list_all_issue_comments", None)
+    if not callable(list_comments):
+        return None
+    try:
+        comments = list_comments(issue_number)
+    except (ForgeError, NotImplementedError, OSError, RuntimeError, ValueError):
+        return None
+    for comment in reversed(list(comments)):
+        body = str(comment.get("body", "")).strip()
+        if not body or not any(marker in body.lower() for marker in _ROLLBACK_MARKERS):
+            continue
+        lines = [line.strip() for line in body.splitlines() if line.strip()]
+        reason_line = next(
+            (
+                ln
+                for ln in lines
+                if ln.startswith("理由:") or ln.lower().startswith("reason:")
+            ),
+            lines[0],
+        )
+        return reason_line[:_MAX_ROLLBACK_REASON_CHARS]
+    return None
+
+
+def find_existing_open_pr_for_issue(
+    forge: Any,
+    issue_number: int,
+    *,
+    subtask_id: str | None = None,
+) -> ExistingOpenPrContext | None:
+    """Return unique same-repo open PR metadata for `issue_number`, or None."""
+    list_open_prs = getattr(forge, "list_open_prs", None)
+    list_prs = getattr(forge, "list_prs", None)
+    try:
+        if callable(list_open_prs):
+            prs = list_open_prs()
+        elif callable(list_prs):
+            prs = list_prs(state="open")
+        else:
+            return None
+    except (ForgeError, NotImplementedError, OSError, RuntimeError, ValueError):
+        return None
+    matches = [
+        pr
+        for pr in prs
+        if getattr(pr, "state", "OPEN").upper() == "OPEN"
+        and getattr(pr, "is_cross_repository", None) is not True
+        and getattr(pr, "head_ref", "")
+        and (
+            pr_matches_issue(pr, issue_number, subtask_id)
+            or branch_matches_task(pr.head_ref, issue_number, subtask_id)
+        )
+    ]
+    if len(matches) != 1:
+        return None
+    pr = matches[0]
+    head_sha = getattr(pr, "head_sha", None) or None
+    return ExistingOpenPrContext(
+        pr_number=pr.number,
+        branch=pr.head_ref,
+        head_sha=head_sha,
+        rollback_reason=_extract_rollback_reason(forge, issue_number),
+    )
+
+
+def _is_branch_checked_out_in_worktree(repo_root: Path, branch: str) -> bool:
+    try:
+        res = run_git(["worktree", "list", "--porcelain"], cwd=repo_root, check=False)
+    except OSError:
+        return False
+    return (
+        res.returncode == 0 and f"branch refs/heads/{branch}" in res.stdout.splitlines()
+    )
+
+
+def sync_local_branch_to_remote(repo_root: Path, branch: str) -> None:
+    """Fast-forward a stale local branch to `origin/<branch>` if unattached and safe."""
+    try:
+        remote_res = run_git(
+            ["show-ref", "--verify", f"refs/remotes/origin/{branch}"],
+            cwd=repo_root,
+            check=False,
+        )
+        local_res = run_git(
+            ["show-ref", "--verify", f"refs/heads/{branch}"],
+            cwd=repo_root,
+            check=False,
+        )
+        if remote_res.returncode != 0 or local_res.returncode != 0:
+            return
+        remote_sha = remote_res.stdout.strip().split()[0]
+        local_sha = local_res.stdout.strip().split()[0]
+        if remote_sha == local_sha or _is_branch_checked_out_in_worktree(
+            repo_root, branch
+        ):
+            return
+        anc = run_git(
+            [
+                "merge-base",
+                "--is-ancestor",
+                f"refs/heads/{branch}",
+                f"refs/remotes/origin/{branch}",
+            ],
+            cwd=repo_root,
+            check=False,
+        )
+        if anc.returncode == 0:
+            run_git(
+                ["branch", "-f", branch, f"refs/remotes/origin/{branch}"],
+                cwd=repo_root,
+                check=False,
+            )
+    except OSError:
+        return
+
+
+def run_with_existing_pr_context(
+    forge: Any,
+    issue_number: int,
+    subtask_id: str | None,
+    fallback_branch_fn: Callable[[], str],
+    runner: Callable[[str, bool], ClaimOutcome],
+) -> ClaimOutcome:
+    existing_pr = find_existing_open_pr_for_issue(
+        forge, issue_number, subtask_id=subtask_id
+    )
+    branch = existing_pr.branch if existing_pr is not None else fallback_branch_fn()
+    outcome = runner(branch, existing_pr is not None)
+    if outcome.success and existing_pr is not None:
+        return attach_existing_pr_context(outcome, existing_pr)
+    return outcome
+
+
+def attach_existing_pr_context(
+    outcome: ClaimOutcome, existing_pr: ExistingOpenPrContext
+) -> ClaimOutcome:
+    return replace(
+        outcome,
+        existing_pr_number=existing_pr.pr_number,
+        existing_pr_branch=existing_pr.branch,
+        existing_pr_head_sha=existing_pr.head_sha,
+        existing_pr_rollback_reason=existing_pr.rollback_reason,
+    )
+
+
+def _preview_outcome(
+    selection: NextClaimSelection,
+    existing_pr: ExistingOpenPrContext | None = None,
+) -> ClaimOutcome:
     assert selection.selected is not None
     task = selection.selected
     base_ref = (
@@ -214,16 +378,27 @@ def _preview_outcome(selection: NextClaimSelection) -> ClaimOutcome:
         if task.parent_number is not None
         else "origin/main"
     )
+    branch = (
+        existing_pr.branch
+        if existing_pr is not None
+        else build_task_branch_name(task.issue_number, task.subtask_id)
+    )
     return ClaimOutcome(
         success=True,
         issue_number=task.issue_number,
         claim_id=new_claim_id(),
-        branch=build_task_branch_name(task.issue_number, task.subtask_id),
+        branch=branch,
         base_ref=base_ref,
         owner_kind=OwnerKind.INTERACTIVE,
         lease_ref=lease_ref_for_issue(task.issue_number),
         selection_reason=selection.selection_reason,
         skips=selection.skips,
+        existing_pr_number=existing_pr.pr_number if existing_pr else None,
+        existing_pr_branch=existing_pr.branch if existing_pr else None,
+        existing_pr_head_sha=existing_pr.head_sha if existing_pr else None,
+        existing_pr_rollback_reason=existing_pr.rollback_reason
+        if existing_pr
+        else None,
     )
 
 
@@ -720,8 +895,13 @@ def _preview_non_parent_outcome(
                 )
             )
             continue
+        existing_pr = find_existing_open_pr_for_issue(
+            forge,
+            selection.selected.issue_number,
+            subtask_id=selection.selected.subtask_id,
+        )
         return replace(
-            _preview_outcome(selection),
+            _preview_outcome(selection, existing_pr=existing_pr),
             skips=selection.skips + tuple(parent_skips),
         )
 

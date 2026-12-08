@@ -584,3 +584,65 @@ def test_claim_effects_parameter_object():
     from orchestune.claim.service import ClaimEffects as ServiceClaimEffects
 
     assert AdoptClaimEffects is ServiceClaimEffects
+
+
+@pytest.mark.integration
+def test_queued_task_with_existing_pr_adopts_branch_without_locking_head_sha(
+    claim_env, pr
+):
+    forge = MockForge(
+        {
+            42: _make_issue(
+                number=42,
+                labels=("status:queued",),
+                body="```yaml\nsubtask_id: task\nfootprint: [a.py]\n```\n",
+            )
+        }
+    )
+    with (
+        patch.object(
+            forge, "list_open_prs", return_value=[replace(pr, base_ref="main")]
+        ),
+        patch.object(service, "_perform_git_fetch", return_value=None),
+    ):
+        outcome = claim_task(
+            ClaimRequest(issue_number=42, state_path=claim_env["state_path"]),
+            forge=forge,
+            cwd=claim_env["repo_root"],
+            default_base="main",
+        )
+    assert outcome.success, outcome.failure
+    assert outcome.branch == pr.head_ref
+    assert outcome.existing_pr_number == pr.number
+    assert outcome.existing_pr_branch == pr.head_ref
+    state = load_run_state(claim_env["state_path"])
+    assert state.active_worktrees["42"].claim.adopted_pr_number is None
+
+
+@pytest.mark.integration
+def test_queued_task_with_multiple_open_prs_does_not_auto_adopt_ambiguous_branch(
+    claim_env, pr
+):
+    forge = MockForge(
+        {
+            42: _make_issue(
+                number=42,
+                labels=("status:queued",),
+                body="```yaml\nsubtask_id: task\nfootprint: [a.py]\n```\n",
+            )
+        }
+    )
+    pr2 = replace(pr, number=13, head_ref="claude/issue-42-other")
+    with (
+        patch.object(forge, "list_open_prs", return_value=[pr, pr2]),
+        patch.object(service, "_perform_git_fetch", return_value=None),
+    ):
+        outcome = claim_task(
+            ClaimRequest(issue_number=42, state_path=claim_env["state_path"]),
+            forge=forge,
+            cwd=claim_env["repo_root"],
+            default_base="main",
+        )
+    assert outcome.success, outcome.failure
+    assert outcome.branch != pr.head_ref
+    assert outcome.existing_pr_number is None

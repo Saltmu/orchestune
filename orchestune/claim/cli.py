@@ -114,6 +114,16 @@ def _write_lines(output: CliOutput, lines: Sequence[str]) -> None:
 
 def _print_success(outcome: ClaimOutcome, *, preview: bool) -> None:
     owner = outcome.owner_kind.value if outcome.owner_kind else "unavailable"
+    extra_lines: list[str] = []
+    if outcome.existing_pr_number is not None:
+        pr_branch = outcome.existing_pr_branch or outcome.branch or "unavailable"
+        extra_lines.append(
+            f"Existing PR: #{outcome.existing_pr_number} (branch: {pr_branch})"
+        )
+        if outcome.existing_pr_rollback_reason:
+            extra_lines.append(
+                f"Rollback context: {outcome.existing_pr_rollback_reason}"
+            )
     if preview:
         _write_lines(
             _stdout(),
@@ -125,6 +135,7 @@ def _print_success(outcome: ClaimOutcome, *, preview: bool) -> None:
                 f"Planned worktree: {outcome.worktree_path or 'unavailable'}",
                 f"Planned base: {outcome.base_ref or 'unavailable'}",
                 f"Owner kind: {owner}",
+                *extra_lines,
                 "Unverified: Git fetch, worktree creation, state persistence, Forge metadata and label updates.",
             ],
         )
@@ -138,6 +149,7 @@ def _print_success(outcome: ClaimOutcome, *, preview: bool) -> None:
             f"Worktree: {outcome.worktree_path or 'unavailable'}",
             f"Base: {outcome.base_ref or 'unavailable'}",
             f"Owner kind: {owner}",
+            *extra_lines,
         ],
     )
 
@@ -279,6 +291,10 @@ def _outcome_json_payload(outcome: ClaimOutcome, *, preview: bool) -> dict[str, 
             {"issue_number": s.issue_number, "reason": s.reason, "detail": s.detail}
             for s in outcome.skips
         ],
+        "existing_pr_number": outcome.existing_pr_number,
+        "existing_pr_branch": outcome.existing_pr_branch,
+        "existing_pr_head_sha": outcome.existing_pr_head_sha,
+        "existing_pr_rollback_reason": outcome.existing_pr_rollback_reason,
         "failure_reason": outcome.failure.reason.value if outcome.failure else None,
         "message": outcome.failure.message if outcome.failure else None,
     }

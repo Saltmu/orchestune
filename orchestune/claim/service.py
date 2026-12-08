@@ -36,6 +36,10 @@ from orchestune.claim.contracts import (
     OwnerKind,
     ReservationKind,
 )
+from orchestune.claim.next_selector import (
+    run_with_existing_pr_context,
+    sync_local_branch_to_remote,
+)
 from orchestune.claim.ownership import (
     OwnerToken,
     new_owner_token,
@@ -648,6 +652,7 @@ def _apply_claim_side_effects(
     canonical_branch: str,
     base_ref: str,
     adopted_head: str | None = None,
+    sync_remote_branch: bool = False,
 ) -> ClaimOutcome:
     """Apply Git fetch, reservation persistence, worktree creation, and labeling."""
     preclaim_err = _preclaim_fetch_and_base_check(
@@ -655,6 +660,8 @@ def _apply_claim_side_effects(
     )
     if preclaim_err is not None:
         return _claim_failure(issue.number, preclaim_err)
+    if sync_remote_branch:
+        sync_local_branch_to_remote(effects.workspace.repository_root, canonical_branch)
 
     reservation, prep_error = _persist_and_prepare_initial(
         effects.workspace,
@@ -725,9 +732,18 @@ def _preview_adoption(
 ) -> ClaimOutcome:
     """Read-only validation of identity, last escalation, and stopped execution."""
     try:
-        plan, error = _prepare_adoption(
-            request, workspace, state, forge, view, default_base, observe_external
+        effects = ClaimEffects(
+            workspace,
+            state,
+            forge,
+            token,
+            view,
+            default_base,
+            observe_external,
+            is_process_alive,
+            run_git,
         )
+        plan, error = _prepare_adoption(request, effects)
         if error is not None:
             return error
         assert plan is not None
@@ -739,29 +755,12 @@ def _preview_adoption(
                 message=f"Orphan PR adoption rejected: {error}",
             ),
         )
-    effects = ClaimEffects(
-        workspace=workspace,
-        run_state=state,
-        forge=forge,
-        raw_token=token,
-        view=view,
-        default_base=default_base,
-        observe_external=observe_external,
-        alive=is_process_alive,
-        git=run_git,
-    )
     return _finalize_adoption_outcome(plan, request, effects, apply)
 
 
 def _prepare_adoption(
     request: ClaimRequest,
-    workspace: ClaimWorkspace,
-    state: RunState,
-    forge: Forge,
-    view: Any,
-    default_base: str,
-    observe_external: Callable[[ActiveWorktree, ClaimWorkspace], tuple[str, str]]
-    | None,
+    effects: ClaimEffects,
 ) -> tuple[
     tuple[
         PreflightDecision,
@@ -775,21 +774,16 @@ def _prepare_adoption(
     ClaimOutcome | None,
 ]:
     preflight, issue, error, warnings = _validate_preflight_and_conflict(
-        request, state, forge, view, default_base, adoption=True
+        request,
+        effects.run_state,
+        effects.forge,
+        effects.view,
+        effects.default_base,
+        adoption=True,
     )
     if error is not None or preflight is None or issue is None:
         assert error is not None
         return None, error
-    effects = ClaimEffects(
-        workspace=workspace,
-        run_state=state,
-        forge=forge,
-        view=view,
-        default_base=default_base,
-        observe_external=observe_external,
-        alive=is_process_alive,
-        git=run_git,
-    )
     branch, base, pr = inspect_adoption(
         issue,
         preflight,
@@ -856,38 +850,44 @@ def _claim_new_reservation(
     default_base: str,
 ) -> ClaimOutcome:
     """Validate a new claim, then preview it or apply its side effects."""
-    preflight, issue, error_outcome, warnings = _validate_preflight_and_conflict(
+    preflight, issue, err, warnings = _validate_preflight_and_conflict(
         request, run_state, forge, view, default_base
     )
-    if error_outcome is not None or preflight is None or issue is None:
-        assert error_outcome is not None
-        return error_outcome
-
-    canonical_branch = resolve_new_claim_branch(request, workspace, issue, preflight)
+    if err is not None or preflight is None or issue is None:
+        assert err is not None
+        return err
     base_ref = preflight.base_ref or default_base
-    if not apply:
-        outcome = _build_dry_run_outcome(
-            issue, preflight, canonical_branch, base_ref, request, raw_token
-        )
-    else:
-        effects = ClaimEffects(
-            workspace=workspace,
-            run_state=run_state,
-            forge=forge,
-            raw_token=raw_token,
-            view=view,
-            default_base=default_base,
-            alive=is_process_alive,
-            git=run_git,
-        )
-        outcome = _apply_claim_side_effects(
-            effects,
-            request,
-            issue,
-            preflight,
-            canonical_branch,
-            base_ref,
-        )
+    effects = ClaimEffects(
+        workspace,
+        run_state,
+        forge,
+        raw_token,
+        view,
+        default_base,
+        alive=is_process_alive,
+        git=run_git,
+    )
+    outcome = run_with_existing_pr_context(
+        forge,
+        issue.number,
+        preflight.subtask_id,
+        lambda: resolve_new_claim_branch(request, workspace, issue, preflight),
+        lambda branch, has_pr: (
+            _apply_claim_side_effects(
+                effects,
+                request,
+                issue,
+                preflight,
+                branch,
+                base_ref,
+                sync_remote_branch=has_pr,
+            )
+            if apply
+            else _build_dry_run_outcome(
+                issue, preflight, branch, base_ref, request, raw_token
+            )
+        ),
+    )
     return _with_warnings(outcome, warnings)
 
 
@@ -986,10 +986,7 @@ def _resume_from_active(
         git=run_git,
     )
     return _transition_labels_and_finalize(
-        effects,
-        active,
-        owner_kind,
-        reservation_kind,
+        effects, active, owner_kind, reservation_kind
     )
 
 

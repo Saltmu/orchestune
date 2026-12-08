@@ -74,6 +74,7 @@ Branch strictly on the exit code and JSON payload:
 
 - **Exit `0` (Claimed)**:
   - Parse `issue_number`, `claim_id`, `branch`, `worktree_path`, and `base_ref` from the JSON output.
+  - Also inspect `existing_pr_number`, `existing_pr_branch`, `existing_pr_head_sha`, and `existing_pr_rollback_reason` (for rolled-back `status:queued` tasks). When `existing_pr_number` is non-null, `claim --next` has already checked out and synced `existing_pr_branch` into `worktree_path` (avoiding non-fast-forward or divergent-history branches).
   - Change working directory into `worktree_path` (`cd <worktree_path>`).
 - **Exit `23` (`NO_ELIGIBLE_TASK`)**:
   - Read `skips` from the JSON output, summarize why no task is currently eligible (e.g., dependencies, distributed footprint conflicts, active remote leases), and exit normally. Do not treat Exit `23` as an error.
@@ -88,7 +89,12 @@ Inside `worktree_path`:
    Because `claim --next` has already secured the issue, `worktree_path`, and remote lease, when delegating to `local-ci-developer`,
    skip **Step 2** (issue creation) and **Step 2.5** (re-running `orchestune agent claim <N>`), and execute **Step 1** (plan creation and reviewer resolution)
    and **Step 2.6** (impact scope determination) onward.
-2. Complete TDD/implementation, local or remote CI verification, PR creation targeting `base_ref` (`parent/issue-<N>`), and the required PR review loop.
+2. Complete TDD/implementation, local or remote CI verification, PR creation/update targeting `base_ref` (`parent/issue-<N>`), and the required PR review loop.
+   - **Rolled-back task with an existing open PR (`existing_pr_number` is set)**:
+     Do **not** open a duplicate PR; review `existing_pr_rollback_reason` (and Issue/PR comments),
+     push fix commits directly to the adopted `existing_pr_branch` / `branch`, and complete the review loop
+     on that existing PR. (For orphaned PRs marked `status:blocked-human-review`,
+     use explicit `orchestune agent claim <N> --adopt-pr <PR> --apply` instead.)
 3. If you need to touch files outside the declared Footprint during implementation, expand the held reservation and remote lease safely before committing:
 
 ```bash
