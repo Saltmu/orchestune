@@ -369,10 +369,7 @@ def _apply_status_label(
     ]
     try:
         transition_status_label(
-            forge,
-            issue_number,
-            StatusLabel.IN_PROGRESS,
-            old_labels,
+            forge, issue_number, StatusLabel.IN_PROGRESS, old_labels
         )
         return None
     except (ForgeError, subprocess.CalledProcessError, OSError) as e:
@@ -896,6 +893,7 @@ def _claim_new_reservation(
                 issue, preflight, branch, base_ref, request, raw_token
             )
         ),
+        expected_base=base_ref,
     )
     return _with_warnings(outcome, warnings)
 

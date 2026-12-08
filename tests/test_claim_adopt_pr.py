@@ -686,3 +686,98 @@ def test_queued_task_with_noncanonical_pr_branch_preserves_exact_branch_in_reser
     assert outcome.existing_pr_number == 14
     state = load_run_state(claim_env["state_path"])
     assert state.active_worktrees["42"].core.branch == "fix/resume-work"
+
+
+@pytest.mark.integration
+def test_queued_task_with_mismatched_pr_base_fails_closed(claim_env, pr):
+    from orchestune.claim.contracts import ClaimFailureReason
+
+    forge = MockForge(
+        {
+            42: _make_issue(
+                number=42,
+                labels=("status:queued",),
+                body="```yaml\nsubtask_id: task\nfootprint: [a.py]\n```\n",
+            )
+        }
+    )
+    mismatched_pr = replace(pr, base_ref="parent/issue-1952")
+    with patch.object(forge, "list_open_prs", return_value=[mismatched_pr]):
+        outcome = claim_task(
+            ClaimRequest(issue_number=42, state_path=claim_env["state_path"]),
+            forge=forge,
+            cwd=claim_env["repo_root"],
+            default_base="main",
+        )
+    assert outcome.success is False
+    assert outcome.failure is not None
+    assert outcome.failure.reason is ClaimFailureReason.CLAIM_CONFLICT
+    assert "parent/issue-1952" in outcome.failure.message
+    assert "Retarget PR #12" in outcome.failure.next_actions[0]
+
+
+@pytest.mark.integration
+def test_claim_next_missing_remote_pr_ref_fails_closed(tmp_path: Path) -> None:
+    import subprocess
+    from typing import Any, cast
+
+    from orchestune.claim.contracts import ClaimFailureReason
+    from orchestune.claim.service import claim_task
+    from orchestune.labels import StatusLabel
+    from orchestune.models import IssueRecord, PrRecord
+
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True
+    )
+    (repo / "README.md").write_text("init\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", str(origin)], check=True
+    )
+    subprocess.run(["git", "-C", str(repo), "push", "-u", "origin", "main"], check=True)
+
+    issue = IssueRecord(
+        number=783,
+        title="Missing remote PR ref",
+        body="```yaml\nsubtask_id: t-783\nfootprint: [a.py]\n```",
+        state="OPEN",
+        labels=(StatusLabel.QUEUED.value,),
+        created_at="2026-12-03T00:00:00Z",
+    )
+    missing_pr = PrRecord(
+        number=459,
+        head_ref="claude/issue-783-t-783",
+        changed_files=("a.py",),
+        base_ref="main",
+        state="OPEN",
+        is_cross_repository=False,
+        head_sha="f" * 40,
+    )
+
+    class _FakeForge:
+        def get_issue(self, issue_number: int) -> IssueRecord | None:
+            return issue if issue_number == 783 else None
+
+        def list_open_prs(self) -> list[PrRecord]:
+            return [missing_pr]
+
+        def list_all_issue_comments(self, _issue_number: int) -> list[dict[str, Any]]:
+            return []
+
+    outcome = claim_task(
+        ClaimRequest(
+            issue_number=783, state_path=repo / ".orchestune" / "run_state.json"
+        ),
+        forge=cast(Any, _FakeForge()),
+        cwd=repo,
+    )
+    assert outcome.success is False
+    assert outcome.failure is not None
+    assert outcome.failure.reason is ClaimFailureReason.CLAIM_CONFLICT
+    assert "could not be resolved" in outcome.failure.message

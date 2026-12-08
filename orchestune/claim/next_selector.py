@@ -219,6 +219,7 @@ class ExistingOpenPrContext:
     branch: str
     head_sha: str | None = None
     rollback_reason: str | None = None
+    base_ref: str = ""
 
 
 def _extract_rollback_reason(forge: Any, issue_number: int) -> str | None:
@@ -284,6 +285,7 @@ def find_existing_open_pr_for_issue(
         branch=pr.head_ref,
         head_sha=head_sha,
         rollback_reason=_extract_rollback_reason(forge, issue_number),
+        base_ref=getattr(pr, "base_ref", "") or "",
     )
 
 
@@ -320,14 +322,42 @@ def _show_ref_sha(
     return res.stdout.strip().split()[0] if res.returncode == 0 else None
 
 
+def _resolve_remote_branch_sha(
+    repo_root: Path, branch: str, git_runner: Callable[..., Any]
+) -> tuple[str | None, ClaimFailure | None]:
+    remote_ref = f"refs/remotes/origin/{branch}"
+    remote_sha = _show_ref_sha(repo_root, remote_ref, git_runner)
+    if remote_sha is not None or not has_origin_remote(repo_root):
+        return remote_sha, None
+    git_runner(
+        [
+            "fetch",
+            "--no-write-fetch-head",
+            "origin",
+            f"refs/heads/{branch}:{remote_ref}",
+        ],
+        cwd=repo_root,
+        check=False,
+    )
+    remote_sha = _show_ref_sha(repo_root, remote_ref, git_runner)
+    if remote_sha is None:
+        return None, _branch_sync_conflict(
+            branch,
+            f"Remote branch 'origin/{branch}' for the existing PR could not be resolved.",
+        )
+    return remote_sha, None
+
+
 def sync_local_branch_to_remote(
     repo_root: Path, branch: str, *, git_runner: Callable[..., Any] = run_git
 ) -> ClaimFailure | None:
     """Fast-forward a stale local branch to `origin/<branch>`, or fail closed on divergence."""
     try:
-        remote_sha = _show_ref_sha(
-            repo_root, f"refs/remotes/origin/{branch}", git_runner
+        remote_sha, remote_err = _resolve_remote_branch_sha(
+            repo_root, branch, git_runner
         )
+        if remote_err is not None:
+            return remote_err
         local_sha = _show_ref_sha(repo_root, f"refs/heads/{branch}", git_runner)
         if remote_sha is None or local_sha is None:
             return None
@@ -385,16 +415,44 @@ def ensure_reservation_branch(
     return updated
 
 
+def _base_mismatch_failure(
+    issue_number: int, existing_pr: ExistingOpenPrContext, expected_base: str
+) -> ClaimOutcome:
+    return ClaimOutcome(
+        success=False,
+        issue_number=issue_number,
+        failure=ClaimFailure(
+            reason=ClaimFailureReason.CLAIM_CONFLICT,
+            message=(
+                f"Existing open PR #{existing_pr.pr_number} targets base '{existing_pr.base_ref}', "
+                f"which differs from expected base '{expected_base}'."
+            ),
+            conflicting_branch=existing_pr.branch,
+            next_actions=(
+                f"Retarget PR #{existing_pr.pr_number} base to `{expected_base}` or close the mismatched PR before re-claiming.",
+            ),
+        ),
+    )
+
+
 def run_with_existing_pr_context(
     forge: Any,
     issue_number: int,
     subtask_id: str | None,
     fallback_branch_fn: Callable[[], str],
     runner: Callable[[str, bool], ClaimOutcome],
+    *,
+    expected_base: str | None = None,
 ) -> ClaimOutcome:
     existing_pr = find_existing_open_pr_for_issue(
         forge, issue_number, subtask_id=subtask_id
     )
+    if existing_pr is not None and existing_pr.base_ref and expected_base:
+        normalized = expected_base.removeprefix("refs/remotes/origin/").removeprefix(
+            "origin/"
+        )
+        if existing_pr.base_ref != normalized:
+            return _base_mismatch_failure(issue_number, existing_pr, normalized)
     branch = existing_pr.branch if existing_pr is not None else fallback_branch_fn()
     outcome = runner(branch, existing_pr is not None)
     if outcome.success and existing_pr is not None:
