@@ -329,7 +329,9 @@ def test_checkpoint_marker_prepends_human_summary_and_parses_legacy() -> None:
     assert "<!--" not in lines[0]
     assert "-->" not in lines[0]
     assert "```" not in lines[0]
-    assert lines[1] == "```orchestune-read-checkpoint"
+    assert "| availability | input_base_sha | version |" in recorded
+    assert "<details><summary>Machine-readable checkpoint</summary>" in recorded
+    assert "```orchestune-read-checkpoint" in lines
     assert _restore(recorded) == _checkpoint()
 
     unavailable = dataclasses.replace(

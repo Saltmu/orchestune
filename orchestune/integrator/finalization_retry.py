@@ -32,6 +32,7 @@ from typing import Any
 
 from orchestune.forge import REQUIRED_LABELS, Forge
 from orchestune.integrator.proofs import TaskIntegrationProof
+from orchestune.models import sanitize_marker_summary
 from orchestune.task_branch_resolution import is_commit_oid
 
 MARKER = "<!-- orchestune:child-branch-finalization:v1 -->"
@@ -99,9 +100,40 @@ def _summary(payload: dict[str, Any]) -> str:
     )
 
 
-def _render(payload: dict[str, Any]) -> str:
+def _md_cell(value: object, *, max_length: int = 120) -> str:
+    cleaned = sanitize_marker_summary(str(value), max_length=max_length)
+    return cleaned.replace("|", "\\|").strip() or "-"
+
+
+def _render_legacy(payload: dict[str, Any]) -> str:
     body = json.dumps(payload, sort_keys=True)
     return f"{MARKER}\n{_summary(payload)}\n\n```json\n{body}\n```"
+
+
+def _table(payload: dict[str, Any]) -> str:
+    event = _md_cell(payload.get("event", ""))
+    subtask = _md_cell(payload.get("subtask_id", ""))
+    branch = _md_cell(payload.get("branch_name", ""))
+    sha = _md_cell(str(payload.get("source_sha", ""))[:12])
+    base = _md_cell(payload.get("base_branch", ""))
+    if payload.get("event") == EVENT_DENIED:
+        attempts = f"{_md_cell(payload.get('attempt', ''))}/{_md_cell(payload.get('limit', ''))}"
+    else:
+        attempts = _md_cell(payload.get("attempts", ""))
+    return (
+        "| event | subtask_id | branch_name | source_sha | base_branch | attempts |\n"
+        "| --- | --- | --- | --- | --- | --- |\n"
+        f"| `{event}` | `{subtask}` | `{branch}` | `{sha}` | `{base}` | {attempts} |"
+    )
+
+
+def _render(payload: dict[str, Any]) -> str:
+    body = json.dumps(payload, sort_keys=True)
+    return (
+        f"{MARKER}\n{_summary(payload)}\n\n{_table(payload)}\n\n"
+        f"<details><summary>Machine-readable payload (JSON)</summary>\n\n"
+        f"```json\n{body}\n```\n\n</details>"
+    )
 
 
 def _parse(comment: dict[str, Any], trusted_author: str) -> dict[str, Any] | None:
@@ -114,11 +146,9 @@ def _parse(comment: dict[str, Any], trusted_author: str) -> dict[str, Any] | Non
     try:
         raw = body.split("```json\n", 1)[1].split("\n```", 1)[0]
         payload = json.loads(raw)
-        if (
-            not isinstance(payload, dict)
-            or payload.get("event") not in _EVENTS
-            or body != _render(payload)
-        ):
+        if not isinstance(payload, dict) or payload.get("event") not in _EVENTS:
+            return None
+        if body not in (_render(payload), _render_legacy(payload)):
             return None
     except (IndexError, KeyError, TypeError, ValueError):
         return None

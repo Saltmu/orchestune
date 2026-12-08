@@ -39,9 +39,11 @@ from orchestune.dispatch.reporting.summary import (
     merge_skips,
     partition_completion_events,
     render_completions_markdown,
+    render_deviations_markdown,
     render_diagnostic_events_markdown,
     render_forge_warnings_markdown,
     render_in_progress_markdown,
+    render_promotions_markdown,
     render_skipped_markdown,
 )
 from orchestune.dispatch.result import PhaseResult, PhaseStatus
@@ -441,19 +443,9 @@ def _format_event_log_comment(
             [f"Issue #{t.issue_number}（`{t.subtask_id}`）" for t in report.selected],
         )
     )
-    lines.extend(
-        _bullet_section_lines(
-            "⚠️ footprint逸脱イベント（Deviation）",
-            [f"`{event.to_dict()}`" for event in deviation_events],
-        )
-    )
+    lines.extend(render_deviations_markdown(deviation_events))
     lines.extend(_render_completion_sections(report, parent_issue_number))
-    lines.extend(
-        _bullet_section_lines(
-            "⬆️ 昇格イベント（Promotion）",
-            [_format_promotion_item(event) for event in report.promotion_events],
-        )
-    )
+    lines.extend(render_promotions_markdown(report.promotion_events))
     lines.extend(
         _render_integration_status_markdown(
             integrator_report, parent_issue_number=parent_issue_number

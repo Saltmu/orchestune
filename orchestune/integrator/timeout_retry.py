@@ -45,6 +45,7 @@ from orchestune.integrator.timeout_policy import (
     ExecutionFailureCause,
     IntegrationExecutionPolicy,
 )
+from orchestune.models import sanitize_marker_summary
 
 MARKER = "<!-- orchestune:integration-execution:v1 -->"
 ESCALATION_MARKER = "<!-- orchestune:integration-execution-escalation:v1 -->"
@@ -152,13 +153,52 @@ class ExecutionEvent:
             "references": self.references,
         }
 
+    def _targets_cell(self) -> str:
+        if not self.targets:
+            return "-"
+        parts: list[str] = []
+        for target in self.targets:
+            sub = _md_cell(target.subtask_id)
+            if target.source_sha:
+                sha = _md_cell(target.source_sha[:12])
+                parts.append(f"#{target.issue_number} (`{sub}` @ `{sha}`)")
+            else:
+                parts.append(f"#{target.issue_number} (`{sub}`)")
+        return ", ".join(parts)
+
+    def _table_lines(self) -> str:
+        headers = (
+            "| event | generation | attempt_id | outcome | stage | "
+            "side_effect_state | targets | executed_at |"
+        )
+        sep = "| --- | --- | --- | --- | --- | --- | --- | --- |"
+        outcome = f"`{_md_cell(self.outcome)}`" if self.outcome else "-"
+        stage = f"`{_md_cell(self.stage)}`" if self.stage else "-"
+        row = (
+            f"| `{_md_cell(self.event)}` | {self.generation} | "
+            f"`{_md_cell(self.attempt_id)}` | {outcome} | {stage} | "
+            f"`{_md_cell(self.side_effect_state)}` | {self._targets_cell()} | "
+            f"`{_md_cell(self.executed_at)}` |"
+        )
+        return f"{headers}\n{sep}\n{row}"
+
     def render(self) -> str:
         summary = (
-            f"Integration execution `{self.event}` for parent #{self.parent_issue_number}"
-            f" (generation {self.generation}, attempt `{self.attempt_id}`)"
+            f"Integration execution `{_md_cell(self.event)}` for parent "
+            f"#{self.parent_issue_number} (generation {self.generation}, "
+            f"attempt `{_md_cell(self.attempt_id)}`)"
         )
         body = json.dumps(self.payload(), indent=2, sort_keys=True)
-        return f"{MARKER}\n{summary}\n\n```json\n{body}\n```"
+        return (
+            f"{MARKER}\n{summary}\n\n{self._table_lines()}\n\n"
+            f"<details><summary>Machine-readable payload (JSON)</summary>\n\n"
+            f"```json\n{body}\n```\n\n</details>"
+        )
+
+
+def _md_cell(value: object, *, max_length: int = 120) -> str:
+    cleaned = sanitize_marker_summary(str(value), max_length=max_length)
+    return cleaned.replace("|", "\\|").strip() or "-"
 
 
 def _require(condition: bool, message: str) -> None:

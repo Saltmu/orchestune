@@ -506,3 +506,30 @@ def test_the_blocked_proof_rejects_an_event_naming_an_invalid_sha():
     ]
 
     assert latest_blocked_proof(cast(Forge, forge), CHILD, "task-1", BASE) is None
+
+
+def test_finalization_retry_renders_table_with_folded_json_and_accepts_legacy():
+    from orchestune.integrator import finalization_retry as module
+
+    payload = {
+        "event": "denied",
+        "attempt": 1,
+        "limit": 3,
+        "issue_number": CHILD,
+        "subtask_id": "task-1",
+        "branch_name": "claude/issue-1-task-1",
+        "source_sha": "a" * 40,
+        "base_branch": "parent/issue-100",
+        "run_id": "run-1",
+    }
+    rendered = module._render(payload)
+    assert (
+        "| event | subtask_id | branch_name | source_sha | base_branch | attempts |"
+        in rendered
+    )
+    assert "<details><summary>Machine-readable payload (JSON)</summary>" in rendered
+    assert module._parse({"body": rendered, "author": "bot"}, "bot") == payload
+
+    legacy = module._render_legacy(payload)
+    assert "<details>" not in legacy
+    assert module._parse({"body": legacy, "author": "bot"}, "bot") == payload

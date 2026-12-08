@@ -857,3 +857,28 @@ def test_receipt_summary_sanitizes_html_markers_and_newlines(fake_forge):
         fake_forge, 1, "task\n<!-- x -->\r1", "parent/<!-- y -->"
     )
     assert res.status.value == "FOUND"
+
+
+def test_integration_receipt_renders_table_with_folded_json_and_parses_legacy():
+    rendered = receipts.render_integration_receipt(
+        proof(), "parent/issue-100", integration_pr_number=555
+    )
+    assert (
+        "| subtask_id | issue_number | base_branch | source_sha | integration_pr_number |"
+        in rendered
+    )
+    assert "<details><summary>Machine-readable payload (JSON)</summary>" in rendered
+    parsed_new = receipts._parse_receipt({"body": rendered, "author": "bot"}, "bot")
+    assert parsed_new is not None
+    assert parsed_new["integration_pr_number"] == 555
+
+    summary_json = receipts._render_summary_json_receipt(parsed_new)
+    assert (
+        receipts._parse_receipt({"body": summary_json, "author": "bot"}, "bot")
+        == parsed_new
+    )
+
+    legacy = receipts._render_legacy_receipt(parsed_new)
+    assert (
+        receipts._parse_receipt({"body": legacy, "author": "bot"}, "bot") == parsed_new
+    )
