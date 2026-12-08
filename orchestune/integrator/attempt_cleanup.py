@@ -636,30 +636,37 @@ class _OrphanedCleanupRuntime:
     clock: Callable[[], datetime]
 
 
+@dataclass
+class _ClaimBox:
+    claim: Any | None = None
+
+
 def _renew_orphaned_claim(
     repository_root: Path,
-    claim: Any | None,
+    claim_box: _ClaimBox,
     attempt: OpenAttempt,
     attempt_id: str,
     runtime: _OrphanedCleanupRuntime,
-) -> tuple[Any | None, AttemptCleanupReport | None]:
-    if claim is None:
-        return None, None
+) -> AttemptCleanupReport | None:
+    if claim_box.claim is None:
+        return None
     result = runtime.claims.renew(
-        repository_root, claim, now=runtime.clock(), ttl_seconds=_CLAIM_TTL_SECONDS
+        repository_root,
+        claim_box.claim,
+        now=runtime.clock(),
+        ttl_seconds=_CLAIM_TTL_SECONDS,
     )
     if result.status is not PushStatus.PUSHED or result.claim is None:
-        return (
-            None,
-            AttemptCleanupReport(
-                "pending",
-                attempt.pr_number,
-                attempt_id,
-                attempt.temp_branch,
-                detail=f"claim lost: {result.detail}",
-            ),
+        claim_box.claim = None
+        return AttemptCleanupReport(
+            "pending",
+            attempt.pr_number,
+            attempt_id,
+            attempt.temp_branch,
+            detail=f"claim lost: {result.detail}",
         )
-    return result.claim, None
+    claim_box.claim = result.claim
+    return None
 
 
 def _run_claimed_writes(
@@ -668,25 +675,25 @@ def _run_claimed_writes(
     attempt: OpenAttempt,
     attempt_id: str,
     expected_sha: str,
-    claim: Any | None,
+    claim_box: _ClaimBox,
     runtime: _OrphanedCleanupRuntime,
     *,
     already_closed: bool,
-) -> tuple[Any | None, AttemptCleanupReport]:
-    claim, renew_hold = _renew_orphaned_claim(
-        repository_root, claim, attempt, attempt_id, runtime
+) -> AttemptCleanupReport:
+    hold = _renew_orphaned_claim(
+        repository_root, claim_box, attempt, attempt_id, runtime
     )
-    if renew_hold is not None:
-        return claim, renew_hold
+    if hold is not None:
+        return hold
     hold = _close_orphaned_pr(forge, attempt, attempt_id, already_closed=already_closed)
     if hold is not None:
-        return claim, hold
-    claim, renew_hold = _renew_orphaned_claim(
-        repository_root, claim, attempt, attempt_id, runtime
+        return hold
+    hold = _renew_orphaned_claim(
+        repository_root, claim_box, attempt, attempt_id, runtime
     )
-    if renew_hold is not None:
-        return claim, renew_hold
-    return claim, _delete_orphaned_branch(
+    if hold is not None:
+        return hold
+    return _delete_orphaned_branch(
         repository_root, attempt, attempt_id, expected_sha, runtime.delete_ref
     )
 
@@ -717,10 +724,10 @@ def _execute_orphaned_cleanup(
     *,
     already_closed: bool,
 ) -> AttemptCleanupReport:
-    claim: Any | None = None
+    claim_box = _ClaimBox()
     try:
         if attempt.state is not None:
-            claim, hold = _acquire_orphaned_claim(
+            claim_box.claim, hold = _acquire_orphaned_claim(
                 repository_root,
                 attempt.state,
                 runtime.claims,
@@ -734,24 +741,23 @@ def _execute_orphaned_cleanup(
             )
             if hold is not None:
                 return hold
-        claim, report = _run_claimed_writes(
+        return _run_claimed_writes(
             forge,
             repository_root,
             attempt,
             attempt_id,
             expected_sha,
-            claim,
+            claim_box,
             runtime,
             already_closed=already_closed,
         )
-        return report
     except ForgeAuthError:
         raise
     except Exception as error:  # noqa: BLE001 - boundary: convert cleanup failure into a retryable report
         return _cleanup_failure_report(attempt, attempt_id, error)
     finally:
         _release_orphaned_claim(
-            repository_root, claim, attempt_id, runtime.claims, runtime.clock
+            repository_root, claim_box.claim, attempt_id, runtime.claims, runtime.clock
         )
 
 

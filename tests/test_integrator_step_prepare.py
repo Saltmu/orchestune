@@ -1161,3 +1161,32 @@ class TestOrphanedAttemptCleanupOnNoDoneTasks:
         ).run()
         assert res["status"] == "no_done_tasks"
         fake_forge.close_pull_request.assert_not_called()
+
+        # 5. Renewed claim is retained and released even if close_pull_request raises.
+        renewed_claim = SemanticClaim(
+            100,
+            identity.attempt_id,
+            "h",
+            2,
+            datetime.now(UTC) + timedelta(minutes=5),
+            "1" * 40,
+        )
+        released_claims: list[SemanticClaim] = []
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "renew_semantic_claim",
+            lambda *a, **kw: PushResult(PushStatus.PUSHED, renewed_claim),
+        )
+        monkeypatch.setattr(
+            attempt_cleanup,
+            "release_semantic_claim",
+            lambda _root, claim, **kw: released_claims.append(claim),
+        )
+        fake_forge.close_pull_request.side_effect = RuntimeError("close failed")
+        res = Integrator(
+            IntegratorConfig(
+                parent_issue_number=100, apply=True, repository_root=tmp_path
+            )
+        ).run()
+        assert res["status"] == "no_done_tasks"
+        assert released_claims == [renewed_claim]
