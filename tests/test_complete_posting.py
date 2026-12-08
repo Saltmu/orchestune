@@ -469,3 +469,23 @@ def test_post_issue_outcome_reuses_matching_legacy_comment_and_rejects_tampered(
     )
     with pytest.raises(OutcomePostingConflictError):
         post_issue_outcome(PostingRequest(1003, rec), forge=tampered_forge)
+
+
+def test_post_issue_outcome_reuses_matching_summary_json_legacy_comment() -> None:
+    from orchestune.complete.posting import PostingRequest, post_issue_outcome
+
+    rec = _record()
+    summary_json_comment = {
+        "id": 93,
+        "html_url": "https://example.test/comments/93",
+        "body": rec.render_summary_json_legacy(),
+    }
+    forge = SimpleNamespace(
+        list_all_issue_comments=Mock(return_value=[summary_json_comment]),
+        create_issue_comment=Mock(),
+    )
+
+    result = post_issue_outcome(PostingRequest(1003, rec), forge=forge)
+    assert result.comment_id == "93"
+    assert result.reused is True
+    forge.create_issue_comment.assert_not_called()
