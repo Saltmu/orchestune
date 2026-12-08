@@ -9,6 +9,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from orchestune.claim import next_selector as _next_selector
 from orchestune.claim.admission import (
     _check_resume_identity,
     _claim_failure,
@@ -123,6 +124,25 @@ def _perform_git_fetch(repo_root: Path, issue_number: int) -> ClaimFailure | Non
     )
 
 
+def _state_save_failure(
+    issue_number: int,
+    stage: ClaimStage,
+    message: str,
+    raw_token: str,
+    claim_id: str | None = None,
+    branch: str | None = None,
+) -> ClaimOutcome:
+    return ClaimOutcome(
+        success=False,
+        issue_number=issue_number,
+        claim_id=claim_id,
+        branch=branch,
+        stage=stage,
+        failure=ClaimFailure(ClaimFailureReason.STATE_SAVE_FAILED, message),
+        owner_token=raw_token,
+    )
+
+
 def _rollback_reservation_on_prep_failure(
     workspace: ClaimWorkspace,
     reservation: ActiveWorktree,
@@ -141,10 +161,9 @@ def _rollback_reservation_on_prep_failure(
     return ClaimOutcome(
         success=False,
         issue_number=reservation.core.issue_number,
-        claim_id=None,
         branch=canonical_branch,
         stage=ClaimStage.VALIDATING,
-        failure=ClaimFailure(reason=reason, message=message),
+        failure=ClaimFailure(reason, message),
         owner_token=raw_token,
     )
 
@@ -328,17 +347,13 @@ def _prepare_and_persist_worktree(
     try:
         save_run_state(run_state, workspace.run_state_path)
     except (OSError, TypeError, ValueError) as e:
-        return reservation, ClaimOutcome(
-            success=False,
-            issue_number=reservation.core.issue_number,
+        return reservation, _state_save_failure(
+            reservation.core.issue_number,
+            ClaimStage.RESERVED,
+            f"Failed to persist run_state after worktree creation: {e}",
+            raw_token,
             claim_id=reservation.claim.claim_id,
             branch=canonical_branch,
-            stage=ClaimStage.RESERVED,
-            failure=ClaimFailure(
-                reason=ClaimFailureReason.STATE_SAVE_FAILED,
-                message=f"Failed to persist run_state after worktree creation: {e}",
-            ),
-            owner_token=raw_token,
         )
     return reservation, None
 
@@ -354,10 +369,7 @@ def _apply_status_label(
     ]
     try:
         transition_status_label(
-            forge,
-            issue_number,
-            StatusLabel.IN_PROGRESS,
-            old_labels,
+            forge, issue_number, StatusLabel.IN_PROGRESS, old_labels
         )
         return None
     except (ForgeError, subprocess.CalledProcessError, OSError) as e:
@@ -496,11 +508,14 @@ def _persist_finalized_reservation(
         save_run_state(run_state, workspace.run_state_path)
     except (OSError, TypeError, ValueError) as e:
         run_state.recovery_receipts.update(consumed)
-        failure = ClaimFailure(
-            reason=ClaimFailureReason.STATE_SAVE_FAILED,
-            message=f"Failed to persist run_state on completion: {e}",
+        return _make_active_saved_failure(
+            reservation,
+            ClaimFailure(
+                ClaimFailureReason.STATE_SAVE_FAILED,
+                f"Failed to persist run_state on completion: {e}",
+            ),
+            raw_token,
         )
-        return _make_active_saved_failure(reservation, failure, raw_token)
     return _build_success_outcome(reservation, raw_token, owner_kind, reservation_kind)
 
 
@@ -513,8 +528,7 @@ def _handle_request_resume(
     apply: bool = True,
     view: Any = None,
     default_base: str = "origin/main",
-    observe_external: Callable[[ActiveWorktree, ClaimWorkspace], tuple[str, str]]
-    | None = None,
+    observe_external: _ObserveExternal = None,
 ) -> ClaimOutcome | None:
     """Handle explicit resume via resume_claim_id in ClaimRequest if provided."""
     if not request.resume_claim_id:
@@ -579,15 +593,11 @@ def _persist_initial_reservation(
     try:
         save_run_state(run_state, workspace.run_state_path)
     except (OSError, TypeError, ValueError) as e:
-        return None, ClaimOutcome(
-            success=False,
-            issue_number=issue.number,
-            stage=ClaimStage.VALIDATING,
-            failure=ClaimFailure(
-                reason=ClaimFailureReason.STATE_SAVE_FAILED,
-                message=f"Failed to persist initial reservation: {e}",
-            ),
-            owner_token=raw_token,
+        return None, _state_save_failure(
+            issue.number,
+            ClaimStage.VALIDATING,
+            f"Failed to persist initial reservation: {e}",
+            raw_token,
         )
     return reservation, None
 
@@ -597,15 +607,20 @@ def _preclaim_fetch_and_base_check(
     issue_number: int,
     base_ref: str,
     forge: Forge,
+    sync_branch: str | None = None,
 ) -> ClaimFailure | None:
-    fetch_failure = _perform_git_fetch(workspace.repository_root, issue_number)
-    if fetch_failure is not None:
-        return fetch_failure
-    return ensure_claim_base_ref(
+    err = _perform_git_fetch(
+        workspace.repository_root, issue_number
+    ) or ensure_claim_base_ref(
         base_ref,
         forge=forge,
         repository_root=workspace.repository_root,
         git_runner=run_git,
+    )
+    if err is not None or not sync_branch:
+        return err
+    return _next_selector.sync_local_branch_to_remote(
+        workspace.repository_root, sync_branch, git_runner=run_git
     )
 
 
@@ -635,6 +650,13 @@ def _persist_and_prepare_initial(
     )
     if save_error is not None or reservation is None:
         return None, save_error
+    reservation = _next_selector.ensure_reservation_branch(
+        reservation,
+        canonical_branch,
+        run_state,
+        workspace.run_state_path,
+        save_run_state,
+    )
     return _prepare_and_persist_worktree(
         workspace, reservation, canonical_branch, base_ref, run_state, raw_token
     )
@@ -648,10 +670,15 @@ def _apply_claim_side_effects(
     canonical_branch: str,
     base_ref: str,
     adopted_head: str | None = None,
+    sync_remote_branch: bool = False,
 ) -> ClaimOutcome:
     """Apply Git fetch, reservation persistence, worktree creation, and labeling."""
     preclaim_err = _preclaim_fetch_and_base_check(
-        effects.workspace, issue.number, base_ref, effects.forge
+        effects.workspace,
+        issue.number,
+        base_ref,
+        effects.forge,
+        sync_branch=canonical_branch if sync_remote_branch else None,
     )
     if preclaim_err is not None:
         return _claim_failure(issue.number, preclaim_err)
@@ -680,15 +707,14 @@ def _apply_claim_side_effects(
     )
 
 
+_ObserveExternal = Callable[[ActiveWorktree, ClaimWorkspace], tuple[str, str]] | None
+_AdoptionPlan = tuple[
+    PreflightDecision, IssueRecord, tuple[ClaimOverlapWarning, ...], str, str, PrRecord
+]
+
+
 def _finalize_adoption_outcome(
-    plan: tuple[
-        PreflightDecision,
-        IssueRecord,
-        tuple[ClaimOverlapWarning, ...],
-        str,
-        str,
-        PrRecord,
-    ],
+    plan: _AdoptionPlan,
     request: ClaimRequest,
     effects: ClaimEffects,
     apply: bool,
@@ -720,14 +746,22 @@ def _preview_adoption(
     view: Any,
     default_base: str,
     apply: bool,
-    observe_external: Callable[[ActiveWorktree, ClaimWorkspace], tuple[str, str]]
-    | None,
+    observe_external: _ObserveExternal,
 ) -> ClaimOutcome:
     """Read-only validation of identity, last escalation, and stopped execution."""
     try:
-        plan, error = _prepare_adoption(
-            request, workspace, state, forge, view, default_base, observe_external
+        effects = ClaimEffects(
+            workspace,
+            state,
+            forge,
+            token,
+            view,
+            default_base,
+            observe_external,
+            is_process_alive,
+            run_git,
         )
+        plan, error = _prepare_adoption(request, effects)
         if error is not None:
             return error
         assert plan is not None
@@ -739,57 +773,24 @@ def _preview_adoption(
                 message=f"Orphan PR adoption rejected: {error}",
             ),
         )
-    effects = ClaimEffects(
-        workspace=workspace,
-        run_state=state,
-        forge=forge,
-        raw_token=token,
-        view=view,
-        default_base=default_base,
-        observe_external=observe_external,
-        alive=is_process_alive,
-        git=run_git,
-    )
     return _finalize_adoption_outcome(plan, request, effects, apply)
 
 
 def _prepare_adoption(
     request: ClaimRequest,
-    workspace: ClaimWorkspace,
-    state: RunState,
-    forge: Forge,
-    view: Any,
-    default_base: str,
-    observe_external: Callable[[ActiveWorktree, ClaimWorkspace], tuple[str, str]]
-    | None,
-) -> tuple[
-    tuple[
-        PreflightDecision,
-        IssueRecord,
-        tuple[ClaimOverlapWarning, ...],
-        str,
-        str,
-        PrRecord,
-    ]
-    | None,
-    ClaimOutcome | None,
-]:
+    effects: ClaimEffects,
+) -> tuple[_AdoptionPlan | None, ClaimOutcome | None]:
     preflight, issue, error, warnings = _validate_preflight_and_conflict(
-        request, state, forge, view, default_base, adoption=True
+        request,
+        effects.run_state,
+        effects.forge,
+        effects.view,
+        effects.default_base,
+        adoption=True,
     )
     if error is not None or preflight is None or issue is None:
         assert error is not None
         return None, error
-    effects = ClaimEffects(
-        workspace=workspace,
-        run_state=state,
-        forge=forge,
-        view=view,
-        default_base=default_base,
-        observe_external=observe_external,
-        alive=is_process_alive,
-        git=run_git,
-    )
     branch, base, pr = inspect_adoption(
         issue,
         preflight,
@@ -807,8 +808,7 @@ def _execute_claim_in_lock(
     apply: bool,
     view: Any,
     default_base: str,
-    observe_external: Callable[[ActiveWorktree, ClaimWorkspace], tuple[str, str]]
-    | None = None,
+    observe_external: _ObserveExternal = None,
 ) -> ClaimOutcome:
     """State-locked claim execution sequencing §5 lifecycle steps."""
     run_state = load_run_state(workspace.run_state_path)
@@ -856,39 +856,64 @@ def _claim_new_reservation(
     default_base: str,
 ) -> ClaimOutcome:
     """Validate a new claim, then preview it or apply its side effects."""
-    preflight, issue, error_outcome, warnings = _validate_preflight_and_conflict(
+    preflight, issue, err, warnings = _validate_preflight_and_conflict(
         request, run_state, forge, view, default_base
     )
-    if error_outcome is not None or preflight is None or issue is None:
-        assert error_outcome is not None
-        return error_outcome
-
-    canonical_branch = resolve_new_claim_branch(request, workspace, issue, preflight)
+    if err is not None or preflight is None or issue is None:
+        assert err is not None
+        return err
     base_ref = preflight.base_ref or default_base
-    if not apply:
-        outcome = _build_dry_run_outcome(
-            issue, preflight, canonical_branch, base_ref, request, raw_token
-        )
-    else:
-        effects = ClaimEffects(
-            workspace=workspace,
-            run_state=run_state,
-            forge=forge,
-            raw_token=raw_token,
-            view=view,
-            default_base=default_base,
-            alive=is_process_alive,
-            git=run_git,
-        )
-        outcome = _apply_claim_side_effects(
-            effects,
-            request,
-            issue,
-            preflight,
-            canonical_branch,
-            base_ref,
-        )
+    effects = ClaimEffects(
+        workspace,
+        run_state,
+        forge,
+        raw_token,
+        view,
+        default_base,
+        alive=is_process_alive,
+        git=run_git,
+    )
+    outcome = _next_selector.run_with_existing_pr_context(
+        forge,
+        issue.number,
+        preflight.subtask_id,
+        lambda: resolve_new_claim_branch(request, workspace, issue, preflight),
+        lambda branch, has_pr: (
+            _apply_claim_side_effects(
+                effects,
+                request,
+                issue,
+                preflight,
+                branch,
+                base_ref,
+                sync_remote_branch=has_pr,
+            )
+            if apply
+            else _build_dry_run_outcome(
+                issue, preflight, branch, base_ref, request, raw_token
+            )
+        ),
+        expected_base=base_ref,
+    )
     return _with_warnings(outcome, warnings)
+
+
+def _acquire_run_state_lock(
+    workspace: ClaimWorkspace, timeout_seconds: float | None, issue_number: int
+) -> tuple[Any | None, ClaimOutcome | None]:
+    timeout = timeout_seconds if timeout_seconds is not None else 0.0
+    try:
+        cm = run_state_lock(workspace.lock_path, timeout=timeout)
+        cm.__enter__()
+        return cm, None
+    except (FileLockContentionError, RuntimeError) as e:
+        return None, _claim_failure(
+            issue_number,
+            ClaimFailure(
+                ClaimFailureReason.STATE_LOCK_FAILED,
+                f"Could not acquire run_state lock: {e}",
+            ),
+        )
 
 
 def claim_task(
@@ -899,8 +924,7 @@ def claim_task(
     cwd: str | Path | None = None,
     view: Any = None,
     default_base: str = "origin/main",
-    observe_external: Callable[[ActiveWorktree, ClaimWorkspace], tuple[str, str]]
-    | None = None,
+    observe_external: _ObserveExternal = None,
 ) -> ClaimOutcome:
     """Execute the sequential lifecycle to claim an issue."""
     effective_apply = apply and not request.dry_run
@@ -912,18 +936,12 @@ def claim_task(
     )
     active_forge = forge or GitHubForge()
 
-    timeout = request.timeout_seconds if request.timeout_seconds is not None else 0.0
-    try:
-        cm = run_state_lock(workspace.lock_path, timeout=timeout)
-        cm.__enter__()
-    except (FileLockContentionError, RuntimeError) as e:
-        return _claim_failure(
-            request.issue_number,
-            ClaimFailure(
-                reason=ClaimFailureReason.STATE_LOCK_FAILED,
-                message=f"Could not acquire run_state lock: {e}",
-            ),
-        )
+    cm, lock_err = _acquire_run_state_lock(
+        workspace, request.timeout_seconds, request.issue_number
+    )
+    if lock_err is not None or cm is None:
+        assert lock_err is not None
+        return lock_err
 
     try:
         return _execute_claim_in_lock(
@@ -948,8 +966,7 @@ def _resume_from_active(
     owner_token: str,
     view: Any = None,
     default_base: str = "origin/main",
-    observe_external: Callable[[ActiveWorktree, ClaimWorkspace], tuple[str, str]]
-    | None = None,
+    observe_external: _ObserveExternal = None,
 ) -> ClaimOutcome:
     """Resume an active claim from its current progression stage."""
     identity_error = _check_resume_identity(workspace, active, owner_token)
@@ -986,10 +1003,7 @@ def _resume_from_active(
         git=run_git,
     )
     return _transition_labels_and_finalize(
-        effects,
-        active,
-        owner_kind,
-        reservation_kind,
+        effects, active, owner_kind, reservation_kind
     )
 
 
@@ -1035,8 +1049,7 @@ def _execute_resume_in_lock(
     active_forge: Forge,
     view: Any,
     default_base: str,
-    observe_external: Callable[[ActiveWorktree, ClaimWorkspace], tuple[str, str]]
-    | None = None,
+    observe_external: _ObserveExternal = None,
 ) -> ClaimOutcome:
     """Load run state, authenticate, and resume within active file lock."""
     run_state = load_run_state(workspace.run_state_path)
@@ -1074,27 +1087,17 @@ def resume_claim(
     view: Any = None,
     default_base: str = "origin/main",
     timeout_seconds: float | None = None,
-    observe_external: Callable[[ActiveWorktree, ClaimWorkspace], tuple[str, str]]
-    | None = None,
+    observe_external: _ObserveExternal = None,
 ) -> ClaimOutcome:
     """Resume the explicitly selected local claim generation."""
     raw_token = _normalize_owner_token(owner_token) or ""
 
     workspace = resolve_claim_workspace(cwd, explicit_state_path=state_path)
     active_forge = forge or GitHubForge()
-    timeout = timeout_seconds if timeout_seconds is not None else 0.0
-
-    try:
-        cm = run_state_lock(workspace.lock_path, timeout=timeout)
-        cm.__enter__()
-    except (FileLockContentionError, RuntimeError) as e:
-        return _claim_failure(
-            0,
-            ClaimFailure(
-                reason=ClaimFailureReason.STATE_LOCK_FAILED,
-                message=f"Could not acquire run_state lock: {e}",
-            ),
-        )
+    cm, lock_err = _acquire_run_state_lock(workspace, timeout_seconds, 0)
+    if lock_err is not None or cm is None:
+        assert lock_err is not None
+        return lock_err
 
     try:
         return _execute_resume_in_lock(

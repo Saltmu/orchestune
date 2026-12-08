@@ -162,3 +162,7 @@ class ClaimOutcome:
     lease_ref: str | None = None
     selection_reason: str | None = None
     skips: tuple[SkipSummaryEntry, ...] = ()
+    existing_pr_number: int | None = None
+    existing_pr_branch: str | None = None
+    existing_pr_head_sha: str | None = None
+    existing_pr_rollback_reason: str | None = None

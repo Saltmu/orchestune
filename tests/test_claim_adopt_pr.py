@@ -584,3 +584,302 @@ def test_claim_effects_parameter_object():
     from orchestune.claim.service import ClaimEffects as ServiceClaimEffects
 
     assert AdoptClaimEffects is ServiceClaimEffects
+
+
+@pytest.mark.integration
+def test_queued_task_with_existing_pr_adopts_branch_without_locking_head_sha(
+    claim_env, pr
+):
+    forge = MockForge(
+        {
+            42: _make_issue(
+                number=42,
+                labels=("status:queued",),
+                body="```yaml\nsubtask_id: task\nfootprint: [a.py]\n```\n",
+            )
+        }
+    )
+    with (
+        patch.object(
+            forge, "list_open_prs", return_value=[replace(pr, base_ref="main")]
+        ),
+        patch.object(service, "_perform_git_fetch", return_value=None),
+    ):
+        outcome = claim_task(
+            ClaimRequest(issue_number=42, state_path=claim_env["state_path"]),
+            forge=forge,
+            cwd=claim_env["repo_root"],
+            default_base="main",
+        )
+    assert outcome.success, outcome.failure
+    assert outcome.branch == pr.head_ref
+    assert outcome.existing_pr_number == pr.number
+    assert outcome.existing_pr_branch == pr.head_ref
+    state = load_run_state(claim_env["state_path"])
+    assert state.active_worktrees["42"].claim.adopted_pr_number is None
+
+
+@pytest.mark.integration
+def test_queued_task_with_multiple_open_prs_does_not_auto_adopt_ambiguous_branch(
+    claim_env, pr
+):
+    forge = MockForge(
+        {
+            42: _make_issue(
+                number=42,
+                labels=("status:queued",),
+                body="```yaml\nsubtask_id: task\nfootprint: [a.py]\n```\n",
+            )
+        }
+    )
+    pr1 = replace(pr, base_ref="main")
+    pr2 = replace(
+        pr,
+        number=13,
+        head_ref="claude/issue-42-other",
+        closes_issue_numbers=(42,),
+        base_ref="main",
+    )
+    with (
+        patch.object(forge, "list_open_prs", return_value=[pr1, pr2]),
+        patch.object(service, "_perform_git_fetch", return_value=None),
+    ):
+        outcome = claim_task(
+            ClaimRequest(issue_number=42, state_path=claim_env["state_path"]),
+            forge=forge,
+            cwd=claim_env["repo_root"],
+            default_base="main",
+        )
+    assert outcome.success, outcome.failure
+    assert outcome.branch != pr.head_ref
+    assert outcome.existing_pr_number is None
+
+
+@pytest.mark.integration
+def test_queued_task_with_noncanonical_pr_branch_preserves_exact_branch_in_reservation(
+    claim_env,
+):
+    forge = MockForge(
+        {
+            42: _make_issue(
+                number=42,
+                labels=("status:queued",),
+                body="```yaml\nsubtask_id: task\nfootprint: [a.py]\n```\n",
+            )
+        }
+    )
+    noncanonical_pr = PrRecord(
+        number=14,
+        head_ref="fix/resume-work",
+        changed_files=(),
+        base_ref="main",
+        state="OPEN",
+        is_cross_repository=False,
+        closes_issue_numbers=(42,),
+        head_sha="a" * 40,
+    )
+    with (
+        patch.object(forge, "list_open_prs", return_value=[noncanonical_pr]),
+        patch.object(service, "_perform_git_fetch", return_value=None),
+    ):
+        outcome = claim_task(
+            ClaimRequest(issue_number=42, state_path=claim_env["state_path"]),
+            forge=forge,
+            cwd=claim_env["repo_root"],
+            default_base="main",
+        )
+    assert outcome.success, outcome.failure
+    assert outcome.branch == "fix/resume-work"
+    assert outcome.existing_pr_number == 14
+    state = load_run_state(claim_env["state_path"])
+    assert state.active_worktrees["42"].core.branch == "fix/resume-work"
+
+
+@pytest.mark.integration
+def test_queued_task_with_mismatched_pr_base_fails_closed(claim_env, pr):
+    from orchestune.claim.contracts import ClaimFailureReason
+
+    forge = MockForge(
+        {
+            42: _make_issue(
+                number=42,
+                labels=("status:queued",),
+                body="```yaml\nsubtask_id: task\nfootprint: [a.py]\n```\n",
+            )
+        }
+    )
+    mismatched_pr = replace(pr, base_ref="parent/issue-1952")
+    with patch.object(forge, "list_open_prs", return_value=[mismatched_pr]):
+        outcome = claim_task(
+            ClaimRequest(issue_number=42, state_path=claim_env["state_path"]),
+            forge=forge,
+            cwd=claim_env["repo_root"],
+            default_base="main",
+        )
+    assert outcome.success is False
+    assert outcome.failure is not None
+    assert outcome.failure.reason is ClaimFailureReason.CLAIM_CONFLICT
+    assert "parent/issue-1952" in outcome.failure.message
+    assert "Retarget PR #12" in outcome.failure.next_actions[0]
+
+
+@pytest.mark.integration
+def test_claim_next_missing_remote_pr_ref_fails_closed(tmp_path: Path) -> None:
+    import subprocess
+    from typing import Any, cast
+
+    from orchestune.claim.contracts import ClaimFailureReason
+    from orchestune.claim.service import claim_task
+    from orchestune.labels import StatusLabel
+    from orchestune.models import IssueRecord, PrRecord
+
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True
+    )
+    (repo / "README.md").write_text("init\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", str(origin)], check=True
+    )
+    subprocess.run(["git", "-C", str(repo), "push", "-u", "origin", "main"], check=True)
+
+    issue = IssueRecord(
+        number=783,
+        title="Missing remote PR ref",
+        body="```yaml\nsubtask_id: t-783\nfootprint: [a.py]\n```",
+        state="OPEN",
+        labels=(StatusLabel.QUEUED.value,),
+        created_at="2026-12-03T00:00:00Z",
+    )
+    missing_pr = PrRecord(
+        number=459,
+        head_ref="claude/issue-783-t-783",
+        changed_files=("a.py",),
+        base_ref="main",
+        state="OPEN",
+        is_cross_repository=False,
+        head_sha="f" * 40,
+    )
+
+    class _FakeForge:
+        def get_issue(self, issue_number: int) -> IssueRecord | None:
+            return issue if issue_number == 783 else None
+
+        def list_open_prs(self) -> list[PrRecord]:
+            return [missing_pr]
+
+        def list_all_issue_comments(self, _issue_number: int) -> list[dict[str, Any]]:
+            return []
+
+    outcome = claim_task(
+        ClaimRequest(
+            issue_number=783, state_path=repo / ".orchestune" / "run_state.json"
+        ),
+        forge=cast(Any, _FakeForge()),
+        cwd=repo,
+    )
+    assert outcome.success is False
+    assert outcome.failure is not None
+    assert outcome.failure.reason is ClaimFailureReason.CLAIM_CONFLICT
+    assert "could not be resolved" in outcome.failure.message
+
+
+def test_queued_task_does_not_adopt_unrelated_issue_substring_pr() -> None:
+    from orchestune.claim.next_selector import find_existing_open_pr_for_issue
+
+    unrelated_pr = PrRecord(
+        number=99,
+        head_ref="task/issue-142-task",
+        changed_files=(),
+        base_ref="main",
+        state="OPEN",
+        is_cross_repository=False,
+        closes_issue_numbers=(142,),
+        head_sha="a" * 40,
+    )
+
+    class _Forge:
+        def list_open_prs(self) -> list[PrRecord]:
+            return [unrelated_pr]
+
+    assert find_existing_open_pr_for_issue(_Forge(), 42, subtask_id="task") is None
+
+
+def test_existing_pr_lookup_preserves_rest_only_claims(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    from typing import Any
+
+    from orchestune.claim.next_selector import find_existing_open_pr_for_issue
+    from orchestune.forge import GitHubForge
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> str:
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "pr", "list"]:
+            raise subprocess.CalledProcessError(
+                1,
+                cmd,
+                stderr="GraphQL: HTTP 403 Forbidden (https://api.github.com/graphql)",
+            )
+        if "pulls?state=open&per_page=100" in cmd[-1]:
+            return json.dumps(
+                [
+                    [
+                        {
+                            "number": 321,
+                            "state": "open",
+                            "title": "Existing PR",
+                            "body": "",
+                            "head": {
+                                "ref": "task/issue-42-demo",
+                                "sha": "c" * 40,
+                                "repo": {"full_name": "Saltmu/orchestune"},
+                            },
+                            "base": {
+                                "ref": "main",
+                                "repo": {"full_name": "Saltmu/orchestune"},
+                            },
+                        }
+                    ]
+                ]
+            )
+        if "issues/42/comments" in cmd[-1]:
+            return json.dumps([[]])
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+    forge = GitHubForge()
+    forge._graphql_unavailable = True
+
+    with patch.object(forge, "_run", side_effect=fake_run):
+        ctx = find_existing_open_pr_for_issue(forge, 42, subtask_id="demo")
+        assert ctx is not None
+        assert ctx.pr_number == 321
+        assert ctx.branch == "task/issue-42-demo"
+        assert ctx.head_sha == "c" * 40
+        assert ctx.base_ref == "main"
+        assert all(c[:3] != ["gh", "pr", "list"] for c in calls)
+
+        forge._graphql_unavailable = False
+        ctx_fallback = find_existing_open_pr_for_issue(forge, 42, subtask_id="demo")
+        assert ctx_fallback is not None
+        assert ctx_fallback.pr_number == 321
+
+
+def test_existing_pr_lookup_handles_called_process_error_gracefully() -> None:
+    import subprocess
+
+    from orchestune.claim.next_selector import find_existing_open_pr_for_issue
+
+    class _FailingForge:
+        def list_open_prs(self) -> list[PrRecord]:
+            raise subprocess.CalledProcessError(1, ["gh", "pr", "list"], stderr="boom")
+
+    assert find_existing_open_pr_for_issue(_FailingForge(), 42) is None

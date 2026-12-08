@@ -13,6 +13,10 @@ from typing import Any
 
 from orchestune.branch_naming import build_task_branch_name
 from orchestune.claim.admission import _detect_parent_issue_failure
+from orchestune.claim.adopt_pr import (
+    ExistingOpenPrContext,
+    find_existing_open_pr_for_issue,
+)
 from orchestune.claim.contracts import (
     ClaimFailure,
     ClaimFailureReason,
@@ -206,7 +210,194 @@ def _build_lease_record(
     )
 
 
-def _preview_outcome(selection: NextClaimSelection) -> ClaimOutcome:
+def _is_branch_checked_out_in_worktree(
+    repo_root: Path, branch: str, git_runner: Callable[..., Any] = run_git
+) -> bool:
+    try:
+        res = git_runner(
+            ["worktree", "list", "--porcelain"], cwd=repo_root, check=False
+        )
+    except OSError:
+        return False
+    return (
+        res.returncode == 0 and f"branch refs/heads/{branch}" in res.stdout.splitlines()
+    )
+
+
+def _branch_sync_conflict(branch: str, message: str) -> ClaimFailure:
+    return ClaimFailure(
+        reason=ClaimFailureReason.CLAIM_CONFLICT,
+        message=message,
+        conflicting_branch=branch,
+        next_actions=(
+            f"Inspect local vs remote commits on `{branch}` (`git log --oneline {branch}..origin/{branch}` and `origin/{branch}..{branch}`).",
+            f"Reconcile or delete the stale local branch `{branch}` before re-claiming.",
+        ),
+    )
+
+
+def _show_ref_sha(
+    repo_root: Path, ref: str, git_runner: Callable[..., Any]
+) -> str | None:
+    res = git_runner(["show-ref", "--verify", ref], cwd=repo_root, check=False)
+    parts = res.stdout.strip().split()
+    return parts[0] if res.returncode == 0 and parts else None
+
+
+def _resolve_remote_branch_sha(
+    repo_root: Path, branch: str, git_runner: Callable[..., Any]
+) -> tuple[str | None, ClaimFailure | None]:
+    remote_ref = f"refs/remotes/origin/{branch}"
+    remote_sha = _show_ref_sha(repo_root, remote_ref, git_runner)
+    if remote_sha is not None or not has_origin_remote(repo_root):
+        return remote_sha, None
+    git_runner(
+        [
+            "fetch",
+            "--no-write-fetch-head",
+            "origin",
+            f"refs/heads/{branch}:{remote_ref}",
+        ],
+        cwd=repo_root,
+        check=False,
+    )
+    remote_sha = _show_ref_sha(repo_root, remote_ref, git_runner)
+    if remote_sha is None:
+        return None, _branch_sync_conflict(
+            branch,
+            f"Remote branch 'origin/{branch}' for the existing PR could not be resolved.",
+        )
+    return remote_sha, None
+
+
+def sync_local_branch_to_remote(
+    repo_root: Path, branch: str, *, git_runner: Callable[..., Any] = run_git
+) -> ClaimFailure | None:
+    """Fast-forward a stale local branch to `origin/<branch>`, or fail closed on divergence."""
+    try:
+        remote_sha, remote_err = _resolve_remote_branch_sha(
+            repo_root, branch, git_runner
+        )
+        if remote_err is not None:
+            return remote_err
+        local_sha = _show_ref_sha(repo_root, f"refs/heads/{branch}", git_runner)
+        if remote_sha is None or local_sha is None:
+            return None
+        if remote_sha == local_sha:
+            return None
+        if _is_branch_checked_out_in_worktree(repo_root, branch, git_runner):
+            return _branch_sync_conflict(
+                branch,
+                f"Local branch '{branch}' is checked out in another worktree and out of sync with origin/{branch}.",
+            )
+        anc = git_runner(
+            [
+                "merge-base",
+                "--is-ancestor",
+                f"refs/heads/{branch}",
+                f"refs/remotes/origin/{branch}",
+            ],
+            cwd=repo_root,
+            check=False,
+        )
+        if anc.returncode != 0:
+            return _branch_sync_conflict(
+                branch,
+                f"Local branch '{branch}' has diverged from origin/{branch}; refusing to overwrite local commits.",
+            )
+        upd = git_runner(
+            ["branch", "-f", branch, f"refs/remotes/origin/{branch}"],
+            cwd=repo_root,
+            check=False,
+        )
+        if upd.returncode != 0:
+            return _branch_sync_conflict(
+                branch,
+                f"Failed to fast-forward local branch '{branch}' to origin/{branch}.",
+            )
+    except OSError as exc:
+        return _branch_sync_conflict(
+            branch, f"Failed to inspect local branch '{branch}': {exc}"
+        )
+    return None
+
+
+def ensure_reservation_branch(
+    reservation: Any,
+    canonical_branch: str,
+    run_state: RunState,
+    state_path: Path,
+    save_fn: Callable[[RunState, Path], Any],
+) -> Any:
+    if reservation.core.branch == canonical_branch:
+        return reservation
+    updated = reservation.with_core(replace(reservation.core, branch=canonical_branch))
+    run_state.active_worktrees[str(updated.core.issue_number)] = updated
+    save_fn(run_state, state_path)
+    return updated
+
+
+def _base_mismatch_failure(
+    issue_number: int, existing_pr: ExistingOpenPrContext, expected_base: str
+) -> ClaimOutcome:
+    return ClaimOutcome(
+        success=False,
+        issue_number=issue_number,
+        failure=ClaimFailure(
+            reason=ClaimFailureReason.CLAIM_CONFLICT,
+            message=(
+                f"Existing open PR #{existing_pr.pr_number} targets base '{existing_pr.base_ref}', "
+                f"which differs from expected base '{expected_base}'."
+            ),
+            conflicting_branch=existing_pr.branch,
+            next_actions=(
+                f"Retarget PR #{existing_pr.pr_number} base to `{expected_base}` or close the mismatched PR before re-claiming.",
+            ),
+        ),
+    )
+
+
+def run_with_existing_pr_context(
+    forge: Any,
+    issue_number: int,
+    subtask_id: str | None,
+    fallback_branch_fn: Callable[[], str],
+    runner: Callable[[str, bool], ClaimOutcome],
+    *,
+    expected_base: str | None = None,
+) -> ClaimOutcome:
+    existing_pr = find_existing_open_pr_for_issue(
+        forge, issue_number, subtask_id=subtask_id
+    )
+    if existing_pr is not None and existing_pr.base_ref and expected_base:
+        normalized = expected_base.removeprefix("refs/remotes/origin/").removeprefix(
+            "origin/"
+        )
+        if existing_pr.base_ref != normalized:
+            return _base_mismatch_failure(issue_number, existing_pr, normalized)
+    branch = existing_pr.branch if existing_pr is not None else fallback_branch_fn()
+    outcome = runner(branch, existing_pr is not None)
+    if outcome.success and existing_pr is not None:
+        return attach_existing_pr_context(outcome, existing_pr)
+    return outcome
+
+
+def attach_existing_pr_context(
+    outcome: ClaimOutcome, existing_pr: ExistingOpenPrContext
+) -> ClaimOutcome:
+    return replace(
+        outcome,
+        existing_pr_number=existing_pr.pr_number,
+        existing_pr_branch=existing_pr.branch,
+        existing_pr_head_sha=existing_pr.head_sha,
+        existing_pr_rollback_reason=existing_pr.rollback_reason,
+    )
+
+
+def _preview_outcome(
+    selection: NextClaimSelection,
+    existing_pr: ExistingOpenPrContext | None = None,
+) -> ClaimOutcome:
     assert selection.selected is not None
     task = selection.selected
     base_ref = (
@@ -214,16 +405,27 @@ def _preview_outcome(selection: NextClaimSelection) -> ClaimOutcome:
         if task.parent_number is not None
         else "origin/main"
     )
+    branch = (
+        existing_pr.branch
+        if existing_pr is not None
+        else build_task_branch_name(task.issue_number, task.subtask_id)
+    )
     return ClaimOutcome(
         success=True,
         issue_number=task.issue_number,
         claim_id=new_claim_id(),
-        branch=build_task_branch_name(task.issue_number, task.subtask_id),
+        branch=branch,
         base_ref=base_ref,
         owner_kind=OwnerKind.INTERACTIVE,
         lease_ref=lease_ref_for_issue(task.issue_number),
         selection_reason=selection.selection_reason,
         skips=selection.skips,
+        existing_pr_number=existing_pr.pr_number if existing_pr else None,
+        existing_pr_branch=existing_pr.branch if existing_pr else None,
+        existing_pr_head_sha=existing_pr.head_sha if existing_pr else None,
+        existing_pr_rollback_reason=existing_pr.rollback_reason
+        if existing_pr
+        else None,
     )
 
 
@@ -720,8 +922,13 @@ def _preview_non_parent_outcome(
                 )
             )
             continue
+        existing_pr = find_existing_open_pr_for_issue(
+            forge,
+            selection.selected.issue_number,
+            subtask_id=selection.selected.subtask_id,
+        )
         return replace(
-            _preview_outcome(selection),
+            _preview_outcome(selection, existing_pr=existing_pr),
             skips=selection.skips + tuple(parent_skips),
         )
 
