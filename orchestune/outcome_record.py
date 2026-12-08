@@ -50,6 +50,11 @@ def is_known_reason(reason: str | None) -> bool:
     return reason in VALID_REASONS
 
 
+def _md_cell(value: object, *, max_length: int = 120) -> str:
+    cleaned = sanitize_marker_summary(str(value), max_length=max_length)
+    return cleaned.replace("|", "\\|").strip() or "-"
+
+
 def _sanitize_reason(reason: str) -> str:
     """Replace control characters with space, strip leading/trailing whitespace, and cap length."""
     cleaned = "".join(" " if ord(c) < 32 or ord(c) == 127 else c for c in reason)
@@ -162,9 +167,61 @@ class OutcomeRecord:
         body = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=False)
         return f"{OUTCOME_MARKER}\n```json\n{body}\n```\n"
 
+    def _payload_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "result": self.result,
+            "issue": self.issue,
+            "pr": self.pr,
+            "reason": self.reason,
+            "base_sha": self.base_sha,
+            "attempt": self.attempt,
+            "review": self.review.to_dict(),
+            "ci": self.ci,
+            "baseline_regressions": list(self.baseline_regressions),
+            "claim_id": self.claim_id,
+            "head_sha": self.head_sha,
+            "completion_id": self.completion_id,
+        }
+        if self.not_needed_review is not None:
+            payload["not_needed_review"] = self.not_needed_review.to_dict()
+        if self.read_evidence is not None:
+            payload["read_evidence"] = read_evidence_to_dict(self.read_evidence)
+        return payload
+
+    def _review_cell(self) -> str:
+        parts: list[str] = []
+        if self.review.bot:
+            parts.append(_md_cell(self.review.bot))
+        if self.review.verdict:
+            parts.append(_md_cell(self.review.verdict))
+        if self.review.rounds is not None:
+            parts.append(f"r{self.review.rounds}")
+        return " / ".join(parts) if parts else "-"
+
+    def _table_markdown(self) -> str:
+        pr_cell = f"#{self.pr}" if self.pr is not None else "-"
+        att_cell = str(self.attempt) if self.attempt is not None else "-"
+        sha_cell = f"`{_md_cell(self.head_sha[:12])}`" if self.head_sha else "-"
+        ci_cell = f"`{_md_cell(self.ci)}`" if self.ci else "-"
+        reason_cell = f"`{_md_cell(self.reason)}`" if self.reason else "-"
+        return (
+            "| result | issue | pr | attempt | head_sha | ci | review | reason |\n"
+            "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+            f"| `{_md_cell(self.result)}` | #{self.issue} | {pr_cell} | {att_cell} | "
+            f"{sha_cell} | {ci_cell} | {self._review_cell()} | {reason_cell} |"
+        )
+
     def render(self) -> str:
         """`parse_from_comments`で往復変換できるコメント本文を生成する。"""
-        return f"{self._summary_line()}\n{self.render_legacy()}"
+        body = json.dumps(
+            self._payload_dict(), ensure_ascii=False, indent=2, sort_keys=False
+        )
+        return (
+            f"{self._summary_line()}\n{OUTCOME_MARKER}\n\n"
+            f"{self._table_markdown()}\n\n"
+            f"<details><summary>Machine-readable payload (JSON)</summary>\n\n"
+            f"```json\n{body}\n```\n\n</details>\n"
+        )
 
     def _summary_line(self) -> str:
         result = sanitize_marker_summary(self.result)

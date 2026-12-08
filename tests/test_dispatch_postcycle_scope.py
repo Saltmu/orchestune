@@ -282,3 +282,66 @@ def test_partition_completion_events_action_boundaries():
     assert [e.issue_number for e in partitioned.diagnostics] == [1, 3, 5, 7]
     assert [e.issue_number for e in partitioned.completions] == [2, 4, 6, 8]
     assert [e.issue_number for e in partitioned.hidden] == [9]
+
+
+def test_event_log_comment_renders_promotion_and_deviation_as_escaped_tables():
+    from orchestune.dispatch.cycle.events import (
+        DeviationConflict,
+        ForcedSerialDeviation,
+        PromotionEvent,
+        RecomputedDeviation,
+    )
+    from orchestune.dispatch.cycle.run import CycleReport
+    from orchestune.dispatch.postcycle import _format_event_log_comment
+
+    report = CycleReport(
+        selected=[],
+        quota_slots_available=1,
+        skips={},
+        lock_changes={},
+        completion_events=[],
+        deviation_events=[],
+        promotion_events=[
+            PromotionEvent(
+                issue_number=2287,
+                subtask_id="task|a\n<!--bad-->",
+                recovered=True,
+                intent_id="intent-1|x",
+            )
+        ],
+        applied=True,
+    )
+    deviations = [
+        ForcedSerialDeviation(
+            issue_number=101,
+            deviated_files=("a|b.py",),
+            recompute_count=2,
+        ),
+        RecomputedDeviation(
+            issue_number=102,
+            deviated_files=("c.py",),
+            conflicts=(
+                DeviationConflict(
+                    subtask_id="sub|1",
+                    other_subtask_id="sub-2",
+                    similarity=0.85,
+                    blocked_subtask_id="sub-2",
+                    reason="overlap\nline2",
+                ),
+            ),
+        ),
+    ]
+    body = _format_event_log_comment(report, deviations)
+    assert "| Issue | サブタスクID | 詳細 |" in body
+    assert (
+        r"| #2287 | `task\|a bad` | intent: `intent-1\|x` / 以前のcycleの昇格を検証 |"
+        in body
+    )
+    assert "| Issue | アクション | 逸脱ファイル | 詳細 |" in body
+    assert r"| #101 | `forced_serial` | `a\|b.py` | recompute_count: 2 |" in body
+    assert (
+        r"| #102 | `recomputed` | `c.py` | conflicts: sub\|1 vs sub-2 (0.85, overlap line2) |"
+        in body
+    )
+    assert "<!--bad-->" not in body
+    assert "{'issue_number':" not in body

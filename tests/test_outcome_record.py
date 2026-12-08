@@ -887,3 +887,23 @@ class TestOutcomeSummaryLine:
         assert parsed.result == "done"
         assert parsed.issue == 2272
         assert parsed.head_sha == "a" * 40
+
+    def test_render_outputs_table_and_folded_json_and_roundtrips(self):
+        rec = OutcomeRecord(
+            result="done",
+            issue=2303,
+            pr=99,
+            attempt=2,
+            head_sha="b" * 40,
+            ci="pass",
+            review=ReviewSummary(bot="codex", rounds=1, verdict="pass"),
+        )
+        rendered = rec.render()
+        assert (
+            "| result | issue | pr | attempt | head_sha | ci | review | reason |"
+            in rendered
+        )
+        assert "<details><summary>Machine-readable payload (JSON)</summary>" in rendered
+        parsed = parse_from_comments([{"body": rendered}])
+        assert parsed == rec
+        assert parse_from_comments([{"body": rec.render_legacy()}]) == rec

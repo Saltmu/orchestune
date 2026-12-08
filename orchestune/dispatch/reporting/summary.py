@@ -22,6 +22,7 @@ from orchestune.dispatch.cycle.events import (
     CompletingExcludedCompletion,
     CompletionEvent,
     ConfirmedExternalExecutionHeldCompletion,
+    DeviationEvent,
     EarlyDeathRequeuedCompletion,
     ExternalExecutionHeldCompletion,
     ForgeFailureCompletion,
@@ -33,6 +34,7 @@ from orchestune.dispatch.cycle.events import (
     PolicyHoldCompletion,
     PolicyUnavailableCompletion,
     PriorMergeEvidenceCompletion,
+    PromotionEvent,
     ReviewTimeoutRequeuedCompletion,
     TaskWorktreeCompletion,
     TokenHoldCompletion,
@@ -53,6 +55,7 @@ from orchestune.dispatch.scoring import (
     REASON_YAML_ERROR,
     SchedulingDecision,
 )
+from orchestune.models import sanitize_marker_summary
 
 #: 選定フェーズより前で候補から外れる理由。`scoring`が持つ理由コードとは
 #: 名前空間を共有し、レポート上で同じ語彙として並べられるようにする。
@@ -311,9 +314,9 @@ class InProgressTaskSummary:
 
 
 def _escape_markdown_cell(value: object) -> str:
-    """Markdown表セルを壊す改行・パイプをエスケープする。"""
-    text = str(value).replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
-    return text.replace("|", "\\|").strip()
+    """Markdown表セルを壊す制御文字・マーカー断片・改行・パイプをサニタイズする。"""
+    cleaned = sanitize_marker_summary(str(value), max_length=240)
+    return cleaned.replace("|", "\\|").strip()
 
 
 def _format_completion_usage(event: CompletionEvent) -> str | None:
@@ -498,5 +501,71 @@ def render_in_progress_markdown(tasks: Sequence[InProgressTaskSummary]) -> list[
         else:
             detail_cell = "`in-progress`"
         lines.append(f"| #{task.issue_number} | {subtask_cell} | {detail_cell} |")
+    lines.append("")
+    return lines
+
+
+def render_promotions_markdown(events: Sequence[PromotionEvent]) -> list[str]:
+    """昇格イベントをMarkdown表形式で描画する。"""
+    if not events:
+        return []
+    lines = [
+        "### ⬆️ 昇格イベント（Promotion）",
+        "",
+        "| Issue | サブタスクID | 詳細 |",
+        "| --- | --- | --- |",
+    ]
+    for event in events:
+        subtask = _escape_markdown_cell(event.subtask_id or "-") or "-"
+        details: list[str] = []
+        if event.intent_id:
+            details.append(f"intent: `{_escape_markdown_cell(event.intent_id)}`")
+        if event.recovered:
+            details.append("以前のcycleの昇格を検証")
+        detail_cell = " / ".join(details) if details else "-"
+        lines.append(f"| #{event.issue_number} | `{subtask}` | {detail_cell} |")
+    lines.append("")
+    return lines
+
+
+def _format_deviation_detail(event: DeviationEvent) -> str:
+    parts: list[str] = []
+    recompute_count = getattr(event, "recompute_count", None)
+    if recompute_count is not None:
+        parts.append(f"recompute_count: {recompute_count}")
+    conflicts = getattr(event, "conflicts", None)
+    if conflicts:
+        items = [
+            f"{_escape_markdown_cell(c.subtask_id)} vs "
+            f"{_escape_markdown_cell(c.other_subtask_id)} "
+            f"({c.similarity:.2f}, {_escape_markdown_cell(c.reason)})"
+            for c in conflicts
+        ]
+        parts.append(f"conflicts: {', '.join(items)}")
+    return " / ".join(parts) if parts else "-"
+
+
+def render_deviations_markdown(events: Sequence[DeviationEvent]) -> list[str]:
+    """footprint逸脱イベントをMarkdown表形式で描画する。"""
+    if not events:
+        return []
+    lines = [
+        "### ⚠️ footprint逸脱イベント（Deviation）",
+        "",
+        "| Issue | アクション | 逸脱ファイル | 詳細 |",
+        "| --- | --- | --- | --- |",
+    ]
+    for event in events:
+        action = _escape_markdown_cell(event.action or "-") or "-"
+        files = (
+            ", ".join(
+                f"`{_escape_markdown_cell(path)}`" for path in event.deviated_files
+            )
+            or "-"
+        )
+        detail_cell = _format_deviation_detail(event)
+        lines.append(
+            f"| #{event.issue_number} | `{action}` | {files} | {detail_cell} |"
+        )
     lines.append("")
     return lines

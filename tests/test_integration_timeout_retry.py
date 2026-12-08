@@ -650,3 +650,43 @@ def test_finish_records_reason_in_canonical_event() -> None:
     events = store.read_events()
     assert events[-1].event == EVENT_FINISHED
     assert events[-1].reason == "review_gate_blocked: #1947 (skipped)"
+
+
+def test_execution_event_renders_table_with_folded_json_and_parses_legacy():
+    import json
+
+    from orchestune.integrator.timeout_retry import (
+        EVENT_FINISHED,
+        MARKER,
+        OUTCOME_SUCCESS,
+        ExecutionEvent,
+        Target,
+        parse_event,
+    )
+
+    event = ExecutionEvent(
+        parent_issue_number=100,
+        generation=1,
+        attempt_id="att|1<!--x-->",
+        event=EVENT_FINISHED,
+        executed_at="2026-12-08T00:00:00Z",
+        targets=(Target(issue_number=10, subtask_id="sub|1", source_sha="a" * 40),),
+        outcome=OUTCOME_SUCCESS,
+        stage="merge",
+        stop_confirmed=True,
+        rollback_confirmed=False,
+    )
+    rendered = event.render()
+    assert (
+        "| event | generation | attempt_id | outcome | stage | side_effect_state | targets | executed_at |"
+        in rendered
+    )
+    assert "<details><summary>Machine-readable payload (JSON)</summary>" in rendered
+    assert "<!--x-->" not in rendered.split("<details>", 1)[0]
+    assert parse_event(rendered) == event
+
+    legacy = (
+        f"{MARKER}\nSummary\n\n```json\n"
+        f"{json.dumps(event.payload(), indent=2, sort_keys=True)}\n```"
+    )
+    assert parse_event(legacy) == event

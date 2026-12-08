@@ -34,17 +34,31 @@ _FIELDS = frozenset(field.name for field in dataclasses.fields(ReadCheckpointV1)
 _STORAGE_ERRORS = (ForgeError, OSError, subprocess.CalledProcessError)
 
 
+def _md_cell(value: object, *, max_length: int = 120) -> str:
+    cleaned = sanitize_marker_summary(str(value), max_length=max_length)
+    return cleaned.replace("|", "\\|").strip() or "-"
+
+
 def checkpoint_marker(checkpoint: ReadCheckpointV1) -> str:
     """Serialize only the versioned checkpoint fields, without local metadata."""
-    availability = sanitize_marker_summary(str(checkpoint.availability))
+    availability = _md_cell(checkpoint.availability)
     base = (
-        sanitize_marker_summary(checkpoint.input_base_sha[:12])
+        _md_cell(checkpoint.input_base_sha[:12])
         if checkpoint.input_base_sha
         else "none"
     )
     summary = f"📌 Orchestune read checkpoint: availability={availability}, base={base}"
+    table = (
+        "| availability | input_base_sha | version |\n"
+        "| --- | --- | --- |\n"
+        f"| `{availability}` | `{base}` | {checkpoint.version} |"
+    )
     payload = json.dumps(dataclasses.asdict(checkpoint), sort_keys=True)
-    return f"{summary}\n```{READ_CHECKPOINT_MARKER}\n{payload}\n```\n"
+    return (
+        f"{summary}\n\n{table}\n\n"
+        f"<details><summary>Machine-readable checkpoint</summary>\n\n"
+        f"```{READ_CHECKPOINT_MARKER}\n{payload}\n```\n\n</details>\n"
+    )
 
 
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

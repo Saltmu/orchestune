@@ -175,8 +175,41 @@ def _receipt_summary(receipt: dict[str, Any]) -> str:
     )
 
 
-def _render_receipt(receipt: dict[str, Any]) -> str:
+def _md_cell(value: object, *, max_length: int = 120) -> str:
+    cleaned = sanitize_marker_summary(str(value), max_length=max_length)
+    return cleaned.replace("|", "\\|").strip() or "-"
+
+
+def _render_summary_json_receipt(receipt: dict[str, Any]) -> str:
     return f"{_receipt_summary(receipt)}\n{_render_legacy_receipt(receipt)}"
+
+
+def _receipt_table(receipt: dict[str, Any]) -> str:
+    subtask = _md_cell(receipt.get("subtask_id", ""))
+    issue = _md_cell(receipt.get("issue_number", ""))
+    base = _md_cell(receipt.get("base_branch", ""))
+    sha = _md_cell(str(receipt.get("source_sha", ""))[:12])
+    pr_num = receipt.get("integration_pr_number")
+    pr_cell = (
+        f"#{pr_num}"
+        if isinstance(pr_num, int) and not isinstance(pr_num, bool)
+        else "-"
+    )
+    return (
+        "| subtask_id | issue_number | base_branch | source_sha | integration_pr_number |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        f"| `{subtask}` | #{issue} | `{base}` | `{sha}` | {pr_cell} |"
+    )
+
+
+def _render_receipt(receipt: dict[str, Any]) -> str:
+    body = json.dumps(receipt, sort_keys=True)
+    return (
+        f"{_receipt_summary(receipt)}\n{RECEIPT_MARKER}\n\n"
+        f"{_receipt_table(receipt)}\n\n"
+        f"<details><summary>Machine-readable payload (JSON)</summary>\n\n"
+        f"```json\n{body}\n```\n\n</details>"
+    )
 
 
 def render_integration_receipt(
@@ -473,6 +506,7 @@ def _parse_receipt(
         parsed = json.loads(payload)
         if not isinstance(parsed, dict) or body not in (
             _render_receipt(parsed),
+            _render_summary_json_receipt(parsed),
             _render_legacy_receipt(parsed),
         ):
             return None
