@@ -30,6 +30,7 @@ class CycleCache:
     _repair_tasks_by_issue: dict[int, Any] = field(default_factory=dict)
     _distributed_conflicts: Any = None
     _branch_resolutions: dict[int | str, Any] = field(default_factory=dict)
+    _branch_presence: dict[str, bool] = field(default_factory=dict)
     _sub_issue_labels: Any = None
 
     def issue_epoch(self, issue_number: int) -> int:
@@ -137,6 +138,23 @@ class CycleCache:
     def set_branch_resolution(self, key: int | str, value: Any) -> None:
         self._branch_resolutions[key] = value
 
+    def get_branch_presence(self, branch: str) -> bool | None:
+        return self._branch_presence.get(branch)
+
+    def set_branch_presence(self, branch: str, exists: bool) -> None:
+        self._branch_presence[branch] = exists
+
+    def set_branch_presences(self, values: Mapping[str, bool | None]) -> None:
+        for branch, exists in values.items():
+            if isinstance(exists, bool):
+                self._branch_presence[branch] = exists
+
+    def invalidate_branch_presence(self, branch: str | None = None) -> None:
+        if branch is None:
+            self._branch_presence.clear()
+            return
+        self._branch_presence.pop(branch, None)
+
     def get_sub_issue_labels(self) -> Any:
         return self._sub_issue_labels
 
@@ -157,12 +175,14 @@ class CycleCache:
             self._invalidate_repair_task(issue_number)
             self._all_prs = None
             self._distributed_conflicts = None
+            self._branch_presence.clear()
             self._sub_issue_labels = None
             return
         if kind == "launch":
             self._invalidate_repair_task(issue_number)
             self._distributed_conflicts = None
             self._branch_resolutions.pop(issue_number, None)
+            self._branch_presence.clear()
             self._sub_issue_labels = None
             return
         if kind == "transition":
@@ -191,6 +211,7 @@ class CycleCache:
             self._all_prs = None
         if branch is not None:
             self._branch_resolutions.pop(branch, None)
+            self._branch_presence.pop(branch, None)
 
 
 __all__ = ["CycleCache", "RecordKind"]
