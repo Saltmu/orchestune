@@ -67,6 +67,7 @@ class TestCycleCacheCore:
             CacheDomain.REPAIR_TASK,
             CacheDomain.DISTRIBUTED_CONFLICTS,
             CacheDomain.BRANCH_RESOLUTION,
+            CacheDomain.BRANCH_PRESENCE,
             CacheDomain.SUB_ISSUE_LABELS,
         }
         cache = CycleCache()
@@ -203,6 +204,42 @@ class TestCycleCacheCore:
         assert cache.get_repair_task(1) is None
         assert cache.get_distributed_conflicts() is None
         assert cache.get_sub_issue_labels() is None
+
+    def test_branch_presence_cache_and_invalidation(self) -> None:
+        cache = CycleCache()
+        assert cache.get_branch_presence("task/issue-1") is None
+
+        cache.set_branch_presence("task/issue-1", True)
+        assert cache.get_branch_presence("task/issue-1") is True
+
+        # set_branch_presences ignores None (indeterminate) values
+        cache.set_branch_presences(
+            {"task/issue-2": False, "task/issue-3": None, "task/issue-4": True}
+        )
+        assert cache.get_branch_presence("task/issue-2") is False
+        assert cache.get_branch_presence("task/issue-3") is None
+        assert cache.get_branch_presence("task/issue-4") is True
+
+        # Single-branch invalidation & notify_forge_write(branch=...)
+        cache.invalidate_branch_presence("task/issue-2")
+        assert cache.get_branch_presence("task/issue-2") is None
+        assert cache.get_branch_presence("task/issue-1") is True
+
+        cache.notify_forge_write(branch="task/issue-1")
+        assert cache.get_branch_presence("task/issue-1") is None
+        assert cache.get_branch_presence("task/issue-4") is True
+
+        # on_record_applied("launch" / "completion") clears branch presence cache
+        cache.on_record_applied("launch", 4)
+        assert cache.get_branch_presence("task/issue-4") is None
+
+        cache.set_branch_presence("task/issue-5", True)
+        cache.on_record_applied("completion", 5)
+        assert cache.get_branch_presence("task/issue-5") is None
+
+        cache.set_branch_presence("task/issue-6", False)
+        cache.invalidate_branch_presence()
+        assert cache.get_branch_presence("task/issue-6") is None
 
 
 class TestCycleStateAutoInvalidation:

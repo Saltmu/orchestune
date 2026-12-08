@@ -11,8 +11,15 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from orchestune.consistency.models import ConsistencyScope, ObservedRepositoryState
-from orchestune.consistency.vocabulary import FACT_PULL_REQUEST_NUMBER
+from orchestune.consistency.models import (
+    ConsistencyScope,
+    ObservationCertainty,
+    ObservedRepositoryState,
+)
+from orchestune.consistency.vocabulary import (
+    FACT_BRANCH_EXISTS,
+    FACT_PULL_REQUEST_NUMBER,
+)
 from orchestune.dispatch import dispatcher as dispatcher_mod
 from orchestune.dispatch import pre_scheduling_integration
 from orchestune.dispatch.cycle.cache import CycleCache
@@ -398,3 +405,225 @@ _LOOKUP_TABLE = {}
         ("dispatch.sample_mod", "_DEFAULT_CACHE"),
         ("dispatch.sample_mod", "_DICT_CALL_CACHE"),
     }
+
+
+def _branch_exists_facts(
+    observed: ObservedRepositoryState,
+) -> dict[str, tuple[Any, ObservationCertainty]]:
+    result: dict[str, tuple[Any, ObservationCertainty]] = {}
+    for scoped in observed.observations:
+        if scoped.scope is not ConsistencyScope.TASK or scoped.subject_id is None:
+            continue
+        for fact in scoped.facts:
+            if fact.name == FACT_BRANCH_EXISTS:
+                result[scoped.subject_id] = (fact.value, fact.certainty)
+    return result
+
+
+def test_consistency_adapter_batches_branches_present_and_reuses_cache(
+    tmp_path: Path, fake_forge
+) -> None:
+    class _BatchForge:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+            self.batch_calls: list[tuple[str, ...]] = []
+            self.single_calls: list[str] = []
+
+        def branches_present(self, names: Any) -> dict[str, bool | None]:
+            batch = tuple(names)
+            self.batch_calls.append(batch)
+            return {name: name.endswith("task-a") for name in batch}
+
+        def branch_exists(self, branch: str) -> bool:
+            self.single_calls.append(branch)
+            return branch.endswith("task-a")
+
+        def list_open_prs(self, **_kw: Any) -> list[PrRecord]:
+            return [pr_b]
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+    batch_forge = _BatchForge(fake_forge)
+    issue_a = _make_issue(
+        301,
+        labels=(StatusLabel.IN_PROGRESS,),
+        footprint=("a.py",),
+        subtask_id="task-a",
+        parent_number=2265,
+    )
+    issue_b = _make_issue(
+        302,
+        labels=(StatusLabel.QUEUED,),
+        footprint=("b.py",),
+        subtask_id="task-b",
+        parent_number=2265,
+    )
+    issues = IssuesByStatus(
+        queued=[issue_b],
+        blocked=[],
+        in_progress=[issue_a],
+        done=[],
+        not_needed=[],
+        locked=[],
+    )
+    run_state = RunState(
+        active_worktrees={
+            "wt-301": flat_active_worktree(
+                issue_number=301,
+                branch="task/issue-301-task-a",
+                worktree_path="wt-301",
+                declared_footprint=("a.py",),
+            )
+        }
+    )
+    config = make_dispatcher_config(
+        tmp_path, apply=False, parent_issue_number=2265, forge=batch_forge
+    )
+    pr_b = PrRecord(
+        number=602,
+        head_ref="task/issue-302-task-b",
+        base_ref="parent/issue-2265",
+        title="Task B",
+        state="OPEN",
+        changed_files=(),
+    )
+    ctx = _build_cycle_context(
+        issues, run_state, cast(Any, config), preloaded_prs=[pr_b]
+    )
+
+    cached_adapter = _DispatchConsistencyAdapter(
+        cast(Any, config), run_state, issues, ctx, fresh=False
+    )
+    obs1 = cached_adapter.observe()
+    facts1 = _branch_exists_facts(obs1)
+    assert facts1["301"] == (True, ObservationCertainty.KNOWN)
+    assert facts1["302"] == (False, ObservationCertainty.KNOWN)
+    assert len(batch_forge.batch_calls) == 1
+    assert set(batch_forge.batch_calls[0]) == {
+        "task/issue-301-task-a",
+        "task/issue-302-task-b",
+    }
+    assert batch_forge.single_calls == []
+
+    # Second observe() on fresh=False hits CycleCache with zero extra API calls
+    obs2 = cached_adapter.observe()
+    assert _branch_exists_facts(obs2) == facts1
+    assert len(batch_forge.batch_calls) == 1
+
+    # Partial cache miss only fetches the uncached branch
+    ctx.cache.invalidate_branch_presence("task/issue-302-task-b")
+    cached_adapter.observe()
+    assert len(batch_forge.batch_calls) == 2
+    assert batch_forge.batch_calls[1] == ("task/issue-302-task-b",)
+
+    # fresh=True always batches all branches and writes back to CycleCache
+    fresh_adapter = _DispatchConsistencyAdapter(
+        cast(Any, config),
+        run_state,
+        issues,
+        ctx,
+        fresh=True,
+        fetch_issues=lambda _cfg: issues,
+    )
+    ctx.cache.invalidate_branch_presence()
+    fresh_adapter.observe()
+    assert len(batch_forge.batch_calls) == 3
+    assert set(batch_forge.batch_calls[2]) == {
+        "task/issue-301-task-a",
+        "task/issue-302-task-b",
+    }
+    assert ctx.cache.get_branch_presence("task/issue-301-task-a") is True
+    assert ctx.cache.get_branch_presence("task/issue-302-task-b") is False
+
+
+def test_consistency_adapter_fallback_and_indeterminate_unknown(
+    tmp_path: Path, fake_forge
+) -> None:
+    issue_a = _make_issue(
+        401,
+        labels=(StatusLabel.IN_PROGRESS,),
+        footprint=("a.py",),
+        subtask_id="task-a",
+        parent_number=2265,
+    )
+    issues = IssuesByStatus(
+        queued=[], blocked=[], in_progress=[issue_a], done=[], not_needed=[], locked=[]
+    )
+    run_state = RunState(
+        active_worktrees={
+            "wt-401": flat_active_worktree(
+                issue_number=401,
+                branch="task/issue-401-task-a",
+                worktree_path="wt-401",
+                declared_footprint=("a.py",),
+            )
+        }
+    )
+
+    # 1. MagicMock without explicit branches_present falls back to branch_exists
+    mock_forge = MagicMock()
+    mock_forge.branch_exists.return_value = True
+    config_mock = make_dispatcher_config(
+        tmp_path, apply=False, parent_issue_number=2265, forge=mock_forge
+    )
+    ctx_mock = _build_cycle_context(
+        issues, run_state, cast(Any, config_mock), preloaded_prs=[]
+    )
+    adapter_mock = _DispatchConsistencyAdapter(
+        cast(Any, config_mock), run_state, issues, ctx_mock, fresh=False
+    )
+    obs_mock = adapter_mock.observe()
+    assert _branch_exists_facts(obs_mock)["401"] == (True, ObservationCertainty.KNOWN)
+    assert mock_forge.branches_present.call_count == 0
+    assert mock_forge.branch_exists.call_count == 1
+
+    # 2. Explicit branches_present returning None produces UNKNOWN (never False) and is not cached
+    class _IndeterminateForge:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        def branches_present(self, names: Any) -> dict[str, bool | None]:
+            return {name: None for name in names}
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+    ind_forge = _IndeterminateForge(fake_forge)
+    config_ind = make_dispatcher_config(
+        tmp_path, apply=False, parent_issue_number=2265, forge=ind_forge
+    )
+    ctx_ind = _build_cycle_context(
+        issues, run_state, cast(Any, config_ind), preloaded_prs=[]
+    )
+    adapter_ind = _DispatchConsistencyAdapter(
+        cast(Any, config_ind), run_state, issues, ctx_ind, fresh=False
+    )
+    obs_ind = adapter_ind.observe()
+    assert _branch_exists_facts(obs_ind)["401"] == (None, ObservationCertainty.UNKNOWN)
+    assert ctx_ind.cache.get_branch_presence("task/issue-401-task-a") is None
+
+    # 3. Explicit branches_present raising an exception produces UNKNOWN (never False)
+    class _RaisingBatchForge:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        def branches_present(self, names: Any) -> dict[str, bool | None]:
+            raise RuntimeError("graphql unavailable")
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+    raising_forge = _RaisingBatchForge(fake_forge)
+    config_err = make_dispatcher_config(
+        tmp_path, apply=False, parent_issue_number=2265, forge=raising_forge
+    )
+    ctx_err = _build_cycle_context(
+        issues, run_state, cast(Any, config_err), preloaded_prs=[]
+    )
+    adapter_err = _DispatchConsistencyAdapter(
+        cast(Any, config_err), run_state, issues, ctx_err, fresh=False
+    )
+    obs_err = adapter_err.observe()
+    assert _branch_exists_facts(obs_err)["401"] == (None, ObservationCertainty.UNKNOWN)
+    assert ctx_err.cache.get_branch_presence("task/issue-401-task-a") is None

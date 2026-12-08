@@ -55,6 +55,7 @@ from orchestune.dispatch.config.model import (
 )
 from orchestune.dispatch.cycle.context import (
     _build_task_mappings,
+    _explicit_branches_present,
     _fetch_issues,
 )
 from orchestune.dispatch.cycle.events import PromotionEvent
@@ -110,6 +111,45 @@ class _BranchProbe:
 
     def branch_exists(self, branch: str) -> bool:
         return self.config.resolved_forge.branch_exists(branch)
+
+
+def _batch_resolve_branch_presence(
+    forge: Any, names: Sequence[str]
+) -> dict[str, bool | None]:
+    if not names:
+        return {}
+    batch = _explicit_branches_present(forge)
+    if batch is not None:
+        try:
+            raw = batch(names)
+        except Exception:  # noqa: BLE001 - boundary: batch failure marks branches indeterminate (UNKNOWN)
+            return dict.fromkeys(names)
+        return {
+            name: val if isinstance(val, bool) else None
+            for name in names
+            for val in (raw.get(name),)
+        }
+    resolved: dict[str, bool | None] = {}
+    for name in names:
+        try:
+            resolved[name] = bool(forge.branch_exists(name))
+        except Exception:  # noqa: BLE001 - boundary: probe failure marks branch indeterminate (UNKNOWN)
+            resolved[name] = None
+    return resolved
+
+
+@dataclass(frozen=True, slots=True)
+class _BatchedBranchProbe:
+    resolved: Mapping[str, bool | None]
+    fallback_forge: Any
+
+    def branch_exists(self, branch: str) -> bool:
+        if branch in self.resolved:
+            val = self.resolved[branch]
+            if isinstance(val, bool):
+                return val
+            raise RuntimeError(f"branch presence indeterminate for {branch!r}")
+        return bool(self.fallback_forge.branch_exists(branch))
 
 
 class _WorktreeProbe:
@@ -233,13 +273,39 @@ class _DispatchConsistencyAdapter:
                 branches.setdefault(issue_number, branch)
         return branches
 
+    def _build_branch_probe(
+        self, unique_branches: Sequence[str]
+    ) -> _BatchedBranchProbe:
+        forge = self._config.resolved_forge
+        cache = getattr(self._ctx, "cache", None)
+        if not self._fresh and cache is not None:
+            resolved: dict[str, bool | None] = {}
+            missing: list[str] = []
+            for branch in unique_branches:
+                cached = cache.get_branch_presence(branch)
+                if cached is not None:
+                    resolved[branch] = cached
+                else:
+                    missing.append(branch)
+            if missing:
+                fetched = _batch_resolve_branch_presence(forge, missing)
+                cache.set_branch_presences(fetched)
+                resolved.update(fetched)
+            return _BatchedBranchProbe(resolved, forge)
+        fetched = _batch_resolve_branch_presence(forge, unique_branches)
+        if cache is not None:
+            cache.set_branch_presences(fetched)
+        return _BatchedBranchProbe(fetched, forge)
+
     def observe(self) -> ObservedRepositoryState:
         issues, prs = self._source_records()
         self._observed_tasks_by_issue, _, _ = _build_task_mappings(issues.all())
+        branches_by_issue = self._branches_by_issue()
+        unique_branches = sorted(set(branches_by_issue.values()))
         observed_at = datetime.now(UTC)
         collector = ObservationCollector(
             repository_id=_repository_id(),
-            git_probe=_BranchProbe(self._config),
+            git_probe=self._build_branch_probe(unique_branches),
             worktree_probe=_WorktreeProbe(),
             process_probe=_ProcessProbe(),
             external_probe=_ExternalExecutionProbe(self._config),
@@ -252,7 +318,7 @@ class _DispatchConsistencyAdapter:
                 fetched_at=observed_at,
             ),
             executions=self._executions(),
-            branches_by_issue=self._branches_by_issue(),
+            branches_by_issue=branches_by_issue,
         )
 
     def _active_task_ids(self) -> tuple[str, ...]:
