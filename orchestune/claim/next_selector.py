@@ -240,7 +240,8 @@ def _show_ref_sha(
     repo_root: Path, ref: str, git_runner: Callable[..., Any]
 ) -> str | None:
     res = git_runner(["show-ref", "--verify", ref], cwd=repo_root, check=False)
-    return res.stdout.strip().split()[0] if res.returncode == 0 else None
+    parts = res.stdout.strip().split()
+    return parts[0] if res.returncode == 0 and parts else None
 
 
 def _resolve_remote_branch_sha(
