@@ -632,9 +632,16 @@ def test_queued_task_with_multiple_open_prs_does_not_auto_adopt_ambiguous_branch
             )
         }
     )
-    pr2 = replace(pr, number=13, head_ref="claude/issue-42-other")
+    pr1 = replace(pr, base_ref="main")
+    pr2 = replace(
+        pr,
+        number=13,
+        head_ref="claude/issue-42-other",
+        closes_issue_numbers=(42,),
+        base_ref="main",
+    )
     with (
-        patch.object(forge, "list_open_prs", return_value=[pr, pr2]),
+        patch.object(forge, "list_open_prs", return_value=[pr1, pr2]),
         patch.object(service, "_perform_git_fetch", return_value=None),
     ):
         outcome = claim_task(
@@ -781,3 +788,24 @@ def test_claim_next_missing_remote_pr_ref_fails_closed(tmp_path: Path) -> None:
     assert outcome.failure is not None
     assert outcome.failure.reason is ClaimFailureReason.CLAIM_CONFLICT
     assert "could not be resolved" in outcome.failure.message
+
+
+def test_queued_task_does_not_adopt_unrelated_issue_substring_pr() -> None:
+    from orchestune.claim.next_selector import find_existing_open_pr_for_issue
+
+    unrelated_pr = PrRecord(
+        number=99,
+        head_ref="task/issue-142-task",
+        changed_files=(),
+        base_ref="main",
+        state="OPEN",
+        is_cross_repository=False,
+        closes_issue_numbers=(142,),
+        head_sha="a" * 40,
+    )
+
+    class _Forge:
+        def list_open_prs(self) -> list[PrRecord]:
+            return [unrelated_pr]
+
+    assert find_existing_open_pr_for_issue(_Forge(), 42, subtask_id="task") is None

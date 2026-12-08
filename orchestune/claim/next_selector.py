@@ -63,7 +63,6 @@ from orchestune.issue_parsing import parse_task_from_issue
 from orchestune.labels import NOT_NEEDED_REVIEW_PENDING, StatusLabel
 from orchestune.ledger.run_state import RunState, load_run_state
 from orchestune.models import Task
-from orchestune.pr_link_notice import pr_matches_issue
 from orchestune.task_metadata import CycleTask, TaskMetadata
 
 logger = logging.getLogger(__name__)
@@ -272,7 +271,7 @@ def find_existing_open_pr_for_issue(
         and getattr(pr, "is_cross_repository", None) is not True
         and getattr(pr, "head_ref", "")
         and (
-            pr_matches_issue(pr, issue_number, subtask_id)
+            issue_number in getattr(pr, "closes_issue_numbers", ())
             or branch_matches_task(pr.head_ref, issue_number, subtask_id)
         )
     ]
