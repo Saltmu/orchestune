@@ -30,9 +30,13 @@ from orchestune.complete.journal import completion_journal_lock
 from orchestune.complete.replay import find_replay
 from orchestune.complete.service import complete_task
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.cycle.consistency_adapters import (
+    _run_recovery_bookkeeping_boundary,
+)
 from orchestune.dispatch.gc import completion as gc_completion
-from orchestune.dispatch.gc.completion import _apply_completed_worktree_outcome
-from orchestune.dispatch.gc.completion_contracts import CompletedWorktreeDecision
+from orchestune.dispatch.gc import completion_policy as gc_completion_policy
+from orchestune.dispatch.gc import git as gc_git
+from orchestune.dispatch.gc.completion import _finalize_completed_worktree
 from orchestune.dispatch.locks import ExternalLockScanResult
 from orchestune.dispatch.phase import gc as gc_phase
 from orchestune.dispatch.phase import scheduling as scheduling_phase
@@ -212,6 +216,8 @@ class _InMemoryGitStore:
             if "--show-toplevel" in args:
                 return GitResult(0, f"{self.repo_root}\n", "")
             return GitResult(0, f"{self.head_sha}\n", "")
+        if subcmd == "rev-list":
+            return GitResult(0, "1\n", "")
         if subcmd == "worktree" and len(args) > 1 and args[1] == "add":
             self.worktrees_created.append(args[2] if len(args) > 2 else "")
             return GitResult(0, "", "")
@@ -304,11 +310,13 @@ def _issue_body(subtask_id: str, path: str, parent: int) -> str:
     )
 
 
-def _build_fi06_active(issue_num: int, tmp_path: Path) -> ActiveWorktree:
+def _build_fi06_active(
+    issue_num: int, parent_num: int, tmp_path: Path
+) -> ActiveWorktree:
     return ActiveWorktree.from_records(
         core=ActiveWorktreeCore(
             issue_number=issue_num,
-            branch=f"task/issue-{issue_num}",
+            branch=f"task/issue-{issue_num}-task-1110",
             worktree_path=str(tmp_path),
             declared_footprint=("code.py",),
         ),
@@ -317,7 +325,7 @@ def _build_fi06_active(issue_num: int, tmp_path: Path) -> ActiveWorktree:
             owner_kind="interactive",
             claim_id="claim-1110",
             claim_stage="active_saved",
-            base_ref="parent/issue-1059",
+            base_ref=f"parent/issue-{parent_num}",
             base_sha="b" * 40,
             repository_id="repo",
             claimed_at=1.0,
@@ -331,26 +339,30 @@ def _build_fi06_active(issue_num: int, tmp_path: Path) -> ActiveWorktree:
 
 def _seed_fi06_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Path, _CompleteFakeForge, CompleteRequest, ActiveWorktree]:
+) -> tuple[Path, _CompleteFakeForge, CompleteRequest, int]:
     state_path = tmp_path / "run_state.json"
     inner = _CompleteFakeForge()
+    parent_num = inner.create_issue("Parent EPIC", "# Parent")
     issue_num = inner.create_issue(
         "Complete target",
-        _issue_body("task-1110", "code.py", 1059),
+        _issue_body("task-1110", "code.py", parent_num),
         labels=(StatusLabel.IN_PROGRESS.value,),
     )
     inner._next_pr_number = 42
     pr_num = inner.create_pull_request(
-        f"task/issue-{issue_num}",
-        "parent/issue-1059",
+        f"task/issue-{issue_num}-task-1110",
+        f"parent/issue-{parent_num}",
         f"PR for #{issue_num}",
         f"Closes #{issue_num}",
     )
     inner.prs[pr_num] = replace(
-        inner.prs[pr_num], head_sha="a" * 40, changed_files=("code.py",)
+        inner.prs[pr_num],
+        head_sha="a" * 40,
+        changed_files=("code.py",),
+        closes_issue_numbers=(issue_num,),
     )
     inner.create_issue_comment(pr_num, review_selection_marker("skip", "a" * 40))
-    active = _build_fi06_active(issue_num, tmp_path)
+    active = _build_fi06_active(issue_num, parent_num, tmp_path)
     with completion_journal_lock(state_path):
         save_run_state(RunState(active_worktrees={str(issue_num): active}), state_path)
     workspace = SimpleNamespace(
@@ -376,41 +388,51 @@ def _seed_fi06_environment(
         state_path=state_path,
         worktree_root=tmp_path,
     )
-    return state_path, inner, request, active
+    return state_path, inner, request, parent_num
 
 
 def _reconcile_fi06_via_gc(
-    active: ActiveWorktree,
     issue_number: int,
+    parent_num: int,
     state_path: Path,
     tmp_path: Path,
     forge: FaultInjectingForge,
+    now: float,
 ) -> None:
     cfg = DispatcherConfig(
-        parent_issue_number=1059,
+        parent_issue_number=parent_num,
         apply=True,
         run_state_path=state_path,
         events_log_path=tmp_path / "events.jsonl",
+        worktree_root=tmp_path / "worktrees",
         forge=forge,
     )
+    recovered_state = load_run_state_readonly(state_path)
+    assert recovered_state.active_worktrees == {}
+    _run_recovery_bookkeeping_boundary(recovered_state, cfg, now=now)
+    restored = next(
+        a
+        for a in recovered_state.active_worktrees.values()
+        if a.core.issue_number == issue_number
+    )
     task_meta = _make_task(
-        issue_number, "task-1110", "code.py", 1059, StatusLabel.IN_PROGRESS.value
+        issue_number, "task-1110", "code.py", parent_num, StatusLabel.IN_PROGRESS.value
     )
     ports: Any = SimpleNamespace(
         remove_worktree=lambda *_a, **_kw: None,
         worktree_has_uncommitted_changes=lambda _p: False,
+        worktree_has_new_commits=lambda *_a, **_kw: True,
         is_process_alive=lambda _pid: False,
         save_run_state=lambda *_a, **_kw: None,
     )
-    _apply_completed_worktree_outcome(
-        active,
-        CompletedWorktreeDecision(
-            action="completed", subtask_id="task-1110", commit_sha="a" * 40
-        ),
+    event = _finalize_completed_worktree(
+        restored,
+        task_meta,
         cfg,
-        active_task=task_meta,
+        progress=recovered_state,
         ports=ports,
     )
+    assert event.action == "completed"
 
 
 def _outcome_comments(forge: FakeForge, issue_number: int) -> list[dict[str, Any]]:
@@ -550,7 +572,9 @@ def test_fi06_complete_post_comment_crash_idempotent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wipe_run_state: bool
 ) -> None:
     """FI-06: Crash immediately after completion comment converges with 1 comment and no status:in-progress."""
-    state_path, inner, request, active = _seed_fi06_environment(tmp_path, monkeypatch)
+    state_path, inner, request, parent_num = _seed_fi06_environment(
+        tmp_path, monkeypatch
+    )
     plan = FaultPlan().add(
         FaultRule(
             target="create_issue_comment",
@@ -561,7 +585,10 @@ def test_fi06_complete_post_comment_crash_idempotent(
     )
     git_runner = FaultInjectingGitRunner(
         plan, delegate=_InMemoryGitStore(repo_root=tmp_path)
-    ).install(monkeypatch, modules=(complete_service, gc_completion))
+    ).install(
+        monkeypatch,
+        modules=(complete_service, gc_completion, gc_completion_policy, gc_git),
+    )
     forge = FaultInjectingForge(inner, plan)
     harness = TwoCycleHarness(tmp_path, forge, plan, git_runner)
 
@@ -585,7 +612,12 @@ def test_fi06_complete_post_comment_crash_idempotent(
         assert fail_closed.success is False and fail_closed.failure is not None
         assert fail_closed.failure.reason is CompleteFailureReason.CLAIM_NOT_FOUND
         _reconcile_fi06_via_gc(
-            active, request.issue_number, state_path, tmp_path, forge
+            request.issue_number,
+            parent_num,
+            state_path,
+            tmp_path,
+            forge,
+            harness.now,
         )
 
     assert len(_outcome_comments(inner, request.issue_number)) == 1
