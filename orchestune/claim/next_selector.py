@@ -309,10 +309,9 @@ def _resolve_remote_branch_sha(
     repo_root: Path, branch: str, git_runner: Callable[..., Any]
 ) -> tuple[str | None, ClaimFailure | None]:
     remote_ref = f"refs/remotes/origin/{branch}"
-    remote_sha = _show_ref_sha(repo_root, remote_ref, git_runner)
-    if remote_sha is not None or not has_origin_remote(repo_root):
-        return remote_sha, None
-    git_runner(
+    if not has_origin_remote(repo_root):
+        return _show_ref_sha(repo_root, remote_ref, git_runner), None
+    fetch_res = git_runner(
         [
             "fetch",
             "--no-write-fetch-head",
@@ -322,6 +321,11 @@ def _resolve_remote_branch_sha(
         cwd=repo_root,
         check=False,
     )
+    if fetch_res.returncode != 0:
+        return None, _branch_sync_conflict(
+            branch,
+            f"Remote branch 'origin/{branch}' for the existing PR could not be resolved.",
+        )
     remote_sha = _show_ref_sha(repo_root, remote_ref, git_runner)
     if remote_sha is None:
         return None, _branch_sync_conflict(
