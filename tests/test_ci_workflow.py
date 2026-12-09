@@ -409,3 +409,47 @@ def test_local_ci_scripts_support_non_promoting_pre_push_mode():
         assert (
             "Skipping ci_evidence.json write (mode=pre-push" in content
         ), f"{name}: pre-push must not write ci_evidence.json"
+
+
+def test_ci_workflow_excludes_fault_matrix_from_pr_shards():
+    """PR CI shards on Linux and Windows must exclude Tier 2 fault_matrix tests."""
+    workflow_path = os.path.join(
+        os.path.dirname(__file__), "..", ".github", "workflows", "ci.yml"
+    )
+    with open(workflow_path, encoding="utf-8") as f:
+        workflow = yaml.safe_load(f)
+
+    jobs = workflow["jobs"]
+    for shard_job_name in ("ci-ubuntu-shard", "ci-windows-shard"):
+        shard_runs = "\n".join(s.get("run", "") for s in jobs[shard_job_name]["steps"])
+        assert (
+            '-m "not fault_matrix"' in shard_runs
+        ), f'{shard_job_name} must exclude fault_matrix via -m "not fault_matrix"'
+
+
+def test_nightly_fault_injection_workflow_contract():
+    """Nightly fault-injection workflow must run -m fault_matrix with read-only permissions."""
+    nightly_path = os.path.join(
+        os.path.dirname(__file__),
+        "..",
+        ".github",
+        "workflows",
+        "nightly-fault-injection.yml",
+    )
+    assert os.path.exists(nightly_path), f"{nightly_path} does not exist"
+    with open(nightly_path, encoding="utf-8") as f:
+        workflow = yaml.safe_load(f)
+
+    assert workflow.get("permissions") == {"contents": "read"}
+    triggers = workflow.get("on") if "on" in workflow else workflow[True]
+    assert "schedule" in triggers
+    assert "workflow_dispatch" in triggers
+
+    jobs = workflow["jobs"]
+    assert len(jobs) == 1
+    job = next(iter(jobs.values()))
+    assert job["runs-on"] == "ubuntu-latest"
+    runs = "\n".join(s.get("run", "") for s in job["steps"])
+    assert "uv sync --frozen" in runs
+    assert "-m fault_matrix" in runs
+    assert "--no-cov" in runs
