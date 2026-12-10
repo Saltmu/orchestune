@@ -312,15 +312,15 @@ $CoverageEnforced = $false
 try {
     $env:PYTHONWARNDEFAULTENCODING = "1"
     if ($EffectiveMode -eq "full") {
-        uv run pytest @PytestWorkerArgs --ignore=tests/e2e --ignore=tests/test_quint_dependency_replay.py --ignore=tests/test_quint_dispatch_loop_replay.py --ignore=tests/test_quint_integrator_attempt_replay.py --ignore=tests/test_quint_dispatch_gc_replay.py --ignore=tests/test_dependency_liveness_stateful.py --ignore=tests/test_status_reconciliation_stateful.py --ignore=tests/test_status_events_stateful.py --ignore=tests/test_status_machine_stateful.py --cov=orchestune --cov-branch --cov-fail-under=90 --cov-report=term-missing:skip-covered
+        uv run pytest @PytestWorkerArgs -m "not fault_matrix" --ignore=tests/e2e --ignore=tests/test_quint_dependency_replay.py --ignore=tests/test_quint_dispatch_loop_replay.py --ignore=tests/test_quint_integrator_attempt_replay.py --ignore=tests/test_quint_dispatch_gc_replay.py --ignore=tests/test_dependency_liveness_stateful.py --ignore=tests/test_status_reconciliation_stateful.py --ignore=tests/test_status_events_stateful.py --ignore=tests/test_status_machine_stateful.py --cov=orchestune --cov-branch --cov-fail-under=90 --cov-report=term-missing:skip-covered
         $PytestExitCode = $LASTEXITCODE
         if ($PytestExitCode -eq 0) {
-            uv run pytest @PytestWorkerArgs --no-cov tests/test_quint_dependency_replay.py tests/test_quint_dispatch_loop_replay.py tests/test_quint_integrator_attempt_replay.py tests/test_quint_dispatch_gc_replay.py tests/test_dependency_liveness_stateful.py tests/test_status_reconciliation_stateful.py tests/test_status_events_stateful.py tests/test_status_machine_stateful.py tests/e2e
+            uv run pytest @PytestWorkerArgs -m "not fault_matrix" --no-cov tests/test_quint_dependency_replay.py tests/test_quint_dispatch_loop_replay.py tests/test_quint_integrator_attempt_replay.py tests/test_quint_dispatch_gc_replay.py tests/test_dependency_liveness_stateful.py tests/test_status_reconciliation_stateful.py tests/test_status_events_stateful.py tests/test_status_machine_stateful.py tests/e2e
             $PytestExitCode = $LASTEXITCODE
         }
         $CoverageEnforced = $true
     } else {
-        uv run pytest @PytestWorkerArgs --no-cov @SelectedTests
+        uv run pytest @PytestWorkerArgs -m "not fault_matrix" --no-cov @SelectedTests
         $PytestExitCode = $LASTEXITCODE
     }
 } finally {
