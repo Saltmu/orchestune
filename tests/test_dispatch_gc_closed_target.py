@@ -747,3 +747,99 @@ def test_open_done_ignores_historical_merged_pr_before_claimed_at(local_claim):
     decision = _decide(workspace, forge)
     assert decision.action == "hold"
     assert decision.reason == "done_evidence_missing"
+
+
+def test_completed_stage_interactive_claim_is_candidate_and_released(local_claim):
+    """#2358 (A1): an interactive claim with claim_stage='completed' is a GC candidate."""
+    workspace, active, _ = local_claim
+    _replace_active(workspace, claim_stage="completed")
+    state = load_run_state_readonly(workspace.run_state_path)
+
+    assert [key for key, _ in closed_target_candidates(state)] == ["7"]
+
+    config = _config(workspace, _StateForge("MERGED"), apply=True)
+    with run_state_lock(workspace.lock_path):
+        events = release_closed_target_claims(state, config)
+
+    assert [event.action for event in events] == [
+        "gc_released_interactive_closed_target"
+    ]
+    assert "7" not in state.active_worktrees
+    persisted = load_run_state_readonly(workspace.run_state_path)
+    assert claim_was_released(persisted, 7, active.claim.claim_id)
+
+
+def test_closed_target_candidates_filters_mixed_claims_and_sorts_by_key(local_claim):
+    """#2358 (A2): closed_target_candidates returns only eligible entries with keys."""
+    workspace, active, _ = local_claim
+    state = load_run_state_readonly(workspace.run_state_path)
+    base_claim = state.active_worktrees["7"]
+
+    state.active_worktrees["1"] = replace_flat(
+        base_claim,
+        issue_number=1,
+        branch="task-1",
+        claim_id="claim-1",
+        owner_kind="dispatch",
+    )
+    state.active_worktrees["2"] = replace_flat(
+        base_claim,
+        issue_number=2,
+        branch="task-2",
+        claim_id="claim-2",
+        claim_stage="reserved",
+    )
+    state.active_worktrees["3"] = replace_flat(
+        base_claim,
+        issue_number=3,
+        branch="task-3",
+        claim_id="claim-3",
+        completion_id="c-3",
+    )
+    state.active_worktrees["4"] = replace_flat(
+        base_claim,
+        issue_number=4,
+        branch="task-4",
+        claim_id="claim-4",
+        completion_stage="publishing",
+    )
+    state.active_worktrees["5"] = replace_flat(
+        base_claim,
+        issue_number=5,
+        branch="task-5",
+        claim_id="claim-5",
+        completion_handoff_ready=True,
+    )
+    claim_9 = replace_flat(
+        base_claim,
+        issue_number=9,
+        branch="task-9",
+        claim_id="claim-9",
+    )
+    state.active_worktrees["9"] = claim_9
+    _install_older_completion(state, claim_9, stage="reserved")
+
+    candidates = closed_target_candidates(state)
+    assert [(key, item.core.issue_number) for key, item in candidates] == [
+        ("2", 2),
+        ("7", active.core.issue_number),
+    ]
+
+
+def test_dispatcher_apply_keeps_open_target_claim(local_claim):
+    """#2358 (A4): release_closed_target_claims(apply=True) skips OPEN targets."""
+    workspace, active, _ = local_claim
+    before = workspace.run_state_path.read_bytes()
+    state = load_run_state_readonly(workspace.run_state_path)
+
+    with run_state_lock(workspace.lock_path):
+        events = release_closed_target_claims(
+            state, _config(workspace, _StateForge("OPEN"), apply=True)
+        )
+
+    assert events == []
+    assert "7" in state.active_worktrees
+    assert state.recovery_receipts == {}
+    assert workspace.run_state_path.read_bytes() == before
+    persisted = load_run_state_readonly(workspace.run_state_path)
+    assert not claim_was_released(persisted, 7, active.claim.claim_id)
