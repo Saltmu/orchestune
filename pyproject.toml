@@ -15,7 +15,7 @@ dependencies = [
     "tree-sitter-typescript>=0.23.0,<1.0.0",
     "tree-sitter-rust>=0.23.0,<1.0.0",
     "tree-sitter-go>=0.23.0,<1.0.0",
-    "cryptography>=44,<50",
+    "cryptography>=44,<51",
 ]
 
 [project.optional-dependencies]
