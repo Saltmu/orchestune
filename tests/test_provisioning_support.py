@@ -198,8 +198,26 @@ class FakeForge:
     ) -> tuple[list[IssueRecord], bool]:
         raise NotImplementedError
 
+    def find_open_epic_issues(self, limit: int = 100) -> list[IssueRecord]:
+        return [
+            IssueRecord(
+                number=number,
+                title=entry["title"],
+                body=entry["body"],
+                labels=tuple(entry["labels"]),
+                created_at="",
+                state=entry.get("state", "OPEN"),
+                blocked_by=tuple(self.blocked_by.get(number, ())),
+            )
+            for number, entry in self.issues.items()
+            if entry.get("state", "OPEN").upper() == "OPEN"
+            and "orchestune:decomposition-plan-parent" in entry["body"]
+        ][:limit]
+
     def add_label(self, issue_number: int | str, label: str) -> None:
-        raise NotImplementedError
+        labels = self.issues[int(issue_number)]["labels"]
+        if label not in labels:
+            labels.append(label)
 
     def remove_label(self, issue_number: int | str, label: str) -> None:
         raise NotImplementedError

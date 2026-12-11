@@ -43,6 +43,26 @@ def _is_not_found(exc: subprocess.CalledProcessError) -> bool:
     return "404" in detail or "not found" in detail
 
 
+def _parse_issue_list_records(
+    raw_issues: Sequence[dict[str, Any]],
+) -> list[IssueRecord]:
+    return [
+        IssueRecord(
+            number=raw["number"],
+            title=raw["title"],
+            body=raw.get("body") or "",
+            labels=tuple(entry["name"] for entry in raw.get("labels", [])),
+            created_at=raw.get("createdAt") or "",
+            state=raw.get("state", "OPEN"),
+            parent=raw.get("parent"),
+            blocked_by=tuple(
+                node["number"] for node in (raw.get("blockedBy") or {}).get("nodes", [])
+            ),
+        )
+        for raw in raw_issues
+    ]
+
+
 def _parse_state_and_labels(raw: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
     return (str(raw.get("state", "OPEN")), issues_rest.issue_labels(raw))
 
@@ -84,21 +104,7 @@ class GitHubIssueMixin(
             ]
         )
         raw_issues = json.loads(stdout)
-        return [
-            IssueRecord(
-                number=raw["number"],
-                title=raw["title"],
-                body=raw["body"],
-                labels=tuple(entry["name"] for entry in raw.get("labels", [])),
-                created_at=raw["createdAt"],
-                state=raw.get("state", "OPEN"),
-                parent=raw.get("parent"),
-                blocked_by=tuple(
-                    node["number"] for node in raw.get("blockedBy", {}).get("nodes", [])
-                ),
-            )
-            for raw in raw_issues
-        ]
+        return _parse_issue_list_records(raw_issues)
 
     def add_label(self, issue_number: int | str, label: str) -> None:
         number = validate_issue_number(issue_number)
@@ -257,21 +263,29 @@ class GitHubIssueMixin(
             ]
         )
         raw_issues = json.loads(stdout)
-        return [
-            IssueRecord(
-                number=raw["number"],
-                title=raw["title"],
-                body=raw["body"],
-                labels=tuple(entry["name"] for entry in raw.get("labels", [])),
-                created_at=raw["createdAt"],
-                state=raw.get("state", "OPEN"),
-                parent=raw.get("parent"),
-                blocked_by=tuple(
-                    node["number"] for node in raw.get("blockedBy", {}).get("nodes", [])
-                ),
-            )
-            for raw in raw_issues
-        ]
+        return _parse_issue_list_records(raw_issues)
+
+    def find_open_epic_issues(self, limit: int = 100) -> list[IssueRecord]:
+        """OPEN な親 EPIC 候補を 1 リクエストで検索して返す。"""
+        if isinstance(limit, bool) or limit < 1:
+            raise ValueError(f"limitが不正です: {limit!r}")
+        stdout = self._run(
+            [
+                "gh",
+                "issue",
+                "list",
+                "--state",
+                "open",
+                "--limit",
+                str(limit),
+                "--search",
+                '"orchestune:decomposition-plan-parent" in:body',
+                "--json",
+                "number,title,body,labels,createdAt,parent,blockedBy,state",
+            ]
+        )
+        raw_issues = json.loads(stdout)
+        return _parse_issue_list_records(raw_issues)
 
     def get_issue(self, issue_number: int | str) -> IssueRecord | None:
         number = validate_issue_number(issue_number)

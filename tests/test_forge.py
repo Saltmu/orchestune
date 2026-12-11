@@ -376,6 +376,7 @@ class TestForgeProtocols:
             "list_issues_in_range",
             "find_open_issues_by_exact_title",
             "find_issues_by_parent_metadata",
+            "find_open_epic_issues",
             "get_issue_reference",
             "get_repository_slug",
         }

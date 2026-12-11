@@ -440,6 +440,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "dispatch.reporting",
             "dispatch.reporting.progress",
             "dispatch.timings",
+            "dispatch.queue_contracts",
             "dispatch.remote_lock_contracts",
             "dispatch.result",
             "dispatch.cycle.events",
