@@ -326,3 +326,42 @@ def test_collect_stats_include_github_classifies_comments_and_prs(
     assert stats.completion_metrics["total_issues"] == 2
     assert stats.completion_metrics["completion_rate"] == 0.5
     assert stats.completion_metrics["pr_count"] == 1
+
+
+def test_collect_stats_deduplicates_archives_and_counts_already_merged(
+    tmp_path: Path,
+) -> None:
+    from orchestune.maintenance.stats import collect_maintenance_stats
+
+    now = 1_800_000_000.0
+    events_path = tmp_path / "events.jsonl"
+    archive_dir = tmp_path / ".orchestune" / "archives"
+    shared_cycle = {
+        "timestamp": now - 100,
+        "parent_issue": 2268,
+        "completion_events": [{"issue_number": 201, "action": "already_merged"}],
+        "timings": {
+            "collection_status": "complete",
+            "elapsed_seconds": 6.0,
+            "lock_hold_seconds": 2.0,
+            "phases": {"scheduling": {"seconds": 1.0, "count": 1}},
+            "gh": {"calls": 4, "seconds": 0.3},
+        },
+    }
+    _write_jsonl_gz(archive_dir / "events-20261201T000000Z.jsonl.gz", [shared_cycle])
+    _write_jsonl(events_path, [shared_cycle])
+
+    stats = collect_maintenance_stats(
+        repo_root=tmp_path,
+        events_log_path=events_path,
+        archive_dir=archive_dir,
+        report_dir=tmp_path / ".orchestune" / "reports" / "dispatch",
+        days=14,
+        parent_issue=2268,
+        now=now,
+    )
+
+    assert stats.window["samples"]["events_cycles"] == 1
+    assert stats.completion_metrics["completed_issues"] == 1
+    assert stats.completion_metrics["total_issues"] == 1
+    assert stats.completion_metrics["completion_rate"] == 1.0

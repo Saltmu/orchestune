@@ -32,7 +32,7 @@ _LEGACY_ACTION_REASON_CODES: dict[str, str] = {
     "abandoned_external_execution_held": "external_execution_abandoned",
     "escalated_due_to_changes_requested": "dependency_changes_requested",
 }
-_TERMINAL_COMPLETION_ACTIONS = frozenset({"completed", "merged"})
+_TERMINAL_COMPLETION_ACTIONS = frozenset({"completed", "merged", "already_merged"})
 _REMOTE_SLUG_RE = re.compile(r"[:/]([^/:]+/[^/]+?)(?:\.git)?$")
 
 
@@ -150,10 +150,23 @@ def _read_jsonl_lines(path: Path, *, gzipped: bool) -> tuple[list[dict[str, Any]
     return entries, malformed
 
 
+def _append_unique_entries(
+    entries: list[dict[str, Any]],
+    seen: set[str],
+    chunk: list[dict[str, Any]],
+) -> None:
+    for entry in chunk:
+        key = json.dumps(entry, sort_keys=True, ensure_ascii=False)
+        if key not in seen:
+            seen.add(key)
+            entries.append(entry)
+
+
 def _load_all_events(
     events_log_path: Path, archive_dir: Path
 ) -> tuple[list[dict[str, Any]], int, int]:
     entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
     malformed = 0
     archive_files = 0
     if archive_dir.is_dir():
@@ -161,12 +174,12 @@ def _load_all_events(
             if gz_path.is_symlink():
                 continue
             chunk, bad = _read_jsonl_lines(gz_path, gzipped=True)
-            entries.extend(chunk)
+            _append_unique_entries(entries, seen, chunk)
             malformed += bad
             archive_files += 1
     if events_log_path.is_file() and not events_log_path.is_symlink():
         chunk, bad = _read_jsonl_lines(events_log_path, gzipped=False)
-        entries.extend(chunk)
+        _append_unique_entries(entries, seen, chunk)
         malformed += bad
     return entries, archive_files, malformed
 
