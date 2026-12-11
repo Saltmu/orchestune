@@ -84,6 +84,21 @@ GC は unknown の場合だけ、同じ repository と固定実行 identity に�
 completion の進行では失効せず、所有権・claim 時刻・branch・attempt・起動時刻が変われば使用できません。
 TTL は設けず、fresh な running を覆しません。Outcome・マージ・所有権・completion・WIP 保全の条件も維持します。
 
+### handed_off 済み done 予約の解放（#2381）
+
+`complete` が `handed_off` まで進んだ done 予約は通常 GC が最終化しますが、
+成果が別 PR 経由で main に入った場合など、GC が merge を検証できないと
+予約が残り続け、以降の claim を塞ぎます。Issue が終端（CLOSED または
+`status:done`）で worktree が不在の場合に限り、操作者の明示確認で
+台帳上の予約だけを解放できます（ラベル遷移は行いません）。
+
+```bash
+orchestune recover --issue <N> --confirm-external-stopped --apply
+```
+
+worktree が残っている場合や Issue が終端でない場合は従来どおり拒否します。
+解放は release receipt として記録されます。
+
 ### 人手レビューへの明示的解放（`--to blocked-human-review`）（#1643）
 
 残存 interactive claim による footprint 重複（`ClaimConflictReason.FOOTPRINT_OVERLAP`）でディスパッチがブロックされている場合、Dispatcher の GC フェーズは未監視の interactive claim を診断（`InteractiveClaimInspectionRequired`）しますが、自動解放や状態変更は行いません。操作者は明示的に対象を確認し、人手レビューへ解放できます:

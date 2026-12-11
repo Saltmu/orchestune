@@ -107,6 +107,22 @@ command when Issue, claim creation time, head, expected base, repository, merge
 reachability and reopening history match. CI and publication requirements still
 apply, including merges into a parent branch. Missing proof holds completion.
 
+### Releasing a handed-off done reservation (#2381)
+
+A done reservation that reached `handed_off` is normally finalized by GC,
+but if GC cannot verify the merge (for example, the work landed via another
+PR), the reservation lingers and blocks every later claim. Only when the
+issue is already terminal (CLOSED or `status:done`) and the worktree is
+absent may the operator release just the ledger reservation with an explicit
+confirmation (no label transition is performed).
+
+```bash
+orchestune recover --issue <N> --confirm-external-stopped --apply
+```
+
+If the worktree still exists or the issue is not terminal, recovery keeps
+refusing as before. The release is recorded as a release receipt.
+
 ### Operator recovery to human review (`--to blocked-human-review`) (#1643)
 
 When an abandoned interactive claim blocks dispatch due to footprint overlap (`ClaimConflictReason.FOOTPRINT_OVERLAP`), the Dispatcher GC phase diagnoses unattended interactive claims (`InteractiveClaimInspectionRequired`) without mutating state. An operator can explicitly inspect and release the claim to human review:

@@ -96,6 +96,7 @@ def _obs(**overrides) -> RecoveryObservation:
         completion_id=None,
         completion_handoff_ready=False,
         blocked_handoff_ready=False,
+        done_handoff_ready=False,
         completion_pending=False,
         existing_release_receipt_key=None,
         worktree_path=None,
@@ -132,6 +133,105 @@ def test_plan_priority_1_refuses_active_process_or_completion():
         req,
     )
     assert plan_comp.action == "refuse_active"
+
+
+def _done_handoff_obs(**overrides):
+    """Handed-off done completion whose GC finalization is stuck (#2381)."""
+    base = dict(
+        has_active_claim=True,
+        claim_id="claim-1",
+        owner_kind="interactive",
+        completion_stage="handed_off",
+        completion_id="completion-1",
+        completion_handoff_ready=True,
+        done_handoff_ready=True,
+        completion_pending=True,
+        worktree_exists=False,
+        issue_state="CLOSED",
+        issue_labels=(StatusLabel.DONE.value,),
+    )
+    base.update(overrides)
+    return _obs(**base)
+
+
+def test_done_handoff_release_requires_confirm_flag():
+    plan = plan_recovery(_done_handoff_obs(), RecoveryRequest(issue_number=7))
+    assert plan.action == "confirm_external_stopped"
+    assert plan.requires_confirm_external_stopped
+    assert "--confirm-external-stopped" in (plan.next_command or "")
+
+
+def test_done_handoff_release_with_confirm_flag():
+    plan = plan_recovery(
+        _done_handoff_obs(),
+        RecoveryRequest(issue_number=7, confirm_external_stopped=True),
+    )
+    assert plan.action == "release_claim"
+    assert plan.target_status is None
+
+
+def test_done_handoff_release_accepts_done_label_on_open_issue():
+    plan = plan_recovery(
+        _done_handoff_obs(issue_state="OPEN"),
+        RecoveryRequest(issue_number=7, confirm_external_stopped=True),
+    )
+    assert plan.action == "release_claim"
+
+
+def test_done_handoff_refused_when_issue_not_terminal():
+    plan = plan_recovery(
+        _done_handoff_obs(issue_state="OPEN", issue_labels=()),
+        RecoveryRequest(issue_number=7, confirm_external_stopped=True),
+    )
+    assert plan.action == "refuse_active"
+
+
+def test_done_handoff_refused_when_worktree_exists():
+    plan = plan_recovery(
+        _done_handoff_obs(
+            worktree_exists=True, worktree_status="clean", marker_present=True
+        ),
+        RecoveryRequest(issue_number=7, confirm_external_stopped=True),
+    )
+    assert plan.action == "refuse_active"
+
+
+def test_done_handoff_refused_for_explicit_target():
+    plan = plan_recovery(
+        _done_handoff_obs(),
+        RecoveryRequest(issue_number=7, to="queued", confirm_external_stopped=True),
+    )
+    assert plan.action == "refuse_active"
+
+
+def test_completion_pending_without_done_handoff_still_refused():
+    plan = plan_recovery(
+        _done_handoff_obs(done_handoff_ready=False, completion_stage="committing"),
+        RecoveryRequest(issue_number=7, confirm_external_stopped=True),
+    )
+    assert plan.action == "refuse_active"
+
+
+def test_confirmed_retry_after_local_release_is_already_released():
+    # Rerunning the documented #2381 command after it succeeded must stay
+    # idempotent instead of routing to external recovery and failing.
+    plan = plan_recovery(
+        _obs(existing_release_receipt_key="repo::7::claim-1::release"),
+        RecoveryRequest(issue_number=7, confirm_external_stopped=True),
+    )
+    assert plan.action == "already_released"
+    assert plan.receipt_key == "repo::7::claim-1::release"
+
+
+def test_confirmed_retry_after_external_release_stays_external():
+    plan = plan_recovery(
+        _obs(
+            existing_release_receipt_key="repo::7::claim-1::release",
+            existing_release_receipt_external_linked=True,
+        ),
+        RecoveryRequest(issue_number=7, confirm_external_stopped=True),
+    )
+    assert plan.action == "recover_external"
 
 
 def test_plan_priority_2_external_requires_confirm_flag():
