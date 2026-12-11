@@ -7,6 +7,19 @@ Step 11 のレビューループにおける低頻度・例外プロトコルで
 アンチパターン: `pgrep -f` / `pkill -f`（例: `pgrep -f "wait_for_review.py"`）は呼び出し元自身のコマンドラインにも一致してしまい、シェルがハングまたは強制終了します。シェルでのプロセス検索ではなく、ツールのセッション／タスク ID を使用してください。
 シェルでの PID 管理が避けられない場合は、同一の親シェル内で `$!` を保存し、`wait "$PID"` で終了コードを取得してください。別シェルから `wait` は実行できず、`kill -0` は生存確認のみで完了や成功を判定できません。
 
+## 終了コードと SHA 検証
+
+`wait_for_review.py` の終了コードは取得・制御のみを表し、合否判定ではありません:
+
+- **Exit 0**: 当該ラウンドの内容を取得完了（指摘の有無を問わない）。指摘ごとの判断手順を適用します。
+- **Exit 11**: レビュアー処理中。`--no-post --round <n>` で再取得（MCP 経路は再取得・再評価）し、`done` に進めません。
+- **Exit 20 / 21**: タイムアウト（`--timeout`、既定 1800 秒）または停滞（`--stall-grace`、既定 600 秒）。`--output-file` に `unavailable` 診断が記録されます。プロセス終了を確認後、`--no-post --round <n>` で 1 回再開してください。レビュアー切替は人間の明示指示（`--switch-reviewer`）がある場合のみ行い、それ以外は `orchestune agent complete --apply --issue <N> --result blocked --reason review-timeout`（または `review-stalled`）を実行します。
+- **Exit 30**: スナップショットに対象ラウンド結果がない、または部分取得・古い・レガシー（"ambiguous" ではない）。オンライン Codex の内容なし Completed はテレメトリであり合格ではありません。判断せず `--no-post` で再実行します。
+- **Exit 2**: 引数または判断表の不正。記録・修正し、解決できなければエスカレートします。
+- **Exit 12**: ラウンド上限到達。[最終ラウンドの判断投稿（ラウンド上限）](#最終ラウンドの判断投稿ラウンド上限)に従ってください。
+
+SHA 検証: GitHub Review コミットがあれば `review_commit`、コメントのみ取得時はトリガーの head マーカーが `current_head_sha` と一致する場合のみ `trigger_head_verified`、それ以外は `unknown` となります。`requested_head_sha` や `current_head_sha` で無条件に代用せず、`reviewed_head_sha` は review-commit 専用の意味を維持します。
+
 ## MCP 投稿（GitHub MCP / App）
 
 オフライン CLI ではなく MCP クライアントが、前ラウンドの判断結果と次ラウンドのトリガーを 1 件の通常の PR コメント（`issue_comments`）としてまとめて投稿します。インライン返信・GitHub Review・2 件の別コメントには分割しないでください。CLI は検証と評価のみを行い、投稿・ポーリング・`gh` 呼び出しは一切行いません。

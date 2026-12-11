@@ -464,12 +464,12 @@ def test_local_ci_developer_structure():
     md_files = sorted(skill_dir.rglob("*.md"))
     total_lines = sum(len(p.read_text(encoding="utf-8").splitlines()) for p in md_files)
     assert (
-        total_lines <= 320
-    ), f"local-ci-developer must stay at or below 320 lines, got {total_lines}"
+        total_lines <= 220
+    ), f"local-ci-developer must stay at or below 220 lines, got {total_lines}"
     total_bytes = sum(len(p.read_bytes()) for p in md_files)
     assert (
-        total_bytes <= 28000
-    ), f"local-ci-developer must stay at or below 28000 bytes, got {total_bytes}"
+        total_bytes <= 14000
+    ), f"local-ci-developer must stay at or below 14000 bytes, got {total_bytes}"
     long_lines = [
         (str(p.relative_to(REPO_ROOT)), lineno, len(line))
         for p in md_files
@@ -1102,6 +1102,7 @@ def test_review_loop_external_protocol_links_resolve_to_headings():
         r"\.\./\.\./\.\./docs/en/review-protocols\.md#([a-z0-9-]+)", loop
     )
     assert "local-cli-and-subagent-review-backends-without-github-app" in anchors
+    assert "exit-codes-and-sha-verification" in anchors
 
     protocol_text = _REVIEW_PROTOCOLS_PATH.read_text(encoding="utf-8")
     heading_slugs = {
