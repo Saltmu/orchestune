@@ -2,7 +2,7 @@
 
 [English](../../en/usage/recovery-and-maintenance.md) | [日本語](recovery-and-maintenance.md)
 
-`orchestune recover` および `orchestune maintenance`（`compact` / `prune`）の詳細リファレンスです。[使用方法とコマンドリファレンス](../usage.md)へ戻る。
+`orchestune recover` および `orchestune maintenance`（`compact` / `prune` / `stats`）の詳細リファレンスです。[使用方法とコマンドリファレンス](../usage.md)へ戻る。
 
 ---
 
@@ -133,6 +133,9 @@ orchestune maintenance compact [--target all|events|run-state] [--keep-days 14] 
 
 # 古いレポート・tmp・ログ整理のプレビュー / 適用
 orchestune maintenance prune [--target all|reports|tmp|logs] [--keep-days 14] [--keep-latest 5] [--json] [--apply]
+
+# ローカルログの定量集計（任意で GitHub 情報も補完）
+orchestune maintenance stats [-p PARENT] [--days 14] [--format markdown|json] [--include-github]
 ```
 
 ### `orchestune maintenance compact` オプション
@@ -157,6 +160,18 @@ orchestune maintenance prune [--target all|reports|tmp|logs] [--keep-days 14] [-
 | `--keep-latest` | `5` | 親 Issue ごとに必ず残す最新レポート件数（`1` 以上の整数）。 |
 | `--json` | 無効 | 結果を JSON 形式で出力する。 |
 | `--apply` | 無効 | 対象ファイルを実際に削除する（未指定時はプレビューのみ）。 |
+
+### `orchestune maintenance stats` オプション
+
+| オプション | 既定値 | 説明 |
+| :--- | :--- | :--- |
+| `-p`, `--parent` | なし | 親 Issue 番号で `events.jsonl`・アーカイブ・dispatch report・GitHub 子 Issue を絞り込む。 |
+| `--days` | `14` | 集計対象期間の日数（`0` で全期間）。 |
+| `--format` | `markdown` | 出力形式（`markdown` または `json`）。 |
+| `--include-github` | 無効 | GitHub から子 Issue の `blocked-human-review` コメント（`blocked_report.py` 分類）および PR 完走メトリクスを補完する。 |
+
+- 既定では `orchestune maintenance stats` は完全にオフラインで動作し、`events.jsonl`・`.orchestune/archives/*.jsonl.gz`・`.orchestune/reports/dispatch/parent-*/**/result.json` を集計します（欠損フィールドや旧フォーマット・`partial` レコードはクラッシュせず安全にスキップ／注記します）。
+- 出力セクション: `window`、`blocked_human_review_top5`、`integrator_retry_breakdown`、`cycle_latency`（`elapsed_seconds` / `lock_hold_seconds` / `gh_calls` の p50・p95 と phase 別時間ランキング）、`completion_metrics`（データ不足時は `null`＋注記）。
 
 ### 保護対象（削除・改変禁止）
 
