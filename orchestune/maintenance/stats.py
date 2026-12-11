@@ -621,6 +621,9 @@ def collect_maintenance_stats(
             parent_issue=parent_issue,
         )
         repo_slug = gh_slug or repo_slug
+        for key in ("github_sub_issues", "github_comments_classified", "github_prs"):
+            if key in gh_info:
+                samples[key] = int(gh_info[key])
     window = _build_window(
         days=days,
         cutoff=cutoff,

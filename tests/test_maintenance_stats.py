@@ -326,6 +326,9 @@ def test_collect_stats_include_github_classifies_comments_and_prs(
     assert stats.completion_metrics["total_issues"] == 2
     assert stats.completion_metrics["completion_rate"] == 0.5
     assert stats.completion_metrics["pr_count"] == 1
+    assert stats.window["samples"]["github_sub_issues"] == 2
+    assert stats.window["samples"]["github_comments_classified"] == 2
+    assert stats.window["samples"]["github_prs"] == 1
 
 
 def test_collect_stats_deduplicates_archives_and_counts_already_merged(
