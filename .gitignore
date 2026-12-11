@@ -54,3 +54,6 @@ walkthrough.md
 implementation_plan.md
 
 node_modules/
+
+# mutmut working directory (#2371)
+mutants/

@@ -38,6 +38,7 @@ dev = [
     "pytest-xdist>=3.8.0,<4.0.0",
     "hypothesis>=6.100.0,<7.0.0",
     "textual>=1.0.0,<9.0.0",
+    "mutmut>=3.10.0,<4.0.0",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -143,3 +144,44 @@ source = ["orchestune"]
 reviewer-bot = "codex"
 ci-evidence-source = "remote"
 required-ci-checks = ["ci (ubuntu-latest)", "ci (windows-latest)"]
+
+[tool.mutmut]
+# Mutation testing (#2371): core modules only, nightly report-only.
+# See docs/ja/mutation-testing.md for operations and survivor triage.
+source_paths = ["orchestune"]
+only_mutate = [
+    "orchestune/dispatch/gc/closed_target.py",
+    "orchestune/integrator/review_gate.py",
+    "orchestune/dispatch/status_dependency_policy.py",
+]
+also_copy = [
+    "pyproject.toml",
+    "orchestune.toml.example",
+    "tests",
+    "docs",
+    "specs",
+    "skills",
+]
+# Test files belong in test_selection args only: pytest_add_cli_args is
+# appended to every per-mutant run, so listing files there would re-collect
+# all of them for each mutant.
+pytest_add_cli_args = [
+    "-o", "addopts=",
+    "-p", "no:cacheprovider",
+]
+pytest_add_cli_args_test_selection = [
+    "tests/test_dispatch_gc_closed_target.py",
+    "tests/test_integrator_review_gate.py",
+    "tests/test_integrator_review_gate_fail_fast.py",
+    "tests/test_review_gate_guidance.py",
+    "tests/test_complete_local_review.py",
+    "tests/test_dispatch_status_dependency_policy.py",
+    "tests/test_dispatch_status_repair_dependencies.py",
+    "tests/test_parent_unmerged_dependency_guard.py",
+]
+mutate_only_covered_lines = true
+# Covering tests for these modules run in well under a millisecond, so the
+# default timeout (estimate * 15 + 1s) is below worker startup time and every
+# mutant times out (observed 2026-12-11). A 30s constant covers startup plus
+# test time while still bounding genuinely hanging mutants.
+timeout_constant = 30.0

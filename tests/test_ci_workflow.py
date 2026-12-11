@@ -453,3 +453,34 @@ def test_nightly_fault_injection_workflow_contract():
     assert "uv sync --frozen" in runs
     assert "-m fault_matrix" in runs
     assert "--no-cov" in runs
+
+
+def test_nightly_mutation_workflow_contract():
+    """Nightly mutation workflow must be scheduled, report-only, read-only (#2371)."""
+    nightly_path = os.path.join(
+        os.path.dirname(__file__),
+        "..",
+        ".github",
+        "workflows",
+        "nightly-mutation.yml",
+    )
+    assert os.path.exists(nightly_path), f"{nightly_path} does not exist"
+    with open(nightly_path, encoding="utf-8") as f:
+        workflow = yaml.safe_load(f)
+
+    assert workflow.get("permissions") == {"contents": "read"}
+    triggers = workflow.get("on") if "on" in workflow else workflow[True]
+    assert "schedule" in triggers
+    assert "workflow_dispatch" in triggers
+    # Report-only: never a PR gate.
+    assert "pull_request" not in triggers
+    assert "push" not in triggers
+
+    jobs = workflow["jobs"]
+    assert len(jobs) == 1
+    job = next(iter(jobs.values()))
+    assert job["runs-on"] == "ubuntu-latest"
+    runs = "\n".join(s.get("run", "") for s in job["steps"])
+    assert "uv sync --frozen" in runs
+    assert "mutmut run" in runs
+    assert "mutmut export-cicd-stats" in runs
