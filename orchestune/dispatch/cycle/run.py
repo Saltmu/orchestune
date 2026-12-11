@@ -387,12 +387,14 @@ def run_dispatch_cycle(
     config: DispatcherConfig,
     *,
     pre_integration_snapshot: PreIntegrationSnapshot | None = None,
+    integrator_retries: list[dict[str, object]] | tuple[dict[str, object], ...] = (),
 ) -> CycleReport:
     return execute_cycle(
         _build_execution_dependencies(),
         config,
         stage=CycleStage.FULL,
         pre_integration_snapshot=pre_integration_snapshot,
+        integrator_retries=integrator_retries,
     )
 
 

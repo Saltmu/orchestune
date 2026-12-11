@@ -24,7 +24,7 @@ from orchestune.dispatch.config.loader import (
 )
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.config.schema import validate_toml_config
-from orchestune.dispatch.cycle.report import CycleReport
+from orchestune.dispatch.cycle.report import CycleReport, extract_integrator_retries
 from orchestune.dispatch.cycle.run import (
     run_dispatch_cycle,
     run_pre_integration_cycle,
@@ -407,17 +407,14 @@ def _run_scheduling_cycle_stage(
         else None
     )
     try:
-        if (
-            snapshot is not None
-            and "pre_integration_snapshot"
-            in inspect.signature(run_dispatch_fn).parameters
-        ):
-            return (
-                run_dispatch_cycle(config, pre_integration_snapshot=snapshot),
-                None,
-                False,
-            )
-        return run_dispatch_fn(config), None, False
+        params = inspect.signature(run_dispatch_fn).parameters
+        retries = extract_integrator_retries(integrator_report)
+        kwargs: dict[str, Any] = {}
+        if snapshot is not None and "pre_integration_snapshot" in params:
+            kwargs["pre_integration_snapshot"] = snapshot
+        if retries and "integrator_retries" in params:
+            kwargs["integrator_retries"] = retries
+        return run_dispatch_fn(config, **kwargs), None, False  # type: ignore[call-arg]
     except RuntimeError as exc:
         if _is_state_lock_contention(exc):
             config.progress.emit("cycle", "skipped", reason="state_lock_contended")

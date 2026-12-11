@@ -364,3 +364,53 @@ def test_dry_run_and_business_exception_do_not_create_event_records(
         run_dispatch_cycle(config)
     assert caught.value is failure
     assert not config.events_log_path.exists()
+
+
+def test_pre_integration_cycle_boundary_and_lock_hold_seconds():
+    collector = collector_at([1.0, 2.0, 3.5, 8.5])
+    collector.observe("pre_integration_cycle", "started")
+    collector.observe("state_lock", "started")
+    collector.observe("state_lock", "completed")
+    collector.observe("events_record", "started")
+    snapshot = collector.snapshot()
+    assert snapshot["collection_status"] == "ok"
+    assert snapshot["elapsed_seconds"] == 7.5
+    assert snapshot["lock_hold_seconds"] == 5.0
+    assert snapshot["phases"] == {"state_lock": {"seconds": 1.5, "count": 1}}
+
+
+def test_lock_hold_seconds_is_none_without_state_lock():
+    collector = collector_at([0.0, 4.0])
+    collector.observe("cycle", "started")
+    collector.observe("events_record", "started")
+    snapshot = collector.snapshot()
+    assert snapshot["collection_status"] == "ok"
+    assert snapshot["elapsed_seconds"] == 4.0
+    assert snapshot["lock_hold_seconds"] is None
+
+
+@pytest.mark.integration
+def test_run_pre_integration_cycle_records_ok_timings_and_parent_issue(
+    tmp_path, fake_forge
+):
+    from orchestune.dispatch.config.model import DispatcherConfig
+    from orchestune.dispatch.cycle import run as cycle
+
+    config = DispatcherConfig(
+        parent_issue_number=2363,
+        forge=fake_forge,
+        apply=True,
+        run_state_path=tmp_path / "state.json",
+        events_log_path=tmp_path / "events.jsonl",
+        worktree_root=tmp_path / "worktrees",
+    )
+    with patch.object(cycle, "ensure_parent_branch_ready"):
+        cycle.run_pre_integration_cycle(config)
+
+    entry = json.loads(config.events_log_path.read_text())
+    assert entry["stage"] == "pre_integration"
+    assert entry["parent_issue"] == 2363
+    assert entry["timings"]["collection_status"] == "ok"
+    assert isinstance(entry["timings"]["elapsed_seconds"], float)
+    assert isinstance(entry["timings"]["lock_hold_seconds"], float)
+    assert entry["timings"]["lock_hold_seconds"] >= 0.0

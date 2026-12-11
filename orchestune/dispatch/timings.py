@@ -15,6 +15,7 @@ from orchestune.dispatch.reporting.progress import ProgressSink
 _TERMINAL_EVENTS = frozenset(
     {"completed", "failed", "held", "unknown", "launched", "warning"}
 )
+_CYCLE_PHASES = frozenset({"cycle", "pre_integration_cycle"})
 
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,7 @@ def unavailable_timings() -> dict[str, Any]:
         "scope": "cycle_before_events_record",
         "collection_status": "unavailable",
         "elapsed_seconds": None,
+        "lock_hold_seconds": None,
         "phases": {},
         "gh": {"calls": None, "seconds": None},
     }
@@ -36,6 +38,8 @@ class CycleTimingCollector:
         self.clock = clock if clock is not None else time.monotonic
         self.started: float | None = None
         self.elapsed: float | None = None
+        self.lock_acquired_at: float | None = None
+        self.lock_hold_seconds: float | None = None
         self.active: dict[tuple[str, int | None], float] = {}
         self.phases: dict[str, dict[str, Any]] = {}
         self.calls: int | None = 0
@@ -54,6 +58,8 @@ class CycleTimingCollector:
         self.active.clear()
         self.started = None
         self.elapsed = None
+        self.lock_acquired_at = None
+        self.lock_hold_seconds = None
 
     def observe(self, phase: str, event: str, *, task_issue: int | None = None) -> None:
         if self.frozen is not None:
@@ -63,9 +69,11 @@ class CycleTimingCollector:
         except Exception:  # noqa: BLE001 - boundary: optional timing collector failures degrade data to partial/unavailable
             self.partial = True
             self.active.pop((phase, task_issue), None)
-            if phase in {"cycle", "events_record"}:
+            if phase in _CYCLE_PHASES or phase == "events_record":
                 self.started = None
                 self.elapsed = None
+                self.lock_acquired_at = None
+                self.lock_hold_seconds = None
             if phase == "events_record":
                 self.frozen = self._snapshot()
 
@@ -76,10 +84,12 @@ class CycleTimingCollector:
                 self.elapsed = now - self.started
             else:
                 self.partial = True
+            if self.lock_acquired_at is not None and now >= self.lock_acquired_at:
+                self.lock_hold_seconds = now - self.lock_acquired_at
             self.partial |= bool(self.active)
             self.frozen = self._snapshot()
             return
-        if phase == "cycle":
+        if phase in _CYCLE_PHASES:
             if event == "started":
                 self.started = self._clock()
             return
@@ -89,7 +99,8 @@ class CycleTimingCollector:
             self.active[key] = self._clock()
         elif event in _TERMINAL_EVENTS and key in self.active:
             started = self.active.pop(key)
-            seconds = self._clock() - started
+            end_time = self._clock()
+            seconds = end_time - started
             if not math.isfinite(seconds) or seconds < 0:
                 raise ValueError("invalid phase duration")
             entry = self.phases.setdefault(phase, {"seconds": 0.0, "count": 0})
@@ -98,6 +109,8 @@ class CycleTimingCollector:
                 raise ValueError("invalid phase total")
             entry["seconds"] = total
             entry["count"] += 1
+            if phase == "state_lock" and event == "completed":
+                self.lock_acquired_at = end_time
 
     def gh_started(self) -> None:
         if self.frozen is None and self.calls is not None:
@@ -130,6 +143,9 @@ class CycleTimingCollector:
             "collection_status": "partial" if self.partial else "ok",
             "elapsed_seconds": round(self.elapsed, 6)
             if self.elapsed is not None
+            else None,
+            "lock_hold_seconds": round(self.lock_hold_seconds, 6)
+            if self.lock_hold_seconds is not None
             else None,
             "phases": {
                 phase: {"seconds": round(value["seconds"], 6), "count": value["count"]}

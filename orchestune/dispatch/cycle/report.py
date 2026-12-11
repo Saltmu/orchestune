@@ -98,6 +98,91 @@ class CycleReport:
     discovered_children: tuple[IssueRecord, ...] | None = None
     pre_integration_snapshot: PreIntegrationSnapshot | None = None
     outcome_cache: OutcomeCachePort | None = None
+    parent_issue: int | None = None
+    integrator_retries: list[dict[str, object]] = field(default_factory=list)
+
+
+_BLOCKED_ESCALATION_REASON_CODES: dict[str, str] = {
+    "completed_no_commits": "empty_commits",
+    "completed_orphaned_pr": "orphaned_pr",
+    "completed_without_outcome": "missing_outcome",
+    "escalated_base_branch_red": "base_branch_red",
+    "escalated_review_timeout": "review_timeout",
+    "escalated_token_limit_exceeded": "token_limit",
+    "usage_limit_escalated": "usage_limit",
+    "dirty_worktree_escalated": "dirty_worktree",
+    "abandoned_external_execution_held": "external_execution_abandoned",
+    "escalated_due_to_changes_requested": "dependency_changes_requested",
+}
+
+
+def _extract_blocked_escalations(
+    completion_events: list[CompletionEvent],
+) -> list[dict[str, object]]:
+    escalations: list[dict[str, object]] = []
+    for event in completion_events:
+        action = getattr(event, "action", None)
+        reason_code = (
+            _BLOCKED_ESCALATION_REASON_CODES.get(action)
+            if isinstance(action, str)
+            else None
+        )
+        if reason_code is None:
+            continue
+        escalations.append(
+            {
+                "issue_number": event.issue_number,
+                "action": action,
+                "reason_code": reason_code,
+            }
+        )
+    return escalations
+
+
+def normalize_integrator_retry_reason(raw_reason: str | None) -> str:
+    if not raw_reason:
+        return "unknown"
+    lowered = raw_reason.lower()
+    if "cas" in lowered or "conflict" in lowered:
+        return "cas_conflict"
+    if "timeout" in lowered or "timed_out" in lowered:
+        return "ci_timeout"
+    if "diverg" in lowered or "fast_forward" in lowered:
+        return "branch_diverged"
+    if (
+        "review" in lowered
+        or "changes_requested" in lowered
+        or "unconverged" in lowered
+    ):
+        return "review_unconverged"
+    return raw_reason
+
+
+def extract_integrator_retries(integrator_report: object) -> list[dict[str, object]]:
+    if not isinstance(integrator_report, dict):
+        return []
+    retries: list[dict[str, object]] = []
+    for raw in integrator_report.get("execution_failures") or ():
+        if isinstance(raw, dict):
+            raw_reason = raw.get("reason")
+            reason_str = str(raw_reason) if raw_reason is not None else None
+            retries.append(
+                {
+                    "reason_code": normalize_integrator_retry_reason(reason_str),
+                    "raw_reason": reason_str,
+                }
+            )
+    for raw in integrator_report.get("child_review_gate_failures") or ():
+        if isinstance(raw, dict):
+            raw_reason = raw.get("reason")
+            reason_str = str(raw_reason) if raw_reason is not None else None
+            retries.append(
+                {
+                    "reason_code": "review_unconverged",
+                    "raw_reason": reason_str,
+                }
+            )
+    return retries
 
 
 def build_event_log_entry(report: CycleReport, now: float) -> dict[str, object]:
@@ -122,6 +207,7 @@ def build_event_log_entry(report: CycleReport, now: float) -> dict[str, object]:
     return {
         "timestamp": now,
         "stage": report.stage,
+        "parent_issue": report.parent_issue,
         "quota_slots_available": report.quota_slots_available,
         "selected": selected_entries,
         "deviation_events": [event.to_dict() for event in report.deviation_events],
@@ -136,6 +222,8 @@ def build_event_log_entry(report: CycleReport, now: float) -> dict[str, object]:
         "external_lock_conflicts": report.external_lock_conflicts,
         "forge_warnings": [event.to_dict() for event in report.forge_warnings],
         "consistency": consistency_cycle_to_dict(report.consistency),
+        "blocked_escalations": _extract_blocked_escalations(report.completion_events),
+        "integrator_retries": list(report.integrator_retries),
     }
 
 
