@@ -488,3 +488,162 @@ def test_unclaimed_reservation_snapshot_is_detached_and_output_is_fresh() -> Non
     assert event.to_dict()["downstream_policy_records"] == [
         {"stage": "review", "labels": ["queued"]}
     ]
+
+
+def test_build_event_log_entry_includes_parent_issue_and_reason_codes() -> None:
+    from orchestune.dispatch.cycle.report import CycleReport, build_event_log_entry
+
+    report = CycleReport(
+        selected=[],
+        quota_slots_available=1,
+        lock_changes={"to_lock": [], "to_unlock": []},
+        deviation_events=[],
+        completion_events=[
+            WorktreeCompletion(
+                issue_number=101,
+                worktree_path="/tmp/wt-101",
+                action="completed_no_commits",
+            ),
+            WorktreeCompletion(
+                issue_number=102,
+                worktree_path="/tmp/wt-102",
+                action="escalated_review_timeout",
+            ),
+            WorktreeCompletion(
+                issue_number=103,
+                worktree_path="/tmp/wt-103",
+                action="completed",
+            ),
+            ChangesRequestedEscalationCompletion(
+                issue_number=104,
+                subtask_id="sub-104",
+            ),
+        ],
+        promotion_events=[],
+        applied=True,
+        parent_issue=2363,
+        integrator_retries=[
+            {"reason_code": "cas_conflict", "raw_reason": "cas_mismatch"},
+            {"reason_code": "ci_timeout", "raw_reason": "ci_timed_out"},
+        ],
+    )
+
+    entry = build_event_log_entry(report, 1700000000.0)
+    assert entry["parent_issue"] == 2363
+    assert entry["blocked_escalations"] == [
+        {
+            "issue_number": 101,
+            "action": "completed_no_commits",
+            "reason_code": "empty_commits",
+        },
+        {
+            "issue_number": 102,
+            "action": "escalated_review_timeout",
+            "reason_code": "review_timeout",
+        },
+        {
+            "issue_number": 104,
+            "action": "escalated_due_to_changes_requested",
+            "reason_code": "dependency_changes_requested",
+        },
+    ]
+    assert entry["integrator_retries"] == [
+        {"reason_code": "cas_conflict", "raw_reason": "cas_mismatch"},
+        {"reason_code": "ci_timeout", "raw_reason": "ci_timed_out"},
+    ]
+
+
+def test_build_event_log_entry_defaults_legacy_telemetry_fields() -> None:
+    from orchestune.dispatch.cycle.report import CycleReport, build_event_log_entry
+
+    report = CycleReport(
+        selected=[],
+        quota_slots_available=0,
+        lock_changes={"to_lock": [], "to_unlock": []},
+        deviation_events=[],
+        completion_events=[],
+        promotion_events=[],
+        applied=True,
+    )
+    entry = build_event_log_entry(report, 1700000000.0)
+    assert entry["parent_issue"] is None
+    assert entry["blocked_escalations"] == []
+    assert entry["integrator_retries"] == []
+
+
+def test_extract_integrator_retries_normalizes_reason_codes() -> None:
+    from orchestune.dispatch.dispatcher import extract_integrator_retries
+
+    integrator_report = {
+        "execution_failures": [
+            {"reason": "cas_conflict", "stage": "merge"},
+            {"reason": "ci_timed_out"},
+            {"reason": "branch_diverged"},
+        ],
+        "child_review_gate_failures": [
+            {"reason": "changes_requested", "pr_number": 99},
+        ],
+    }
+    assert extract_integrator_retries(integrator_report) == [
+        {"reason_code": "cas_conflict", "raw_reason": "cas_conflict"},
+        {"reason_code": "ci_timeout", "raw_reason": "ci_timed_out"},
+        {"reason_code": "branch_diverged", "raw_reason": "branch_diverged"},
+        {"reason_code": "review_unconverged", "raw_reason": "changes_requested"},
+    ]
+    assert extract_integrator_retries(None) == []
+
+
+def test_extract_integrator_retries_reads_execution_failure_cause() -> None:
+    from orchestune.dispatch.dispatcher import extract_integrator_retries
+    from orchestune.integrator.execution import ExecutionFailure
+    from orchestune.integrator.timeout_policy import ExecutionFailureCause
+
+    failure = ExecutionFailure(
+        cause=ExecutionFailureCause.CI_TIMEOUT,
+        stage="ci",
+        parent_issue_number=2363,
+        issue_number=101,
+    )
+    assert extract_integrator_retries({"execution_failures": [failure.to_dict()]}) == [
+        {"reason_code": "ci_timeout", "raw_reason": "ci_timeout"}
+    ]
+
+
+def test_build_event_log_entry_distinguishes_reclaim_limit_escalations() -> None:
+    from orchestune.dispatch.cycle.events import (
+        DirtyWorktreeEscalatedCompletion,
+        ReclaimedCompletion,
+    )
+    from orchestune.dispatch.cycle.report import CycleReport, build_event_log_entry
+
+    report = CycleReport(
+        selected=[],
+        quota_slots_available=0,
+        lock_changes={"to_lock": [], "to_unlock": []},
+        deviation_events=[],
+        completion_events=[
+            DirtyWorktreeEscalatedCompletion(issue_number=101, worktree_path="/tmp/wt"),
+            ReclaimedCompletion(
+                issue_number=102,
+                subtask_id="sub-102",
+                reason="reclaim_limit",
+                reclaim_count=3,
+                action="escalated_reclaim_limit_exceeded",
+            ),
+        ],
+        promotion_events=[],
+        applied=True,
+    )
+    entry = build_event_log_entry(report, 1700000000.0)
+    assert entry["blocked_escalations"] == [
+        {
+            "issue_number": 101,
+            "action": "escalated_reclaim_limit_exceeded",
+            "reason_code": "dirty_worktree",
+        },
+        {
+            "issue_number": 102,
+            "action": "escalated_reclaim_limit_exceeded",
+            "reason_code": "reclaim_limit_exceeded",
+        },
+    ]

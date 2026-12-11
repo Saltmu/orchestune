@@ -39,12 +39,13 @@ Applied cycle records also contain `timings` (version 1).
 
 | Item | Meaning |
 | --- | --- |
-| Recorded values | `elapsed_seconds`, `phases` (each with inclusive `seconds` and interval `count`), and `gh` (`calls` and aggregate `seconds`). |
-| Scope | The scope `cycle_before_events_record` spans the existing `cycle: started` notification through `events_record: started`; it excludes event writing, lock release, post-cycle work, and result-file saving. |
+| Recorded values | `elapsed_seconds`, `lock_hold_seconds` (duration from `state_lock` completion to `events_record: started`, or `null` if unacquired), `phases` (each with inclusive `seconds` and interval `count`), and `gh` (`calls` and aggregate `seconds`). |
+| Scope | The scope `cycle_before_events_record` spans `cycle: started` / `pre_integration_cycle: started` through `events_record: started`; it excludes event writing, lock release, post-cycle work, and result-file saving. |
 | Phase boundaries | Existing progress notifications supply the boundaries. Repeated task launches are aggregated; their duration is already included in scheduling, so phase durations must not be summed as a cycle total. |
 | `gh.calls` | Counts attempts through `GitHubForge._run`, including stdin, failures, and timeouts, rather than HTTP requests or commands in child agents. |
 | Measurement failures | Produce `collection_status: partial` or `unavailable` and null for unknown scalar values, without changing dispatch results or exit codes. |
-| Compatibility | Old records can lack `timings`; result JSON and `CycleReport` remain unchanged. Dry runs and interrupted cycles retain the existing event-writing policy. |
+| Telemetry fields | Cycle event log entries (`events.jsonl`) also include `parent_issue`, `blocked_escalations` (with normalized `reason_code`), and `integrator_retries` (with normalized `reason_code`). |
+| Compatibility | Old records can lack `timings`, `lock_hold_seconds`, `parent_issue`, `blocked_escalations`, or `integrator_retries`; result JSON and `CycleReport` remain unchanged. Dry runs and interrupted cycles retain the existing event-writing policy. |
 
 ## 6. Dispatcher 4-Stage Execution Pipeline (#1377)
 

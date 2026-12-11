@@ -251,6 +251,8 @@ def execute_locked_cycle(
     collector: CycleTimingCollector | None = None,
     stage: CycleStage = CycleStage.FULL,
     pre_integration_snapshot: PreIntegrationSnapshot | None = None,
+    *,
+    integrator_retries: Sequence[dict[str, object]] = (),
 ) -> CycleReport:
     sink = config.progress
     with progress_phase(sink, "state_load"):
@@ -288,6 +290,9 @@ def execute_locked_cycle(
     with progress_phase(sink, "consistency_postprocessing"):
         dependencies.finish_consistency(runtime, report, ctx, now, config, repair_cycle)
     report.outcome_cache = getattr(ctx, "cache", None)
+    report.parent_issue = config.parent_issue_number
+    if integrator_retries:
+        report.integrator_retries = list(integrator_retries)
     record_cycle_events(dependencies, report, now, config, collector)
     return report
 
@@ -381,6 +386,7 @@ def execute_cycle(
     *,
     pre_integration_snapshot: PreIntegrationSnapshot | None = None,
     readonly_prefetch: Callable[[], Any] | None = None,
+    integrator_retries: Sequence[dict[str, object]] = (),
 ) -> CycleReport:
     collector = None
     try:
@@ -412,6 +418,7 @@ def execute_cycle(
                         collector,
                         stage=stage,
                         pre_integration_snapshot=pre_integration_snapshot,
+                        integrator_retries=integrator_retries,
                     )
         finally:
             if pending_rebases:

@@ -39,12 +39,13 @@ apply時のサイクルレコードには`timings`（version 1）も追加しま
 
 | 項目 | 内容 |
 | --- | --- |
-| 記録する値 | `elapsed_seconds`、`phases`（各phaseの子処理を含む`seconds`と区間数`count`）、`gh`（試行数`calls`と合計`seconds`）。 |
-| 計測範囲 | scopeの`cycle_before_events_record`は既存の`cycle: started`から`events_record: started`までで、events書込み、lock解放、post-cycle、結果ファイル保存を含みません。 |
+| 記録する値 | `elapsed_seconds`、`lock_hold_seconds`（`state_lock` 取得完了から `events_record: started` までの保持時間、未取得時は `null`）、`phases`（各phaseの子処理を含む`seconds`と区間数`count`）、`gh`（試行数`calls`と合計`seconds`）。 |
+| 計測範囲 | scopeの`cycle_before_events_record`は`cycle: started`／`pre_integration_cycle: started`から`events_record: started`までで、events書込み、lock解放、post-cycle、結果ファイル保存を含みません。 |
 | フェーズ境界 | 既存の進捗通知を再利用します。複数task launchは合算しますが、その時間はschedulingにも含まれるため、phase時間の総和をcycle全体の時間と解釈しないでください。 |
 | `gh.calls` | `GitHubForge._run`経由の試行数で、stdin・失敗・timeoutも含みます。HTTP request数や子エージェント内のコマンド数ではありません。 |
 | 計測障害 | `collection_status: partial`または`unavailable`と、不明なscalar値のnullで表し、dispatch結果・終了コードを変更しません。 |
-| 互換性 | 過去レコードには`timings`が無い場合があります。結果JSONと`CycleReport`は維持し、dry-runと途中中断時のevents保存方針も従来どおりです。 |
+| テレメトリ項目 | サイクルイベントログ（`events.jsonl`）には `parent_issue`、正規化済み `reason_code` 付き `blocked_escalations`、および `integrator_retries` も記録します。 |
+| 互換性 | 過去レコードには`timings`・`lock_hold_seconds`・`parent_issue`・`blocked_escalations`・`integrator_retries`が無い場合があります。結果JSONと`CycleReport`は維持し、dry-runと途中中断時のevents保存方針も従来どおりです。 |
 
 ## 6. Dispatcher の 4 ステージ構成 (#1377)
 
