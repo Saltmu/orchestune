@@ -128,6 +128,8 @@ class IssueForge(Protocol):
         self, parent_issue_number: int | str
     ) -> list[IssueRecord]: ...
 
+    def find_open_epic_issues(self, limit: int = 100) -> list[IssueRecord]: ...
+
 
 @runtime_checkable
 class PullRequestForge(Protocol):

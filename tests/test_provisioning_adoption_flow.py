@@ -11,7 +11,7 @@ import orchestune.provisioning.cli as cli_mod
 from orchestune.dag.models import ISSUE_SOURCE_ADOPTED, ISSUE_SOURCE_DERIVED
 from orchestune.dag.parsing import parse_decomposition_plan
 from orchestune.issue_parsing import PARENT_MARKER, decomposition_plan_from_parent_body
-from orchestune.labels import StatusLabel
+from orchestune.labels import EPIC_LABEL, StatusLabel
 from orchestune.models import IssueRecord
 from orchestune.provisioning.adoption import (
     ADOPTED_SUBTASK_MARKER_PREFIX,
@@ -517,6 +517,7 @@ class TestAdoptionPreviewAndApply:
             500,
             title="[EPIC] Existing Parent",
             body=f"Parent overview\n\n{PARENT_MARKER}",
+            labels=(EPIC_LABEL,),
         )
         forge.seed_issue(
             10,

@@ -464,6 +464,7 @@ def fake_forge(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     forge.get_authenticated_user.return_value = "bot"
     forge.find_open_issues_by_exact_title.return_value = []
     forge.find_issues_by_parent_metadata.return_value = []
+    forge.find_open_epic_issues.return_value = []
     forge.create_issue.return_value = 1
     # PullRequestForge
     forge.list_open_prs.return_value = []

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
-from orchestune.forge import IssueForge
+from orchestune.forge import ForgeError, IssueForge, LabelSpec
 from orchestune.issue_parsing import PARENT_MARKER, ensure_parent_marker, is_epic_issue
+from orchestune.labels import EPIC_LABEL
 from orchestune.models import IssueRecord
 from orchestune.plan_writer import write_issue_numbers
 from orchestune.provisioning.plan import (
@@ -13,6 +16,30 @@ from orchestune.provisioning.plan import (
     _parent_body,
     sync_parent_decomposition_plan,
 )
+
+_EPIC_LABEL_SPEC = LabelSpec(EPIC_LABEL, "5319E7", "Orchestune parent EPIC issue")
+
+
+def _ensure_epic_label(
+    forge: IssueForge,
+    parent_issue_number: int,
+    existing_labels: Sequence[str] | None = None,
+) -> None:
+    labels = (
+        existing_labels
+        if existing_labels is not None
+        else forge.get_issue_labels(parent_issue_number)
+    )
+    if EPIC_LABEL in labels:
+        return
+    try:
+        forge.add_label(parent_issue_number, EPIC_LABEL)
+    except (subprocess.CalledProcessError, ForgeError):
+        ensure_labels = getattr(forge, "ensure_labels", None)
+        if not callable(ensure_labels):
+            raise
+        ensure_labels((_EPIC_LABEL_SPEC,))
+        forge.add_label(parent_issue_number, EPIC_LABEL)
 
 
 def _inspect_explicit_parent(
@@ -110,6 +137,7 @@ def _resolve_explicit_parent_issue(
             forge.update_issue_title(parent_issue_number, title)
         if PARENT_MARKER not in issue.body:
             forge.update_issue_body(parent_issue_number, body)
+    _ensure_epic_label(forge, parent_issue_number, issue.labels)
     if (
         metadata is None
         or metadata.parent_issue_number != parent_issue_number
@@ -149,6 +177,9 @@ def _resolve_derived_parent_issue(
     if parent_issue_number is None:
         parent_title = f"[EPIC] {metadata.title}"
         parent_issue_number = forge.create_issue(parent_title, initial_body)
+        _ensure_epic_label(forge, parent_issue_number, ())
+    else:
+        _ensure_epic_label(forge, parent_issue_number)
     if (
         metadata.parent_issue_number != parent_issue_number
         or metadata.parent_issue_source != "derived"

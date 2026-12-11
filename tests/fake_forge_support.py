@@ -336,6 +336,14 @@ class FakeForge(EventCommentForgeMixin):
                 results.append(issue)
         return results
 
+    def find_open_epic_issues(self, limit: int = 100) -> list[IssueRecord]:
+        return [
+            issue
+            for issue in self.issues.values()
+            if self.get_issue_state(issue.number) == "OPEN"
+            and "orchestune:decomposition-plan-parent" in issue.body
+        ][:limit]
+
     def get_label_actor(self, issue_number: int | str, label: str) -> str:
         num = int(issue_number)
         return self.label_actors.get((num, label), "")
