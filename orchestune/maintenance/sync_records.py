@@ -146,12 +146,27 @@ def _event_metrics(entry: Record) -> Iterator[Record]:
         }
 
 
+def _completed_issues(report: Mapping[str, object]) -> set[int]:
+    issues: set[int] = set()
+    for event in _items(report.get("completion_events")):
+        action = event.get("action")
+        issue = _issue(event.get("issue_number"))
+        if (
+            isinstance(action, str)
+            and action in _COMPLETION_ACTIONS
+            and issue is not None
+        ):
+            issues.add(issue)
+    return issues
+
+
 def _report_metrics(report: Record, integration: Mapping[str, object]) -> Record:
-    completion = sum(
-        isinstance(item.get("action"), str) and item["action"] in _COMPLETION_ACTIONS
-        for item in _items(report.get("completion_events"))
-    )
-    result: Record = {"event_type": "dispatch_summary", "completed_tasks": completion}
+    pre_integration = _mapping(report.get("pre_integration_cycle"))
+    completed = _completed_issues(report) | _completed_issues(pre_integration)
+    result: Record = {
+        "event_type": "dispatch_summary",
+        "completed_tasks": len(completed),
+    }
     status = integration.get("status")
     if integration.get("executed") is True or isinstance(status, str):
         result["integration_status"] = _code(status, _INTEGRATION_STATUSES)

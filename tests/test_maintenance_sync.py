@@ -84,6 +84,17 @@ def _write_inputs(root: Path) -> bytes:
             json.dumps(
                 {
                     "applied": mode == "apply",
+                    "completion_events": [
+                        {"issue_number": 80, "action": "completed"},
+                        {"issue_number": 82, "action": "merged"},
+                        {"issue_number": 83, "action": "completed_no_commits"},
+                    ],
+                    "pre_integration_cycle": {
+                        "completion_events": [
+                            {"issue_number": 80, "action": "already_merged"},
+                            {"issue_number": 81, "action": "completed"},
+                        ],
+                    },
                     "parent_integration": {
                         "observed_at": "2026-12-10T18:00:00Z",
                         "executed": True,
@@ -253,6 +264,7 @@ def _assert_upload(request: tuple[str, str, dict[str, str], bytes]) -> None:
         "phases": {"scheduling": 2},
     }
     assert records[1]["reason_code"] == "unknown"
+    assert records[2]["completed_tasks"] == 3
     assert records[2]["integration_status"] == "no_done_tasks"
     assert records[2]["integration_failures"] == 1
 
