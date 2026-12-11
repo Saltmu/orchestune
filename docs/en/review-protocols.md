@@ -7,6 +7,19 @@ Low-frequency and exception protocols for the Step 11 review loop, externalized 
 Anti-patterns: `pgrep -f` / `pkill -f` (e.g. `pgrep -f "wait_for_review.py"`) self-matches the caller's command line and hangs or terminates the shell; use the tool's session/task ID instead of shell process searches.
 If shell PID handling is unavoidable, store `$!` in the same parent shell and use `wait "$PID"` for exit status; `wait` cannot be used from another shell, and `kill -0` only checks liveness, not completion or success.
 
+## Exit codes and SHA verification
+
+`wait_for_review.py` exit codes govern acquisition and control flow only — never pass/fail:
+
+- **Exit 0**: round content acquired (with or without findings). Apply the per-finding decision procedure.
+- **Exit 11**: reviewer still in progress. Re-run `--no-post --round <n>` (or re-fetch/re-evaluate in MCP mode); never advance to `done`.
+- **Exit 20 / 21**: timeout (`--timeout`, default 1800s) or stalled tracker (`--stall-grace`, default 600s). `--output-file` contains the `unavailable` diagnostic. After confirming the process terminated, resume once with `--no-post --round <n>`. Switch reviewer only on explicit human instruction (`--switch-reviewer`); otherwise run `orchestune agent complete --apply --issue <N> --result blocked --reason review-timeout` (or `review-stalled`).
+- **Exit 30**: snapshot had no target-round result, or was partial/stale/legacy (not "ambiguous"). Online Codex "Completed" without content is telemetry, never a pass; re-run `--no-post` and do not judge.
+- **Exit 2**: invalid arguments or judgment table; record/fix and escalate if unresolved.
+- **Exit 12**: round limit reached; follow [Terminal judgment posting (round limit)](#terminal-judgment-posting-round-limit).
+
+SHA verification: a GitHub review commit yields `review_commit`; comment-only acquisition yields `trigger_head_verified` only when the trigger head marker matches `current_head_sha`, otherwise `unknown`. Never substitute `requested_head_sha` or `current_head_sha` unconditionally; `reviewed_head_sha` keeps its review-commit-only meaning.
+
 ## MCP posting (GitHub MCP / App)
 
 The MCP client, not the offline CLI, posts one combined normal PR comment (`issue_comments`): judgments for the previous round plus the next trigger. Never use an inline reply, a GitHub review, or two separate comments. The CLI validates and evaluates only: it never posts, polls or calls gh.
