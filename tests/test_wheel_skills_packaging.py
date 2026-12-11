@@ -177,6 +177,7 @@ def test_wheel_and_sdist_contain_nested_skill_assets(
         "skills/orchestune-provision/resources/issue_template.md",
         "skills/orchestune-dispatch/references/child-review-gate.md",
         "skills/workflow-template/references/scratch.md",
+        "skills/workflow-template/references/review-protocols.md",
     }
     with zipfile.ZipFile(wheel_path) as zf:
         wheel_entries = set(zf.namelist())

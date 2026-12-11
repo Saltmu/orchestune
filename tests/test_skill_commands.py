@@ -493,6 +493,7 @@ def test_workflow_template_structure():
     assert (skill_dir / "references" / "tdd.md").is_file()
     assert (skill_dir / "references" / "pr.md").is_file()
     assert (skill_dir / "references" / "review-loop.md").is_file()
+    assert (skill_dir / "references" / "review-protocols.md").is_file()
 
     skill_content = skill_md.read_text(encoding="utf-8")
     for forbidden_label in (
@@ -504,12 +505,21 @@ def test_workflow_template_structure():
             forbidden_label not in skill_content
         ), f"SKILL.md must not contain direct label string {forbidden_label}"
 
-    total_lines = sum(
-        len(p.read_text(encoding="utf-8").splitlines()) for p in skill_dir.rglob("*.md")
+    md_files = sorted(skill_dir.rglob("*.md"))
+    total_lines = sum(len(p.read_text(encoding="utf-8").splitlines()) for p in md_files)
+    assert (
+        total_lines <= 320
+    ), f"workflow-template total markdown lines must be <= 320, got {total_lines}"
+    total_bytes = sum(len(p.read_bytes()) for p in md_files)
+    assert (
+        total_bytes <= 27000
+    ), f"workflow-template total bytes must be <= 27000, got {total_bytes}"
+    routine_bytes = sum(
+        len(p.read_bytes()) for p in md_files if p.name != "review-protocols.md"
     )
     assert (
-        total_lines <= 500
-    ), f"workflow-template total markdown lines must be <= 500, got {total_lines}"
+        routine_bytes <= 16000
+    ), f"workflow-template routine-path bytes must be <= 16000, got {routine_bytes}"
 
 
 @pytest.mark.parametrize("skill_name", ["local-ci-developer", "workflow-template"])
@@ -706,19 +716,21 @@ _REVIEW_PROTOCOLS_LINK = "../../../docs/en/review-protocols.md"
 def _review_protocol_source(skill_name: str) -> str:
     """Canonical source of the low-frequency review protocols for a skill.
 
-    local-ci-developer externalizes them to docs/en/review-protocols.md and
-    links it from review-loop.md; workflow-template stays self-contained in
-    its own review-loop.md.
+    local-ci-developer externalizes them to docs/en/review-protocols.md;
+    workflow-template stays self-contained via sibling references/review-protocols.md.
     """
+    loop = (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
+        encoding="utf-8"
+    )
     if skill_name == "local-ci-developer":
-        loop = (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
-            encoding="utf-8"
-        )
         assert (
             _REVIEW_PROTOCOLS_LINK in loop
         ), "local-ci-developer review-loop.md must link docs/en/review-protocols.md"
         return _REVIEW_PROTOCOLS_PATH.read_text(encoding="utf-8")
-    return (SKILLS_ROOT / skill_name / "references/review-loop.md").read_text(
+    assert (
+        "review-protocols.md#" in loop
+    ), "workflow-template review-loop.md must link sibling review-protocols.md"
+    return (SKILLS_ROOT / skill_name / "references/review-protocols.md").read_text(
         encoding="utf-8"
     )
 
@@ -1111,6 +1123,26 @@ def test_review_loop_external_protocol_links_resolve_to_headings():
     }
     missing = [anchor for anchor in anchors if anchor not in heading_slugs]
     assert not missing, f"Broken review-protocols.md anchors: {missing}"
+
+
+def test_workflow_template_sibling_protocol_links_resolve_to_headings():
+    """workflow-template review-loop.md から sibling review-protocols.md へのアンカー整合を検証する。"""
+    refs = SKILLS_ROOT / "workflow-template" / "references"
+    loop = (refs / "review-loop.md").read_text(encoding="utf-8")
+    anchors = re.findall(r"review-protocols\.md#([a-z0-9-]+)", loop)
+    assert "exit-codes-and-sha-verification" in anchors
+    assert "terminal-judgment-posting-round-limit" in anchors
+    assert "local-cli-and-subagent-review-backends-without-github-app" in anchors
+
+    protocol_text = (refs / "review-protocols.md").read_text(encoding="utf-8")
+    heading_slugs = {
+        _github_heading_slug(m.group(1))
+        for m in re.finditer(r"^#{1,6}\s+(.+)$", protocol_text, re.MULTILINE)
+    }
+    missing = [anchor for anchor in anchors if anchor not in heading_slugs]
+    assert (
+        not missing
+    ), f"Broken workflow-template review-protocols.md anchors: {missing}"
 
 
 @pytest.mark.parametrize("skill_name", ["local-ci-developer", "workflow-template"])

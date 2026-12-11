@@ -63,8 +63,14 @@ def _section(skill_name: str) -> str:
             encoding="utf-8"
         )
     else:
-        text = (
+        loop = (
             REPO_ROOT / "skills" / skill_name / "references" / "review-loop.md"
+        ).read_text(encoding="utf-8")
+        assert (
+            "review-protocols.md#terminal-judgment-posting-round-limit" in loop
+        ), "workflow-template review-loop.md must link sibling review-protocols.md"
+        text = (
+            REPO_ROOT / "skills" / skill_name / "references" / "review-protocols.md"
         ).read_text(encoding="utf-8")
     heading_text = "Terminal judgment posting (round limit)"
     lines = text.splitlines()
