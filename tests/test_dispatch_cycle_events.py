@@ -591,3 +591,59 @@ def test_extract_integrator_retries_normalizes_reason_codes() -> None:
         {"reason_code": "review_unconverged", "raw_reason": "changes_requested"},
     ]
     assert extract_integrator_retries(None) == []
+
+
+def test_extract_integrator_retries_reads_execution_failure_cause() -> None:
+    from orchestune.dispatch.dispatcher import extract_integrator_retries
+    from orchestune.integrator.execution import ExecutionFailure
+    from orchestune.integrator.timeout_policy import ExecutionFailureCause
+
+    failure = ExecutionFailure(
+        cause=ExecutionFailureCause.CI_TIMEOUT,
+        stage="ci",
+        parent_issue_number=2363,
+        issue_number=101,
+    )
+    assert extract_integrator_retries({"execution_failures": [failure.to_dict()]}) == [
+        {"reason_code": "ci_timeout", "raw_reason": "ci_timeout"}
+    ]
+
+
+def test_build_event_log_entry_distinguishes_reclaim_limit_escalations() -> None:
+    from orchestune.dispatch.cycle.events import (
+        DirtyWorktreeEscalatedCompletion,
+        ReclaimedCompletion,
+    )
+    from orchestune.dispatch.cycle.report import CycleReport, build_event_log_entry
+
+    report = CycleReport(
+        selected=[],
+        quota_slots_available=0,
+        lock_changes={"to_lock": [], "to_unlock": []},
+        deviation_events=[],
+        completion_events=[
+            DirtyWorktreeEscalatedCompletion(issue_number=101, worktree_path="/tmp/wt"),
+            ReclaimedCompletion(
+                issue_number=102,
+                subtask_id="sub-102",
+                reason="reclaim_limit",
+                reclaim_count=3,
+                action="escalated_reclaim_limit_exceeded",
+            ),
+        ],
+        promotion_events=[],
+        applied=True,
+    )
+    entry = build_event_log_entry(report, 1700000000.0)
+    assert entry["blocked_escalations"] == [
+        {
+            "issue_number": 101,
+            "action": "escalated_reclaim_limit_exceeded",
+            "reason_code": "dirty_worktree",
+        },
+        {
+            "issue_number": 102,
+            "action": "escalated_reclaim_limit_exceeded",
+            "reason_code": "reclaim_limit_exceeded",
+        },
+    ]

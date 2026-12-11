@@ -15,6 +15,7 @@ from orchestune.consistency.supervisor import (
 from orchestune.dispatch.cycle.events import (
     CompletionEvent,
     DeviationEvent,
+    DirtyWorktreeEscalatedCompletion,
     ForgeFailureCompletion,
     PromotionEvent,
     WorktreeCompletionHold,
@@ -110,7 +111,7 @@ _BLOCKED_ESCALATION_REASON_CODES: dict[str, str] = {
     "escalated_review_timeout": "review_timeout",
     "escalated_token_limit_exceeded": "token_limit",
     "usage_limit_escalated": "usage_limit",
-    "dirty_worktree_escalated": "dirty_worktree",
+    "escalated_reclaim_limit_exceeded": "reclaim_limit_exceeded",
     "abandoned_external_execution_held": "external_execution_abandoned",
     "escalated_due_to_changes_requested": "dependency_changes_requested",
 }
@@ -122,11 +123,12 @@ def _extract_blocked_escalations(
     escalations: list[dict[str, object]] = []
     for event in completion_events:
         action = getattr(event, "action", None)
-        reason_code = (
-            _BLOCKED_ESCALATION_REASON_CODES.get(action)
-            if isinstance(action, str)
-            else None
-        )
+        if isinstance(event, DirtyWorktreeEscalatedCompletion):
+            reason_code: str | None = "dirty_worktree"
+        elif isinstance(action, str):
+            reason_code = _BLOCKED_ESCALATION_REASON_CODES.get(action)
+        else:
+            reason_code = None
         if reason_code is None:
             continue
         escalations.append(
@@ -164,7 +166,9 @@ def extract_integrator_retries(integrator_report: object) -> list[dict[str, obje
     retries: list[dict[str, object]] = []
     for raw in integrator_report.get("execution_failures") or ():
         if isinstance(raw, dict):
-            raw_reason = raw.get("reason")
+            raw_reason = (
+                raw.get("cause") if raw.get("cause") is not None else raw.get("reason")
+            )
             reason_str = str(raw_reason) if raw_reason is not None else None
             retries.append(
                 {
