@@ -62,6 +62,12 @@ dispatch-lock-ttl-seconds = 900
 
 reviewer-bot = "auto"                       # per-target vendor mapping: see [reviewer_by_target] at the end
 
+# Optional destination for `orchestune maintenance sync --apply`.
+# Grant the service account roles/storage.objectCreator on this bucket.
+# Keep the JSON key outside Git and set its path only.
+# telemetry-bucket-uri = "gs://your-telemetry-bucket"
+# telemetry-key-path = "../secrets/telemetry-service-account.json"
+
 # Default: unset. These are target-specific connection/command overrides.
 # Never commit credentials. For cloud routine tokens, use the
 # ORCHESTUNE_ROUTINE_TOKEN environment variable (prohibited in TOML).

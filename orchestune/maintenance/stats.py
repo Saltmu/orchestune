@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from orchestune.blocked_report import classify_comments
 from orchestune.forge import GitHubForge
@@ -86,7 +87,8 @@ def _find_git_config(repo_root: Path) -> Path | None:
     return None
 
 
-def _resolve_repo_slug(repo_root: Path) -> str:
+def resolve_repo_slug(repo_root: Path) -> str:
+    """Read the repository identity from origin without an API call."""
     cfg = _find_git_config(repo_root)
     if cfg is not None:
         try:
@@ -97,10 +99,14 @@ def _resolve_repo_slug(repo_root: Path) -> str:
                     in_origin = stripped.lower() == '[remote "origin"]'
                 elif in_origin and stripped.startswith("url"):
                     _, _, url = stripped.partition("=")
-                    match = _REMOTE_SLUG_RE.search(url.strip())
+                    remote = url.strip()
+                    # URL authority may include credentials or a port. Only its
+                    # path can contribute to a repository identifier.
+                    candidate = urlsplit(remote).path if "://" in remote else remote
+                    match = _REMOTE_SLUG_RE.search(candidate)
                     if match:
                         return match.group(1)
-        except OSError:
+        except (OSError, ValueError):
             pass
     return repo_root.name
 
@@ -136,7 +142,7 @@ def _read_jsonl_lines(path: Path, *, gzipped: bool) -> tuple[list[dict[str, Any]
                     continue
                 try:
                     parsed = json.loads(stripped)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     malformed += 1
                     continue
                 if not isinstance(parsed, dict):
@@ -162,9 +168,10 @@ def _append_unique_entries(
             entries.append(entry)
 
 
-def _load_all_events(
+def load_all_events(
     events_log_path: Path, archive_dir: Path
 ) -> tuple[list[dict[str, Any]], int, int]:
+    """Read and deduplicate live and archived ledger entries."""
     entries: list[dict[str, Any]] = []
     seen: set[str] = set()
     malformed = 0
@@ -256,7 +263,11 @@ def _ranked_breakdown(
     ]
 
 
-def _extract_blocked_from_entry(entry: Mapping[str, Any]) -> list[str]:
+BLOCKED_REASON_CODES = frozenset(_LEGACY_ACTION_REASON_CODES.values())
+
+
+def extract_blocked_from_entry(entry: Mapping[str, Any]) -> list[str]:
+    """Read explicit escalation codes, with the legacy completion-action fallback."""
     escalations = entry.get("blocked_escalations")
     if isinstance(escalations, list):
         reasons: list[str] = []
@@ -374,7 +385,7 @@ def _process_events(
             if entry_parent != parent_issue:
                 continue
         acc.events_cycles += 1
-        acc.blocked_counts.update(_extract_blocked_from_entry(entry))
+        acc.blocked_counts.update(extract_blocked_from_entry(entry))
         acc.retry_counts.update(_extract_retries_from_entry(entry))
         _record_timings(acc, entry)
         completion_events = entry.get("completion_events")
@@ -546,7 +557,7 @@ def _process_reports(acc: _Accumulator, reports: list[dict[str, Any]]) -> None:
         if isinstance(ce, list):
             _record_completion_issues(acc, ce)
             if acc.events_cycles == 0:
-                acc.blocked_counts.update(_extract_blocked_from_entry(rep))
+                acc.blocked_counts.update(extract_blocked_from_entry(rep))
 
 
 def _assemble_stats_report(
@@ -585,7 +596,7 @@ def _collect_local_accumulator(
     parent_issue: int | None,
     cutoff: float | None,
 ) -> tuple[_Accumulator, dict[str, int]]:
-    entries, archive_files, bad_events = _load_all_events(events_log_path, archive_dir)
+    entries, archive_files, bad_events = load_all_events(events_log_path, archive_dir)
     reports, bad_reports = _load_dispatch_reports(
         report_dir, parent_issue=parent_issue, cutoff=cutoff
     )
@@ -628,7 +639,7 @@ def collect_maintenance_stats(
         cutoff=cutoff,
     )
     gh_info: dict[str, Any] = {}
-    repo_slug = _resolve_repo_slug(repo_root)
+    repo_slug = resolve_repo_slug(repo_root)
     if include_github:
         gh_slug, gh_info = _collect_github_enrichment(
             acc,

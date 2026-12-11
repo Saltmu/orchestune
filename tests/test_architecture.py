@@ -549,6 +549,7 @@ def test_pyproject_uses_pep621_metadata_and_hatchling() -> None:
             "tree-sitter-typescript>=0.23.0,<1.0.0",
             "tree-sitter-rust>=0.23.0,<1.0.0",
             "tree-sitter-go>=0.23.0,<1.0.0",
+            "cryptography>=44,<50",
         ],
         "optional-dependencies": {
             "tui": ["textual>=1.0.0,<9.0.0"],

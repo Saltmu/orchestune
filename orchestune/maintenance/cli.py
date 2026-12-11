@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ from orchestune.config_contracts import ConfigError
 from orchestune.config_schema import validate_toml_config
 from orchestune.forge import ForgeError
 from orchestune.infra.apply_mode import add_apply_switch
+from orchestune.infra.process_utils import FileLockContentionError
 from orchestune.infra.repository_config import find_and_load_config_file
 from orchestune.ledger.events_compaction import (
     EventsCompactionError,
@@ -44,6 +46,7 @@ from orchestune.maintenance.stats import (
     format_stats_json,
     format_stats_markdown,
 )
+from orchestune.maintenance.sync import SyncTarget, TelemetrySync
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +57,7 @@ class _MaintenancePaths:
     log_dir: Path
     report_dir: Path
     archive_dir: Path
+    config: dict[str, object]
 
 
 def _optional_path(config: dict[str, object], key: str) -> str | Path | None:
@@ -97,6 +101,7 @@ def _resolve_paths() -> _MaintenancePaths:
             ".orchestune/reports/dispatch",
         ),
         archive_dir=primary_root / ".orchestune" / "archives",
+        config=config,
     )
 
 
@@ -221,6 +226,54 @@ def _run_stats(args: argparse.Namespace) -> int:
     return 0
 
 
+def _sync_setting(config: dict[str, object], key: str) -> str:
+    value = os.environ.get(f"ORCHESTUNE_{key.upper()}", config.get(key, ""))
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _run_sync(args: argparse.Namespace) -> int:
+    paths = _resolve_paths()
+    bucket = _sync_setting(paths.config, "telemetry_bucket_uri")
+    key = _sync_setting(paths.config, "telemetry_key_path")
+    if not bucket and not key:
+        print("maintenance sync: telemetry is not configured")
+        return 0
+    if not bucket or not key:
+        print(
+            "maintenance sync warning: both a telemetry bucket URI and a service-account key path are required; no upload",
+            file=sys.stderr,
+        )
+        return 0
+
+    ci = (
+        os.environ.get("CI", "").lower() in {"true", "1"}
+        or os.environ.get("GITHUB_ACTIONS") == "true"
+    )
+    source = os.environ.get("ORCHESTUNE_TELEMETRY_SOURCE", "ci" if ci else "local")
+    target = SyncTarget.resolve(
+        paths.primary_root, bucket, source, paths.primary_root / Path(key).expanduser()
+    )
+    result = TelemetrySync(
+        paths.primary_root,
+        paths.events_log_path,
+        paths.archive_dir,
+        paths.report_dir,
+        target,
+    ).run(apply=args.apply)
+    if result.malformed:
+        print(
+            f"maintenance sync warning: skipped {result.malformed} malformed inputs",
+            file=sys.stderr,
+        )
+    mode = "applied" if args.apply else "preview"
+    print(
+        f"maintenance sync ({mode}): records={sum(count for _, count in result.objects)}"
+    )
+    for uri, count in result.objects:
+        print(f"  {uri} (records={count})")
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="orchestune maintenance",
@@ -258,6 +311,10 @@ def _build_parser() -> argparse.ArgumentParser:
     stats_p.add_argument("--days", type=int, default=14)
     stats_p.add_argument("--format", choices=("markdown", "json"), default="markdown")
     stats_p.add_argument("--include-github", action="store_true", default=False)
+    sync_p = sub.add_parser(
+        "sync", help="Sync opt-in telemetry to Google Cloud Storage"
+    )
+    add_apply_switch(sync_p, help="upload telemetry (preview by default)")
     return parser
 
 
@@ -272,11 +329,14 @@ def main(argv: list[str] | None = None) -> int:
             return _run_prune(args)
         if args.subcommand == "stats":
             return _run_stats(args)
+        if args.subcommand == "sync":
+            return _run_sync(args)
         return 2
     except (
         EventsCompactionLockError,
         RunStateCompactionLockError,
         MaintenanceLockError,
+        FileLockContentionError,
         ConfigError,
         ValueError,
     ) as exc:
