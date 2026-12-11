@@ -5,13 +5,13 @@ description: "Router skill for planning, issue filing, TDD, local CI, PRs, revie
 
 # Local CI & TDD Developer Skill
 
-Routes the workflow: [stages.toml](../../orchestune/workflow/stages.toml) owns metadata ([schema](../../docs/plans/local-ci-workflow-enforcement.md#stage-definitions-file)); `references/` own procedures. Stage data is guidance, never approval.
+Routes workflow: [stages.toml](../../orchestune/workflow/stages.toml) owns metadata ([schema](../../docs/plans/local-ci-workflow-enforcement.md#stage-definitions-file)); `references/` own procedures (guidance, never approval).
 
 > [!NOTE]
 > Instructions are English; reply to the user in their preferred language.
 
 > [!IMPORTANT]
-> **No Direct Label Ops**: Never run `--add-label`/`--remove-label` or mutate labels directly. `orchestune agent claim` manages labels; report outcomes only via `orchestune agent complete` (Issue comments, never PR comments).
+> **No Direct Label Ops**: Never run `--add-label`/`--remove-label`. `claim` manages labels; report outcomes only via `orchestune agent complete` (Issue, never PR).
 
 ## Execution Modes & Preflight (Step 0)
 
@@ -22,9 +22,9 @@ Routes the workflow: [stages.toml](../../orchestune/workflow/stages.toml) owns m
 | **Escalation** | Ask user | `orchestune agent complete --apply --issue <N> --result blocked --reason <REASON>` |
 
 - **Preflight**: Check `uv --version`, `uv lock --check`, `gitleaks version`, `gh auth status` (or MCP). Lock backend in `<planning-session-dir>/implementation-plan.md`.
-- **Reviewer**: Before claim, run `orchestune review resolve-bot --target <target> [--override <claude|codex|skip>]` (`claude-cli`, `codex-cli`, `agy-cli`, `grok-cli`; config: `orchestune.toml`/`pyproject.toml` `reviewer-bot`, `reviewer_by_target`). Never pass `auto`/guess; unresolved uses `--bot-name skip` without prompting. Reuse across rounds (`--switch-reviewer` needs user instruction).
-- **Session Dir**: Create `<planning-session-dir>` via `./scripts/create-session-dir.sh planning <task>` (`create-session-dir.ps1` on Windows) under `.orchestune/tmp/<name>-<UTC timestamp>-<random>/`. After claim, create `<session-dir>` (`task <issue>`), migrate `implementation-plan.md`, keep artifacts there. Keep claim/worktree during waits; never publish `blocked` while waiting.
-- **Fast-Path & Context**: Docs/typos skip **Steps 3–8**; **Step 9 CI** stays mandatory (`ci-evidence-source = "remote"` waits for PR checks). Context export: `orchestune agent context export --issue <issue_number>` (separate from `context.json`; does not replace `orchestune agent claim <issue_number> --apply` or stale-read checks).
+- **Reviewer**: Before claim, run `orchestune review resolve-bot --target <target> [--override <claude|codex|skip>]` (`claude-cli`, `codex-cli`, `agy-cli`, `grok-cli`; `orchestune.toml`/`pyproject.toml` `reviewer-bot`, `reviewer_by_target`). Never pass `auto`/guess; unresolved uses `--bot-name skip` without prompting. Reuse across rounds (`--switch-reviewer` needs user instruction).
+- **Session Dir**: Create `<planning-session-dir>` via `./scripts/create-session-dir.sh planning <task>` (`.ps1` on Windows) in `.orchestune/tmp/<name>-<UTC timestamp>-<random>/`. Post-claim, create `<session-dir>` (`task <issue>`) and migrate `implementation-plan.md`. Keep claim/worktree during waits; never publish `blocked`.
+- **Fast-Path & Context**: Docs/typos skip **Steps 3–8**; **Step 9 CI** stays mandatory (`ci-evidence-source = "remote"` waits for PR checks). Context: `orchestune agent context export --issue <issue_number>` (not `context.json`; does not replace `orchestune agent claim <issue_number> --apply` or stale-read).
 
 ## Initial Footprint (Before Issue Creation or Claim)
 

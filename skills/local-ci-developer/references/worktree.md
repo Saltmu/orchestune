@@ -1,12 +1,12 @@
 # Task Claim & Worktree (Step 2.5)
 
-Check `git status`/`git diff` and [Initial Footprint](../SKILL.md#initial-footprint-before-issue-creation-or-claim). If already in the task worktree, go to Step 2.6. Else claim from repo root (never run `git worktree add` or mutate labels):
+Check `git status`/`git diff` and [Initial Footprint](../SKILL.md#initial-footprint-before-issue-creation-or-claim). If already in the task worktree, go to Step 2.6. Else claim from repo root (never `git worktree add` or mutate labels):
 
 ```bash
 orchestune agent claim <issue_number> --apply
 ```
 
-Interactive overlap warnings may proceed (log overlap; rebase if the other merges first). Enter `<worktree_path>`, run `uv sync`, create `<session-dir>`, migrate `<planning-session-dir>/implementation-plan.md`, and run all work including `orchestune agent complete` here.
+Overlap warnings may proceed (log & rebase if needed). In `<worktree_path>`: `uv sync`, create `<session-dir>`, migrate `<planning-session-dir>/implementation-plan.md`; run all work + `orchestune agent complete` here.
 
 ## Claim failures and recovery
 
