@@ -624,10 +624,32 @@ class DispatchLockSession:
                 and result.record is not None
                 and result.commit_sha is not None
             ):
+                if self.scope == "parent" and self.check_queue_lock:
+                    try:
+                        self._ensure_no_conflicting_queue_lock(self.now_fn())
+                    except DispatchLockError:
+                        self._rollback_acquired_lock(
+                            result.record.lock_id, result.commit_sha
+                        )
+                        raise
                 self.held_record = result.record
                 self.held_sha = result.commit_sha
                 return True
             raise DispatchLockError(result.status, format_lock_error_detail(result))
+
+    def _rollback_acquired_lock(self, lock_id: str, commit_sha: str) -> None:
+        assert self.repository_root is not None
+        try:
+            release_dispatch_lock(
+                self.repository_root,
+                parent_issue_number=self.parent_issue_number,
+                lock_id=lock_id,
+                held_sha=commit_sha,
+                scope=self.scope,
+                remote=self.remote,
+            )
+        except Exception:  # noqa: BLE001 - rollback must not mask primary lock conflict
+            pass
 
     def update_active_parent(self, parent_issue_number: int | None) -> None:
         """CAS-update the active parent issue recorded in a held queue lock."""

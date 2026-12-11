@@ -1010,3 +1010,57 @@ def test_queue_lock_edge_cases_and_loop_contended(tmp_path: Path) -> None:
     )
     assert exit_code == 2
     assert "queue-loop-owner" in stderr.getvalue()
+
+
+@pytest.mark.integration
+def test_parent_acquire_rolls_back_when_queue_lock_acquired_mid_flight(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from orchestune.dispatch.remote_lock import (
+        DispatchLockError,
+        DispatchLockSession,
+    )
+    from orchestune.dispatch.remote_lock_contracts import lock_ref_for_queue
+
+    _, repo_a, repo_b = _init_bare_and_two_clones(tmp_path)
+    t0 = datetime(2026, 12, 5, 11, 30, 0, tzinfo=UTC)
+    real_acquire = remote_lock.acquire_dispatch_lock
+    raced = False
+
+    def _acquire_with_queue_race(repository_root: str | Path, **kwargs: Any) -> Any:
+        nonlocal raced
+        if not raced and kwargs.get("scope") == "parent":
+            raced = True
+            queue_res = real_acquire(
+                repo_a,
+                scope="queue",
+                parent_issue_number=None,
+                mode="loop",
+                ttl_seconds=900,
+                holder_id="racing-queue-host",
+                lock_id="lock-racing-queue",
+                now=t0,
+            )
+            assert queue_res.status is DispatchLockStatus.ACQUIRED
+        return real_acquire(repository_root, **kwargs)
+
+    monkeypatch.setattr(remote_lock, "acquire_dispatch_lock", _acquire_with_queue_race)
+
+    parent_session = DispatchLockSession(
+        repository_root=repo_b,
+        scope="parent",
+        parent_issue_number=2199,
+        mode="single",
+        policy="required",
+        holder_id="manual-host",
+        now_fn=lambda: t0 + timedelta(seconds=1),
+    )
+    with pytest.raises(DispatchLockError) as exc_info:
+        parent_session.acquire()
+
+    assert raced is True
+    assert exc_info.value.status is DispatchLockStatus.CONFLICT
+    assert parent_session.held_record is None
+    assert parent_session.held_sha is None
+    assert list_remote_refs(repo_b, lock_ref_for_parent(2199)) == {}
+    assert lock_ref_for_queue() in list_remote_refs(repo_b, lock_ref_for_queue())
