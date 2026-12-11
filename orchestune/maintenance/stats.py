@@ -382,11 +382,27 @@ def _process_events(
             _record_completion_issues(acc, completion_events)
 
 
+def _filter_recent_bodies(
+    comments: Iterable[object], cutoff: float | None
+) -> list[str]:
+    bodies: list[str] = []
+    for c in comments:
+        if not isinstance(c, Mapping) or not c.get("body"):
+            continue
+        if cutoff is not None:
+            ts = _parse_timestamp(c.get("created_at"))
+            if ts is None or ts < cutoff:
+                continue
+        bodies.append(str(c["body"]))
+    return bodies
+
+
 def _collect_github_enrichment(
     acc: _Accumulator,
     *,
     forge: Any,
     parent_issue: int | None,
+    cutoff: float | None = None,
 ) -> tuple[str | None, dict[str, Any]]:
     gh_samples = {
         "github_sub_issues": 0,
@@ -410,11 +426,8 @@ def _collect_github_enrichment(
         if StatusLabel.DONE.value in issue.labels or issue.state == "CLOSED":
             done_count += 1
         if StatusLabel.BLOCKED_HUMAN_REVIEW.value in issue.labels:
-            comments = forge.list_comments(issue.number)
             blocked_bodies.extend(
-                str(c["body"])
-                for c in comments
-                if isinstance(c, Mapping) and c.get("body")
+                _filter_recent_bodies(forge.list_comments(issue.number), cutoff)
             )
     if blocked_bodies:
         gh_samples["github_comments_classified"] = len(blocked_bodies)
@@ -527,6 +540,8 @@ def _build_window(
 
 def _process_reports(acc: _Accumulator, reports: list[dict[str, Any]]) -> None:
     for rep in reports:
+        if rep.get("applied") is False:
+            continue
         ce = rep.get("completion_events")
         if isinstance(ce, list):
             _record_completion_issues(acc, ce)
@@ -619,6 +634,7 @@ def collect_maintenance_stats(
             acc,
             forge=forge if forge is not None else GitHubForge(),
             parent_issue=parent_issue,
+            cutoff=cutoff,
         )
         repo_slug = gh_slug or repo_slug
         for key in ("github_sub_issues", "github_comments_classified", "github_prs"):

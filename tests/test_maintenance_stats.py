@@ -290,8 +290,18 @@ def test_collect_stats_include_github_classifies_comments_and_prs(
         ],
         comments_by_issue={
             11: [
-                {"body": "<!-- orchestune:semantic-review-state:v1 -->\nblocked"},
-                {"body": "plain note without marker"},
+                {
+                    "body": "<!-- orchestune:semantic-review-state:v1 -->\nblocked",
+                    "created_at": "2027-01-15T00:00:00Z",
+                },
+                {
+                    "body": "plain note without marker",
+                    "created_at": "2027-01-15T01:00:00Z",
+                },
+                {
+                    "body": "<!-- orchestune:completion-token-limit -->\nold",
+                    "created_at": "2020-01-01T00:00:00Z",
+                },
             ]
         },
         prs=[
@@ -368,3 +378,39 @@ def test_collect_stats_deduplicates_archives_and_counts_already_merged(
     assert stats.completion_metrics["completed_issues"] == 1
     assert stats.completion_metrics["total_issues"] == 1
     assert stats.completion_metrics["completion_rate"] == 1.0
+
+
+def test_collect_stats_excludes_preview_reports(tmp_path: Path) -> None:
+    from orchestune.maintenance.stats import collect_maintenance_stats
+
+    now = 1_800_000_000.0
+    report_dir = tmp_path / ".orchestune" / "reports" / "dispatch"
+    preview_report = report_dir / "parent-2268" / "20261210T000000Z" / "result.json"
+    preview_report.parent.mkdir(parents=True)
+    preview_report.write_text(
+        json.dumps(
+            {
+                "applied": False,
+                "completion_events": [
+                    {"issue_number": 301, "action": "completed"},
+                    {"issue_number": 302, "action": "completed_no_commits"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.utime(preview_report, (now - 60, now - 60))
+
+    stats = collect_maintenance_stats(
+        repo_root=tmp_path,
+        events_log_path=tmp_path / "events.jsonl",
+        archive_dir=tmp_path / ".orchestune" / "archives",
+        report_dir=report_dir,
+        days=14,
+        parent_issue=2268,
+        now=now,
+    )
+
+    assert stats.blocked_human_review_top5 == []
+    assert stats.completion_metrics["total_issues"] == 0
+    assert stats.completion_metrics["completion_rate"] is None
