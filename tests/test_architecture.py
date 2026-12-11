@@ -574,6 +574,8 @@ def test_pyproject_uses_pep621_metadata_and_hatchling() -> None:
         "pytest-xdist>=3.8.0,<4.0.0",
         "hypothesis>=6.100.0,<7.0.0",
         "textual>=1.0.0,<9.0.0",
+        # #2371: nightly report-only mutation testing for core modules.
+        "mutmut>=3.10.0,<4.0.0",
     }
 
 

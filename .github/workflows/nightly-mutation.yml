@@ -1,0 +1,67 @@
+name: Nightly Mutation Testing
+
+# Report-only mutation testing for core modules (#2371).
+# Survivors never fail this job and this workflow is not a PR gate.
+# See docs/ja/mutation-testing.md for the survivor triage procedure.
+
+on:
+  schedule:
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nightly-mutation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Run mutation testing (report-only)
+        env:
+          PYTHONWARNDEFAULTENCODING: "1"
+        run: |
+          set +e
+          uv run mutmut run
+          echo "mutmut run exit code: $?"
+          set -e
+          uv run mutmut export-cicd-stats
+          uv run mutmut results > mutation-results.txt
+          cat mutants/mutmut-cicd-stats.json
+          {
+            echo "## Mutation testing (report-only)"
+            echo ""
+            echo '```json'
+            cat mutants/mutmut-cicd-stats.json
+            echo '```'
+            echo ""
+            echo "Surviving mutants are listed in the mutation-report artifact."
+            echo "Triage procedure: docs/ja/mutation-testing.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload mutation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutation-report
+          path: |
+            mutation-results.txt
+            mutants/mutmut-cicd-stats.json
+          if-no-files-found: ignore
