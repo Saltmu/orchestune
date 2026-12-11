@@ -159,7 +159,14 @@ BOOLEAN_CONFIG_KEYS = frozenset(
 )
 
 STRING_KEYS = frozenset(
-    {"local_cmd", "routine_id", "codex_cloud_env", "default_execution_profile"}
+    {
+        "local_cmd",
+        "routine_id",
+        "codex_cloud_env",
+        "default_execution_profile",
+        "telemetry_bucket_uri",
+        "telemetry_key_path",
+    }
 )
 
 _TARGET_CHOICES = frozenset(

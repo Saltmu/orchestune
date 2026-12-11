@@ -173,6 +173,33 @@ orchestune maintenance stats [-p PARENT] [--days 14] [--format markdown|json] [-
 - 既定では `orchestune maintenance stats` は完全にオフラインで動作し、`events.jsonl`・`.orchestune/archives/*.jsonl.gz`・`.orchestune/reports/dispatch/parent-*/**/result.json` を集計します（欠損フィールドや旧フォーマット・`partial` レコードはクラッシュせず安全にスキップ／注記します）。
 - 出力セクション: `window`、`blocked_human_review_top5`、`integrator_retry_breakdown`、`cycle_latency`（`elapsed_seconds` / `lock_hold_seconds` / `gh_calls` の p50・p95 と phase 別時間ランキング）、`completion_metrics`（データ不足時は `null`＋注記）。
 
+### `orchestune maintenance sync`
+
+`orchestune maintenance sync` は、新規送信レコード数と Cloud Storage の送信予定パスを表示します。送信には `--apply` を付けます。新規バッチの UUID は実行時に確定し、再試行中のバッチは同じパスを使います。
+
+リポジトリルートの `orchestune.toml` に次の両方を設定します。
+
+```toml
+telemetry-bucket-uri = "gs://your-telemetry-bucket"
+telemetry-key-path = "../secrets/telemetry-service-account.json"
+```
+
+環境変数 `ORCHESTUNE_TELEMETRY_BUCKET_URI` と `ORCHESTUNE_TELEMETRY_KEY_PATH` は、対応する TOML 設定より優先されます。相対鍵パスの基準は主チェックアウトです。対象バケットに `roles/storage.objectCreator` を付与した専用の Google サービスアカウントを使い、JSON 鍵は Git の外に保管してください。実行時はサービスアカウントの JWT に署名し、Cloud Storage JSON API で送信します。プレビューでは鍵の読み込みや通信は発生しません。
+
+`events.jsonl` とその gzip アーカイブ、適用モードの `result.json` が対象です。gzip 内の各 JSONL 行は `schema_version: 1` を持ち、サイクルの計測値、エスカレーション・リトライの分類コード、完了タスク数、統合ステータス・失敗数など、許可した項目だけを含みます。生ログ、理由の自由記述、Issue 本文、認証情報は送信対象外です。破損した入力は警告を出してスキップします。
+
+オブジェクトはレコードの UTC 日付で分割します。
+
+```text
+gs://<bucket>/telemetry/repo=<owner>__<repo>/dt=<YYYY-MM-DD>/<YYYYMMDDTHHMMSSZ>-<source>-<uuid>.jsonl.gz
+```
+
+リポジトリ名は `origin` リモートから取得します。送信元の既定値は CI では `ci`、それ以外は `local` です。環境変数 `ORCHESTUNE_TELEMETRY_SOURCE` で `vm`、`local`、`ci` を指定できます。
+
+`.orchestune/telemetry-sync/` にバケットとリポジトリごとのチェックポイントを保持します。送信前に対象バッチを保存し、応答を受け取れなかった場合も同じパスへの新規作成条件付きリクエストで再試行します。CI でも、複数のジョブで同じ入力を扱う場合はチェックポイントを引き継いでください。同期は専用ロックを使い、ディスパッチの台帳は読み取り専用で扱います。
+
+終了コード `0` はプレビュー・送信成功・設定不足や新規レコードなしによる no-op です。設定が一部だけの場合は警告を表示します。終了コード `1` は I/O または Google API エラー、`2` は設定・鍵・チェックポイントの不備、または同期ロックの競合です。
+
 ### 保護対象（削除・改変禁止）
 
 - **ロック排他**: `.dispatch-loop.lock` または `run_state.lock` が保持されている間は変更せず終了コード `2` で拒否します。

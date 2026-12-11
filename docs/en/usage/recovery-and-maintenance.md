@@ -196,6 +196,33 @@ orchestune maintenance stats [-p PARENT] [--days 14] [--format markdown|json] [-
 - By default `orchestune maintenance stats` runs completely offline against `events.jsonl`, `.orchestune/archives/*.jsonl.gz`, and `.orchestune/reports/dispatch/parent-*/**/result.json`, safely skipping or annotating legacy/partial records.
 - Output sections: `window`, `blocked_human_review_top5`, `integrator_retry_breakdown`, `cycle_latency` (`elapsed_seconds` / `lock_hold_seconds` / `gh_calls` p50 & p95 and phase duration ranking), and `completion_metrics` (`null` with an explanatory note when data is insufficient).
 
+### `orchestune maintenance sync`
+
+Preview the number of new telemetry records and the planned Cloud Storage object paths with `orchestune maintenance sync`. Add `--apply` to upload. A new batch gets its final UUID on apply. A pending batch keeps its original path across retries.
+
+Set both values in `orchestune.toml` in the repository root.
+
+```toml
+telemetry-bucket-uri = "gs://your-telemetry-bucket"
+telemetry-key-path = "../secrets/telemetry-service-account.json"
+```
+
+`ORCHESTUNE_TELEMETRY_BUCKET_URI` and `ORCHESTUNE_TELEMETRY_KEY_PATH` override the corresponding TOML values. Relative key paths resolve from the primary checkout. Use a dedicated Google service account with `roles/storage.objectCreator` on the target bucket, and keep its JSON key outside Git. Apply signs a service-account JWT and uploads via the Cloud Storage JSON API. Preview does not open the key or make network requests.
+
+Sync reads `events.jsonl`, its gzip archives, and applied `result.json` reports. Each line in the gzip payload has `schema_version: 1` and contains allowlisted metrics such as cycle timings, escalation and retry codes, completed task counts, and integration status and failure counts. Input logs, free-text reasons, Issue bodies, and credentials are excluded. Malformed input is skipped with a warning.
+
+Objects are grouped by the UTC date of the record.
+
+```text
+gs://<bucket>/telemetry/repo=<owner>__<repo>/dt=<YYYY-MM-DD>/<YYYYMMDDTHHMMSSZ>-<source>-<uuid>.jsonl.gz
+```
+
+The repository comes from the `origin` remote. The source defaults to `ci` in CI and `local` elsewhere. Set `ORCHESTUNE_TELEMETRY_SOURCE` to `vm`, `local`, or `ci` to override it.
+
+Sync keeps a checkpoint in `.orchestune/telemetry-sync/` per bucket and repository. It saves the pending batch before upload and uses a create-only request to replay it safely if a response is lost. Keep the checkpoint between runs, including in CI when successive jobs reuse the same inputs. Sync uses its own lock and leaves the dispatch ledgers unchanged.
+
+Exit code `0` covers preview, a successful upload, and a no-op when configuration is incomplete or no new records exist. A partially configured destination emits a warning. Exit code `1` signals an I/O or Google API failure. Exit code `2` signals invalid configuration, an invalid service-account key or checkpoint, or another sync holding the lock.
+
 ### Protected Resources (Never Deleted or Mutated)
 
 - **Exclusive locking**: If `.dispatch-loop.lock` or `run_state.lock` is held, maintenance refuses to run and exits with code `2`.
