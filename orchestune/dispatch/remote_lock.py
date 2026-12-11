@@ -542,7 +542,7 @@ def _default_utc_now() -> datetime:
 class DispatchLockSession:
     """Stateful remote lock lifecycle helper for single-run and loop dispatchers."""
 
-    def __init__(  # noqa: PLR0913 - public lock session configuration
+    def __init__(
         self,
         *,
         repository_root: Path | None,
@@ -550,8 +550,6 @@ class DispatchLockSession:
         mode: str,
         policy: str,
         scope: str = "parent",
-        check_queue_lock: bool = True,
-        holder_id: str | None = None,
         ttl_seconds: int = DEFAULT_DISPATCH_LOCK_TTL_SECONDS,
         remote: str = "origin",
         now_fn: Callable[[], datetime] = _default_utc_now,
@@ -562,8 +560,6 @@ class DispatchLockSession:
         self.mode = mode
         self.policy = policy
         self.scope = scope
-        self.check_queue_lock = check_queue_lock
-        self.holder_id = holder_id
         self.ttl_seconds = ttl_seconds
         self.remote = remote
         self.now_fn = now_fn
@@ -599,7 +595,7 @@ class DispatchLockSession:
                 queue_status.status, format_lock_error_detail(queue_status)
             )
 
-    def acquire(self) -> bool:
+    def acquire(self, *, check_queue_lock: bool = True) -> bool:
         """Acquire the remote lock when enabled; return False on local fallback."""
         if not self.use_remote_lock():
             return False
@@ -607,7 +603,7 @@ class DispatchLockSession:
         with self._op_lock:
             self.heartbeat_error = None
             now = self.now_fn()
-            if self.scope == "parent" and self.check_queue_lock:
+            if self.scope == "parent" and check_queue_lock:
                 self._ensure_no_conflicting_queue_lock(now)
             result = acquire_dispatch_lock(
                 self.repository_root,
@@ -615,7 +611,6 @@ class DispatchLockSession:
                 scope=self.scope,
                 mode=self.mode,
                 ttl_seconds=self.ttl_seconds,
-                holder_id=self.holder_id,
                 now=now,
                 remote=self.remote,
             )
@@ -624,7 +619,7 @@ class DispatchLockSession:
                 and result.record is not None
                 and result.commit_sha is not None
             ):
-                if self.scope == "parent" and self.check_queue_lock:
+                if self.scope == "parent" and check_queue_lock:
                     try:
                         self._ensure_no_conflicting_queue_lock(self.now_fn())
                     except DispatchLockError:

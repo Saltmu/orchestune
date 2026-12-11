@@ -753,7 +753,6 @@ def test_queue_lock_cas_lifecycle_and_parent_transitions(tmp_path: Path) -> None
         mode="loop",
         policy="required",
         ttl_seconds=600,
-        holder_id="queue-host",
         now_fn=lambda: t0,
     )
     assert queue_session.acquire() is True
@@ -768,7 +767,6 @@ def test_queue_lock_cas_lifecycle_and_parent_transitions(tmp_path: Path) -> None
         parent_issue_number=101,
         mode="single",
         policy="required",
-        holder_id="manual-host",
         now_fn=lambda: t0 + timedelta(seconds=10),
     )
     with pytest.raises(DispatchLockError) as exc_info:
@@ -786,11 +784,9 @@ def test_queue_lock_cas_lifecycle_and_parent_transitions(tmp_path: Path) -> None
         parent_issue_number=101,
         mode="loop",
         policy="required",
-        check_queue_lock=False,
-        holder_id="queue-host",
         now_fn=lambda: t0 + timedelta(seconds=20),
     )
-    assert parent_101.acquire() is True
+    assert parent_101.acquire(check_queue_lock=False) is True
     parent_101.release()
 
     # Transition to parent 102 while holding queue lock
@@ -802,11 +798,9 @@ def test_queue_lock_cas_lifecycle_and_parent_transitions(tmp_path: Path) -> None
         parent_issue_number=102,
         mode="loop",
         policy="required",
-        check_queue_lock=False,
-        holder_id="queue-host",
         now_fn=lambda: t0 + timedelta(seconds=30),
     )
-    assert parent_102.acquire() is True
+    assert parent_102.acquire(check_queue_lock=False) is True
     parent_102.release()
     queue_session.release()
 
@@ -847,7 +841,6 @@ def test_expired_queue_lock_allows_single_parent_and_takeover(tmp_path: Path) ->
         parent_issue_number=201,
         mode="single",
         policy="required",
-        holder_id="manual-host",
         now_fn=lambda: t_expired,
     )
     assert single_parent.acquire() is True
@@ -1052,7 +1045,6 @@ def test_parent_acquire_rolls_back_when_queue_lock_acquired_mid_flight(
         parent_issue_number=2199,
         mode="single",
         policy="required",
-        holder_id="manual-host",
         now_fn=lambda: t0 + timedelta(seconds=1),
     )
     with pytest.raises(DispatchLockError) as exc_info:
