@@ -15,14 +15,18 @@ from pathlib import Path
 
 from orchestune.claim.workspace import resolve_checkout_roots
 from orchestune.dispatch.remote_lock_contracts import (
+    _UNSET,
     DEFAULT_DISPATCH_LOCK_TTL_SECONDS,
     DISPATCH_LOCK_BLOB_FILENAME,
     DISPATCH_LOCK_SCHEMA_VERSION,
+    VALID_DISPATCH_LOCK_SCOPES,
     DispatchLockRecord,
     DispatchLockResult,
     DispatchLockStatus,
+    UnsetType,
     format_utc_iso8601,
     lock_ref_for_parent,
+    lock_ref_for_queue,
     require_aware_utc,
 )
 from orchestune.infra.git_cli import (
@@ -190,9 +194,32 @@ def _push_lock_record(
     return (push_status, commit_sha, detail)
 
 
+def _resolve_lock_ref(scope: str, parent_issue_number: int | None) -> str:
+    if scope not in VALID_DISPATCH_LOCK_SCOPES:
+        raise ValueError(
+            f"scope must be one of {sorted(VALID_DISPATCH_LOCK_SCOPES)}, got {scope!r}"
+        )
+    if scope == "queue":
+        return lock_ref_for_queue()
+    if parent_issue_number is None:
+        raise ValueError("parent_issue_number is required when scope='parent'")
+    return lock_ref_for_parent(parent_issue_number)
+
+
+def _lock_label(scope: str, parent_issue_number: int | None) -> str:
+    if scope == "queue":
+        return (
+            "queue"
+            if parent_issue_number is None
+            else f"queue-parent-{parent_issue_number}"
+        )
+    return f"parent-issue-{parent_issue_number}"
+
+
 def _build_candidate_record(
     *,
-    parent_issue_number: int,
+    parent_issue_number: int | None,
+    scope: str,
     mode: str,
     ttl_seconds: int,
     holder_id: str | None,
@@ -211,13 +238,15 @@ def _build_candidate_record(
         renewed_at=now_iso,
         expires_at=expires_iso,
         ttl_seconds=ttl_seconds,
+        scope=scope,
     )
 
 
 def acquire_dispatch_lock(
     repository_root: str | Path,
     *,
-    parent_issue_number: int,
+    parent_issue_number: int | None = None,
+    scope: str = "parent",
     mode: str,
     ttl_seconds: int = DEFAULT_DISPATCH_LOCK_TTL_SECONDS,
     holder_id: str | None = None,
@@ -227,9 +256,10 @@ def acquire_dispatch_lock(
 ) -> DispatchLockResult:
     """Atomically acquire or take over an expired Dispatcher remote lock."""
     current_now = require_aware_utc(now)
-    ref = lock_ref_for_parent(parent_issue_number)
+    ref = _resolve_lock_ref(scope, parent_issue_number)
     candidate = _build_candidate_record(
         parent_issue_number=parent_issue_number,
+        scope=scope,
         mode=mode,
         ttl_seconds=ttl_seconds,
         holder_id=holder_id,
@@ -278,7 +308,7 @@ def _push_acquire_candidate(
         ref=ref,
         record=candidate,
         expected_sha=expected_sha,
-        message=f"acquire dispatch-lock parent-issue-{candidate.parent_issue_number} {candidate.lock_id}",
+        message=f"acquire dispatch-lock {_lock_label(candidate.scope, candidate.parent_issue_number)} {candidate.lock_id}",
         remote=remote,
     )
     if push_status == "ok":
@@ -357,10 +387,11 @@ def renew_dispatch_lock(
     held_sha: str,
     now: datetime | None = None,
     remote: str = "origin",
+    parent_issue_number: int | None | UnsetType = _UNSET,
 ) -> DispatchLockResult:
     """Renew an existing Dispatcher remote lock only if `lock_id` and `held_sha` match."""
-    ref = lock_ref_for_parent(held_record.parent_issue_number)
-    updated = held_record.with_renewal(now=now)
+    ref = _resolve_lock_ref(held_record.scope, held_record.parent_issue_number)
+    updated = held_record.with_renewal(now=now, parent_issue_number=parent_issue_number)
     current_sha, current_record, error_result = _verify_held_lock(
         repository_root,
         ref,
@@ -376,7 +407,7 @@ def renew_dispatch_lock(
         ref=ref,
         record=updated,
         expected_sha=held_sha,
-        message=f"renew dispatch-lock parent-issue-{held_record.parent_issue_number} {held_record.lock_id}",
+        message=f"renew dispatch-lock {_lock_label(updated.scope, updated.parent_issue_number)} {held_record.lock_id}",
         remote=remote,
     )
     if push_status == "ok":
@@ -398,13 +429,14 @@ def renew_dispatch_lock(
 def release_dispatch_lock(
     repository_root: str | Path,
     *,
-    parent_issue_number: int,
+    parent_issue_number: int | None = None,
     lock_id: str,
     held_sha: str,
+    scope: str = "parent",
     remote: str = "origin",
 ) -> DispatchLockResult:
     """Release a Dispatcher remote lock only if `lock_id` and `held_sha` match."""
-    ref = lock_ref_for_parent(parent_issue_number)
+    ref = _resolve_lock_ref(scope, parent_issue_number)
     current_sha, current_record, error_result = _verify_held_lock(
         repository_root,
         ref,
@@ -444,6 +476,39 @@ def release_dispatch_lock(
     )
 
 
+def inspect_active_queue_lock(
+    repository_root: str | Path,
+    *,
+    now: datetime | None = None,
+    remote: str = "origin",
+) -> DispatchLockResult:
+    """Inspect `refs/orchestune/dispatch-locks/queue` without mutating it."""
+    current_now = require_aware_utc(now)
+    ref = lock_ref_for_queue()
+    current_sha, existing, read_error, error_detail = _read_remote_lock(
+        repository_root, ref, remote=remote
+    )
+    if read_error is not None:
+        return DispatchLockResult(
+            status=read_error, ref=ref, commit_sha=current_sha, detail=error_detail
+        )
+    if existing is None or existing.is_expired(now=current_now):
+        return DispatchLockResult(
+            status=DispatchLockStatus.ALREADY_ABSENT,
+            ref=ref,
+            commit_sha=current_sha,
+            record=existing,
+        )
+    return DispatchLockResult(
+        status=DispatchLockStatus.CONFLICT,
+        ref=ref,
+        commit_sha=current_sha,
+        record=existing,
+        detail=f"dispatch queue lock held by {existing.holder_id} until {existing.expires_at}",
+        remaining_seconds=existing.remaining_seconds(now=current_now),
+    )
+
+
 class DispatchLockError(RuntimeError):
     """Fail-closed error raised when a Dispatcher remote lock cannot be held."""
 
@@ -477,21 +542,28 @@ def _default_utc_now() -> datetime:
 class DispatchLockSession:
     """Stateful remote lock lifecycle helper for single-run and loop dispatchers."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - public lock session configuration
         self,
         *,
         repository_root: Path | None,
-        parent_issue_number: int,
+        parent_issue_number: int | None = None,
         mode: str,
         policy: str,
+        scope: str = "parent",
+        check_queue_lock: bool = True,
+        holder_id: str | None = None,
         ttl_seconds: int = DEFAULT_DISPATCH_LOCK_TTL_SECONDS,
         remote: str = "origin",
         now_fn: Callable[[], datetime] = _default_utc_now,
     ) -> None:
+        _resolve_lock_ref(scope, parent_issue_number)
         self.repository_root = repository_root
         self.parent_issue_number = parent_issue_number
         self.mode = mode
         self.policy = policy
+        self.scope = scope
+        self.check_queue_lock = check_queue_lock
+        self.holder_id = holder_id
         self.ttl_seconds = ttl_seconds
         self.remote = remote
         self.now_fn = now_fn
@@ -517,6 +589,16 @@ class DispatchLockSession:
             return True
         return has_remote
 
+    def _ensure_no_conflicting_queue_lock(self, now: datetime) -> None:
+        assert self.repository_root is not None
+        queue_status = inspect_active_queue_lock(
+            self.repository_root, now=now, remote=self.remote
+        )
+        if queue_status.status != DispatchLockStatus.ALREADY_ABSENT:
+            raise DispatchLockError(
+                queue_status.status, format_lock_error_detail(queue_status)
+            )
+
     def acquire(self) -> bool:
         """Acquire the remote lock when enabled; return False on local fallback."""
         if not self.use_remote_lock():
@@ -524,12 +606,17 @@ class DispatchLockSession:
         assert self.repository_root is not None
         with self._op_lock:
             self.heartbeat_error = None
+            now = self.now_fn()
+            if self.scope == "parent" and self.check_queue_lock:
+                self._ensure_no_conflicting_queue_lock(now)
             result = acquire_dispatch_lock(
                 self.repository_root,
                 parent_issue_number=self.parent_issue_number,
+                scope=self.scope,
                 mode=self.mode,
                 ttl_seconds=self.ttl_seconds,
-                now=self.now_fn(),
+                holder_id=self.holder_id,
+                now=now,
                 remote=self.remote,
             )
             if (
@@ -540,6 +627,33 @@ class DispatchLockSession:
                 self.held_record = result.record
                 self.held_sha = result.commit_sha
                 return True
+            raise DispatchLockError(result.status, format_lock_error_detail(result))
+
+    def update_active_parent(self, parent_issue_number: int | None) -> None:
+        """CAS-update the active parent issue recorded in a held queue lock."""
+        if self.scope != "queue":
+            raise ValueError("update_active_parent is only valid for scope='queue'")
+        with self._op_lock:
+            self.parent_issue_number = parent_issue_number
+            if self.held_record is None or self.held_sha is None:
+                return
+            assert self.repository_root is not None
+            result = renew_dispatch_lock(
+                self.repository_root,
+                held_record=self.held_record,
+                held_sha=self.held_sha,
+                now=self.now_fn(),
+                remote=self.remote,
+                parent_issue_number=parent_issue_number,
+            )
+            if (
+                result.status == DispatchLockStatus.RENEWED
+                and result.record is not None
+                and result.commit_sha is not None
+            ):
+                self.held_record = result.record
+                self.held_sha = result.commit_sha
+                return
             raise DispatchLockError(result.status, format_lock_error_detail(result))
 
     def renew_if_needed(self) -> None:
@@ -623,6 +737,7 @@ class DispatchLockSession:
                     parent_issue_number=self.parent_issue_number,
                     lock_id=self.held_record.lock_id,
                     held_sha=self.held_sha,
+                    scope=self.scope,
                     remote=self.remote,
                 )
                 if result.status not in (
