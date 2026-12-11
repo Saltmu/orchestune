@@ -17,6 +17,7 @@ from orchestune.claim.workspace import (
 )
 from orchestune.config_contracts import ConfigError
 from orchestune.config_schema import validate_toml_config
+from orchestune.forge import ForgeError
 from orchestune.infra.apply_mode import add_apply_switch
 from orchestune.infra.repository_config import find_and_load_config_file
 from orchestune.ledger.events_compaction import (
@@ -37,6 +38,11 @@ from orchestune.maintenance.prune import (
     PruneResult,
     PruneTarget,
     prune_runtime_artifacts,
+)
+from orchestune.maintenance.stats import (
+    collect_maintenance_stats,
+    format_stats_json,
+    format_stats_markdown,
 )
 
 
@@ -195,6 +201,26 @@ def _run_prune(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_stats(args: argparse.Namespace) -> int:
+    if args.days < 0:
+        raise ValueError("days must be >= 0")
+    paths = _resolve_paths()
+    report = collect_maintenance_stats(
+        repo_root=paths.primary_root,
+        events_log_path=paths.events_log_path,
+        archive_dir=paths.archive_dir,
+        report_dir=paths.report_dir,
+        days=args.days,
+        parent_issue=args.parent,
+        include_github=bool(args.include_github),
+    )
+    if args.format == "json":
+        print(format_stats_json(report))
+    else:
+        print(format_stats_markdown(report))
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="orchestune maintenance",
@@ -224,6 +250,14 @@ def _build_parser() -> argparse.ArgumentParser:
     prune_p.add_argument("--keep-latest", type=int, default=5)
     prune_p.add_argument("--json", action="store_true", default=False)
     add_apply_switch(prune_p, help="delete eligible artifacts (preview by default)")
+
+    stats_p = sub.add_parser(
+        "stats", help="Aggregate offline (and optional GitHub) telemetry stats"
+    )
+    stats_p.add_argument("-p", "--parent", type=int, default=None)
+    stats_p.add_argument("--days", type=int, default=14)
+    stats_p.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    stats_p.add_argument("--include-github", action="store_true", default=False)
     return parser
 
 
@@ -236,6 +270,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_compact(args)
         if args.subcommand == "prune":
             return _run_prune(args)
+        if args.subcommand == "stats":
+            return _run_stats(args)
         return 2
     except (
         EventsCompactionLockError,
@@ -250,6 +286,7 @@ def main(argv: list[str] | None = None) -> int:
         EventsCompactionError,
         RunStateCompactionError,
         MaintenancePruneError,
+        ForgeError,
         OSError,
     ) as exc:
         print(f"maintenance failed: {exc}", file=sys.stderr)

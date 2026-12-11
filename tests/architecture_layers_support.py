@@ -65,6 +65,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "integrator.types",
             "maintenance",
             "maintenance.prune",
+            "maintenance.stats",
             "provisioning.flow",
             "replan.apply",
             "remediation.apply",

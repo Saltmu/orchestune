@@ -430,6 +430,7 @@ def test_orchestune_cli_dispatches_maintenance_help(
     out = capsys.readouterr().out
     assert "compact" in out
     assert "prune" in out
+    assert "stats" in out
 
 
 def test_maintenance_boundaries_and_plain_output(
@@ -548,3 +549,50 @@ def test_maintenance_cli_resolves_shared_paths_against_primary_checkout(
         primary_log.resolve()
     ]
     assert not primary_log.exists()
+
+
+def test_maintenance_stats_cli_json_markdown_and_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from orchestune.maintenance.cli import main
+
+    repo = _init_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    now_epoch = datetime.now(UTC).timestamp()
+    (repo / "events.jsonl").write_text(
+        json.dumps(
+            {
+                "timestamp": now_epoch - 60,
+                "parent_issue": 2268,
+                "blocked_escalations": [
+                    {
+                        "issue_number": 10,
+                        "action": "completed_no_commits",
+                        "reason_code": "empty_commits",
+                    }
+                ],
+                "timings": {
+                    "collection_status": "complete",
+                    "elapsed_seconds": 5.0,
+                    "lock_hold_seconds": 1.0,
+                    "phases": {"scheduling": {"seconds": 0.5, "count": 1}},
+                    "gh": {"calls": 3, "seconds": 0.2},
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    assert main(["stats", "--days", "-1"]) == 2
+
+    assert main(["stats", "--format", "json", "-p", "2268"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["window"]["parent_issue"] == 2268
+    assert payload["blocked_human_review_top5"][0]["category"] == "empty_commits"
+    assert payload["cycle_latency"]["elapsed_seconds"]["p50"] == 5.0
+
+    assert main(["stats", "--format", "markdown"]) == 0
+    md = capsys.readouterr().out
+    assert "# Orchestune Maintenance Stats" in md
+    assert "empty_commits" in md

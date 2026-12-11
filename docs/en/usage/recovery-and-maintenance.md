@@ -2,7 +2,7 @@
 
 [English](recovery-and-maintenance.md) | [日本語](../../ja/usage/recovery-and-maintenance.md)
 
-Detailed reference for `orchestune recover` and `orchestune maintenance` (`compact` / `prune`). Back to [Usage & Command Reference](../usage.md).
+Detailed reference for `orchestune recover` and `orchestune maintenance` (`compact` / `prune` / `stats`). Back to [Usage & Command Reference](../usage.md).
 
 ---
 
@@ -156,6 +156,9 @@ orchestune maintenance compact [--target all|events|run-state] [--keep-days 14] 
 
 # Preview or apply pruning of old reports, tmp directories, and logs
 orchestune maintenance prune [--target all|reports|tmp|logs] [--keep-days 14] [--keep-latest 5] [--json] [--apply]
+
+# Aggregate offline telemetry stats (and optionally enrich from GitHub)
+orchestune maintenance stats [-p PARENT] [--days 14] [--format markdown|json] [--include-github]
 ```
 
 ### `orchestune maintenance compact` Options
@@ -180,6 +183,18 @@ orchestune maintenance prune [--target all|reports|tmp|logs] [--keep-days 14] [-
 | `--keep-latest` | `5` | Latest report entries always kept per parent Issue (integer `>= 1`). |
 | `--json` | disabled | Emit machine-readable JSON output. |
 | `--apply` | disabled | Delete eligible artifacts (preview only when omitted). |
+
+### `orchestune maintenance stats` Options
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `-p`, `--parent` | none | Filter `events.jsonl`, archives, dispatch reports, and GitHub sub-issues by parent Issue number. |
+| `--days` | `14` | Lookback window in days (`0` includes all history). |
+| `--format` | `markdown` | Output format (`markdown` or `json`). |
+| `--include-github` | disabled | Query GitHub for sub-issue `blocked-human-review` comments (`blocked_report.py`) and PR completion metrics. |
+
+- By default `orchestune maintenance stats` runs completely offline against `events.jsonl`, `.orchestune/archives/*.jsonl.gz`, and `.orchestune/reports/dispatch/parent-*/**/result.json`, safely skipping or annotating legacy/partial records.
+- Output sections: `window`, `blocked_human_review_top5`, `integrator_retry_breakdown`, `cycle_latency` (`elapsed_seconds` / `lock_hold_seconds` / `gh_calls` p50 & p95 and phase duration ranking), and `completion_metrics` (`null` with an explanatory note when data is insufficient).
 
 ### Protected Resources (Never Deleted or Mutated)
 
