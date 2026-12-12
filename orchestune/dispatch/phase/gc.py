@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
+from orchestune.claim.adopt_pr import duplicate_marker
 from orchestune.claim.lease_contracts import LeaseOpStatus, RemoteLeaseEntry
 from orchestune.claim.remote_lease import list_remote_leases, release_remote_lease
 from orchestune.claim.workspace import resolve_claim_workspace
@@ -75,6 +76,7 @@ from orchestune.labels import StatusLabel
 from orchestune.ledger.run_state import ActiveWorktree, RunState
 from orchestune.ledger.status_labels import transition_status_label
 from orchestune.models import IssueRecord, PrRecord
+from orchestune.pr_link_notice import pr_matches_issue
 from orchestune.task_metadata import TaskMetadata
 
 
@@ -485,7 +487,7 @@ def _has_recent_open_pr_activity(
     ttl_seconds: int,
 ) -> bool:
     for pr in open_prs:
-        if issue_number not in pr.closes_issue_numbers:
+        if not pr_matches_issue(pr, issue_number):
             continue
         activity_dt = _pr_activity_timestamp(pr, repo_root)
         if activity_dt is None:
@@ -570,9 +572,7 @@ def _recover_in_progress_issue_after_release(
         and callable(getattr(forge, "remove_label", None))
     ):
         return None
-    matching_prs = [
-        pr for pr in prs if entry.record.issue_number in pr.closes_issue_numbers
-    ]
+    matching_prs = [pr for pr in prs if pr_matches_issue(pr, entry.record.issue_number)]
     can_comment = callable(getattr(forge, "add_comment", None))
     try:
         if matching_prs:
@@ -584,9 +584,10 @@ def _recover_in_progress_issue_after_release(
                 (StatusLabel.IN_PROGRESS.value,),
             )
             if can_comment:
+                marker_line = f"{duplicate_marker(pr_ref)}\n" if pr_ref.head_sha else ""
                 forge.add_comment(
                     issue.number,
-                    f"失効したリモートリースを回収しました（`claim_id={entry.record.claim_id}`, `worker_id={entry.record.worker_id}`, `expires_at={entry.record.expires_at}`）。\n\n"
+                    f"{marker_line}失効したリモートリースを回収しました（`claim_id={entry.record.claim_id}`, `worker_id={entry.record.worker_id}`, `expires_at={entry.record.expires_at}`）。\n\n"
                     f"未マージの open PR #{pr_ref.number} が存在するため、`status:blocked-human-review` へ遷移しました。"
                     "引き継ぐ場合は内容を確認のうえ以下を実行してください:\n"
                     f"`orchestune agent claim {issue.number} --apply --adopt-pr {pr_ref.number}`",

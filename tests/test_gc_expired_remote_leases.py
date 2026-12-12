@@ -415,3 +415,83 @@ def test_gc_service_remote_lease_items_reflects_requeue_action(
     assert items[0].issue_number == 707
     assert items[0].action == "requeued"
     assert items[0].reason == "requeued"
+
+
+def test_parent_targeted_open_pr_without_closes_refs_is_matched_for_activity_and_escalation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from orchestune.claim.adopt_pr import duplicate_marker
+
+    now_dt = datetime(2026, 12, 12, 3, 0, 0, tzinfo=UTC)
+    entry_active = _make_entry(708, now_dt=now_dt, lease_duration_seconds=3600)
+    entry_stale = _make_entry(709, now_dt=now_dt, lease_duration_seconds=3600)
+    issues = {
+        708: IssueRecord(
+            number=708,
+            title="Task 708",
+            body="",
+            state="OPEN",
+            labels=(StatusLabel.IN_PROGRESS.value,),
+            created_at=_iso(now_dt - timedelta(hours=3)),
+        ),
+        709: IssueRecord(
+            number=709,
+            title="Task 709",
+            body="",
+            state="OPEN",
+            labels=(StatusLabel.IN_PROGRESS.value,),
+            created_at=_iso(now_dt - timedelta(hours=3)),
+        ),
+    }
+    pr_active = PrRecord(
+        number=2708,
+        head_ref="task/issue-708-parent-pr",
+        changed_files=(),
+        created_at=_iso(now_dt - timedelta(seconds=600)),
+        closes_issue_numbers=(),
+        base_ref="parent/issue-2088",
+        state="OPEN",
+        title="Parent PR 708",
+        head_sha="c" * 40,
+    )
+    pr_stale = PrRecord(
+        number=2709,
+        head_ref="task/issue-709-parent-pr",
+        changed_files=(),
+        created_at=_iso(now_dt - timedelta(seconds=5000)),
+        closes_issue_numbers=(),
+        base_ref="parent/issue-2088",
+        state="OPEN",
+        title="Parent PR 709",
+        head_sha="d" * 40,
+    )
+    forge = _RecordingForge(issues, open_prs=(pr_active, pr_stale))
+
+    monkeypatch.setattr(gc_phase_mod, "has_origin_remote", lambda _r: True)
+    monkeypatch.setattr(
+        gc_phase_mod, "list_remote_leases", lambda _r: (entry_active, entry_stale)
+    )
+    monkeypatch.setattr(
+        gc_phase_mod,
+        "_pr_activity_timestamp",
+        lambda pr, _root: gc_phase_mod._parse_iso_utc(pr.created_at),
+    )
+    monkeypatch.setattr(
+        gc_phase_mod,
+        "release_remote_lease",
+        lambda _r, *, issue_number, **_kw: LeaseOperationResult(
+            status=LeaseOpStatus.RELEASED, ref=lease_ref_for_issue(issue_number)
+        ),
+    )
+
+    results = gc_phase_mod.collect_expired_remote_leases(
+        tmp_path, forge, (pr_active, pr_stale), apply=True, now=now_dt.timestamp()
+    )
+
+    assert [r["issue_number"] for r in results] == [709]
+    assert results[0]["requeue_action"] == "blocked_human_review"
+    assert StatusLabel.BLOCKED_HUMAN_REVIEW.value in forge.issues[709].labels
+    assert forge.issues[708].labels == (StatusLabel.IN_PROGRESS.value,)
+    assert len(forge.comments) == 1
+    assert duplicate_marker(pr_stale) in forge.comments[0][1]
+    assert "--adopt-pr 2709" in forge.comments[0][1]
