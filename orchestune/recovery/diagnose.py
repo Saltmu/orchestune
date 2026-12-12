@@ -59,6 +59,7 @@ class RecoveryObservation:
     completion_id: str | None
     completion_handoff_ready: bool
     blocked_handoff_ready: bool
+    done_handoff_ready: bool
     completion_pending: bool
     existing_release_receipt_key: str | None
     worktree_path: str | None
@@ -79,6 +80,7 @@ class RecoveryObservation:
     remote_check_error: str | None = None
     active_key: str | None = None
     has_restart_receipt: bool = False
+    existing_release_receipt_external_linked: bool = False
     active: ActiveWorktree | None = field(default=None, repr=False, compare=False)
 
     def to_diagnostics(self) -> dict[str, Any]:
@@ -98,6 +100,10 @@ class RecoveryObservation:
             "completion_id": self.completion_id,
             "completion_stage": self.completion_stage,
             "blocked_handoff_ready": self.blocked_handoff_ready,
+            "done_handoff_ready": self.done_handoff_ready,
+            "existing_release_receipt_external_linked": (
+                self.existing_release_receipt_external_linked
+            ),
             "completion_pending": self.completion_pending,
             "issue_state": self.issue_state,
             "issue_labels": list(self.issue_labels),
@@ -140,6 +146,20 @@ def _find_release_receipt_key(
         ):
             return key
     return None
+
+
+def _release_receipt_external_linked(state: RunState, key: str | None) -> bool:
+    """True when the release receipt belongs to an external-stop confirmation.
+
+    Such receipts replay through external recovery
+    (already_external_stop_confirmed_*), unlike plain local releases.
+    """
+    if key is None:
+        return False
+    value = state.recovery_receipts.get(key)
+    return (
+        isinstance(value, ReleaseReceipt) and value.confirmation_receipt_key is not None
+    )
 
 
 def _list_local_task_branches(
@@ -250,6 +270,7 @@ class _ActiveSnapshot:
     completion_id: str | None = None
     completion_handoff_ready: bool = False
     blocked_handoff_ready: bool = False
+    done_handoff_ready: bool = False
     completion_pending: bool = False
     worktree_path: str | None = None
     worktree_exists: bool = False
@@ -309,6 +330,14 @@ def _has_restart_receipt(
     )
 
 
+def _handoff_readiness(state: RunState, active: ActiveWorktree) -> tuple[bool, bool]:
+    """(blocked, done) handed-off readiness for the active completion."""
+    if not completion_handoff_matches_active(state, active):
+        return False, False
+    result = active.completion.completion_result
+    return result == "blocked", result == "done"
+
+
 def _observe_active_worktree(
     active: ActiveWorktree,
     issue_number: int,
@@ -318,10 +347,7 @@ def _observe_active_worktree(
     base_pending: bool,
 ) -> _ActiveSnapshot:
     claim_id, pid = active.claim.claim_id, active.launch.pid
-    blocked_ready = bool(
-        active.completion.completion_result == "blocked"
-        and completion_handoff_matches_active(state, active)
-    )
+    blocked_ready, done_ready = _handoff_readiness(state, active)
     pending = not blocked_ready and bool(
         base_pending
         or has_completion_reservation(active)
@@ -349,6 +375,7 @@ def _observe_active_worktree(
         completion_id=active.completion.completion_id,
         completion_handoff_ready=bool(active.completion.completion_handoff_ready),
         blocked_handoff_ready=blocked_ready,
+        done_handoff_ready=done_ready,
         completion_pending=pending,
         worktree_path=active.core.worktree_path,
         worktree_exists=wt_exists,
@@ -374,6 +401,31 @@ def _observe_inactive_branches(
     return local_br, remote_br, remote_err
 
 
+def _observe_release_receipt(
+    state: RunState,
+    workspace: ClaimWorkspace,
+    issue_number: int,
+    active: ActiveWorktree | None,
+) -> tuple[str | None, bool]:
+    if active is not None:
+        return None, False
+    key = _find_release_receipt_key(state, workspace, issue_number)
+    return key, _release_receipt_external_linked(state, key)
+
+
+def _find_active_match(
+    state: RunState, issue_number: int
+) -> tuple[str | None, ActiveWorktree | None, bool]:
+    matches = [
+        (k, a)
+        for k, a in state.active_worktrees.items()
+        if a.core.issue_number == issue_number
+    ]
+    if len(matches) == 1:
+        return matches[0][0], matches[0][1], False
+    return None, None, len(matches) > 1
+
+
 def observe_recovery(
     issue_number: int,
     state: RunState,
@@ -381,13 +433,7 @@ def observe_recovery(
     cwd: Path,
     forge: Forge | None = None,
 ) -> RecoveryObservation:
-    matches = [
-        (k, a)
-        for k, a in state.active_worktrees.items()
-        if a.core.issue_number == issue_number
-    ]
-    ambiguous = len(matches) > 1
-    active_key, active = matches[0] if len(matches) == 1 else (None, None)
+    active_key, active, ambiguous = _find_active_match(state, issue_number)
     base_pending = completion_mutation_blocked(
         state, issue_number
     ) or has_pending_journal_entry(state, issue_number)
@@ -404,13 +450,15 @@ def observe_recovery(
     i_state, i_labels, open_prs, passed_pr, forge_ok, forge_err = _observe_forge(
         forge, issue_number, active is not None
     )
+    release_receipt_key, receipt_external_linked = _observe_release_receipt(
+        state, workspace, issue_number, active
+    )
     return RecoveryObservation(
         issue_number=issue_number,
         has_active_claim=active is not None,
         ambiguous_active=ambiguous,
-        existing_release_receipt_key=None
-        if active is not None
-        else _find_release_receipt_key(state, workspace, issue_number),
+        existing_release_receipt_key=release_receipt_key,
+        existing_release_receipt_external_linked=receipt_external_linked,
         local_task_branches=local_br,
         remote_task_branches=remote_br,
         issue_state=i_state,
@@ -459,13 +507,33 @@ def _plan_external(
             diagnostics=diag,
         )
     if not obs.has_active_claim and request.confirm_external_stopped:
+        return _plan_inactive_confirm(obs, request, diag)
+    return None
+
+
+def _plan_inactive_confirm(
+    obs: RecoveryObservation, request: RecoveryRequest, diag: dict[str, Any]
+) -> RecoveryPlan:
+    if (
+        obs.existing_release_receipt_key is not None
+        and not obs.existing_release_receipt_external_linked
+    ):
+        # A plain local release (e.g. the handed-off done escape hatch)
+        # already finished; retrying the confirming command stays
+        # idempotent instead of failing external confirmation lookup.
         return RecoveryPlan(
-            action="recover_external",
-            reason=request.reason or "external execution confirmed stopped by operator",
-            summary="Check saved external stop confirmation.",
+            action="already_released",
+            reason="saved release receipt",
+            summary="Claim was already released (idempotent).",
+            receipt_key=obs.existing_release_receipt_key,
             diagnostics=diag,
         )
-    return None
+    return RecoveryPlan(
+        action="recover_external",
+        reason=request.reason or "external execution confirmed stopped by operator",
+        summary="Check saved external stop confirmation.",
+        diagnostics=diag,
+    )
 
 
 def _plan_external_or_pending(
@@ -501,6 +569,9 @@ def _plan_external_or_pending(
             diagnostics=diag,
         )
     if obs.completion_pending:
+        done_handoff = _plan_done_handoff_release(obs, request, diag)
+        if done_handoff is not None:
+            return done_handoff
         detail = (
             f"completion stage '{obs.completion_stage or 'pending'}' is in progress"
         )
@@ -511,6 +582,64 @@ def _plan_external_or_pending(
             diagnostics=diag,
         )
     return None
+
+
+def _plan_done_handoff_release(
+    obs: RecoveryObservation, request: RecoveryRequest, diag: dict[str, Any]
+) -> RecoveryPlan | None:
+    """Operator escape hatch for a handed-off done reservation GC cannot
+    finalize (e.g. merge unverifiable because the work landed via another PR).
+
+    Fail-closed: only when the completion is handed off as done, the issue is
+    already terminal (CLOSED or status:done), and the worktree is absent, so
+    nothing remains for GC to protect. The operator must still assert the
+    stop explicitly with --confirm-external-stopped (#2381).
+    """
+    issue = obs.issue_number
+    terminal = (obs.issue_state or "").upper() == "CLOSED" or (
+        StatusLabel.DONE.value in obs.issue_labels
+    )
+    if not (
+        obs.has_active_claim
+        and obs.done_handoff_ready
+        and terminal
+        and not obs.worktree_exists
+        and request.to == "auto"
+    ):
+        return None
+    if not request.confirm_external_stopped:
+        return RecoveryPlan(
+            action="confirm_external_stopped",
+            reason=(
+                "handed-off done reservation cannot be finalized by GC; "
+                "explicit operator confirmation required to release it"
+            ),
+            summary=(
+                "Issue is terminal and worktree is absent, but the handed-off "
+                "done reservation still blocks claims; confirm to release it."
+            ),
+            next_command=(
+                f"orchestune recover --issue {issue} "
+                "--confirm-external-stopped --apply"
+            ),
+            requires_confirm_external_stopped=True,
+            claim_id=obs.claim_id,
+            diagnostics=diag,
+        )
+    return RecoveryPlan(
+        action="release_claim",
+        reason=request.reason
+        or "release handed-off done reservation GC cannot finalize (operator confirmed)",
+        summary=(
+            "Release handed-off done reservation from ledger; "
+            "issue already terminal, worktree absent."
+        ),
+        next_command=(
+            f"orchestune recover --issue {issue} " "--confirm-external-stopped --apply"
+        ),
+        claim_id=obs.claim_id,
+        diagnostics=diag,
+    )
 
 
 def plan_recovery(obs: RecoveryObservation, request: RecoveryRequest) -> RecoveryPlan:
