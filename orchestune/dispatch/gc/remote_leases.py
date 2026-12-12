@@ -380,7 +380,10 @@ def reconcile_pending_lease_recoveries(
             repo_root, issue_number, mapping[issue_number], forge, prs, apply=apply
         )
         if reload_map:
-            mapping = load_pending_lease_recoveries(repo_root)
+            reloaded = load_pending_lease_recoveries(repo_root)
+            if issue_number in reloaded:
+                mapping[issue_number] = reloaded[issue_number]
+                changed = True
         if drop:
             mapping.pop(issue_number, None)
             changed = True
