@@ -64,7 +64,8 @@ else { Write-Warning 'report not created' }
 
 | オプション | デフォルト値 | 説明 |
 | :--- | :--- | :--- |
-| `--parent-issue <int>` / `-p <int>` | - | 開発対象をまとめている親の GitHub Issue 番号を指定。未指定時は現在のGitブランチ名（`parent/issue-<N>`）から推論されます。どちらからも特定できない場合は起動エラーとなります。起票される子Issueがすべてこの親Issueに紐付けられます。 |
+| `--parent-issue <int>` / `-p <int>` | - | 開発対象をまとめている親の GitHub Issue 番号を指定。`--parents` とは併用できません。双方未指定時は現在ブランチが `parent/issue-<N>` なら単一親推論、それ以外なら自動 EPIC キューモードになります。 |
+| `--parents <n1,n2,...>` | - | カンマ区切りの親 EPIC Issue 番号リストを指定し、明示キューモードで厳密に直列実行します。`-p` / `--parent-issue` とは併用できません。 |
 | `--apply` | `False` | 実際にタスク割り当てやGitブランチ作成を実行するか、プレビュー（ドライラン）のみにするかを選択。 |
 | `--dispatch-target {local,cloud-routine,codex-cloud,claude-cli,agy-cli,codex-cli,grok-cli,auto}` | 自動選択（非CI: `auto` / GitHub Actions: `cloud-routine`） | エージェントの起動先。未指定時は設定ファイルの値、または実行環境（`GITHUB_ACTIONS`環境変数）から自動選択されます。`auto`はPATH上のローカルCLIを検出します。`local`は後方互換のダミー起動（no-op、テスト・dry-run用途）になります。 |
 | `--max-concurrent <int>` | `2` (設定ファイル未指定時) | 同時に実行（起動）できるサブタスクエージェントの最大数。設定ファイルの値よりもCLI引数が優先されます。 |
@@ -74,6 +75,45 @@ else { Write-Warning 'report not created' }
 | `--semantic-review-mode {required,advisory,off}` | - | 統合PRの第2層セマンティックレビューモード（`required`、`advisory`、または `off`）。未指定時は設定ファイル（`semantic-review-mode`）または環境変数（`ORCHESTUNE_SEMANTIC_REVIEW_MODE`）、既定値は `required`。`off` でスキップ。[§2.5](#25-子レビュー証跡ゲートと第2層セマンティックレビューゲート)を参照。 |
 | `--force-integration-review` | - | 単一タスクFast-Pathをバイパスし、子タスク1件の場合でも統合PRセマンティックレビュー（第2層）を強制実行するフラグ。 |
 | `--allow-unsafe-agent-execution` | `False` | ローカルCLI（`claude-cli`、`agy-cli`、`codex-cli`、`grok-cli`、および `auto` がローカルCLIを検出した場合を含む）に対する承認・サンドボックスのバイパス（完全権限実行）を明示的に許可するフラグ。`--apply` で起動するときに必要です。プレビューはフラグなしでも成功し、エージェントは起動しません。フラグ未指定のプレビューは、apply にはこのフラグが必要だと警告します。プレビューの成功は、その後の apply の許可や成功を保証しません。安全のためCLI引数でのみ指定可能（設定ファイルでの指定は禁止）です。`--apply` で未指定の場合は設定エラーで拒否され（Fail-Closed）、選択理由と代替ターゲットが通知されます。 |
+
+### EPIC キューモード（単一親・`--parents`・自動キュー）
+
+`orchestune dispatch` は、以下の優先順位で親ターゲットと実行モードを解決します：
+
+1. **`-p <N>` と `--parents` を同時指定**: 設定エラー（終了コード `2`）で停止します。
+2. **`-p <N>` / `--parent-issue <N>` 指定あり**: `#N` に対する単一親モードで実行します。
+3. **`--parents <n1,n2,...>` 指定あり**: 明示 EPIC キューモードで、未クローズの親 EPIC を厳密に直列消化します。
+4. **双方未指定かつ現在ブランチが `parent/issue-<N>`**: `#N` の単一親モードで実行します（従来のブランチ推論が自動キューより優先されます）。
+5. **双方未指定かつ `main` や detached HEAD など上記以外のブランチ**: 自動 EPIC キューモードで実行します。
+
+#### 自動キュー探索・ログ・`--stop-at-final-pr` 連携
+
+- **探索順序**: まず `orchestune:epic` ラベル付きの OPEN Issue を 1 リクエストで取得し、0 件のときのみ本文マーカー検索へフォールバックします。候補は `priority:high` > `priority:medium` > `priority:low`（未設定時は `medium`）、同順位は Issue 番号昇順で並び替え、OPEN な `blocked_by` 依存先や保留ラベル（`status:blocked-human-review`、`status:external-lock`、`status:manual-merge-required`）を持つ EPIC はスキップします。
+- **ドライラン（`--apply` なし）**: 自動発見された先頭 EPIC 1 件について `[orchestune:queue] auto_selected=#<N>` を表示してドライランを実行します（OPEN な EPIC が 0 件のときは `[orchestune:queue] auto_queue_empty exit_code=0` を出力して終了コード `0` で終了します）。
+- **単発実行と `--loop`**: `--loop` なしでは先頭 1 件に対して 1 サイクルのみ実行して終了します。`--loop` 指定時は、実行中の EPIC が `parent_closed` / `already_closed` で完了するたびに `git fetch origin main` を実行したうえで再度 `discover_next_open_epic` を呼び出し、ループ中に新規起票・優先度変更・`blocked_by` 解消された EPIC を動的に反映します。
+- **`--stop-at-final-pr` との組み合わせ**: 統合 PR が作成済み（`final_pr_ready`）になった時点で停止します。後続の実行可能 EPIC がなければ終了コード `0`、後続 EPIC が残っている場合は最終 PR のマージを促すため終了コード `3`（`HUMAN_INTERVENTION_REQUIRED`）で終了します。
+- **`[orchestune:queue]` ログ**:
+  - `[orchestune:queue] auto_selected=#<N>` — 自動探索で選択された先頭 EPIC
+  - `[orchestune:queue] auto_queue_empty exit_code=0` — 実行可能な OPEN EPIC が 0 件
+  - `[orchestune:queue] skipped=#<N> reason=<already_closed|blocked_by_open|hold_label>` — スキップされた EPIC と理由
+  - `[orchestune:queue] active=#<N> (1/<M>) remaining=[...]` — 実行中の EPIC と残りの実行可能キュー
+  - `[orchestune:queue] completed=#<N> -> next=#<M>` / `rediscovering` — 次 EPIC への遷移
+
+#### キューリモート排他ロックと Cloud Run Jobs 無人運用
+
+`--apply` 実行時、`--parents` 明示キューおよび自動キューはキュー全体のリモート排他ロック（`refs/orchestune/dispatch-locks/queue`）を取得してアクティブな親 EPIC 番号を記録します（`dispatch-remote-lock = "auto"` かつ `origin` 不在時のみローカル `.dispatch-queue.lock` へフォールバック）。ドライラン時はロックを取得しません。
+
+Cloud Run Jobs 等で `-p` を毎回書き換えずに無人運用する例：
+
+```bash
+# 定期ジョブ1回あたり1サイクル実行（最優先のアンブロック済み EPIC を1件進める）
+orchestune dispatch --apply --allow-unsafe-agent-execution
+
+# あるいはキューが空・上限・人手介入待ちになるまで連続ループ実行
+orchestune dispatch --apply --loop --allow-unsafe-agent-execution
+```
+
+複数ジョブの同時起動を防ぐため、`orchestune.toml` で `dispatch-remote-lock = "required"` を設定してください（競合時は終了コード `2` で Fail-Closed 停止します）。
 
 ### ローカル継続運転（`--loop`）
 
@@ -111,10 +151,10 @@ orchestune dispatch --apply -p <N> --loop
 
 | 終了コード | 意味 |
 | :--- | :--- |
-| `0` | 親 Issue 完了（`parent_closed` / `already_closed`、`--stop-at-final-pr` 指定時は `final_pr_ready` でも終了） |
+| `0` | 親 Issue 完了（`parent_closed` / `already_closed`、後続なし時の `--stop-at-final-pr` による `final_pr_ready`、または自動キュー空時の `auto_queue_empty`） |
 | `1` | 認証エラー（`ForgeAuthError` で即停止）または連続エラー上限到達（`--max-consecutive-errors`） |
-| `2` | 設定・引数不正、親 Issue 以外の指定（子 Issue・子 0 件の単独 Issue・存在しない Issue）、リモート排他ロック（`refs/orchestune/dispatch-locks/parent-issue-{N}`）の競合・通信失敗・権限不足（`DENIED` / `FAILED`）・破損ペイロード（`CORRUPT`）・renew 時の他者奪取検知（`OWNER_MISMATCH` / `ALREADY_ABSENT`、Fail-Closed）、またはローカル `.dispatch-loop.lock` 競合（リモートロック無効／`origin` なし環境で同一リポジトリの別 `--loop` が稼働中） |
-| `3` | 人間介入待ち（`final_pr_conflict` / `unsafe_final_pr` / 子 Issue 0 件 / 進行可能・稼働中タスク 0 件で介入待ちのみ） |
+| `2` | 設定・引数不正、親 Issue 以外の指定（子 Issue・子 0 件の単独 Issue・存在しない Issue）、リモート排他ロック（`refs/orchestune/dispatch-locks/parent-issue-{N}` または `refs/orchestune/dispatch-locks/queue`）の競合・通信失敗・権限不足（`DENIED` / `FAILED`）・破損ペイロード（`CORRUPT`）・renew 時の他者奪取検知（`OWNER_MISMATCH` / `ALREADY_ABSENT`、Fail-Closed）、またはローカル `.dispatch-loop.lock` / `.dispatch-queue.lock` 競合 |
+| `3` | 人間介入待ち（`final_pr_conflict` / `unsafe_final_pr` / 子 Issue 0 件 / 進行可能・稼働中タスク 0 件で介入待ちのみ / 自動キューで全 OPEN EPIC がブロック中 / 後続 EPIC ありで `--stop-at-final-pr` 停止） |
 | `4` | 上限到達（`--max-cycles` または `--max-duration-seconds`、クールダウン解除時刻が期限超過する場合を含む） |
 | `130` | `SIGINT` / `SIGTERM`（Windows は `SIGBREAK`）1 回目による安全停止（2 回目で `KeyboardInterrupt` 強制停止） |
 
@@ -177,7 +217,7 @@ dry-run dispatchを使って各ターゲットの解決結果を確認します�
 | `usage-limit-reset-grace-seconds` | `30` | 確定したリセット時刻に加える猶予秒数。この後にタスクを再投入します。 |
 | `usage-limit-timezone` | `None` | `resets 1pm` のような壁時計表記を解釈するIANAタイムゾーン（例: `Asia/Tokyo`）。未指定の場合、この表記はUTCとは解釈せず「リセット不明」としてバックオフを適用します。オフセット付き時刻があれば常にそれを優先します。上限が有効な間は、同じ台帳の `claude-cli` タスクを新規に起動せず、他のtargetには影響しません。 |
 | `zombie-gc` | `true` | ゾンビプロセスの検出・回収を有効にするフラグ。 |
-| `dispatch-remote-lock` | `"auto"` | Git ref CAS（`refs/orchestune/dispatch-locks/parent-issue-{N}`）による Dispatcher リモート排他ロックのモード（`"auto"` \| `"required"` \| `"off"`）。`"auto"` は `origin` がある場合にリモートロックを使用し、`origin` なしの環境のみローカル `.dispatch-loop.lock` へフォールバックします。`"required"` はリモートロックを必須化し（Cloud Run Jobs / GitHub Actions 推奨）、`origin` 欠落やリモート障害時は終了コード `2` で Fail-Closed 停止します。`"off"` はリモートロックを無効化し `.dispatch-loop.lock` のみを使用します。dry-run（`--apply` なし）時は取得しません。 |
+| `dispatch-remote-lock` | `"auto"` | Git ref CAS（`refs/orchestune/dispatch-locks/parent-issue-{N}`、`--parents`／自動キュー時は `refs/orchestune/dispatch-locks/queue`）による Dispatcher リモート排他ロックのモード（`"auto"` \| `"required"` \| `"off"`）。`"auto"` は `origin` がある場合にリモートロックを使用し、`origin` なしの環境のみローカル `.dispatch-loop.lock` へフォールバックします。`"required"` はリモートロックを必須化し（Cloud Run Jobs / GitHub Actions 推奨）、`origin` 欠落やリモート障害時は終了コード `2` で Fail-Closed 停止します。`"off"` はリモートロックを無効化し `.dispatch-loop.lock` のみを使用します。dry-run（`--apply` なし）時は取得しません。 |
 | `dispatch-lock-ttl-seconds` | `900` | Dispatcher リモート排他ロックの TTL（60 以上の整数、秒）。残り TTL が `ttl_seconds / 2` を下回るとフェーズ境界・サイクル開始時（および長時間フェーズ中のバックグラウンド heartbeat）で自動 renew し、renew 失敗や他者奪取検知時は終了コード `2` で Fail-Closed 停止します。dry-run 時は取得・延長しません。 |
 | `skip-readiness-check` | `false` | `orchestune-readiness` による規律文書・CI設定の事前診断を省略するかどうか。単独の `orchestune doctor` やディスパッチ事前チェックには影響しません。 |
 | `max-tokens-per-window` | `None` | 指定した時間窓内で消費できるトークン数の総上限。累計消費量が上限に達した場合、新規タスクの起動を一時停止します。 |

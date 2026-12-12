@@ -20,6 +20,11 @@ from orchestune.dispatch.loop import (
     _LoopRuntime,
     run_dispatch_loop,
 )
+from orchestune.dispatch.queue_contracts import (
+    EpicQueueSelection,
+    EpicSelectionStatus,
+    select_next_epic,
+)
 from orchestune.dispatch.remote_lock import (
     DispatchLockError,
     DispatchLockSession,
@@ -28,10 +33,11 @@ from orchestune.dispatch.remote_lock import (
     resolve_lock_repo_root,
 )
 from orchestune.dispatch.result import PhaseStatus
-from orchestune.forge import ForgeAuthError
+from orchestune.forge import Forge, ForgeAuthError
 from orchestune.infra.cli_output import CliOutput, make_output
 from orchestune.infra.git_cli import run_git
 from orchestune.infra.process_utils import FileLock, FileLockContentionError
+from orchestune.labels import EPIC_LABEL
 
 
 @dataclass(frozen=True)
@@ -518,15 +524,192 @@ def _acquire_queue_locks(
     return local_lock, None
 
 
-def run_explicit_epic_queue(
+def discover_next_open_epic(forge: Forge) -> EpicQueueSelection:
+    """Discover OPEN EPICs via label query with body-search fallback and select next."""
+    candidates = forge.list_issues_by_label(EPIC_LABEL, state="open")
+    if not candidates:
+        candidates = forge.find_open_epic_issues()
+
+    blocker_cache: dict[int, str | None] = {}
+
+    def _resolve_blocker_state(issue_number: int) -> str | None:
+        if issue_number in blocker_cache:
+            return blocker_cache[issue_number]
+        try:
+            state = forge.get_issue_state(issue_number)
+        except ForgeAuthError:
+            raise
+        except (subprocess.CalledProcessError, OSError, ValueError):
+            blocker_cache[issue_number] = None
+            return None
+        resolved = state if isinstance(state, str) else None
+        blocker_cache[issue_number] = resolved
+        return resolved
+
+    return select_next_epic(candidates, resolve_blocker_state=_resolve_blocker_state)
+
+
+def _discover_for_queue(
+    ctx: _QueueContext, state: _QueueState
+) -> tuple[EpicQueueSelection | None, int | None]:
+    try:
+        selection = discover_next_open_epic(ctx.config.resolved_forge)
+    except ForgeAuthError as exc:
+        _emit_summary(
+            ctx.output,
+            reason=LoopStopReason.AUTH_ERROR,
+            exit_code=int(DispatchLoopExitCode.ERROR),
+            completed=state.completed,
+            active=None,
+            cycles=state.total_cycles,
+            elapsed=ctx.rt.monotonic() - ctx.started,
+            action=str(exc),
+        )
+        return None, int(DispatchLoopExitCode.ERROR)
+    if selection.status == EpicSelectionStatus.EMPTY:
+        _emit_line(ctx.output, "[orchestune:queue] auto_queue_empty exit_code=0")
+        if state.completed:
+            _emit_summary(
+                ctx.output,
+                reason=LoopStopReason.PARENT_COMPLETED,
+                exit_code=int(DispatchLoopExitCode.COMPLETED),
+                completed=state.completed,
+                active=None,
+                cycles=state.total_cycles,
+                elapsed=ctx.rt.monotonic() - ctx.started,
+                action="All queued EPICs completed",
+            )
+        return None, int(DispatchLoopExitCode.COMPLETED)
+    if selection.status == EpicSelectionStatus.ALL_BLOCKED:
+        for skipped in selection.skipped:
+            _emit_line(
+                ctx.output,
+                f"[orchestune:queue] skipped=#{skipped.issue_number} reason={skipped.reason}",
+            )
+        _emit_summary(
+            ctx.output,
+            reason=LoopStopReason.HUMAN_INTERVENTION_REQUIRED,
+            exit_code=int(DispatchLoopExitCode.HUMAN_INTERVENTION_REQUIRED),
+            completed=state.completed,
+            active=None,
+            cycles=state.total_cycles,
+            elapsed=ctx.rt.monotonic() - ctx.started,
+            action="All open EPICs are blocked",
+        )
+        return None, int(DispatchLoopExitCode.HUMAN_INTERVENTION_REQUIRED)
+    return selection, None
+
+
+def _prepare_auto_loop_selection(
+    ctx: _QueueContext,
+    loop_options: DispatchLoopOptions,
+    state: _QueueState,
+    iteration: int,
+) -> tuple[list[int] | None, int, int | None]:
+    if iteration > 0:
+        _sync_origin_main(ctx)
+    if ctx.queue_lock is not None:
+        ctx.queue_lock.renew_if_needed()
+    selection, err_code = _discover_for_queue(ctx, state)
+    rem_dur = loop_options.max_duration_seconds - int(ctx.rt.monotonic() - ctx.started)
+    if err_code is not None or selection is None:
+        return None, rem_dur, err_code
+    if rem_dur <= 0 or (
+        state.remaining_cycles is not None and state.remaining_cycles <= 0
+    ):
+        _emit_summary(
+            ctx.output,
+            reason=LoopStopReason.LIMIT_REACHED,
+            exit_code=int(DispatchLoopExitCode.LIMIT_REACHED),
+            completed=state.completed,
+            active=None,
+            cycles=state.total_cycles,
+            elapsed=ctx.rt.monotonic() - ctx.started,
+            action="Queue limit reached",
+        )
+        return None, rem_dur, int(DispatchLoopExitCode.LIMIT_REACHED)
+    return [ep.number for ep in selection.eligible], rem_dur, None
+
+
+def _run_auto_loop_step(
+    ctx: _QueueContext,
+    loop_options: DispatchLoopOptions,
+    state: _QueueState,
+    iteration: int,
+) -> int | None:
+    eligible, rem_dur, err_code = _prepare_auto_loop_selection(
+        ctx, loop_options, state, iteration
+    )
+    if err_code is not None or eligible is None:
+        return err_code
+    active_parent = eligible[0]
+    _emit_line(ctx.output, f"[orchestune:queue] auto_selected=#{active_parent}")
+    if ctx.queue_lock is not None:
+        ctx.queue_lock.renew_if_needed()
+        ctx.queue_lock.update_active_parent(active_parent)
+    _emit_line(
+        ctx.output,
+        f"[orchestune:queue] active=#{active_parent} (1/{len(eligible)}) "
+        f"remaining={_format_issues(eligible[1:])}",
+    )
+    loop_exit, epic_cycles, last_outcome = _run_one_epic_in_loop(
+        ctx, loop_options, active_parent, rem_dur, state.remaining_cycles
+    )
+    if ctx.queue_lock is not None:
+        ctx.queue_lock.renew_if_needed()
+    state.total_cycles += epic_cycles
+    if state.remaining_cycles is not None:
+        state.remaining_cycles = max(0, state.remaining_cycles - epic_cycles)
+    if loop_exit != 0:
+        _emit_summary(
+            ctx.output,
+            reason=_exit_code_to_reason(loop_exit),
+            exit_code=loop_exit,
+            completed=state.completed,
+            active=active_parent,
+            cycles=state.total_cycles,
+            elapsed=ctx.rt.monotonic() - ctx.started,
+            action=f"orchestune status -p {active_parent}",
+        )
+        return loop_exit
+    if loop_options.stop_at_final_pr and _is_final_pr_ready(last_outcome):
+        return _handle_epic_stop_at_final_pr(
+            ctx, active_parent, len(eligible) > 1, state
+        )
+    state.completed.append(active_parent)
+    _emit_line(
+        ctx.output, f"[orchestune:queue] completed=#{active_parent} -> rediscovering"
+    )
+    return None
+
+
+def _execute_auto_queue_under_lock(
+    ctx: _QueueContext, loop_options: DispatchLoopOptions | None
+) -> int:
+    if loop_options is None:
+        selection, err_code = _discover_for_queue(ctx, _QueueState())
+        if err_code is not None or selection is None:
+            return err_code or int(DispatchLoopExitCode.COMPLETED)
+        eligible = [ep.number for ep in selection.eligible]
+        _emit_line(ctx.output, f"[orchestune:queue] auto_selected=#{eligible[0]}")
+        return _run_single_shot_queue(ctx, eligible)
+    state = _QueueState(remaining_cycles=loop_options.max_cycles)
+    iteration = 0
+    while True:
+        stop_code = _run_auto_loop_step(ctx, loop_options, state, iteration)
+        if stop_code is not None:
+            return stop_code
+        iteration += 1
+
+
+def _run_with_queue_lock(
     config: DispatcherConfig,
     *,
-    loop_options: DispatchLoopOptions | None = None,
     run_cycle: Callable[[DispatcherConfig], CycleExecutionOutcome],
-    cwd: Path | None = None,
-    runtime: QueueRuntime | None = None,
+    cwd: Path | None,
+    runtime: QueueRuntime | None,
+    executor: Callable[[_QueueContext], int],
 ) -> int:
-    """Execute explicit `--parents` EPICs strictly serially under a queue lock."""
     rt = runtime or QueueRuntime()
     started = rt.monotonic()
     output = rt.make_output(rt.stderr)
@@ -551,7 +734,7 @@ def run_explicit_epic_queue(
     try:
         hb = queue_lock.heartbeat() if queue_lock is not None else nullcontext()
         with active_lock_repo_root(repo_root) if config.apply else nullcontext(), hb:
-            return _execute_queue_under_lock(ctx, loop_options)
+            return executor(ctx)
     except DispatchLockError as exc:
         _emit_summary(
             output,
@@ -569,3 +752,39 @@ def run_explicit_epic_queue(
             local_lock.release()
         if queue_lock is not None:
             queue_lock.release(warn_fn=lambda msg: _emit_line(output, msg))
+
+
+def run_explicit_epic_queue(
+    config: DispatcherConfig,
+    *,
+    loop_options: DispatchLoopOptions | None = None,
+    run_cycle: Callable[[DispatcherConfig], CycleExecutionOutcome],
+    cwd: Path | None = None,
+    runtime: QueueRuntime | None = None,
+) -> int:
+    """Execute explicit `--parents` EPICs strictly serially under a queue lock."""
+    return _run_with_queue_lock(
+        config,
+        run_cycle=run_cycle,
+        cwd=cwd,
+        runtime=runtime,
+        executor=lambda ctx: _execute_queue_under_lock(ctx, loop_options),
+    )
+
+
+def run_auto_epic_queue(
+    config: DispatcherConfig,
+    *,
+    loop_options: DispatchLoopOptions | None = None,
+    run_cycle: Callable[[DispatcherConfig], CycleExecutionOutcome],
+    cwd: Path | None = None,
+    runtime: QueueRuntime | None = None,
+) -> int:
+    """Discover and execute OPEN EPICs automatically under a queue lock."""
+    return _run_with_queue_lock(
+        config,
+        run_cycle=run_cycle,
+        cwd=cwd,
+        runtime=runtime,
+        executor=lambda ctx: _execute_auto_queue_under_lock(ctx, loop_options),
+    )

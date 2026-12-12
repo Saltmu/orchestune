@@ -7,7 +7,7 @@ import subprocess
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -30,7 +30,7 @@ from orchestune.dispatch.queue import QueueRuntime, run_explicit_epic_queue
 from orchestune.dispatch.queue_contracts import EpicQueueMode
 from orchestune.dispatch.remote_lock import DispatchLockError, DispatchLockStatus
 from orchestune.dispatch.result import PhaseResult, PhaseStatus
-from orchestune.forge import ForgeAuthError
+from orchestune.forge import Forge, ForgeAuthError
 from orchestune.infra.git_cli import GitResult
 from orchestune.infra.process_utils import FileLock
 from orchestune.issue_parsing import ChildDiscoveryResult
@@ -201,7 +201,7 @@ def test_parse_parents_valid_and_trimmed(
     cfg = load_and_resolve_config(
         cli_args=["--parents", " 1898 , 1899 , 1942 "],
         cwd=tmp_path,
-        forge=_FakeForge({}),  # type: ignore[arg-type]
+        forge=cast(Forge, _FakeForge({})),  # type: ignore[arg-type]
         load_config_fn=lambda _: {},
         resolve_paths_fn=lambda _, __: (
             tmp_path / "run_state.json",
@@ -300,7 +300,7 @@ def test_queue_skips_closed_epics_and_runs_remaining_serially(tmp_path: Path) ->
     )
     code = run_explicit_epic_queue(
         cfg,
-        loop_options=DispatchLoopOptions(interval=0, max_cycles=10),
+        loop_options=DispatchLoopOptions(interval=0, max_cycles=2),
         run_cycle=run_cycle,
         cwd=tmp_path,
         runtime=rt,
@@ -807,3 +807,330 @@ def test_queue_multi_cycle_loop_halts_before_next_cycle_on_heartbeat_error(
     assert code == DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR
     assert dispatched == [101]
     assert "lock_contended" in stderr.getvalue()
+
+
+def test_resolve_parent_target_branch_and_auto_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import orchestune.dispatch.config.loader as config_loader
+    from orchestune.dispatch.config.loader import resolve_parent_target
+
+    monkeypatch.setattr(claim_workspace, "resolve_checkout_roots", lambda d: (d, d))
+
+    def paths(_: Any, __: Any) -> tuple[Path, Path]:
+        return tmp_path / "run_state.json", tmp_path / "worktrees"
+
+    monkeypatch.setattr(
+        config_loader, "_get_current_git_branch", lambda _: "parent/issue-100"
+    )
+    cfg_branch = load_and_resolve_config(
+        cli_args=[],
+        cwd=tmp_path,
+        forge=cast(Forge, _FakeForge({})),
+        load_config_fn=lambda _: {},
+        resolve_paths_fn=paths,  # type: ignore[arg-type]
+    )
+    assert (
+        cfg_branch.parent_queue.mode == EpicQueueMode.SINGLE
+        and cfg_branch.parent_issue_number == 100
+    )
+
+    for branch_name in ("main", "HEAD", ""):
+        monkeypatch.setattr(
+            config_loader, "_get_current_git_branch", lambda _, b=branch_name: b
+        )
+        cfg_auto = load_and_resolve_config(
+            cli_args=[],
+            cwd=tmp_path,
+            forge=cast(Forge, _FakeForge({})),
+            load_config_fn=lambda _: {},
+            resolve_paths_fn=paths,  # type: ignore[arg-type]
+        )
+        assert cfg_auto.parent_queue.mode == EpicQueueMode.AUTO
+
+    parser = build_arg_parser()
+    monkeypatch.setattr(config_loader, "_get_current_git_branch", lambda _: "main")
+    assert resolve_parent_target(parser.parse_args(["-p", "42"]), tmp_path) == (
+        42,
+        ParentQueueConfig(mode=EpicQueueMode.SINGLE),
+    )
+    monkeypatch.setattr(
+        config_loader, "_get_current_git_branch", lambda _: "parent/issue-100"
+    )
+    assert resolve_parent_target(
+        parser.parse_args(["--parents", "10,20"]), tmp_path
+    ) == (10, ParentQueueConfig(mode=EpicQueueMode.EXPLICIT, explicit_parents=(10, 20)))
+    with pytest.raises(ConfigError):
+        resolve_parent_target(
+            parser.parse_args(["-p", "42", "--parents", "10,20"]), tmp_path
+        )
+
+
+class _AutoDiscoveryFakeForge(_FakeForge):
+    def __init__(
+        self,
+        *,
+        labeled_epics: list[IssueRecord],
+        fallback_epics: list[IssueRecord] | None = None,
+        states: dict[int, str | Exception | None] | None = None,
+    ) -> None:
+        super().__init__(states or {})
+        self.labeled_epics, self.fallback_epics = labeled_epics, (fallback_epics or [])
+        self.label_calls: list[tuple[str, str]] = []
+        self.fallback_calls = 0
+        self.state_calls: list[int] = []
+
+    def list_issues_by_label(
+        self, label: str, state: str = "open", limit: int = 1000
+    ) -> list[IssueRecord]:
+        self.label_calls.append((label, state))
+        return [i for i in self.labeled_epics if i.state.upper() == state.upper()]
+
+    def find_open_epic_issues(self, limit: int = 100) -> list[IssueRecord]:
+        self.fallback_calls += 1
+        return [i for i in self.fallback_epics if i.state.upper() == "OPEN"]
+
+    def get_issue_state(self, issue_number: int | str) -> str:
+        num = int(issue_number)
+        self.state_calls.append(num)
+        return super().get_issue_state(num)
+
+
+def _auto_cfg(
+    tmp_path: Path, forge: Any, *, apply: bool = True, lock: str = "off"
+) -> DispatcherConfig:
+    return DispatcherConfig(
+        parent_issue_number=0,
+        parent_queue=ParentQueueConfig(mode=EpicQueueMode.AUTO),
+        run_state_path=tmp_path / "run_state.json",
+        worktree_root=tmp_path / "worktrees",
+        log_dir=tmp_path / "logs",
+        events_log_path=tmp_path / "events.jsonl",
+        not_needed_review_state_path=tmp_path / "not_needed.json",
+        report_dir=tmp_path / "reports",
+        apply=apply,
+        forge=forge,
+        dispatch_remote_lock=lock,
+    )
+
+
+def _auto_rt(
+    stderr: io.StringIO, qlock: Any = None, plock: Any = None, run_git: Any = None
+) -> QueueRuntime:
+    return QueueRuntime(
+        stderr=stderr,
+        open_queue_lock=lambda *_: qlock or _FakeLockSession(use_remote=True),  # type: ignore[arg-type,return-value]
+        open_parent_lock=(lambda *_: plock) if plock is not None else None,  # type: ignore[arg-type]
+        run_git=run_git or (lambda *_, **__: GitResult(0, "", "")),
+        loop_runtime=_make_loop_runtime(stderr),
+    )
+
+
+def test_discover_next_open_epic_primary_label_and_fallback() -> None:
+    from orchestune.dispatch.queue import discover_next_open_epic
+    from orchestune.dispatch.queue_contracts import EpicSelectionStatus
+    from orchestune.labels import EPIC_LABEL
+
+    ep1 = replace(
+        _make_issue(101, labels=(EPIC_LABEL, "priority:high")), blocked_by=(999,)
+    )
+    ep2 = replace(
+        _make_issue(102, labels=(EPIC_LABEL, "priority:medium")), blocked_by=(999,)
+    )
+    ep3 = _make_issue(103, labels=(EPIC_LABEL, "priority:low"))
+    forge = _AutoDiscoveryFakeForge(
+        labeled_epics=[ep1, ep2, ep3],
+        fallback_epics=[_make_issue(999)],
+        states={999: "OPEN"},
+    )
+    sel = discover_next_open_epic(forge)  # type: ignore[arg-type]
+    assert (
+        sel.status == EpicSelectionStatus.SELECTED
+        and sel.selected
+        and sel.selected.number == 103
+    )
+    assert (
+        forge.label_calls == [(EPIC_LABEL, "open")]
+        and forge.fallback_calls == 0
+        and forge.state_calls == [999]
+    )
+
+    fb_forge = _AutoDiscoveryFakeForge(
+        labeled_epics=[], fallback_epics=[_make_issue(201)]
+    )
+    fb_sel = discover_next_open_epic(fb_forge)  # type: ignore[arg-type]
+    assert (
+        fb_sel.status == EpicSelectionStatus.SELECTED
+        and fb_sel.selected
+        and fb_sel.selected.number == 201
+        and fb_forge.fallback_calls == 1
+    )
+
+
+def test_auto_queue_empty_and_all_blocked(tmp_path: Path) -> None:
+    from orchestune.dispatch.queue import run_auto_epic_queue
+    from orchestune.labels import EPIC_LABEL, StatusLabel
+
+    stderr = io.StringIO()
+    code_empty = run_auto_epic_queue(
+        _auto_cfg(tmp_path, _AutoDiscoveryFakeForge(labeled_epics=[])),
+        loop_options=DispatchLoopOptions(interval=0),
+        run_cycle=lambda _: CycleExecutionOutcome(0),
+        cwd=tmp_path,
+        runtime=_auto_rt(stderr),
+    )
+    assert (
+        code_empty == 0
+        and "[orchestune:queue] auto_queue_empty exit_code=0" in stderr.getvalue()
+    )
+
+    stderr_blk = io.StringIO()
+    blk_forge = _AutoDiscoveryFakeForge(
+        labeled_epics=[
+            replace(_make_issue(201, labels=(EPIC_LABEL,)), blocked_by=(900,)),
+            _make_issue(202, labels=(EPIC_LABEL, StatusLabel.BLOCKED_HUMAN_REVIEW)),
+        ],
+        states={900: "OPEN"},
+    )
+    code_blk = run_auto_epic_queue(
+        _auto_cfg(tmp_path, blk_forge),
+        loop_options=DispatchLoopOptions(interval=0),
+        run_cycle=lambda _: CycleExecutionOutcome(0),
+        cwd=tmp_path,
+        runtime=_auto_rt(stderr_blk),
+    )
+    assert code_blk == DispatchLoopExitCode.HUMAN_INTERVENTION_REQUIRED
+    assert (
+        "#201" in stderr_blk.getvalue() and "blocked_by_open" in stderr_blk.getvalue()
+    )
+    assert "#202" in stderr_blk.getvalue() and "hold_label" in stderr_blk.getvalue()
+
+
+def test_auto_queue_loop_rediscovers_and_single_shot_and_dry_run(
+    tmp_path: Path,
+) -> None:
+    from orchestune.dispatch.queue import run_auto_epic_queue
+    from orchestune.labels import EPIC_LABEL
+
+    ep1, ep2 = (
+        _make_issue(101, labels=(EPIC_LABEL, "priority:medium")),
+        replace(
+            _make_issue(102, labels=(EPIC_LABEL, "priority:high")), blocked_by=(101,)
+        ),
+    )
+    forge = _AutoDiscoveryFakeForge(
+        labeled_epics=[ep1, ep2], states={101: "OPEN", 102: "OPEN"}
+    )
+    stderr, qlock, git_calls, executed = (
+        io.StringIO(),
+        _FakeLockSession(use_remote=True),
+        [],
+        [],
+    )
+
+    def run_cycle(c: DispatcherConfig) -> CycleExecutionOutcome:
+        executed.append(c.parent_issue_number)
+        forge._states[c.parent_issue_number] = "CLOSED"
+        forge.labeled_epics = [
+            replace(ep, state="CLOSED") if ep.number == c.parent_issue_number else ep
+            for ep in forge.labeled_epics
+        ]
+        return CycleExecutionOutcome(0, run_result=_make_run_result("parent_closed"))
+
+    def fake_git(args: list[str], **_: Any) -> GitResult:
+        git_calls.append(args)
+        return GitResult(0, "", "")
+
+    assert (
+        run_auto_epic_queue(
+            _auto_cfg(tmp_path, forge),
+            loop_options=DispatchLoopOptions(interval=0, max_cycles=10),
+            run_cycle=run_cycle,
+            cwd=tmp_path,
+            runtime=_auto_rt(stderr, qlock=qlock, run_git=fake_git),
+        )
+        == 0
+    )
+    assert (
+        executed == [101, 102]
+        and git_calls == [["fetch", "origin", "main"], ["fetch", "origin", "main"]]
+        and qlock.active_parents == [101, 102]
+        and qlock.released
+    )
+
+    ss_forge = _AutoDiscoveryFakeForge(
+        labeled_epics=[
+            _make_issue(101, labels=(EPIC_LABEL, "priority:low")),
+            _make_issue(102, labels=(EPIC_LABEL, "priority:high")),
+        ]
+    )
+    plock, ss_exec, dry_exec, dry_err = (
+        _FakeLockSession(use_remote=True),
+        [],
+        [],
+        io.StringIO(),
+    )
+
+    def ss_cycle(c: DispatcherConfig) -> CycleExecutionOutcome:
+        ss_exec.append(c.parent_issue_number)
+        return CycleExecutionOutcome(0)
+
+    def dry_cycle(c: DispatcherConfig) -> CycleExecutionOutcome:
+        dry_exec.append(c.parent_issue_number)
+        return CycleExecutionOutcome(0, run_result=_make_run_result("ok"))
+
+    rt_ss = _auto_rt(io.StringIO(), plock=plock)
+    c1 = run_auto_epic_queue(
+        _auto_cfg(tmp_path, ss_forge),
+        loop_options=None,
+        run_cycle=ss_cycle,
+        cwd=tmp_path,
+        runtime=rt_ss,
+    )
+    assert (
+        c1 == 0
+        and ss_exec == [102]
+        and plock.acquire_calls == [False]
+        and plock.released
+    )
+
+    def no_lock(*_: Any) -> Any:
+        raise AssertionError("no lock")
+
+    rt_dry = QueueRuntime(
+        stderr=dry_err, open_queue_lock=no_lock, open_parent_lock=no_lock
+    )
+    c2 = run_auto_epic_queue(
+        _auto_cfg(tmp_path, ss_forge, apply=False, lock="auto"),
+        loop_options=None,
+        run_cycle=dry_cycle,
+        cwd=tmp_path,
+        runtime=rt_dry,
+    )
+    assert (
+        c2 == 0
+        and dry_exec == [102]
+        and "[orchestune:queue] auto_selected=#102" in dry_err.getvalue()
+    )
+
+
+def test_dispatcher_main_routes_auto_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_auto(cfg: DispatcherConfig, *, loop_options: Any = None, **_: Any) -> int:
+        captured["mode"], captured["loop_options"] = cfg.parent_queue.mode, loop_options
+        return 0
+
+    monkeypatch.setattr(dispatcher, "run_auto_epic_queue", fake_auto)
+    monkeypatch.setattr(dispatcher, "_validate_apply_ci_command", lambda *_: None)
+    monkeypatch.setattr(
+        dispatcher,
+        "load_and_resolve_config",
+        lambda **_: _auto_cfg(tmp_path, _FakeForge({})),
+    )
+    assert dispatcher.main(["--apply", "--loop"], cwd=tmp_path) == 0
+    assert (
+        captured["mode"] == EpicQueueMode.AUTO and captured["loop_options"] is not None
+    )

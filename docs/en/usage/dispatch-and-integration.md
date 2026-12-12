@@ -64,7 +64,8 @@ Routine dispatch execution uses the following major CLI options. Detailed parame
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
-| `--parent-issue <int>` / `-p <int>` | - | The parent GitHub Issue number coordinating this plan. If omitted, inferred from the current Git branch name (`parent/issue-<N>`). If neither is available, startup fails with an error. Created sub-issues will link to this parent. |
+| `--parent-issue <int>` / `-p <int>` | - | The parent GitHub Issue number coordinating this plan. Cannot be combined with `--parents`. If both are omitted, inferred from `parent/issue-<N>` when on that branch, otherwise enters automatic EPIC queue mode. |
+| `--parents <n1,n2,...>` | - | Comma-separated list of parent EPIC Issue numbers to execute strictly serially in explicit queue mode. Cannot be combined with `-p` / `--parent-issue`. |
 | `--apply` | `False` | Choose whether to actually execute actions (worktree setup, API calls) or preview them (dry-run). |
 | `--dispatch-target {local,cloud-routine,codex-cloud,claude-cli,agy-cli,codex-cli,grok-cli,auto}` | auto-selected (non-CI: `auto` / GitHub Actions: `cloud-routine`) | Target environment to launch agents. When unspecified, resolved from configuration file or auto-selected from runtime environment (`GITHUB_ACTIONS`). `auto` detects a local CLI on `PATH`. `local` gives the backward-compatible no-op dummy (for tests/dry-runs). |
 | `--max-concurrent <int>` | `2` (when unset in config) | Maximum number of subtask agents running concurrently. CLI argument overrides configuration file setting. |
@@ -74,6 +75,45 @@ Routine dispatch execution uses the following major CLI options. Detailed parame
 | `--semantic-review-mode {required,advisory,off}` | - | Layer-2 integration-PR semantic review mode (`required`, `advisory`, or `off`). When omitted, falls back to config file (`semantic-review-mode`), env var (`ORCHESTUNE_SEMANTIC_REVIEW_MODE`), or default `required`. `off` skips verification. See [§2.5](#25-child-review-evidence-gate-and-layer-2-semantic-review-gate). |
 | `--force-integration-review` | - | Forces layer-2 integration-PR review even when a single child task qualifies for the Fast-Path. |
 | `--allow-unsafe-agent-execution` | `False` | Explicitly permits bypassing approvals and sandboxing (full-permission execution) for local CLIs (`claude-cli`, `agy-cli`, `codex-cli`, `grok-cli`, and when `auto` detects an installed CLI). Required when launching with `--apply`. Preview succeeds without this flag and does not launch an agent. A preview without the flag warns that apply needs it. Preview success does not authorize or guarantee a later apply. For safety, this flag is accepted only via CLI (prohibited in configuration files). `--apply` without this flag fails closed with an error explaining why the target was selected. |
+
+### EPIC Queue Modes (Single Parent, `--parents`, and Auto Queue)
+
+`orchestune dispatch` supports three parent selection modes, resolved in strict priority order:
+
+1. **Both `-p <N>` and `--parents` specified**: Rejected with a configuration error (exit code `2`).
+2. **`-p <N>` / `--parent-issue <N>`**: Single-parent mode for `#N`.
+3. **`--parents <n1,n2,...>`**: Explicit EPIC queue mode; executes the listed open EPICs strictly serially (skipping already-closed ones).
+4. **Both omitted on a `parent/issue-<N>` branch**: Single-parent mode for `#N` (legacy branch inference takes precedence over auto queue).
+5. **Both omitted on `main` or any other branch / detached HEAD**: Automatic EPIC queue mode.
+
+#### Auto Queue Discovery, Logs, and `--stop-at-final-pr`
+
+- **Discovery**: Queries open issues labeled `orchestune:epic` first (1 request), falling back to a body-marker search only if none are returned. Eligible open EPICs are sorted by `priority:high` > `priority:medium` > `priority:low` (default `medium`) and ascending issue number, skipping EPICs with open `blocked_by` dependencies or hold labels (`status:blocked-human-review`, `status:external-lock`, `status:manual-merge-required`).
+- **Dry-run (`--apply` omitted)**: Emits `[orchestune:queue] auto_selected=#<N>` and previews 1 cycle for the top discovered EPIC (or emits `[orchestune:queue] auto_queue_empty exit_code=0` and exits `0` when none are open).
+- **Single-shot vs. `--loop`**: Without `--loop`, executes 1 cycle on the top discovered EPIC and exits. With `--loop`, after each EPIC finishes (`parent_closed` / `already_closed`), runs `git fetch origin main` and re-discovers open EPICs so newly filed, reprioritized, or unblocked EPICs are picked up dynamically.
+- **Combining with `--stop-at-final-pr`**: Stops as soon as the active EPIC's final PR is ready (`final_pr_ready`). Exits `0` if no trailing eligible EPICs remain, or `3` (`HUMAN_INTERVENTION_REQUIRED`) if another EPIC is waiting so the final PR can be merged before continuing.
+- **`[orchestune:queue]` logs**:
+  - `[orchestune:queue] auto_selected=#<N>` — top EPIC selected by auto discovery
+  - `[orchestune:queue] auto_queue_empty exit_code=0` — no open EPICs found
+  - `[orchestune:queue] skipped=#<N> reason=<already_closed|blocked_by_open|hold_label>` — skipped EPIC and reason
+  - `[orchestune:queue] active=#<N> (1/<M>) remaining=[...]` — currently running EPIC and remaining eligible queue
+  - `[orchestune:queue] completed=#<N> -> next=#<M>` / `rediscovering` — transition to the next EPIC
+
+#### Queue Remote Exclusive Lock & Cloud Run Jobs
+
+In `--apply` mode, both `--parents` and auto queue acquire the queue-wide remote exclusive lock (`refs/orchestune/dispatch-locks/queue`, recording the active parent EPIC number; falling back to local `.dispatch-queue.lock` when `origin` is absent under `dispatch-remote-lock = "auto"`). Dry-runs do not acquire locks.
+
+For unattended Cloud Run Jobs execution without rewriting `-p` on every run:
+
+```bash
+# Single-shot per scheduled job invocation (processes 1 cycle of the top unblocked EPIC)
+orchestune dispatch --apply --allow-unsafe-agent-execution
+
+# Or continuous loop across multiple EPICs until empty/limit/human intervention
+orchestune dispatch --apply --loop --allow-unsafe-agent-execution
+```
+
+Configure `dispatch-remote-lock = "required"` in `orchestune.toml` so concurrent Cloud Run Job executions fail closed with exit code `2` on lock contention.
 
 ### Local Continuous Loop (`--loop`)
 
@@ -111,10 +151,10 @@ orchestune dispatch --apply -p <N> --loop
 
 | Exit Code | Meaning |
 | :--- | :--- |
-| `0` | Parent Issue completed (`parent_closed` / `already_closed`, or `final_pr_ready` when `--stop-at-final-pr` is specified) |
+| `0` | Parent Issue completed (`parent_closed` / `already_closed`, `final_pr_ready` when `--stop-at-final-pr` is specified with no trailing EPICs, or `auto_queue_empty` when no open EPICs remain) |
 | `1` | Authentication error (stops immediately on `ForgeAuthError`) or consecutive error limit reached (`--max-consecutive-errors`) |
-| `2` | Invalid configuration/arguments, non-parent Issue target (child Issue, standalone Issue with 0 children, or nonexistent Issue), remote exclusive lock (`refs/orchestune/dispatch-locks/parent-issue-{N}`) contention / network failure / permission error (`DENIED` / `FAILED`) / corrupt payload (`CORRUPT`) / takeover detected on renew (`OWNER_MISMATCH` / `ALREADY_ABSENT`, Fail-Closed), or local `.dispatch-loop.lock` contention (another `--loop` is running in the same repository when remote locking is disabled or `origin` is absent) |
-| `3` | Human intervention required (`final_pr_conflict` / `unsafe_final_pr` / 0 child Issues / 0 runnable or active tasks with only blocked/human-intervention tasks remaining) |
+| `2` | Invalid configuration/arguments, non-parent Issue target (child Issue, standalone Issue with 0 children, or nonexistent Issue), remote exclusive lock (`refs/orchestune/dispatch-locks/parent-issue-{N}` or `refs/orchestune/dispatch-locks/queue`) contention / network failure / permission error (`DENIED` / `FAILED`) / corrupt payload (`CORRUPT`) / takeover detected on renew (`OWNER_MISMATCH` / `ALREADY_ABSENT`, Fail-Closed), or local `.dispatch-loop.lock` / `.dispatch-queue.lock` contention |
+| `3` | Human intervention required (`final_pr_conflict` / `unsafe_final_pr` / 0 child Issues / 0 runnable or active tasks with only blocked/human-intervention tasks remaining / all open EPICs blocked in auto queue / `--stop-at-final-pr` stopped with trailing EPICs remaining) |
 | `4` | Limit reached (`--max-cycles` or `--max-duration-seconds`, including when a cooldown expiry exceeds the duration limit) |
 | `130` | Safe stop on 1st `SIGINT` / `SIGTERM` (`SIGBREAK` on Windows); 2nd signal raises `KeyboardInterrupt` for forced stop |
 
@@ -177,7 +217,7 @@ For tasks intended to use high reasoning with `Luna` or `HIGH` with Gemini Flash
 | `usage-limit-reset-grace-seconds` | `30` | Extra seconds added to a determined reset time before the task is relaunched. |
 | `usage-limit-timezone` | `None` | IANA timezone (e.g. `Asia/Tokyo`) used to read wall-clock resets such as `resets 1pm`. Unset means such resets are treated as *unknown* (never as UTC) and the backoff applies. A timestamp with an offset is always preferred. While a limit is active, no `claude-cli` task from the same ledger is launched; other targets are unaffected. |
 | `zombie-gc` | `true` | Enable zombie process detection and reclamation. |
-| `dispatch-remote-lock` | `"auto"` | Dispatcher remote exclusive lock mode (`"auto"` \| `"required"` \| `"off"`) backed by Git ref CAS (`refs/orchestune/dispatch-locks/parent-issue-{N}`). `"auto"` uses the remote lock whenever `origin` exists and falls back to local `.dispatch-loop.lock` only when `origin` is absent; `"required"` enforces remote locking (recommended for Cloud Run Jobs / GitHub Actions) and fails closed with exit code `2` if `origin` is missing or any remote lock error occurs; `"off"` disables remote locking and uses `.dispatch-loop.lock` only. Not acquired during dry-run (`--apply` omitted). |
+| `dispatch-remote-lock` | `"auto"` | Dispatcher remote exclusive lock mode (`"auto"` \| `"required"` \| `"off"`) backed by Git ref CAS (`refs/orchestune/dispatch-locks/parent-issue-{N}`, or `refs/orchestune/dispatch-locks/queue` in `--parents`/auto queue mode). `"auto"` uses the remote lock whenever `origin` exists and falls back to local `.dispatch-loop.lock` only when `origin` is absent; `"required"` enforces remote locking (recommended for Cloud Run Jobs / GitHub Actions) and fails closed with exit code `2` if `origin` is missing or any remote lock error occurs; `"off"` disables remote locking and uses `.dispatch-loop.lock` only. Not acquired during dry-run (`--apply` omitted). |
 | `dispatch-lock-ttl-seconds` | `900` | TTL in seconds for the Dispatcher remote exclusive lock (integer >= `60`). Automatically renewed at phase boundaries and cycle starts (and via background heartbeat during long phases) whenever remaining TTL drops below `ttl_seconds / 2`; on renew failure or takeover detection, exits Fail-Closed with code `2`. Not acquired or renewed during dry-run. |
 | `skip-readiness-check` | `false` | Skip the pre-flight readiness check (discipline docs and CI) in the `orchestune-readiness` skill. Does not affect standalone `orchestune doctor` or dispatch preflight checks. |
 | `max-tokens-per-window` | `None` | Quota limit: maximum total tokens consumed across completed tasks within `window-seconds`. Pauses new launches when reached. |

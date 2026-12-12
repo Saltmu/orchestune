@@ -43,7 +43,7 @@ from orchestune.dispatch.postcycle import (
 from orchestune.dispatch.pre_scheduling_integration import (
     _decide_semantic_review_enabled as _decide_semantic_review_enabled,
 )
-from orchestune.dispatch.queue import run_explicit_epic_queue
+from orchestune.dispatch.queue import run_auto_epic_queue, run_explicit_epic_queue
 from orchestune.dispatch.queue_contracts import EpicQueueMode
 from orchestune.dispatch.remote_lock import (
     DispatchLockError,
@@ -706,8 +706,9 @@ def _dispatch_by_mode(
     loop_options: Any,
     rt_kwargs: dict[str, Any],
 ) -> int:
-    if config.parent_queue.mode == EpicQueueMode.EXPLICIT:
-        return run_explicit_epic_queue(
+    if config.parent_queue.mode != EpicQueueMode.SINGLE:
+        is_auto = config.parent_queue.mode == EpicQueueMode.AUTO
+        return (run_auto_epic_queue if is_auto else run_explicit_epic_queue)(
             config,
             loop_options=loop_options,
             run_cycle=_make_loop_cycle_runner(**rt_kwargs),

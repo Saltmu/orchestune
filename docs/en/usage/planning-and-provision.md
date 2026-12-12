@@ -151,11 +151,12 @@ When `--parent-issue` is passed, the target issue is normalized in place if it d
 Running with `--parent-issue` automatically persists `parent_issue_source: adopted` into `decomposition_plan.md`'s frontmatter. **Subsequent `orchestune provision` runs therefore no longer require `--parent-issue` to be passed again**; they will automatically reuse the adopted parent and existing child issues. If an adopted parent issue does not exist, provisioning halts with an error instead of silently creating a duplicate parent.
 
 > [!NOTE]
-> When running `orchestune-dispatch`, continue to pass `--parent-issue <number>` to enable two-tier merge integration into the parent branch (`parent/issue-<number>`).
+> When running `orchestune-dispatch`, pass `-p <number>` (or `--parent-issue <number>`) to target a specific parent, `--parents <n1,n2,...>` for an explicit queue, or omit both outside `parent/issue-<N>` branches to use automatic EPIC queue mode.
 
 ### Provisioning Rules
 
-* **Labels**: `status:queued` if `depends_on` is empty or every dependency is already `status:done`; otherwise `status:blocked`. `priority:high`/`medium`/`low` follows `priority`; `risk: true` adds `risk:flagged`.
+* **Labels**: `orchestune provision` adds the `orchestune:epic` label to newly created or adopted parent EPIC issues so `orchestune dispatch`'s automatic EPIC queue can discover open EPICs with a single label query. For child subtasks, it sets `status:queued` if `depends_on` is empty or every dependency is already `status:done` (otherwise `status:blocked`), `priority:high`/`medium`/`low` from `priority`, and `risk:flagged` when `risk: true`.
+* **Automatic EPIC queue ordering (`blocked_by` & `priority:*`)**: When running `orchestune dispatch` in automatic EPIC queue mode, open EPICs are sorted by `priority:high` > `priority:medium` > `priority:low` (defaulting to `medium` when omitted) and then ascending issue number, while any EPIC with an open `blocked_by` dependency or a hold label (`status:blocked-human-review`, `status:external-lock`, `status:manual-merge-required`) is skipped until resolved.
 * **Idempotency check order**: (1) reuse the subtask's `issue_number` if already set; (2) otherwise search the parent's existing child issues for one whose body embeds a matching `subtask_id` in its Footprint YAML block, and reuse it if found; (3) only create a new issue if neither matches.
 * Requires the `gh` CLI to be installed and authenticated (`orchestune doctor --fix` verifies this and creates missing labels beforehand). See the [orchestune-provision skill](../../../skills/orchestune-provision/SKILL.md) for the fallback procedure when `gh` is unavailable.
 
