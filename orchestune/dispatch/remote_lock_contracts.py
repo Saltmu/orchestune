@@ -10,11 +10,13 @@ from enum import StrEnum
 from typing import Any
 
 DISPATCH_LOCK_REF_PREFIX = "refs/orchestune/dispatch-locks/"
+DISPATCH_LOCK_QUEUE_REF = f"{DISPATCH_LOCK_REF_PREFIX}queue"
 DISPATCH_LOCK_SCHEMA_VERSION = 1
 DISPATCH_LOCK_BLOB_FILENAME = "dispatch-lock.json"
 DEFAULT_DISPATCH_LOCK_TTL_SECONDS = 900
 MIN_DISPATCH_LOCK_TTL_SECONDS = 60
 VALID_DISPATCH_LOCK_MODES = frozenset({"single", "loop"})
+VALID_DISPATCH_LOCK_SCOPES = frozenset({"parent", "queue"})
 
 _REQUIRED_RECORD_KEYS = frozenset(
     {
@@ -29,6 +31,13 @@ _REQUIRED_RECORD_KEYS = frozenset(
         "ttl_seconds",
     }
 )
+
+
+class UnsetType:
+    """Sentinel type distinguishing an omitted optional argument from ``None``."""
+
+
+_UNSET = UnsetType()
 
 
 class DispatchLockStatus(StrEnum):
@@ -65,6 +74,11 @@ def lock_ref_for_parent(parent_issue_number: int) -> str:
     return f"{DISPATCH_LOCK_REF_PREFIX}parent-issue-{parent_issue_number}"
 
 
+def lock_ref_for_queue() -> str:
+    """Return the canonical Git ref name for the repository-wide queue lock."""
+    return DISPATCH_LOCK_QUEUE_REF
+
+
 def require_aware_utc(now: datetime | None) -> datetime:
     """Return `now` normalized to UTC, defaulting to current UTC time."""
     if now is None:
@@ -97,15 +111,20 @@ class DispatchLockRecord:
 
     schema_version: int
     lock_id: str
-    parent_issue_number: int
+    parent_issue_number: int | None
     holder_id: str
     mode: str
     acquired_at: str
     renewed_at: str
     expires_at: str
     ttl_seconds: int
+    scope: str = "parent"
 
     def __post_init__(self) -> None:
+        self._validate_identity_and_scope()
+        self._validate_timestamps()
+
+    def _validate_identity_and_scope(self) -> None:
         if (
             not isinstance(self.schema_version, int)
             or isinstance(self.schema_version, bool)
@@ -114,15 +133,25 @@ class DispatchLockRecord:
             raise ValueError(
                 f"schema_version must equal {DISPATCH_LOCK_SCHEMA_VERSION}, got {self.schema_version!r}"
             )
+        if (
+            not isinstance(self.scope, str)
+            or self.scope not in VALID_DISPATCH_LOCK_SCOPES
+        ):
+            raise ValueError(
+                f"scope must be one of {sorted(VALID_DISPATCH_LOCK_SCOPES)}, got {self.scope!r}"
+            )
         _require_text(self.lock_id, "lock_id")
-        _require_min_int(
-            self.parent_issue_number, minimum=1, field_name="parent_issue_number"
-        )
+        if self.scope == "parent" or self.parent_issue_number is not None:
+            _require_min_int(
+                self.parent_issue_number, minimum=1, field_name="parent_issue_number"
+            )
         _require_text(self.holder_id, "holder_id")
         if not isinstance(self.mode, str) or self.mode not in VALID_DISPATCH_LOCK_MODES:
             raise ValueError(
                 f"mode must be one of {sorted(VALID_DISPATCH_LOCK_MODES)}, got {self.mode!r}"
             )
+
+    def _validate_timestamps(self) -> None:
         _require_min_int(
             self.ttl_seconds,
             minimum=MIN_DISPATCH_LOCK_TTL_SECONDS,
@@ -142,7 +171,7 @@ class DispatchLockRecord:
 
     def to_json_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable dictionary representation."""
-        return {
+        payload: dict[str, Any] = {
             "schema_version": self.schema_version,
             "lock_id": self.lock_id,
             "parent_issue_number": self.parent_issue_number,
@@ -153,6 +182,9 @@ class DispatchLockRecord:
             "expires_at": self.expires_at,
             "ttl_seconds": self.ttl_seconds,
         }
+        if self.scope != "parent":
+            payload["scope"] = self.scope
+        return payload
 
     def to_canonical_json(self) -> str:
         """Serialize the record deterministically with sorted keys."""
@@ -182,6 +214,7 @@ class DispatchLockRecord:
             renewed_at=data["renewed_at"],
             expires_at=data["expires_at"],
             ttl_seconds=data["ttl_seconds"],
+            scope=data.get("scope", "parent"),
         )
 
     def is_expired(self, *, now: datetime | None = None) -> bool:
@@ -207,6 +240,7 @@ class DispatchLockRecord:
         *,
         now: datetime | None = None,
         ttl_seconds: int | None = None,
+        parent_issue_number: int | None | UnsetType = _UNSET,
     ) -> DispatchLockRecord:
         """Return a renewed copy preserving lock identity and `acquired_at`."""
         current = require_aware_utc(now)
@@ -214,18 +248,24 @@ class DispatchLockRecord:
         _require_min_int(
             next_ttl, minimum=MIN_DISPATCH_LOCK_TTL_SECONDS, field_name="ttl_seconds"
         )
+        next_parent = (
+            self.parent_issue_number
+            if isinstance(parent_issue_number, UnsetType)
+            else parent_issue_number
+        )
         renewed_iso = format_utc_iso8601(current)
         expires_iso = format_utc_iso8601(current + timedelta(seconds=next_ttl))
         return DispatchLockRecord(
             schema_version=self.schema_version,
             lock_id=self.lock_id,
-            parent_issue_number=self.parent_issue_number,
+            parent_issue_number=next_parent,
             holder_id=self.holder_id,
             mode=self.mode,
             acquired_at=self.acquired_at,
             renewed_at=renewed_iso,
             expires_at=expires_iso,
             ttl_seconds=next_ttl,
+            scope=self.scope,
         )
 
 
