@@ -728,3 +728,37 @@ def test_queue_enters_heartbeat_and_halts_on_renewal_failure(tmp_path: Path) -> 
     assert queue_lock.released is True
     assert dispatched == [101]
     assert "lock_contended" in stderr.getvalue()
+
+
+def test_queue_dry_run_skips_remote_and_local_locks(tmp_path: Path) -> None:
+    cfg = _base_config(
+        tmp_path,
+        (101, 102),
+        {101: "OPEN", 102: "OPEN"},
+        apply=False,
+        dispatch_remote_lock="auto",
+    )
+    stderr = io.StringIO()
+    dispatched: list[int | None] = []
+    lock_opened = False
+
+    def fail_open_lock(*_: Any) -> Any:
+        nonlocal lock_opened
+        lock_opened = True
+        raise AssertionError("queue/parent lock should not be opened in dry-run")
+
+    def run_cycle(c: DispatcherConfig) -> CycleExecutionOutcome:
+        dispatched.append(c.parent_issue_number)
+        return CycleExecutionOutcome(0, run_result=_make_run_result("ok"))
+
+    rt = QueueRuntime(
+        stderr=stderr,
+        open_queue_lock=fail_open_lock,
+        open_parent_lock=fail_open_lock,
+    )
+    code = run_explicit_epic_queue(
+        cfg, loop_options=None, run_cycle=run_cycle, cwd=tmp_path, runtime=rt
+    )
+    assert code == 0
+    assert lock_opened is False
+    assert dispatched == [101]

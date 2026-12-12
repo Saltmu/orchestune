@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, TextIO
@@ -60,7 +61,7 @@ class _QueueState:
 @dataclass(frozen=True)
 class _QueueContext:
     config: DispatcherConfig
-    queue_lock: DispatchLockSession
+    queue_lock: DispatchLockSession | None
     run_cycle: Callable[[DispatcherConfig], CycleExecutionOutcome]
     cwd: Path | None
     rt: QueueRuntime
@@ -220,8 +221,9 @@ def _acquire_single_parent_lock(
 
 def _run_single_shot_queue(ctx: _QueueContext, active_parents: Sequence[int]) -> int:
     active_parent = active_parents[0]
-    ctx.queue_lock.renew_if_needed()
-    ctx.queue_lock.update_active_parent(active_parent)
+    if ctx.queue_lock is not None:
+        ctx.queue_lock.renew_if_needed()
+        ctx.queue_lock.update_active_parent(active_parent)
     _emit_line(
         ctx.output,
         f"[orchestune:queue] active=#{active_parent} (1/{len(active_parents)}) "
@@ -235,7 +237,8 @@ def _run_single_shot_queue(ctx: _QueueContext, active_parents: Sequence[int]) ->
     finally:
         if parent_lock is not None:
             parent_lock.release(warn_fn=lambda msg: _emit_line(ctx.output, msg))
-    ctx.queue_lock.renew_if_needed()
+    if ctx.queue_lock is not None:
+        ctx.queue_lock.renew_if_needed()
     exit_code = outcome.exit_code
     if outcome.auth_error:
         reason, exit_code = LoopStopReason.AUTH_ERROR, int(DispatchLoopExitCode.ERROR)
@@ -377,8 +380,9 @@ def _run_loop_step(
             action=f"orchestune status -p {active_parent}",
         )
         return int(DispatchLoopExitCode.LIMIT_REACHED)
-    ctx.queue_lock.renew_if_needed()
-    ctx.queue_lock.update_active_parent(active_parent)
+    if ctx.queue_lock is not None:
+        ctx.queue_lock.renew_if_needed()
+        ctx.queue_lock.update_active_parent(active_parent)
     rem_list = _format_issues(active_parents[idx + 1 :])
     _emit_line(
         ctx.output,
@@ -387,7 +391,8 @@ def _run_loop_step(
     loop_exit, epic_cycles, last_outcome = _run_one_epic_in_loop(
         ctx, loop_options, active_parent, rem_dur, state.remaining_cycles
     )
-    ctx.queue_lock.renew_if_needed()
+    if ctx.queue_lock is not None:
+        ctx.queue_lock.renew_if_needed()
     state.total_cycles += epic_cycles
     if state.remaining_cycles is not None:
         state.remaining_cycles = max(0, state.remaining_cycles - epic_cycles)
@@ -514,9 +519,13 @@ def run_explicit_epic_queue(
     rt = runtime or QueueRuntime()
     started = rt.monotonic()
     output = rt.make_output(rt.stderr)
-    queue_lock = _create_queue_lock(config, cwd, rt)
-    repo_root = _resolve_repo_root(config, cwd)
-    local_lock, err_code = _acquire_queue_locks(config, queue_lock, rt, output, started)
+    queue_lock = _create_queue_lock(config, cwd, rt) if config.apply else None
+    repo_root = _resolve_repo_root(config, cwd) if config.apply else None
+    local_lock, err_code = (
+        _acquire_queue_locks(config, queue_lock, rt, output, started)
+        if queue_lock is not None
+        else (None, None)
+    )
     if err_code is not None:
         return err_code
     ctx = _QueueContext(
@@ -529,7 +538,8 @@ def run_explicit_epic_queue(
         started=started,
     )
     try:
-        with active_lock_repo_root(repo_root), queue_lock.heartbeat():
+        hb = queue_lock.heartbeat() if queue_lock is not None else nullcontext()
+        with active_lock_repo_root(repo_root) if config.apply else nullcontext(), hb:
             return _execute_queue_under_lock(ctx, loop_options)
     except DispatchLockError as exc:
         _emit_summary(
@@ -546,4 +556,5 @@ def run_explicit_epic_queue(
     finally:
         if local_lock is not None:
             local_lock.release()
-        queue_lock.release(warn_fn=lambda msg: _emit_line(output, msg))
+        if queue_lock is not None:
+            queue_lock.release(warn_fn=lambda msg: _emit_line(output, msg))
