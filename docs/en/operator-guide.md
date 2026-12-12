@@ -20,6 +20,7 @@ Commands that mutate GitHub or local state default to **preview (read-only)** mo
 | Check next workflow action | `orchestune agent workflow next --issue <N> --session-dir <dir> --json` | Read-only guidance for current stage and next step | [usage.md — workflow next](usage/claim-and-complete.md#3-next-workflow-action-orchestune-agent-workflow-next) |
 | Audit pre-completion gates | `orchestune agent workflow check pre-complete --issue <N> --session-dir <dir>` | Read-only verification of PR, CI, review, and read evidence | [usage.md — workflow check](usage/claim-and-complete.md#4-read-only-workflow-gates-orchestune-agent-workflow-check) |
 | Pull next eligible child task | `orchestune agent claim --next -p <EPIC> --apply --json` | Claim 1 eligible task after dependency, footprint, and lease checks (pairs with `orchestune-worker`) | [usage.md — Pull Workers](usage/claim-and-complete.md#participating-pull-workers-orchestune-agent-claim---next-and-orchestune-worker) |
+| Auto-patrol across all open EPICs | `orchestune agent claim --next --any-parent --apply --ttl 3600 --json` | Auto-discover open EPICs and claim 1 task with short TTL (dry-run exits `23` when empty) | [usage.md — Pull Workers](usage/claim-and-complete.md#participating-pull-workers-orchestune-agent-claim---next-and-orchestune-worker) |
 | Run integration & GC only | `orchestune-dispatch --apply --integrate-only -p <EPIC>` | Auto-integrate completed Pull-worker PRs, close children, run GC | [usage.md — Pull Workers](usage/claim-and-complete.md#participating-pull-workers-orchestune-agent-claim---next-and-orchestune-worker) |
 | Collect handed-off worktrees | `orchestune gc --apply` | Reclaim `handoff-ready` worktrees and temporary resources | [usage.md — gc](usage/claim-and-complete.md#5-garbage-collecting-handoff-ready-tasks-orchestune-gc) |
 | Compact runtime ledgers | `orchestune maintenance compact --apply` | Safely archive and compact `events.jsonl` and `run_state.json` | [usage.md — maintenance](usage/recovery-and-maintenance.md#2-runtime-ledger-compaction-and-artifact-pruning-orchestune-maintenance) |
@@ -125,7 +126,67 @@ Pick the command by **what you need to change**. All four default to read-only p
 
 ---
 
-## 4. Reference Links
+## 4. Automated Patrol Participation for Scheduled Web AI Tasks (3-Step Onboarding)
+
+Treat open GitHub EPIC issues as a task board so VM-backed Web AI agents (scheduled tasks, cloud sessions) can autonomously claim, implement, open PRs, and report completion without setting up a webhook server or public API.
+
+### Step 1: Install Skills in the Target Repository
+
+From the repository root, install the Orchestune skills (including `orchestune-worker`) into the project:
+
+```bash
+orchestune skills install --target all --scope project
+```
+
+### Step 2: Configure Minimum-Privilege GitHub Authentication (Fine-grained PAT)
+
+Provide a repository-scoped **Fine-grained PAT** (or `gh auth login`) to the Web AI VM with the following minimum repository permissions:
+
+| Repository permission | Access level | Purpose |
+| :--- | :--- | :--- |
+| **Contents** | Read and write | Push task branches; acquire and release remote CAS leases (`refs/orchestune/leases/*`) |
+| **Issues** | Read and write | Inspect EPIC/child issues, post Outcome Records, and transition status labels |
+| **Pull requests** | Read and write | Create/update PRs and post review reply comments |
+| **Actions** | Read-only | Inspect remote CI workflow run status |
+| **Checks** | Read-only | Verify PR Required Checks (remote CI evidence) |
+
+Verify authentication at the start of every run with `gh auth status`. **If unauthenticated or permissions are missing, stop safely without mutating state or retrying.**
+
+### Step 3: Register the Scheduled Web AI Task
+
+On ephemeral VMs (where local `run_state.json` and worktrees do not persist across runs), keep each scheduled run self-contained: **lightweight dry-run pre-check → short-TTL claim → implement/PR/review → `complete --apply`**.
+
+```bash
+# 1. Partial clone on a fresh VM (or refresh refs on an existing checkout)
+git clone --filter=blob:none <repo_url> && cd <repo_dir>
+# (Existing checkout: git fetch --prune)
+
+# 2. Verify GitHub authentication (stop fail-closed if unauthenticated)
+gh auth status
+
+# 3. Lightweight dry-run pre-check (exit immediately on Exit 23 without creating a worktree)
+orchestune agent claim --next --any-parent --json
+
+# 4. Only when eligible, claim with a short TTL (3600s) and complete 1 task via orchestune-worker
+orchestune agent claim --next --any-parent --apply --ttl 3600 --json
+```
+
+> **Example scheduled prompt**: "Follow `skills/orchestune-worker/SKILL.md` with `parent_issue_number` omitted (`max_tasks: 1`). Run the `--any-parent` dry-run pre-check first; exit immediately on Exit `23`. If a task is eligible, claim it with `--apply --ttl 3600`, complete implementation, PR, review, and `orchestune agent complete --apply`."
+
+### Role Split with the Control Plane (`--integrate-only`)
+
+To preserve the single control-owner contract, separate Pull-worker execution from control/integration ownership:
+
+| Role | Operator | Responsibilities | Forbidden Actions |
+| :--- | :--- | :--- | :--- |
+| **Execution Worker (Pull side)** | Scheduled Web AI tasks (1 or more) | `--any-parent` patrol, short-TTL (`--ttl 3600`) claim, implementation, tests, PR, review, and `orchestune agent complete --apply` (remote CI evidence + lease release) | Running `orchestune-dispatch`, mutating labels directly via `gh issue edit`, force-deleting remote leases |
+| **Single Control / Integration Owner (Push side)** | Control host (exactly 1) | Run `orchestune-dispatch --apply --integrate-only -p <EPIC>` (with `--loop` if desired) for parent branch integration, child closing, GC, and **Fail-Closed expired remote lease recovery** (requeues `status:in-progress` to `status:queued` when no open PR exists, or transitions to `status:blocked-human-review` with `--adopt-pr` guidance when an unmerged open PR exists) | Running `orchestune-dispatch` concurrently from multiple hosts |
+
+For full CLI flags and deterministic cross-EPIC ranking rules, see [usage.md — Participating Pull Workers](usage/claim-and-complete.md#participating-pull-workers-orchestune-agent-claim---next-and-orchestune-worker).
+
+---
+
+## 5. Reference Links
 
 - **Setup, Cloud Targets & GitHub Actions Single-Executor Contract**: [setup.md](setup.md)
 - **Full CLI Reference, Plan Schema & Integration Gates**: [usage.md](usage.md)

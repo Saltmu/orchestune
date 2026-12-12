@@ -8,7 +8,15 @@ input_schema:
   properties:
     parent_issue_number:
       type: "integer"
-      description: "Parent EPIC issue number to pull eligible child tasks from."
+      description: "Optional parent EPIC issue number to pull eligible child tasks from. When omitted, auto-discover across open EPIC issues via `--any-parent`."
+    parent_labels:
+      type: "array"
+      items:
+        type: "string"
+      description: "Optional EPIC labels to filter on when `parent_issue_number` is omitted (passed as repeatable `--parent-label`)."
+    ttl_seconds:
+      type: "integer"
+      description: "Optional remote lease TTL in seconds (recommended: `3600` for ephemeral/scheduled Web AI sessions; CLI default: `14400`)."
     max_tasks:
       type: "integer"
       description: "Optional maximum number of tasks to execute sequentially (default: 1)."
