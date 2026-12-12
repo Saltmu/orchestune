@@ -300,7 +300,7 @@ def test_queue_skips_closed_epics_and_runs_remaining_serially(tmp_path: Path) ->
     )
     code = run_explicit_epic_queue(
         cfg,
-        loop_options=DispatchLoopOptions(interval=0, max_cycles=10),
+        loop_options=DispatchLoopOptions(interval=0, max_cycles=2),
         run_cycle=run_cycle,
         cwd=tmp_path,
         runtime=rt,

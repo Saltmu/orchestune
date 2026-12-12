@@ -608,7 +608,12 @@ def _prepare_auto_loop_selection(
 ) -> tuple[list[int] | None, int, int | None]:
     if iteration > 0:
         _sync_origin_main(ctx)
+    if ctx.queue_lock is not None:
+        ctx.queue_lock.renew_if_needed()
+    selection, err_code = _discover_for_queue(ctx, state)
     rem_dur = loop_options.max_duration_seconds - int(ctx.rt.monotonic() - ctx.started)
+    if err_code is not None or selection is None:
+        return None, rem_dur, err_code
     if rem_dur <= 0 or (
         state.remaining_cycles is not None and state.remaining_cycles <= 0
     ):
@@ -623,11 +628,6 @@ def _prepare_auto_loop_selection(
             action="Queue limit reached",
         )
         return None, rem_dur, int(DispatchLoopExitCode.LIMIT_REACHED)
-    if ctx.queue_lock is not None:
-        ctx.queue_lock.renew_if_needed()
-    selection, err_code = _discover_for_queue(ctx, state)
-    if err_code is not None or selection is None:
-        return None, rem_dur, err_code
     return [ep.number for ep in selection.eligible], rem_dur, None
 
 
