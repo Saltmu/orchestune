@@ -33,15 +33,16 @@ from orchestune.claim.distributed_footprint import (
     find_distributed_conflicts,
 )
 from orchestune.claim.epic_board import (
+    EpicBoardQuery,
+    rank_any_parent_candidates,
+    resolve_workspace_candidates,
+    skip_reason_for_task,
+)
+from orchestune.claim.epic_board import (
     build_dependency_assessments as _build_dependency_assessments,
 )
 from orchestune.claim.epic_board import (
     fetch_missing_native_dependencies as _fetch_missing_native_dependencies,
-)
-from orchestune.claim.epic_board import (
-    rank_any_parent_candidates,
-    resolve_workspace_candidates,
-    skip_reason_for_task,
 )
 from orchestune.claim.lease_contracts import (
     DEFAULT_REMOTE_LEASE_TTL_SECONDS,
@@ -127,7 +128,7 @@ def _task_in_scope(
     )
 
 
-def select_next_claim_candidate(  # noqa: PLR0913
+def select_next_claim_candidate(
     *,
     tasks: Sequence[TaskMetadata],
     run_state: RunState,
@@ -916,12 +917,11 @@ def _build_workspace_tasks(
     return tasks, _build_dependency_assessments(raw_by_issue)
 
 
-def _execute_workspace_claim(  # noqa: PLR0913
+def _execute_workspace_claim(
     repository_root: Path,
     ctx: _SelectionContext,
     candidate_issues: Sequence[Any],
     forge: Any,
-    run_state: RunState,
     *,
     apply: bool,
     ttl_seconds: int,
@@ -936,12 +936,12 @@ def _execute_workspace_claim(  # noqa: PLR0913
         ttl_seconds=ttl_seconds,
         claim_fn=claim_fn,
         refresh_distributed=lambda: _collect_workspace_distributed(
-            repository_root, run_state, forge
+            repository_root, ctx.run_state, forge
         ),
     )
 
 
-def _prepare_workspace_context(  # noqa: PLR0913
+def _prepare_workspace_context(
     repository_root: Path,
     run_state: RunState,
     forge: Any,
@@ -987,7 +987,7 @@ def _prepare_workspace_context(  # noqa: PLR0913
     return ctx, cands, epic_skips, None
 
 
-def run_claim_next_for_workspace(  # noqa: PLR0913
+def run_claim_next_for_workspace(
     *,
     repository_root: Path,
     run_state: RunState,
@@ -1018,7 +1018,6 @@ def run_claim_next_for_workspace(  # noqa: PLR0913
         ctx,
         cands,
         forge,
-        run_state,
         apply=apply,
         ttl_seconds=ttl_seconds,
         claim_fn=claim_fn,
@@ -1026,7 +1025,7 @@ def run_claim_next_for_workspace(  # noqa: PLR0913
     return replace(outcome, skips=epic_skips + outcome.skips) if epic_skips else outcome
 
 
-def claim_next_task(  # noqa: PLR0913
+def claim_next_task(
     *,
     parent_issue_number: int | None = None,
     apply: bool = False,
@@ -1036,8 +1035,7 @@ def claim_next_task(  # noqa: PLR0913
     forge: Forge | None = None,
     cwd: str | Path | None = None,
     claim_task_fn: Callable[..., ClaimOutcome] | None = None,
-    any_parent: bool = False,
-    parent_labels: Sequence[str] = (),
+    board_query: EpicBoardQuery | None = None,
 ) -> ClaimOutcome:
     """Select and optionally claim the next eligible queued task with CAS lease."""
     workspace = resolve_claim_workspace(cwd, explicit_state_path=state_path)
@@ -1048,6 +1046,7 @@ def claim_next_task(  # noqa: PLR0913
         else RunState()
     )
     assert claim_task_fn is not None
+    query = board_query or EpicBoardQuery()
     return run_claim_next_for_workspace(
         repository_root=workspace.repository_root,
         run_state=run_state,
@@ -1055,8 +1054,8 @@ def claim_next_task(  # noqa: PLR0913
         parent_issue_number=parent_issue_number,
         apply=apply,
         ttl_seconds=ttl_seconds,
-        any_parent=any_parent,
-        parent_labels=parent_labels,
+        any_parent=query.any_parent,
+        parent_labels=query.parent_labels,
         claim_fn=lambda req: claim_task_fn(
             replace(req, state_path=state_path, timeout_seconds=timeout_seconds),
             apply=True,

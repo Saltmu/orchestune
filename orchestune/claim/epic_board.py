@@ -67,6 +67,14 @@ class EpicDiscoveryResult:
     skips: tuple[SkipSummaryEntry, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class EpicBoardQuery:
+    """Options for `--any-parent` EPIC board discovery in `claim_next_task`."""
+
+    any_parent: bool = False
+    parent_labels: Sequence[str] = ()
+
+
 def extract_epic_priority(labels: Sequence[str]) -> str:
     """Extract canonical priority (`high|medium|low`, default `medium`) from labels."""
     priority = "medium"
