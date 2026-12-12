@@ -495,3 +495,73 @@ def test_parent_targeted_open_pr_without_closes_refs_is_matched_for_activity_and
     assert len(forge.comments) == 1
     assert duplicate_marker(pr_stale) in forge.comments[0][1]
     assert "--adopt-pr 2709" in forge.comments[0][1]
+
+
+def test_transient_forge_failure_retains_pending_recovery_and_retries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    now_dt = datetime(2026, 12, 12, 3, 0, 0, tzinfo=UTC)
+    entry = _make_entry(
+        710,
+        now_dt=now_dt,
+        claim_id="claim-transient-710",
+        worker_id="web-ai-vm-710",
+    )
+    issue = IssueRecord(
+        number=710,
+        title="Task 710",
+        body="",
+        state="OPEN",
+        labels=(StatusLabel.IN_PROGRESS.value,),
+        created_at=_iso(now_dt - timedelta(hours=3)),
+    )
+    forge = _RecordingForge({710: issue})
+    orig_add_label = forge.add_label
+    fail_once = {"remaining": 1}
+
+    def _flaky_add_label(issue_number: int | str, label: str) -> None:
+        if fail_once["remaining"] > 0:
+            fail_once["remaining"] -= 1
+            raise RuntimeError("transient GitHub 502")
+        orig_add_label(issue_number, label)
+
+    monkeypatch.setattr(forge, "add_label", _flaky_add_label)
+    monkeypatch.setattr(gc_phase_mod, "has_origin_remote", lambda _r: True)
+    leases: list[RemoteLeaseEntry] = [entry]
+    monkeypatch.setattr(gc_phase_mod, "list_remote_leases", lambda _r: tuple(leases))
+
+    def _release(_r: Any, *, issue_number: int, **_kw: Any) -> LeaseOperationResult:
+        leases.clear()
+        return LeaseOperationResult(
+            status=LeaseOpStatus.RELEASED, ref=lease_ref_for_issue(issue_number)
+        )
+
+    monkeypatch.setattr(gc_phase_mod, "release_remote_lease", _release)
+
+    first = gc_phase_mod.collect_expired_remote_leases(
+        tmp_path, forge, (), apply=True, now=now_dt.timestamp()
+    )
+    assert len(first) == 1
+    assert first[0]["action"] == "released"
+    assert first[0]["requeue_action"] == "requeue_failed"
+    assert forge.issues[710].labels == (StatusLabel.IN_PROGRESS.value,)
+    assert leases == []
+
+    # Second run: remote lease is gone, Forge has recovered -> pending recovery completes.
+    second = gc_phase_mod.collect_expired_remote_leases(
+        tmp_path, forge, (), apply=True, now=now_dt.timestamp()
+    )
+    assert len(second) == 1
+    assert second[0]["issue_number"] == 710
+    assert second[0]["action"] == "recovered_pending"
+    assert second[0]["requeue_action"] == "requeued"
+    assert StatusLabel.QUEUED.value in forge.issues[710].labels
+    assert StatusLabel.IN_PROGRESS.value not in forge.issues[710].labels
+    assert len(forge.comments) == 1
+    assert "claim-transient-710" in forge.comments[0][1]
+
+    # Third run: pending recovery was cleared -> no duplicate actions.
+    third = gc_phase_mod.collect_expired_remote_leases(
+        tmp_path, forge, (), apply=True, now=now_dt.timestamp()
+    )
+    assert third == []
