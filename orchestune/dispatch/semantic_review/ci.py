@@ -16,6 +16,11 @@ from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.infra.git_cli import run_git
 from orchestune.infra.process_utils import default_ci_command
 from orchestune.integrator.ci_execution import run_ci_stages
+from orchestune.remote_ci_checks import (
+    CheckStatus,
+    evaluate_required_checks,
+    normalize_required_checks,
+)
 from orchestune.review.semantic_gate import SemanticCiConclusion, SemanticCiObservation
 
 RemoteHeadFn = Callable[[str], str | None]
@@ -84,3 +89,35 @@ def verify_semantic_ci(
         SemanticCiConclusion.SUCCESS if result.ok else SemanticCiConclusion.FAILURE
     )
     return SemanticCiObservation(expected_head_sha, conclusion)
+
+
+_REMOTE_STATUS_MAP = {
+    CheckStatus.PASSED: SemanticCiConclusion.SUCCESS,
+    CheckStatus.FAILED: SemanticCiConclusion.FAILURE,
+    CheckStatus.PENDING: SemanticCiConclusion.PENDING,
+    CheckStatus.MISSING: SemanticCiConclusion.PENDING,
+}
+
+
+def verify_remote_semantic_ci(
+    temp_branch: str,
+    expected_head_sha: str,
+    *,
+    config: DispatcherConfig,
+    repository_root: Path,
+    remote_head_fn: RemoteHeadFn | None = None,
+) -> SemanticCiObservation | None:
+    """Evaluate required remote CI checks on ``expected_head_sha`` (#2423)."""
+    remote = remote_head_fn or (lambda name: remote_branch_sha(repository_root, name))
+    if remote(temp_branch) != expected_head_sha:
+        return None
+    required = normalize_required_checks(config.required_ci_checks)
+    if not required:
+        return SemanticCiObservation(expected_head_sha, SemanticCiConclusion.FAILURE)
+    checks = config.resolved_forge.list_commit_checks(expected_head_sha)
+    evaluation = evaluate_required_checks(required, checks)
+    if remote(temp_branch) != expected_head_sha:
+        return None
+    return SemanticCiObservation(
+        expected_head_sha, _REMOTE_STATUS_MAP[evaluation.status]
+    )

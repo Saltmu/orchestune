@@ -68,3 +68,20 @@ def test_postcycle_heals_skipped_by_human_with_missing_ci_verified_sha(
     # Subsequent cycle sees it as settled (no_pending_attempt).
     report2 = world.cycle()
     assert report2["status"] == "no_pending_attempt"
+
+
+def test_skipped_by_human_handles_ci_failure_and_pending() -> None:
+    skipped = active(P.SKIPPED_BY_HUMAN, ci_verified_sha=None)
+    ci_pending = SemanticCiObservation(HEAD, SemanticCiConclusion.PENDING)
+    ci_fail = SemanticCiObservation(HEAD, SemanticCiConclusion.FAILURE)
+
+    dec_pending = run(skipped, ci=ci_pending)
+    assert dec_pending.next_phase == P.SKIPPED_BY_HUMAN
+    assert dec_pending.reason == "ci_pending"
+    assert dec_pending.next_state == skipped
+
+    dec_fail = run(skipped, ci=ci_fail)
+    assert dec_fail.next_phase == P.ESCALATED
+    assert dec_fail.reason == "ci_failed"
+    assert dec_fail.next_state.escalation_reason == "ci_failed"
+    assert dec_fail.next_state.ci_verified_sha is None

@@ -469,6 +469,21 @@ def _skip_with_ci(step: _Step, reason: str) -> SemanticTransitionDecision:
     return step.move(_P.SKIPPED_BY_HUMAN, reason)
 
 
+def _on_terminal_passed(step: _Step) -> SemanticTransitionDecision:
+    """Verify pending CI on SKIPPED_BY_HUMAN before settling as terminal_passed."""
+    s, ci = step.state, step.obs.ci
+    if s.phase == _P.SKIPPED_BY_HUMAN and s.ci_verified_sha != s.head_sha:
+        ci_decision = _skip_with_ci(step, "ci_verified_after_skip")
+        if ci_decision.next_state.ci_verified_sha == s.head_sha:
+            return ci_decision
+        if ci is not None and ci.sha == s.head_sha:
+            if ci.conclusion == SemanticCiConclusion.FAILURE:
+                return step.escalate("ci_failed")
+            if ci.conclusion == SemanticCiConclusion.PENDING:
+                return step.hold("ci_pending")
+    return step.hold("terminal_passed")
+
+
 def evaluate_semantic_review_transition(
     state: SemanticReviewStateV1, observation: SemanticTransitionObservation
 ) -> SemanticTransitionDecision:
@@ -489,14 +504,7 @@ def evaluate_semantic_review_transition(
     if read_change is not None:
         return read_change
     if state.phase in TERMINAL_PASSED_PHASES:
-        if (
-            state.phase == _P.SKIPPED_BY_HUMAN
-            and state.ci_verified_sha != state.head_sha
-        ):
-            ci_decision = _skip_with_ci(step, "ci_verified_after_skip")
-            if ci_decision.next_state.ci_verified_sha == state.head_sha:
-                return ci_decision
-        return step.hold("terminal_passed")
+        return _on_terminal_passed(step)
     override = observation.override
     if (
         override is not None
