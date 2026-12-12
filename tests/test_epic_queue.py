@@ -700,7 +700,7 @@ def test_queue_enters_heartbeat_and_halts_on_renewal_failure(tmp_path: Path) -> 
         renew_error=DispatchLockError(
             DispatchLockStatus.CONFLICT, "queue lock lost during execution"
         ),
-        fail_renew_after_calls=2,
+        fail_renew_after_calls=3,
     )
     loop_rt = _LoopRuntime(
         stderr=stderr,
@@ -762,3 +762,48 @@ def test_queue_dry_run_skips_remote_and_local_locks(tmp_path: Path) -> None:
     assert code == 0
     assert lock_opened is False
     assert dispatched == [101]
+
+
+def test_queue_multi_cycle_loop_halts_before_next_cycle_on_heartbeat_error(
+    tmp_path: Path,
+) -> None:
+    cfg = _base_config(tmp_path, (101, 102), {101: "OPEN", 102: "OPEN"})
+    stderr = io.StringIO()
+    dispatched: list[int | None] = []
+
+    def run_cycle(c: DispatcherConfig) -> CycleExecutionOutcome:
+        dispatched.append(c.parent_issue_number)
+        return CycleExecutionOutcome(0, run_result=_make_run_result("ok"))
+
+    # renew_calls: 1 before _run_one_epic_in_loop, 2 before cycle 1, 3 before cycle 2 -> fail!
+    queue_lock = _FakeLockSession(
+        use_remote=True,
+        renew_error=DispatchLockError(
+            DispatchLockStatus.CONFLICT, "queue lock lost mid-epic"
+        ),
+        fail_renew_after_calls=3,
+    )
+    loop_rt = _LoopRuntime(
+        stderr=stderr,
+        find_children_by_parent=lambda forge, parent: ChildDiscoveryResult(
+            issues=[_make_issue(parent * 10 + 1, labels=("status:queued",))],
+            metadata_search_supported=False,
+        ),
+        open_lock=lambda cfg: _FakeLockSession(use_remote=True),  # type: ignore[arg-type,return-value]
+    )
+    rt = QueueRuntime(
+        stderr=stderr,
+        open_queue_lock=lambda *_: queue_lock,  # type: ignore[arg-type,return-value]
+        run_git=lambda *_, **__: GitResult(0, "", ""),
+        loop_runtime=loop_rt,
+    )
+    code = run_explicit_epic_queue(
+        cfg,
+        loop_options=DispatchLoopOptions(interval=0, max_cycles=5),
+        run_cycle=run_cycle,
+        cwd=tmp_path,
+        runtime=rt,
+    )
+    assert code == DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR
+    assert dispatched == [101]
+    assert "lock_contended" in stderr.getvalue()

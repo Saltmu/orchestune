@@ -272,6 +272,17 @@ def _run_one_epic_in_loop(
 
     def _counting_cycle(epic_cfg: DispatcherConfig) -> CycleExecutionOutcome:
         nonlocal epic_cycles, last_outcome
+        if ctx.queue_lock is not None:
+            try:
+                ctx.queue_lock.renew_if_needed()
+            except DispatchLockError as exc:
+                last_outcome = CycleExecutionOutcome(
+                    int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR),
+                    error_message=str(exc),
+                    lock_contended=True,
+                    remote_lock_error=str(exc),
+                )
+                return last_outcome
         epic_cycles += 1
         last_outcome = ctx.run_cycle(epic_cfg)
         return last_outcome
