@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.semantic_review import postcycle_support
 from orchestune.dispatch.semantic_review.ci import verify_remote_semantic_ci
 from orchestune.dispatch.semantic_review.postcycle_support import semantic_ci_verifier
 from orchestune.models import CommitCheck
@@ -153,7 +154,8 @@ def test_semantic_ci_verifier_dispatches_by_ci_evidence_source(
         return SemanticCiObservation(HEAD, SemanticCiConclusion.SUCCESS)
 
     monkeypatch.setattr(
-        "orchestune.dispatch.semantic_review.postcycle_support.verify_semantic_ci",
+        postcycle_support,
+        "verify_semantic_ci",
         fake_local,
     )
 
