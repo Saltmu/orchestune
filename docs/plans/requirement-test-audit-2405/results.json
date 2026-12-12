@@ -1,0 +1,328 @@
+{
+  "L": {
+    "sha": "da6b875064e9c01504242284020631d6938c4335",
+    "path": "orchestune/bounded_limit.py",
+    "suite": "tests/test_bounded_limit.py",
+    "source_hash": "343ab67ce56e7858303477916ca36477b20e1952e5e486909501fa021c055b67",
+    "suite_hash": "46d4cb06ebc3bca5d2129b072df74b5416ba6ecebe609b91f636dc39eee3f7b1",
+    "runs": [
+      {
+        "id": "L0",
+        "before": "",
+        "after": "",
+        "exit": 0,
+        "summary": "3 passed in 0.36s",
+        "failures": [],
+        "seconds": 1.595,
+        "probe": {
+          "summary": "4 passed in 0.34s",
+          "failures": [],
+          "seconds": 1.515
+        }
+      },
+      {
+        "id": "L1",
+        "before": "value > limit",
+        "after": "value >= limit",
+        "exit": 1,
+        "summary": "1 failed, 2 passed in 0.36s",
+        "failures": [
+          "FAILED tests/test_bounded_limit.py::test_exceeds_limit_only_after_the_configured_limit[2-2-False]"
+        ],
+        "seconds": 1.527
+      },
+      {
+        "id": "L2",
+        "before": "value > limit",
+        "after": "value < limit",
+        "exit": 1,
+        "summary": "2 failed, 1 passed in 0.37s",
+        "failures": [
+          "FAILED tests/test_bounded_limit.py::test_exceeds_limit_only_after_the_configured_limit[1-2-False]",
+          "FAILED tests/test_bounded_limit.py::test_exceeds_limit_only_after_the_configured_limit[3-2-True]"
+        ],
+        "seconds": 1.552
+      },
+      {
+        "id": "L3",
+        "before": "value > limit",
+        "after": "int(value) > limit",
+        "exit": 0,
+        "summary": "3 passed in 0.34s",
+        "failures": [],
+        "seconds": 1.49,
+        "probe": {
+          "summary": "1 failed, 3 passed in 0.36s",
+          "failures": [
+            "FAILED tests/test_generated_2405.py::test_exceeds_limit_q4 - assert False is ..."
+          ],
+          "seconds": 1.546
+        }
+      },
+      {
+        "id": "L4",
+        "before": "value > limit",
+        "after": "float(value) > limit",
+        "exit": 0,
+        "summary": "3 passed in 0.33s",
+        "failures": [],
+        "seconds": 1.5,
+        "probe": {
+          "summary": "4 passed in 0.34s",
+          "failures": [],
+          "seconds": 1.54
+        }
+      },
+      {
+        "id": "L5",
+        "before": "value > limit",
+        "after": "limit < value",
+        "exit": 0,
+        "summary": "3 passed in 0.34s",
+        "failures": [],
+        "seconds": 1.517,
+        "probe": {
+          "summary": "4 passed in 0.34s",
+          "failures": [],
+          "seconds": 1.541
+        }
+      }
+    ],
+    "atoms": [
+      "exceeds_limit(1,2) returns False.",
+      "exceeds_limit(2,2) returns False.",
+      "exceeds_limit(3,2) returns True.",
+      "exceeds_limit(2.5,2) returns True."
+    ],
+    "scores": [
+      0.9533454122242216,
+      0.9776239977488864,
+      0.9702906200954072,
+      0.09726094498222976
+    ],
+    "usage": {
+      "total_tokens": 448,
+      "total_input_tokens": 448,
+      "input_tokens_by_modality": [
+        {
+          "modality": "text",
+          "tokens": 448
+        }
+      ],
+      "total_output_tokens": 0
+    },
+    "seconds": 0.3672,
+    "attempts": 1,
+    "blind": {
+      "code": "# Ambiguities:\n# 1. The behavior for negative numbers is not specified.\n# 2. The behavior for non-numeric types (e.g., strings, None) is not specified.\n# 3. The behavior for edge cases like infinity or NaN is not specified.\n\ndef test_exceeds_limit_q1():\n    # Requirement: Q1\n    # Setup: limit = 2, value = 1\n    # Action: exceeds_limit(1, 2)\n    # Assertion: result is False\n    assert exceeds_limit(1, 2) is False\n\ndef test_exceeds_limit_q2():\n    # Requirement: Q2\n    # Setup: limit = 2, value = 2\n    # Action: exceeds_limit(2, 2)\n    # Assertion: result is False\n    assert exceeds_limit(2, 2) is False\n\ndef test_exceeds_limit_q3():\n    # Requirement: Q3\n    # Setup: limit = 2, value = 3\n    # Action: exceeds_limit(3, 2)\n    # Assertion: result is True\n    assert exceeds_limit(3, 2) is True\n\ndef test_exceeds_limit_q4():\n    # Requirement: Q4\n    # Setup: limit = 2, value = 2.5\n    # Action: exceeds_limit(2.5, 2)\n    # Assertion: result is True\n    assert exceeds_limit(2.5, 2) is True",
+      "sha256": "ce17ca5fd0347fd322e99fbcb27c64ecacac6bb175490eac69db1a42b9c9df09",
+      "usage": {
+        "promptTokenCount": 136,
+        "candidatesTokenCount": 348,
+        "totalTokenCount": 484,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 136
+          }
+        ],
+        "serviceTier": "standard"
+      },
+      "version": "gemini-3.1-flash-lite",
+      "seconds": 1.3426,
+      "attempts": 1
+    }
+  },
+  "R": {
+    "sha": "da6b875064e9c01504242284020631d6938c4335",
+    "path": "orchestune/dispatch/retry_policy.py",
+    "suite": "tests/test_dispatch_retry_policy.py",
+    "source_hash": "712292a331f41202d1127925f33d1d80024243931e2e172c8592ff89e1ca226d",
+    "suite_hash": "2a4ca3835d4e96dfdcb5d8ab9cefae31fdf2369bb7bf790819482c16390b9930",
+    "runs": [
+      {
+        "id": "R0",
+        "before": "",
+        "after": "",
+        "exit": 0,
+        "summary": "30 passed in 0.40s",
+        "failures": [],
+        "seconds": 1.639,
+        "probe": {
+          "summary": "8 passed in 0.34s",
+          "failures": [],
+          "seconds": 1.465
+        }
+      },
+      {
+        "id": "R1",
+        "before": "max_attempts - 1",
+        "after": "max_attempts",
+        "exit": 1,
+        "summary": "7 failed, 23 passed in 0.42s",
+        "failures": [
+          "FAILED tests/test_dispatch_retry_policy.py::TestPolicyConversion::test_review_timeout_allows_one_fewer_requeue_than_configured[0--1]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestPolicyConversion::test_review_timeout_allows_one_fewer_requeue_than_configured[1-0]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestPolicyConversion::test_review_timeout_allows_one_fewer_requeue_than_configured[2-1]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestPolicyConversion::test_review_timeout_allows_one_fewer_requeue_than_configured[3-2]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_review_timeout_boundary[1-0-RetryDisposition.EXHAUSTED]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_review_timeout_boundary[2-1-RetryDisposition.EXHAUSTED]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_review_timeout_boundary[3-2-RetryDisposition.EXHAUSTED]"
+        ],
+        "seconds": 1.59
+      },
+      {
+        "id": "R2",
+        "before": "if pending:",
+        "after": "if not pending:",
+        "exit": 1,
+        "summary": "19 failed, 11 passed in 0.45s",
+        "failures": [
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_review_timeout_boundary[0-0-RetryDisposition.EXHAUSTED]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_review_timeout_boundary[1-0-RetryDisposition.EXHAUSTED]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_review_timeout_boundary[2-0-RetryDisposition.NEW]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_review_timeout_boundary[2-1-RetryDisposition.EXHAUSTED]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_review_timeout_boundary[3-1-RetryDisposition.NEW]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_review_timeout_boundary[3-2-RetryDisposition.EXHAUSTED]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_early_death_boundary[0-0-RetryDisposition.EXHAUSTED]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_early_death_boundary[1-0-RetryDisposition.NEW]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_early_death_boundary[1-1-RetryDisposition.EXHAUSTED]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_early_death_boundary[2-1-RetryDisposition.NEW]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_early_death_boundary[2-2-RetryDisposition.EXHAUSTED]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_pending_reservation_is_resumed_even_past_the_limit[0]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_pending_reservation_is_resumed_even_past_the_limit[1]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_pending_reservation_is_resumed_even_past_the_limit[2]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestDisposition::test_pending_reservation_is_resumed_even_past_the_limit[9]",
+          "FAILED tests/test_dispatch_retry_policy.py::TestPlan::test_new_retry_increments_and_reserves_with_exponential_backoff",
+          "FAILED tests/test_dispatch_retry_policy.py::TestPlan::test_resume_keeps_count_time_and_pending_without_extending_the_time",
+          "FAILED tests/test_dispatch_retry_policy.py::TestPlan::test_exhausted_returns_the_state_unchanged",
+          "FAILED tests/test_dispatch_retry_policy.py::TestPlan::test_a_retry_is_never_confirmed_as_not_pending_by_the_policy"
+        ],
+        "seconds": 1.657
+      },
+      {
+        "id": "R3",
+        "before": "2**state.count",
+        "after": "2*state.count",
+        "exit": 1,
+        "summary": "1 failed, 29 passed in 0.41s",
+        "failures": [
+          "FAILED tests/test_dispatch_retry_policy.py::TestPlan::test_new_retry_increments_and_reserves_with_exponential_backoff"
+        ],
+        "seconds": 1.581
+      },
+      {
+        "id": "R4",
+        "before": "+ jitter,",
+        "after": "- jitter,",
+        "exit": 0,
+        "summary": "30 passed in 0.40s",
+        "failures": [],
+        "seconds": 1.601,
+        "probe": {
+          "summary": "1 failed, 7 passed in 0.35s",
+          "failures": [
+            "FAILED tests/test_generated_2405.py::test_q6_retry_policy_plan_retry_range - ..."
+          ],
+          "seconds": 1.47
+        }
+      },
+      {
+        "id": "R5",
+        "before": "f\"{issue_number}:{retry_count}\"",
+        "after": "f\"0:{retry_count}\"",
+        "exit": 0,
+        "summary": "30 passed in 0.38s",
+        "failures": [],
+        "seconds": 1.546,
+        "probe": {
+          "summary": "1 failed, 7 passed in 0.36s",
+          "failures": [
+            "FAILED tests/test_generated_2405.py::test_q8_retry_policy_plan_retry_issue_variance"
+          ],
+          "seconds": 1.495
+        }
+      },
+      {
+        "id": "R6",
+        "before": "digest[:4], \"big\"",
+        "after": "digest[:4], \"little\"",
+        "exit": 0,
+        "summary": "30 passed in 0.39s",
+        "failures": [],
+        "seconds": 1.573,
+        "probe": {
+          "summary": "8 passed in 0.35s",
+          "failures": [],
+          "seconds": 1.482
+        }
+      },
+      {
+        "id": "R7",
+        "before": "count >= policy.max_requeues",
+        "after": "policy.max_requeues <= count",
+        "exit": 0,
+        "summary": "30 passed in 0.38s",
+        "failures": [],
+        "seconds": 1.543,
+        "probe": {
+          "summary": "8 passed in 0.33s",
+          "failures": [],
+          "seconds": 1.476
+        }
+      }
+    ],
+    "atoms": [
+      "review_timeout_policy(3,60).max_requeues is 2.",
+      "early_death_policy(3,60).max_requeues is 3.",
+      "With review_timeout_policy(2,60), count 1 and pending True, retry_disposition returns RESUME.",
+      "With RetryPolicy(3,60), count 1, pending False, now 1000 and no issue number, plan_retry sets retry_at to 1120.",
+      "usage_limit_policy(3,60).max_requeues is 3.",
+      "For a fresh RetryState(), RetryPolicy(3,100), now 1000, issue 101, plan_retry gives retry_at in [1100,1120).",
+      "For a fresh RetryState(), RetryPolicy(3,100), now 1000, issue 101, plan_retry gives the same retry_at on repetition.",
+      "For a fresh RetryState(), RetryPolicy(3,100), now 1000, plan_retry gives different retry_at for issue 101 versus 102."
+    ],
+    "scores": [
+      0.9577746035739085,
+      0.8685455248354986,
+      0.8808714469368447,
+      0.9578245243843775,
+      0.24732215465376958,
+      0.2949943825198648,
+      0.16231857728635485,
+      0.10874749549222872
+    ],
+    "usage": {
+      "total_tokens": 2198,
+      "total_input_tokens": 2198,
+      "input_tokens_by_modality": [
+        {
+          "modality": "text",
+          "tokens": 2198
+        }
+      ],
+      "total_output_tokens": 0
+    },
+    "seconds": 0.3722,
+    "attempts": 1,
+    "blind": {
+      "code": "# Ambiguities:\n# Q3: \"pending True\" - Is this a boolean flag in the state or a property of the review?\n# Q4: \"no issue number\" - How is this represented? (None, 0, or omitted?)\n# Q6/Q7/Q8: \"fresh RetryState()\" - What are the initial values for state?\n# Q6/Q7/Q8: \"plan_retry\" - Does it return a new state or modify in-place? Assuming it returns an object with a `retry_at` attribute.\n\ndef test_q1_review_timeout_policy_max_requeues():\n    # Requirement: Q1\n    policy = review_timeout_policy(3, 60)\n    assert policy.max_requeues == 2\n\ndef test_q2_early_death_policy_max_requeues():\n    # Requirement: Q2\n    policy = early_death_policy(3, 60)\n    assert policy.max_requeues == 3\n\ndef test_q3_review_timeout_policy_retry_disposition():\n    # Requirement: Q3\n    policy = review_timeout_policy(2, 60)\n    state = create_retry_state(count=1, pending=True)\n    assert retry_disposition(policy, state) == RESUME\n\ndef test_q4_retry_policy_plan_retry_at():\n    # Requirement: Q4\n    policy = RetryPolicy(3, 60)\n    state = create_retry_state(count=1, pending=False)\n    result = plan_retry(policy, state, now=1000, issue=None)\n    assert result.retry_at == 1120\n\ndef test_q5_usage_limit_policy_max_requeues():\n    # Requirement: Q5\n    policy = usage_limit_policy(3, 60)\n    assert policy.max_requeues == 3\n\ndef test_q6_retry_policy_plan_retry_range():\n    # Requirement: Q6\n    policy = RetryPolicy(3, 100)\n    state = RetryState()\n    result = plan_retry(policy, state, now=1000, issue=101)\n    assert 1100 <= result.retry_at < 1120\n\ndef test_q7_retry_policy_plan_retry_consistency():\n    # Requirement: Q7\n    policy = RetryPolicy(3, 100)\n    state = RetryState()\n    first_result = plan_retry(policy, state, now=1000, issue=101)\n    second_result = plan_retry(policy, state, now=1000, issue=101)\n    assert first_result.retry_at == second_result.retry_at\n\ndef test_q8_retry_policy_plan_retry_issue_variance():\n    # Requirement: Q8\n    policy = RetryPolicy(3, 100)\n    state_a = RetryState()\n    state_b = RetryState()\n    result_a = plan_retry(policy, state_a, now=1000, issue=101)\n    result_b = plan_retry(policy, state_b, now=1000, issue=102)\n    assert result_a.retry_at != result_b.retry_at",
+      "sha256": "6491a18142d2dcf9b39b52b0c16970372d6fc4c99f79536754693e83ba79b31b",
+      "usage": {
+        "promptTokenCount": 363,
+        "candidatesTokenCount": 795,
+        "totalTokenCount": 1158,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 363
+          }
+        ],
+        "serviceTier": "standard"
+      },
+      "version": "gemini-3.1-flash-lite",
+      "seconds": 2.75,
+      "attempts": 1
+    }
+  }
+}
