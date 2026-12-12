@@ -120,6 +120,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "claim.read_checkpoint",
             "claim.remote_lease",
             "claim.distributed_footprint",
+            "claim.epic_board",
             "claim.next_selector",
             "recovery",
             "recovery.diagnose",

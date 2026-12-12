@@ -27,11 +27,21 @@ from orchestune.claim.contracts import (
     SkipSummaryEntry,
 )
 from orchestune.claim.distributed_footprint import (
-    ActiveOccupancy,
     DistributedOccupancySnapshot,
     OccupancySource,
     collect_distributed_occupancies,
     find_distributed_conflicts,
+)
+from orchestune.claim.epic_board import (
+    build_dependency_assessments as _build_dependency_assessments,
+)
+from orchestune.claim.epic_board import (
+    fetch_missing_native_dependencies as _fetch_missing_native_dependencies,
+)
+from orchestune.claim.epic_board import (
+    rank_any_parent_candidates,
+    resolve_workspace_candidates,
+    skip_reason_for_task,
 )
 from orchestune.claim.lease_contracts import (
     DEFAULT_REMOTE_LEASE_TTL_SECONDS,
@@ -51,15 +61,10 @@ from orchestune.claim.remote_lease import (
     renew_remote_lease,
 )
 from orchestune.claim.workspace import resolve_claim_workspace
-from orchestune.dag.contracts import is_contract_writer
 from orchestune.dependencies.assessment import (
     DependencyAssessment,
-    assess_dependencies,
 )
-from orchestune.dependencies.policy import has_pending_dependencies
-from orchestune.dependencies.resolution import resolve_task_dependencies
-from orchestune.footprint_paths import canonicalize_footprint
-from orchestune.forge import Forge, GitHubForge
+from orchestune.forge import Forge, ForgeError, GitHubForge
 from orchestune.infra.git_cli import (
     RemoteRefReadError,
     fetch_remote_ref_blob,
@@ -67,7 +72,7 @@ from orchestune.infra.git_cli import (
     run_git,
 )
 from orchestune.issue_parsing import parse_task_from_issue
-from orchestune.labels import NOT_NEEDED_REVIEW_PENDING, StatusLabel
+from orchestune.labels import StatusLabel
 from orchestune.ledger.run_state import RunState, load_run_state
 from orchestune.models import Task
 from orchestune.task_metadata import CycleTask, TaskMetadata
@@ -99,108 +104,30 @@ def has_origin_remote(repository_root: str | Path) -> bool:
     return res.returncode == 0 and "origin" in res.stdout.splitlines()
 
 
-def _format_occupancy_conflict(
-    task: TaskMetadata,
-    occ: ActiveOccupancy,
-    candidate_footprint: set[str],
-    candidate_is_writer: bool,
-) -> str:
-    if occ.is_unparseable_lease:
-        return (
-            f"unparseable remote lease (#{occ.issue_number})"
-            if occ.issue_number > 0
-            else "unparseable remote lease"
-        )
-    holder = f"#{occ.issue_number}"
-    if occ.worker_id:
-        holder += f" (worker={occ.worker_id})"
-    if (
-        occ.issue_number == task.issue_number
-        and occ.source is OccupancySource.REMOTE_LEASE
-    ):
-        return f"{holder}: self lease"
-    reasons: list[str] = []
-    if occ.is_repository_reservation or not candidate_footprint:
-        reasons.append("repository reservation")
-    else:
-        overlap_paths = sorted(candidate_footprint & set(occ.footprint))
-        if overlap_paths:
-            reasons.append(", ".join(overlap_paths))
-        if (
-            candidate_is_writer
-            and occ.writes_shared_contract
-            and task.shared_contract is not None
-            and task.shared_contract in occ.all_shared_contracts()
-        ):
-            reasons.append(f"shared_contract={task.shared_contract}")
-    return f"{holder}: {'; '.join(reasons)}" if reasons else holder
-
-
-def _conflict_detail(task: TaskMetadata, conflicts: Sequence[ActiveOccupancy]) -> str:
-    candidate_footprint = set(canonicalize_footprint(task.footprint))
-    candidate_is_writer = is_contract_writer(task)
-    return "; ".join(
-        _format_occupancy_conflict(task, occ, candidate_footprint, candidate_is_writer)
-        for occ in conflicts
-    )
-
-
-def _skip_reason_for_task(
-    task: TaskMetadata,
-    *,
-    distributed: DistributedOccupancySnapshot,
-    excluded_issue_numbers: frozenset[int],
-    dependency_assessments: Mapping[int, DependencyAssessment] | None,
-    known_parents: frozenset[int] = frozenset(),
-) -> SkipSummaryEntry | None:
-    if task.issue_number in excluded_issue_numbers:
-        return SkipSummaryEntry(task.issue_number, "excluded")
-    if task.issue_number in known_parents:
-        return SkipSummaryEntry(task.issue_number, "parent_issue_not_claimable")
-    if StatusLabel.IN_PROGRESS in task.status_labels:
-        return SkipSummaryEntry(task.issue_number, "already_in_progress")
-    if StatusLabel.EXTERNAL_LOCK in task.status_labels:
-        return SkipSummaryEntry(task.issue_number, "external_lock")
-    if StatusLabel.BLOCKED in task.status_labels:
-        return SkipSummaryEntry(task.issue_number, "blocked")
-    if StatusLabel.QUEUED not in task.status_labels:
-        return SkipSummaryEntry(task.issue_number, "not_queued")
-    if dependency_assessments is not None:
-        assessment = dependency_assessments.get(task.issue_number)
-        if assessment is not None and has_pending_dependencies(assessment):
-            return SkipSummaryEntry(task.issue_number, "dependency_unresolved")
-    conflicts = find_distributed_conflicts(
-        task, distributed, candidate_owner_kind="interactive"
-    )
-    if conflicts:
-        has_direct_remote = any(
-            c.source is OccupancySource.REMOTE_LEASE
-            and (c.is_unparseable_lease or c.issue_number == task.issue_number)
-            for c in conflicts
-        )
-        has_remote = any(c.source is OccupancySource.REMOTE_LEASE for c in conflicts)
-        reason = (
-            "remote_lease_held"
-            if has_direct_remote
-            else (
-                "remote_lease_footprint_conflict"
-                if has_remote
-                else "footprint_conflict"
-            )
-        )
-        return SkipSummaryEntry(
-            task.issue_number, reason, _conflict_detail(task, conflicts)
-        )
-    return None
-
-
 def _rank_key(task: TaskMetadata) -> tuple[int, int, str, int]:
     prio = _PRIORITY_ORDER.get(task.priority.lower(), 1)
     risk_order = 0 if task.risk else 1
     return (prio, risk_order, task.created_at, task.issue_number)
 
 
-def select_next_claim_candidate(
+def _task_in_scope(
+    task: TaskMetadata,
+    parent_issue_number: int | None,
+    any_parent: bool,
+    epic_priority_by_parent: Mapping[int, str] | None,
+) -> bool:
+    if parent_issue_number is not None:
+        return task.parent_number == parent_issue_number
+    if not any_parent:
+        return True
+    if task.parent_number is None:
+        return False
+    return (
+        epic_priority_by_parent is None or task.parent_number in epic_priority_by_parent
+    )
+
+
+def select_next_claim_candidate(  # noqa: PLR0913
     *,
     tasks: Sequence[TaskMetadata],
     run_state: RunState,
@@ -208,29 +135,27 @@ def select_next_claim_candidate(
     parent_issue_number: int | None = None,
     excluded_issue_numbers: frozenset[int] = frozenset(),
     dependency_assessments: Mapping[int, DependencyAssessment] | None = None,
+    any_parent: bool = False,
+    epic_priority_by_parent: Mapping[int, str] | None = None,
+    extra_known_parents: frozenset[int] = frozenset(),
 ) -> NextClaimSelection:
     """Select the next eligible queued task deterministically."""
     del run_state  # Reflected in `distributed` snapshot.
     if distributed.read_error is not None:
-        return NextClaimSelection(
-            selected=None,
-            ranked_candidates=(),
-            skips=(
-                SkipSummaryEntry(0, "remote_lease_read_error", distributed.read_error),
-            ),
-        )
-    known_parents = frozenset(
-        t.parent_number for t in tasks if t.parent_number is not None
+        err = SkipSummaryEntry(0, "remote_lease_read_error", distributed.read_error)
+        return NextClaimSelection(selected=None, ranked_candidates=(), skips=(err,))
+    known_parents = (
+        frozenset(t.parent_number for t in tasks if t.parent_number is not None)
+        | extra_known_parents
     )
     eligible: list[TaskMetadata] = []
     skips: list[SkipSummaryEntry] = []
     for task in tasks:
-        if (
-            parent_issue_number is not None
-            and task.parent_number != parent_issue_number
+        if not _task_in_scope(
+            task, parent_issue_number, any_parent, epic_priority_by_parent
         ):
             continue
-        skip = _skip_reason_for_task(
+        skip = skip_reason_for_task(
             task,
             distributed=distributed,
             excluded_issue_numbers=excluded_issue_numbers,
@@ -242,13 +167,16 @@ def select_next_claim_candidate(
         return NextClaimSelection(
             selected=None, ranked_candidates=(), skips=tuple(skips)
         )
-    ranked = tuple(sorted(eligible, key=_rank_key))
-    selected = ranked[0]
+    if any_parent and parent_issue_number is None:
+        ranked, reason = rank_any_parent_candidates(eligible, epic_priority_by_parent)
+    else:
+        ranked = tuple(sorted(eligible, key=_rank_key))
+        reason = f"priority={ranked[0].priority}"
     return NextClaimSelection(
-        selected=selected,
+        selected=ranked[0],
         ranked_candidates=ranked,
         skips=tuple(skips),
-        selection_reason=f"priority={selected.priority}",
+        selection_reason=reason,
     )
 
 
@@ -491,6 +419,7 @@ def _preview_outcome(
         existing_pr_rollback_reason=existing_pr.rollback_reason
         if existing_pr
         else None,
+        parent_issue_number=task.parent_number,
     )
 
 
@@ -623,6 +552,7 @@ def _invoke_claim_with_rollback(
             lease_ref=lease_ref,
             selection_reason=selection.selection_reason,
             skips=selection.skips,
+            parent_issue_number=task.parent_number,
         ),
         None,
     )
@@ -635,6 +565,9 @@ class _SelectionContext:
     distributed: DistributedOccupancySnapshot
     parent_issue_number: int | None = None
     dependency_assessments: Mapping[int, DependencyAssessment] | None = None
+    any_parent: bool = False
+    epic_priority_by_parent: Mapping[int, str] | None = None
+    extra_known_parents: frozenset[int] = frozenset()
 
 
 def _next_cas_selection(
@@ -652,6 +585,9 @@ def _next_cas_selection(
         parent_issue_number=ctx.parent_issue_number,
         excluded_issue_numbers=frozenset(excluded),
         dependency_assessments=ctx.dependency_assessments,
+        any_parent=ctx.any_parent,
+        epic_priority_by_parent=ctx.epic_priority_by_parent,
+        extra_known_parents=ctx.extra_known_parents,
     )
 
 
@@ -748,6 +684,9 @@ def _execute_with_context(
         distributed=ctx.distributed,
         parent_issue_number=ctx.parent_issue_number,
         dependency_assessments=ctx.dependency_assessments,
+        any_parent=ctx.any_parent,
+        epic_priority_by_parent=ctx.epic_priority_by_parent,
+        extra_known_parents=ctx.extra_known_parents,
     )
     if selection.selected is None:
         return ClaimOutcome(
@@ -874,59 +813,6 @@ def _read_remote_leases_or_error(
         )
 
 
-class _LocalDependencyStateView:
-    def __init__(self, tasks_by_issue: Mapping[int, Task]) -> None:
-        self._tasks = tasks_by_issue
-
-    def is_effectively_done(self, issue_number: int) -> bool:
-        task = self._tasks.get(issue_number)
-        if task is None:
-            return False
-        if NOT_NEEDED_REVIEW_PENDING in task.status_labels:
-            return False
-        if (
-            StatusLabel.NOT_NEEDED in task.status_labels
-            or task.issue_state.upper() == "CLOSED"
-        ):
-            return True
-        if task.parent_number is not None:
-            return False
-        return StatusLabel.DONE in task.status_labels
-
-    def has_changes_requested(self, issue_number: int) -> bool:
-        del issue_number
-        return False
-
-    def is_ci_passed(self, issue_number: int) -> bool:
-        del issue_number
-        return False
-
-
-def _build_dependency_assessments(
-    raw_tasks_by_issue: Mapping[int, Task],
-) -> dict[int, DependencyAssessment]:
-    state_view = _LocalDependencyStateView(raw_tasks_by_issue)
-    assessments: dict[int, DependencyAssessment] = {}
-    for issue_num, raw_task in raw_tasks_by_issue.items():
-        if not raw_task.depends_on and not raw_task.native_depends_on:
-            continue
-        deps = resolve_task_dependencies(raw_task, raw_tasks_by_issue)
-        assessments[issue_num] = assess_dependencies(deps, state_view)
-    return assessments
-
-
-def _fetch_missing_native_dependencies(
-    raw_by_issue: dict[int, Task],
-    forge: Any,
-) -> None:
-    for raw_task in list(raw_by_issue.values()):
-        for dep_issue in raw_task.native_depends_on:
-            if dep_issue not in raw_by_issue:
-                raw_by_issue[dep_issue] = parse_task_from_issue(
-                    forge.get_issue(dep_issue)
-                )
-
-
 def _collect_workspace_distributed(
     repository_root: Path,
     run_state: RunState,
@@ -967,6 +853,9 @@ def _preview_non_parent_outcome(
             parent_issue_number=ctx.parent_issue_number,
             excluded_issue_numbers=frozenset(excluded),
             dependency_assessments=ctx.dependency_assessments,
+            any_parent=ctx.any_parent,
+            epic_priority_by_parent=ctx.epic_priority_by_parent,
+            extra_known_parents=ctx.extra_known_parents,
         )
         if selection.selected is None:
             return ClaimOutcome(
@@ -998,45 +887,46 @@ def _preview_non_parent_outcome(
         )
 
 
-def run_claim_next_for_workspace(
-    *,
-    repository_root: Path,
-    run_state: RunState,
+def _forge_unavailable_outcome(message: str) -> ClaimOutcome:
+    return ClaimOutcome(
+        success=False,
+        issue_number=0,
+        failure=ClaimFailure(ClaimFailureReason.FORGE_UNAVAILABLE, message),
+    )
+
+
+def _build_workspace_tasks(
+    candidate_issues: Sequence[Any],
+    repo_in_progress_issues: Sequence[Any],
+    sub_issue_parent_map: Mapping[int, int],
     forge: Any,
-    parent_issue_number: int | None,
-    apply: bool,
-    ttl_seconds: int,
-    claim_fn: Callable[[ClaimRequest], ClaimOutcome],
-) -> ClaimOutcome:
-    """Read repo-wide remote leases/in-progress occupancies and run `claim --next`."""
-    candidate_issues = (
-        forge.list_sub_issues(parent_issue_number)
-        if parent_issue_number is not None
-        else forge.list_issues_by_label(StatusLabel.QUEUED)
-    )
-    repo_in_progress_issues = forge.list_issues_by_label(StatusLabel.IN_PROGRESS)
-    distributed_or_err = _collect_workspace_distributed(
-        repository_root, run_state, forge, repo_in_progress_issues
-    )
-    if isinstance(distributed_or_err, ClaimOutcome):
-        return distributed_or_err
-    raw_by_issue = {
-        issue.number: parse_task_from_issue(issue)
-        for issue in (*candidate_issues, *repo_in_progress_issues)
-    }
+) -> tuple[tuple[TaskMetadata, ...], dict[int, DependencyAssessment]]:
+    raw_by_issue: dict[int, Task] = {}
+    for issue in (*candidate_issues, *repo_in_progress_issues):
+        parsed = parse_task_from_issue(issue)
+        if parsed.parent_number is None and issue.number in sub_issue_parent_map:
+            parsed = replace(parsed, parent_number=sub_issue_parent_map[issue.number])
+        raw_by_issue[issue.number] = parsed
     tasks = tuple(
         CycleTask.from_task(raw)
         for raw in raw_by_issue.values()
         if raw.issue_state.upper() == "OPEN"
     )
     _fetch_missing_native_dependencies(raw_by_issue, forge)
-    ctx = _SelectionContext(
-        tasks=tasks,
-        run_state=run_state,
-        distributed=distributed_or_err,
-        parent_issue_number=parent_issue_number,
-        dependency_assessments=_build_dependency_assessments(raw_by_issue),
-    )
+    return tasks, _build_dependency_assessments(raw_by_issue)
+
+
+def _execute_workspace_claim(  # noqa: PLR0913
+    repository_root: Path,
+    ctx: _SelectionContext,
+    candidate_issues: Sequence[Any],
+    forge: Any,
+    run_state: RunState,
+    *,
+    apply: bool,
+    ttl_seconds: int,
+    claim_fn: Callable[[ClaimRequest], ClaimOutcome],
+) -> ClaimOutcome:
     if not apply:
         return _preview_non_parent_outcome(ctx, candidate_issues, forge)
     return _execute_with_context(
@@ -1051,7 +941,92 @@ def run_claim_next_for_workspace(
     )
 
 
-def claim_next_task(
+def _prepare_workspace_context(  # noqa: PLR0913
+    repository_root: Path,
+    run_state: RunState,
+    forge: Any,
+    parent_issue_number: int | None,
+    any_parent: bool,
+    parent_labels: Sequence[str],
+) -> tuple[
+    _SelectionContext | None,
+    list[Any],
+    tuple[SkipSummaryEntry, ...],
+    ClaimOutcome | None,
+]:
+    cands, sub_map, prio_map, epic_skips, err = resolve_workspace_candidates(
+        forge, parent_issue_number, any_parent, parent_labels
+    )
+    if err is not None:
+        return None, [], epic_skips, err
+    try:
+        in_progress = forge.list_issues_by_label(StatusLabel.IN_PROGRESS)
+    except (ForgeError, OSError) as exc:
+        return (
+            None,
+            [],
+            epic_skips,
+            _forge_unavailable_outcome(f"Failed to list in-progress issues: {exc}"),
+        )
+    dist = _collect_workspace_distributed(
+        repository_root, run_state, forge, in_progress
+    )
+    if isinstance(dist, ClaimOutcome):
+        return None, [], epic_skips, dist
+    tasks, assessments = _build_workspace_tasks(cands, in_progress, sub_map, forge)
+    ctx = _SelectionContext(
+        tasks=tasks,
+        run_state=run_state,
+        distributed=dist,
+        parent_issue_number=parent_issue_number,
+        dependency_assessments=assessments,
+        any_parent=any_parent,
+        epic_priority_by_parent=prio_map,
+        extra_known_parents=frozenset(prio_map or ()),
+    )
+    return ctx, cands, epic_skips, None
+
+
+def run_claim_next_for_workspace(  # noqa: PLR0913
+    *,
+    repository_root: Path,
+    run_state: RunState,
+    forge: Any,
+    parent_issue_number: int | None,
+    apply: bool,
+    ttl_seconds: int,
+    claim_fn: Callable[[ClaimRequest], ClaimOutcome],
+    any_parent: bool = False,
+    parent_labels: Sequence[str] = (),
+) -> ClaimOutcome:
+    """Read repo-wide remote leases/in-progress occupancies and run `claim --next`."""
+    if any_parent and parent_issue_number is not None:
+        raise ValueError("Cannot specify both parent_issue_number and any_parent=True.")
+    ctx, cands, epic_skips, err = _prepare_workspace_context(
+        repository_root,
+        run_state,
+        forge,
+        parent_issue_number,
+        any_parent,
+        parent_labels,
+    )
+    if err is not None or ctx is None:
+        assert err is not None
+        return err
+    outcome = _execute_workspace_claim(
+        repository_root,
+        ctx,
+        cands,
+        forge,
+        run_state,
+        apply=apply,
+        ttl_seconds=ttl_seconds,
+        claim_fn=claim_fn,
+    )
+    return replace(outcome, skips=epic_skips + outcome.skips) if epic_skips else outcome
+
+
+def claim_next_task(  # noqa: PLR0913
     *,
     parent_issue_number: int | None = None,
     apply: bool = False,
@@ -1061,6 +1036,8 @@ def claim_next_task(
     forge: Forge | None = None,
     cwd: str | Path | None = None,
     claim_task_fn: Callable[..., ClaimOutcome] | None = None,
+    any_parent: bool = False,
+    parent_labels: Sequence[str] = (),
 ) -> ClaimOutcome:
     """Select and optionally claim the next eligible queued task with CAS lease."""
     workspace = resolve_claim_workspace(cwd, explicit_state_path=state_path)
@@ -1078,6 +1055,8 @@ def claim_next_task(
         parent_issue_number=parent_issue_number,
         apply=apply,
         ttl_seconds=ttl_seconds,
+        any_parent=any_parent,
+        parent_labels=parent_labels,
         claim_fn=lambda req: claim_task_fn(
             replace(req, state_path=state_path, timeout_seconds=timeout_seconds),
             apply=True,

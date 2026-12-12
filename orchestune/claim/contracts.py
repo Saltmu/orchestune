@@ -166,3 +166,4 @@ class ClaimOutcome:
     existing_pr_branch: str | None = None
     existing_pr_head_sha: str | None = None
     existing_pr_rollback_reason: str | None = None
+    parent_issue_number: int | None = None
