@@ -949,6 +949,7 @@ def run_dispatch_loop(
     *,
     run_cycle: Callable[[DispatcherConfig], CycleExecutionOutcome],
     runtime: _LoopRuntime | None = None,
+    check_queue_lock: bool = True,
 ) -> int:
     runtime = runtime or _LoopRuntime()
     session = _LoopSession(
@@ -958,7 +959,11 @@ def run_dispatch_loop(
     )
     lock_session = _resolve_loop_lock_session(config, runtime)
     try:
-        use_remote = lock_session.acquire()
+        use_remote = (
+            lock_session.acquire()
+            if check_queue_lock
+            else lock_session.acquire(check_queue_lock=False)
+        )
     except DispatchLockError as exc:
         session.lock_error_detail = str(exc)
         reason = LoopStopReason.LOCK_CONTENDED

@@ -1,0 +1,533 @@
+"""Explicit EPIC queue orchestrator (`orchestune dispatch --parents`)."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any, TextIO
+
+from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.loop import (
+    CycleExecutionOutcome,
+    DispatchLoopExitCode,
+    DispatchLoopOptions,
+    LoopStopReason,
+    _LoopRuntime,
+    run_dispatch_loop,
+)
+from orchestune.dispatch.remote_lock import (
+    DispatchLockError,
+    DispatchLockSession,
+    active_lock_repo_root,
+    current_lock_repo_root,
+    resolve_lock_repo_root,
+)
+from orchestune.dispatch.result import PhaseStatus
+from orchestune.forge import ForgeAuthError
+from orchestune.infra.cli_output import CliOutput, make_output
+from orchestune.infra.git_cli import run_git
+from orchestune.infra.process_utils import FileLock, FileLockContentionError
+
+
+@dataclass(frozen=True)
+class QueueRuntime:
+    """DI container for testing and runtime overrides in explicit EPIC queues."""
+
+    monotonic: Callable[[], float] = time.monotonic
+    stderr: TextIO = field(default_factory=lambda: sys.stderr)
+    make_output: Callable[[TextIO], CliOutput] = make_output
+    run_git: Callable[..., Any] = run_git
+    open_queue_lock: (
+        Callable[[DispatcherConfig, Path | None], DispatchLockSession] | None
+    ) = None
+    open_parent_lock: (
+        Callable[[DispatcherConfig, int, Path | None], DispatchLockSession] | None
+    ) = None
+    loop_runtime: _LoopRuntime | None = None
+
+
+@dataclass
+class _QueueState:
+    completed: list[int] = field(default_factory=list)
+    total_cycles: int = 0
+    remaining_cycles: int | None = None
+
+
+@dataclass(frozen=True)
+class _QueueContext:
+    config: DispatcherConfig
+    queue_lock: DispatchLockSession
+    run_cycle: Callable[[DispatcherConfig], CycleExecutionOutcome]
+    cwd: Path | None
+    rt: QueueRuntime
+    output: CliOutput
+    started: float
+
+
+def _emit_line(output: CliOutput, text: str) -> None:
+    output.emit(output.text_block(text, multiline=False))
+
+
+def _format_issues(issues: Sequence[int]) -> str:
+    return f"[{','.join(f'#{num}' for num in issues)}]"
+
+
+def _resolve_repo_root(config: DispatcherConfig, cwd: Path | None) -> Path | None:
+    if config.dispatch_remote_lock == "off":
+        return None
+    repo_root = current_lock_repo_root()
+    return (
+        repo_root
+        if repo_root is not None
+        else resolve_lock_repo_root(cwd or Path.cwd())
+    )
+
+
+def _create_queue_lock(
+    config: DispatcherConfig, cwd: Path | None, rt: QueueRuntime
+) -> DispatchLockSession:
+    if rt.open_queue_lock is not None:
+        return rt.open_queue_lock(config, cwd)
+    return DispatchLockSession(
+        repository_root=_resolve_repo_root(config, cwd),
+        parent_issue_number=None,
+        mode="queue",
+        policy=config.dispatch_remote_lock,
+        ttl_seconds=config.dispatch_lock_ttl_seconds,
+        scope="queue",
+    )
+
+
+def _create_parent_lock(ctx: _QueueContext, parent_issue: int) -> DispatchLockSession:
+    if ctx.rt.open_parent_lock is not None:
+        return ctx.rt.open_parent_lock(ctx.config, parent_issue, ctx.cwd)
+    return DispatchLockSession(
+        repository_root=_resolve_repo_root(ctx.config, ctx.cwd),
+        parent_issue_number=parent_issue,
+        mode="single",
+        policy=ctx.config.dispatch_remote_lock,
+        ttl_seconds=ctx.config.dispatch_lock_ttl_seconds,
+        scope="parent",
+    )
+
+
+def _scan_explicit_parents(
+    config: DispatcherConfig, output: CliOutput
+) -> tuple[list[int], LoopStopReason | None, int | None]:
+    active: list[int] = []
+    forge = config.resolved_forge
+    for parent_num in config.parent_queue.explicit_parents:
+        try:
+            state = forge.get_issue_state(parent_num)
+        except ForgeAuthError:
+            return active, LoopStopReason.AUTH_ERROR, parent_num
+        except (subprocess.CalledProcessError, OSError, ValueError):
+            return active, LoopStopReason.INVALID_PARENT, parent_num
+        if not isinstance(state, str):
+            return active, LoopStopReason.INVALID_PARENT, parent_num
+        if state.upper() == "CLOSED":
+            _emit_line(
+                output,
+                f"[orchestune:queue] skipped=#{parent_num} reason=already_closed",
+            )
+            continue
+        active.append(parent_num)
+    return active, None, None
+
+
+def _sync_origin_main(ctx: _QueueContext) -> None:
+    try:
+        ctx.rt.run_git(["fetch", "origin", "main"], cwd=ctx.cwd)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        detail = getattr(exc, "stderr", None) or str(exc)
+        _emit_line(
+            ctx.output,
+            f"[orchestune:queue] Warning: git fetch origin main failed ({detail}); continuing",
+        )
+
+
+def _is_final_pr_ready(outcome: CycleExecutionOutcome | None) -> bool:
+    if outcome is None or outcome.run_result is None:
+        return False
+    return any(
+        phase.phase_name == "process_parent_completion"
+        and phase.status == PhaseStatus.SUCCESS
+        and phase.report
+        and phase.report.get("status") == "final_pr_ready"
+        for phase in outcome.run_result.post_cycle_results
+    )
+
+
+def _exit_code_to_reason(code: int) -> LoopStopReason:
+    mapping = {
+        int(DispatchLoopExitCode.COMPLETED): LoopStopReason.PARENT_COMPLETED,
+        int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR): LoopStopReason.LOCK_CONTENDED,
+        int(DispatchLoopExitCode.HUMAN_INTERVENTION_REQUIRED): (
+            LoopStopReason.HUMAN_INTERVENTION_REQUIRED
+        ),
+        int(DispatchLoopExitCode.LIMIT_REACHED): LoopStopReason.LIMIT_REACHED,
+        int(DispatchLoopExitCode.INTERRUPTED): LoopStopReason.INTERRUPTED,
+    }
+    return mapping.get(code, LoopStopReason.CONSECUTIVE_ERRORS)
+
+
+def _emit_summary(
+    output: CliOutput,
+    *,
+    reason: LoopStopReason,
+    exit_code: int,
+    completed: Sequence[int],
+    active: int | None,
+    cycles: int,
+    elapsed: float,
+    action: str,
+) -> None:
+    active_str = f"#{active}" if active is not None else "#-"
+    line = (
+        f"[orchestune:queue] {reason.value} exit_code={exit_code} "
+        f"completed={_format_issues(completed)} active={active_str} "
+        f"cycles={cycles} elapsed={int(elapsed)}s; {action}"
+    )
+    _emit_line(output, line)
+
+
+def _acquire_single_parent_lock(
+    ctx: _QueueContext, active_parent: int
+) -> tuple[DispatchLockSession | None, int | None]:
+    if not ctx.config.apply:
+        return None, None
+    parent_lock = _create_parent_lock(ctx, active_parent)
+    try:
+        parent_lock.acquire(check_queue_lock=False)
+    except DispatchLockError as exc:
+        _emit_summary(
+            ctx.output,
+            reason=LoopStopReason.LOCK_CONTENDED,
+            exit_code=int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR),
+            completed=(),
+            active=active_parent,
+            cycles=0,
+            elapsed=ctx.rt.monotonic() - ctx.started,
+            action=str(exc),
+        )
+        return None, int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+    return parent_lock, None
+
+
+def _run_single_shot_queue(ctx: _QueueContext, active_parents: Sequence[int]) -> int:
+    active_parent = active_parents[0]
+    ctx.queue_lock.update_active_parent(active_parent)
+    _emit_line(
+        ctx.output,
+        f"[orchestune:queue] active=#{active_parent} (1/{len(active_parents)}) "
+        f"remaining={_format_issues(active_parents[1:])}",
+    )
+    parent_lock, err_code = _acquire_single_parent_lock(ctx, active_parent)
+    if err_code is not None:
+        return err_code
+    try:
+        outcome = ctx.run_cycle(replace(ctx.config, parent_issue_number=active_parent))
+    finally:
+        if parent_lock is not None:
+            parent_lock.release(warn_fn=lambda msg: _emit_line(ctx.output, msg))
+    exit_code = outcome.exit_code
+    if outcome.auth_error:
+        reason, exit_code = LoopStopReason.AUTH_ERROR, int(DispatchLoopExitCode.ERROR)
+    elif outcome.lock_contended:
+        reason = LoopStopReason.LOCK_CONTENDED
+        exit_code = int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+    else:
+        reason = _exit_code_to_reason(exit_code)
+    _emit_summary(
+        ctx.output,
+        reason=reason,
+        exit_code=exit_code,
+        completed=(),
+        active=active_parent,
+        cycles=1,
+        elapsed=ctx.rt.monotonic() - ctx.started,
+        action=f"orchestune status -p {active_parent}",
+    )
+    return exit_code
+
+
+def _run_one_epic_in_loop(
+    ctx: _QueueContext,
+    loop_options: DispatchLoopOptions,
+    active_parent: int,
+    remaining_duration: int,
+    remaining_cycles: int | None,
+) -> tuple[int, int, CycleExecutionOutcome | None]:
+    epic_cycles = 0
+    last_outcome: CycleExecutionOutcome | None = None
+
+    def _counting_cycle(epic_cfg: DispatcherConfig) -> CycleExecutionOutcome:
+        nonlocal epic_cycles, last_outcome
+        epic_cycles += 1
+        last_outcome = ctx.run_cycle(epic_cfg)
+        return last_outcome
+
+    epic_options = replace(
+        loop_options,
+        max_cycles=remaining_cycles,
+        max_duration_seconds=max(1, remaining_duration),
+    )
+    loop_exit = run_dispatch_loop(
+        replace(ctx.config, parent_issue_number=active_parent),
+        epic_options,
+        run_cycle=_counting_cycle,
+        runtime=ctx.rt.loop_runtime,
+        check_queue_lock=False,
+    )
+    return loop_exit, epic_cycles, last_outcome
+
+
+def _handle_epic_stop_at_final_pr(
+    ctx: _QueueContext,
+    active_parent: int,
+    has_trailing: bool,
+    state: _QueueState,
+) -> int:
+    reason = (
+        LoopStopReason.HUMAN_INTERVENTION_REQUIRED
+        if has_trailing
+        else LoopStopReason.PARENT_COMPLETED
+    )
+    exit_code = (
+        int(DispatchLoopExitCode.HUMAN_INTERVENTION_REQUIRED)
+        if has_trailing
+        else int(DispatchLoopExitCode.COMPLETED)
+    )
+    _emit_summary(
+        ctx.output,
+        reason=reason,
+        exit_code=exit_code,
+        completed=state.completed,
+        active=active_parent,
+        cycles=state.total_cycles,
+        elapsed=ctx.rt.monotonic() - ctx.started,
+        action=f"Merge final PR for #{active_parent} before continuing",
+    )
+    return exit_code
+
+
+def _record_loop_step_outcome(
+    ctx: _QueueContext,
+    loop_options: DispatchLoopOptions,
+    active_parents: Sequence[int],
+    idx: int,
+    state: _QueueState,
+    loop_exit: int,
+    last_outcome: CycleExecutionOutcome | None,
+) -> int | None:
+    active_parent = active_parents[idx]
+    if loop_exit != 0:
+        _emit_summary(
+            ctx.output,
+            reason=_exit_code_to_reason(loop_exit),
+            exit_code=loop_exit,
+            completed=state.completed,
+            active=active_parent,
+            cycles=state.total_cycles,
+            elapsed=ctx.rt.monotonic() - ctx.started,
+            action=f"orchestune status -p {active_parent}",
+        )
+        return loop_exit
+    if loop_options.stop_at_final_pr and _is_final_pr_ready(last_outcome):
+        return _handle_epic_stop_at_final_pr(
+            ctx, active_parent, idx + 1 < len(active_parents), state
+        )
+    state.completed.append(active_parent)
+    if idx + 1 < len(active_parents):
+        _emit_line(
+            ctx.output,
+            f"[orchestune:queue] completed=#{active_parent} -> next=#{active_parents[idx + 1]}",
+        )
+    return None
+
+
+def _run_loop_step(
+    ctx: _QueueContext,
+    loop_options: DispatchLoopOptions,
+    active_parents: Sequence[int],
+    idx: int,
+    state: _QueueState,
+) -> int | None:
+    active_parent = active_parents[idx]
+    if idx > 0:
+        _sync_origin_main(ctx)
+    rem_dur = loop_options.max_duration_seconds - int(ctx.rt.monotonic() - ctx.started)
+    if rem_dur <= 0 or (
+        state.remaining_cycles is not None and state.remaining_cycles <= 0
+    ):
+        _emit_summary(
+            ctx.output,
+            reason=LoopStopReason.LIMIT_REACHED,
+            exit_code=int(DispatchLoopExitCode.LIMIT_REACHED),
+            completed=state.completed,
+            active=active_parent,
+            cycles=state.total_cycles,
+            elapsed=ctx.rt.monotonic() - ctx.started,
+            action=f"orchestune status -p {active_parent}",
+        )
+        return int(DispatchLoopExitCode.LIMIT_REACHED)
+    ctx.queue_lock.update_active_parent(active_parent)
+    rem_list = _format_issues(active_parents[idx + 1 :])
+    _emit_line(
+        ctx.output,
+        f"[orchestune:queue] active=#{active_parent} ({idx + 1}/{len(active_parents)}) remaining={rem_list}",
+    )
+    loop_exit, epic_cycles, last_outcome = _run_one_epic_in_loop(
+        ctx, loop_options, active_parent, rem_dur, state.remaining_cycles
+    )
+    state.total_cycles += epic_cycles
+    if state.remaining_cycles is not None:
+        state.remaining_cycles = max(0, state.remaining_cycles - epic_cycles)
+    return _record_loop_step_outcome(
+        ctx, loop_options, active_parents, idx, state, loop_exit, last_outcome
+    )
+
+
+def _run_loop_queue(
+    ctx: _QueueContext,
+    loop_options: DispatchLoopOptions,
+    active_parents: Sequence[int],
+) -> int:
+    state = _QueueState(remaining_cycles=loop_options.max_cycles)
+    for idx in range(len(active_parents)):
+        stop_code = _run_loop_step(ctx, loop_options, active_parents, idx, state)
+        if stop_code is not None:
+            return stop_code
+    _emit_summary(
+        ctx.output,
+        reason=LoopStopReason.PARENT_COMPLETED,
+        exit_code=int(DispatchLoopExitCode.COMPLETED),
+        completed=state.completed,
+        active=None,
+        cycles=state.total_cycles,
+        elapsed=ctx.rt.monotonic() - ctx.started,
+        action="All queued EPICs completed",
+    )
+    return int(DispatchLoopExitCode.COMPLETED)
+
+
+def _execute_queue_under_lock(
+    ctx: _QueueContext, loop_options: DispatchLoopOptions | None
+) -> int:
+    active_parents, scan_reason, failed_parent = _scan_explicit_parents(
+        ctx.config, ctx.output
+    )
+    if scan_reason is not None:
+        exit_code = (
+            int(DispatchLoopExitCode.ERROR)
+            if scan_reason == LoopStopReason.AUTH_ERROR
+            else int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+        )
+        _emit_summary(
+            ctx.output,
+            reason=scan_reason,
+            exit_code=exit_code,
+            completed=(),
+            active=failed_parent,
+            cycles=0,
+            elapsed=ctx.rt.monotonic() - ctx.started,
+            action=f"Check parent issue #{failed_parent}",
+        )
+        return exit_code
+    if not active_parents:
+        _emit_summary(
+            ctx.output,
+            reason=LoopStopReason.PARENT_COMPLETED,
+            exit_code=int(DispatchLoopExitCode.COMPLETED),
+            completed=(),
+            active=None,
+            cycles=0,
+            elapsed=ctx.rt.monotonic() - ctx.started,
+            action="All queued EPICs already closed",
+        )
+        return int(DispatchLoopExitCode.COMPLETED)
+    if loop_options is None:
+        return _run_single_shot_queue(ctx, active_parents)
+    return _run_loop_queue(ctx, loop_options, active_parents)
+
+
+def _acquire_queue_locks(
+    config: DispatcherConfig,
+    queue_lock: DispatchLockSession,
+    rt: QueueRuntime,
+    output: CliOutput,
+    started: float,
+) -> tuple[FileLock | None, int | None]:
+    try:
+        use_remote = queue_lock.acquire()
+    except DispatchLockError as exc:
+        _emit_summary(
+            output,
+            reason=LoopStopReason.LOCK_CONTENDED,
+            exit_code=int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR),
+            completed=(),
+            active=None,
+            cycles=0,
+            elapsed=rt.monotonic() - started,
+            action=str(exc),
+        )
+        return None, int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+    if use_remote:
+        return None, None
+    local_lock = FileLock(
+        Path(config.run_state_path).with_suffix(".dispatch-queue.lock"), timeout=0.0
+    )
+    try:
+        local_lock.acquire()
+    except FileLockContentionError:
+        _emit_summary(
+            output,
+            reason=LoopStopReason.LOCK_CONTENDED,
+            exit_code=int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR),
+            completed=(),
+            active=None,
+            cycles=0,
+            elapsed=rt.monotonic() - started,
+            action="Another orchestune dispatch --parents queue is running",
+        )
+        return None, int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+    return local_lock, None
+
+
+def run_explicit_epic_queue(
+    config: DispatcherConfig,
+    *,
+    loop_options: DispatchLoopOptions | None = None,
+    run_cycle: Callable[[DispatcherConfig], CycleExecutionOutcome],
+    cwd: Path | None = None,
+    runtime: QueueRuntime | None = None,
+) -> int:
+    """Execute explicit `--parents` EPICs strictly serially under a queue lock."""
+    rt = runtime or QueueRuntime()
+    started = rt.monotonic()
+    output = rt.make_output(rt.stderr)
+    queue_lock = _create_queue_lock(config, cwd, rt)
+    repo_root = _resolve_repo_root(config, cwd)
+    local_lock, err_code = _acquire_queue_locks(config, queue_lock, rt, output, started)
+    if err_code is not None:
+        return err_code
+    ctx = _QueueContext(
+        config=config,
+        queue_lock=queue_lock,
+        run_cycle=run_cycle,
+        cwd=cwd,
+        rt=rt,
+        output=output,
+        started=started,
+    )
+    try:
+        with active_lock_repo_root(repo_root):
+            return _execute_queue_under_lock(ctx, loop_options)
+    finally:
+        if local_lock is not None:
+            local_lock.release()
+        queue_lock.release(warn_fn=lambda msg: _emit_line(output, msg))

@@ -34,6 +34,7 @@ from orchestune.consistency.repairs.execution import (
 from orchestune.consistency.supervisor import MAX_REPAIR_PASSES, ConsistencyMode
 from orchestune.dag.similarity import DEFAULT_SIMILARITY_THRESHOLD
 from orchestune.dispatch.execution_profiles import ExecutionProfileConfig
+from orchestune.dispatch.queue_contracts import EpicQueueMode
 from orchestune.dispatch.reporting.progress import NoopProgress, ProgressSink
 from orchestune.dispatch.retry_policy import (
     DEFAULT_EARLY_DEATH_BACKOFF_SECONDS,
@@ -93,9 +94,16 @@ DEFAULT_SELF_HEALING_REPAIR_ALLOWLIST = frozenset(
 )
 
 
+@dataclass(frozen=True)
+class ParentQueueConfig:
+    mode: EpicQueueMode = EpicQueueMode.SINGLE
+    explicit_parents: tuple[int, ...] = ()
+
+
 @dataclass(kw_only=True)
 class DispatcherConfig:
     parent_issue_number: int
+    parent_queue: ParentQueueConfig = field(default_factory=ParentQueueConfig)
     max_concurrent: int = 2
     # #1154: `None`は時間単位の起動数上限なし、`0`は起動禁止、正数は期間内上限。
     max_launches_per_window: int | None = None

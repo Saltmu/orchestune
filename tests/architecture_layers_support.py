@@ -50,6 +50,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "dispatch.phase.rebase",
             "dispatch.phase.scheduling",
             "dispatch.loop",
+            "dispatch.queue",
             "dispatch.postcycle",
             "dispatch.pre_scheduling_integration",
             "dispatch.reporting.report",
