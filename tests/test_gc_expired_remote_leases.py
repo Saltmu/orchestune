@@ -19,6 +19,7 @@ from orchestune.claim.workspace import ClaimWorkspace
 from orchestune.dispatch import gc_service as gc_service_mod
 from orchestune.dispatch.phase import gc as gc_phase_mod
 from orchestune.labels import StatusLabel
+from orchestune.ledger.status_labels import TERMINAL_ESCALATION_LABELS
 from orchestune.models import IssueRecord, PrRecord
 
 
@@ -155,6 +156,53 @@ def test_expired_lease_without_open_pr_requeues_to_queued_with_audit_comment(
     assert "web-ai-vm-701" in comment_body
     assert entry.record is not None
     assert entry.record.expires_at in comment_body
+
+
+@pytest.mark.parametrize("hold", TERMINAL_ESCALATION_LABELS)
+@pytest.mark.parametrize("pending_recovery", [False, True])
+def test_expired_lease_preserves_terminal_escalation_hold(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    hold: StatusLabel,
+    pending_recovery: bool,
+) -> None:
+    now_dt = datetime(2026, 12, 12, 3, 0, 0, tzinfo=UTC)
+    entry = _make_entry(701, now_dt=now_dt)
+    issue = IssueRecord(
+        number=701,
+        title="Task 701",
+        body="",
+        state="OPEN",
+        labels=(StatusLabel.IN_PROGRESS.value, hold.value),
+        created_at=_iso(now_dt - timedelta(hours=3)),
+    )
+    forge = _RecordingForge({701: issue})
+    leases = [] if pending_recovery else [entry]
+    if pending_recovery:
+        gc_phase_mod._record_pending_lease_recovery(tmp_path, entry)
+
+    monkeypatch.setattr(gc_phase_mod, "has_origin_remote", lambda _r: True)
+    monkeypatch.setattr(gc_phase_mod, "list_remote_leases", lambda _r: tuple(leases))
+
+    def release(_r: Path, *, issue_number: int, **_kw: Any) -> LeaseOperationResult:
+        leases.clear()
+        return LeaseOperationResult(
+            status=LeaseOpStatus.RELEASED, ref=lease_ref_for_issue(issue_number)
+        )
+
+    monkeypatch.setattr(gc_phase_mod, "release_remote_lease", release)
+
+    results = gc_phase_mod.collect_expired_remote_leases(
+        tmp_path, forge, (), apply=True, now=now_dt.timestamp()
+    )
+
+    assert [result["action"] for result in results] == [
+        "recovered_pending" if pending_recovery else "released"
+    ]
+    assert forge.issues[701].labels == issue.labels
+    assert forge.label_ops == []
+    assert forge.comments == []
+    assert not gc_phase_mod.has_pending_lease_recoveries(tmp_path)
 
 
 def test_expired_lease_with_inactive_open_pr_escalates_to_blocked_human_review(

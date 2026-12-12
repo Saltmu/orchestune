@@ -15,7 +15,10 @@ from orchestune.claim.lease_contracts import (
     parse_issue_number_from_lease_ref,
 )
 from orchestune.labels import StatusLabel
-from orchestune.ledger.status_labels import transition_status_label
+from orchestune.ledger.status_labels import (
+    TERMINAL_ESCALATION_LABELS,
+    transition_status_label,
+)
 from orchestune.models import IssueRecord, PrRecord
 from orchestune.pr_link_notice import pr_matches_issue
 
@@ -95,6 +98,7 @@ def _recover_in_progress_issue_after_release(
     if (
         issue.state.upper() != "OPEN"
         or StatusLabel.IN_PROGRESS.value not in issue.labels
+        or any(label in issue.labels for label in TERMINAL_ESCALATION_LABELS)
     ):
         return None
     if not (
