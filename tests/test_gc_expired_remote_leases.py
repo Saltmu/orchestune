@@ -810,3 +810,56 @@ def test_comment_failure_after_label_transition_retries_comment_on_next_run(
         tmp_path, forge, (pr_stale,), apply=True, now=now_dt.timestamp()
     )
     assert third == []
+
+
+def test_reconcile_pending_drop_before_comment_phase_reload_does_not_resurrect(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from orchestune.dispatch.gc.remote_leases import (
+        load_pending_lease_recoveries,
+        reconcile_pending_lease_recoveries,
+        record_pending_lease_recovery,
+    )
+
+    now_dt = datetime(2026, 12, 12, 3, 0, 0, tzinfo=UTC)
+    entry_715 = _make_entry(715, now_dt=now_dt)
+    entry_716 = _make_entry(716, now_dt=now_dt)
+    record_pending_lease_recovery(tmp_path, entry_715)
+    record_pending_lease_recovery(tmp_path, entry_716)
+
+    forge = _RecordingForge(
+        {
+            715: IssueRecord(
+                number=715,
+                title="Task 715",
+                body="",
+                state="CLOSED",
+                labels=(StatusLabel.IN_PROGRESS.value,),
+                created_at=_iso(now_dt - timedelta(hours=3)),
+            ),
+            716: IssueRecord(
+                number=716,
+                title="Task 716",
+                body="",
+                state="OPEN",
+                labels=(StatusLabel.IN_PROGRESS.value,),
+                created_at=_iso(now_dt - timedelta(hours=3)),
+            ),
+        }
+    )
+
+    def _fail_comment(_issue_number: int | str, _body: str) -> None:
+        raise RuntimeError("transient comment failure")
+
+    monkeypatch.setattr(forge, "add_comment", _fail_comment)
+
+    results = reconcile_pending_lease_recoveries(
+        tmp_path, forge, (), apply=True, active_issue_numbers=set()
+    )
+
+    assert [r["issue_number"] for r in results] == [716]
+    assert results[0]["action"] == "requeue_failed"
+    pending = load_pending_lease_recoveries(tmp_path)
+    assert 715 not in pending
+    assert 716 in pending
+    assert pending[716]["phase"] == "comment"
