@@ -20,6 +20,7 @@
 | 次のワークフロー手順を確認 | `orchestune agent workflow next --issue <N> --session-dir <dir> --json` | 現在のステージと推奨次アクション（読み取り専用） | [usage.md — workflow next](usage/claim-and-complete.md#3-次のワークフロー操作orchestune-agent-workflow-next) |
 | 完了前の前提ゲートを点検 | `orchestune agent workflow check pre-complete --issue <N> --session-dir <dir>` | PR・CI・レビュー・read 証跡の充足を事前確認 | [usage.md — workflow check](usage/claim-and-complete.md#4-ワークフローの読み取り専用チェックorchestune-agent-workflow-check) |
 | 空き子タスクを Pull 取得 | `orchestune agent claim --next -p <EPIC> --apply --json` | 依存関係・分散 Footprint・リースを検証して 1 件確保（`orchestune-worker` 併用可） | [usage.md — Pull 型ワーカー](usage/claim-and-complete.md#pull-型参加ワーカーorchestune-agent-claim---next-と-orchestune-worker) |
+| 全 EPIC 横断で自動巡回取得 | `orchestune agent claim --next --any-parent --apply --ttl 3600 --json` | open EPIC を自動発見し短め TTL で 1 件確保（空振り時は dry-run が Exit 23） | [usage.md — Pull 型ワーカー](usage/claim-and-complete.md#pull-型参加ワーカーorchestune-agent-claim---next-と-orchestune-worker) |
 | 親ブランチ統合と GC に専念 | `orchestune-dispatch --apply --integrate-only -p <EPIC>` | Pull ワーカー完了後の自動統合・子クローズ・GC | [usage.md — Pull 型ワーカー](usage/claim-and-complete.md#pull-型参加ワーカーorchestune-agent-claim---next-と-orchestune-worker) |
 | 完了済み worktree を回収 | `orchestune gc --apply` | `handoff-ready` 状態の worktree と一時資源を整理 | [usage.md — gc](usage/claim-and-complete.md#5-handoff-readyタスクのgcorchestune-gc) |
 | ランタイム台帳を圧縮する | `orchestune maintenance compact --apply` | `events.jsonl` / `run_state.json` の安全な圧縮・アーカイブ | [usage.md — maintenance](usage/recovery-and-maintenance.md#2-ランタイム台帳の圧縮と古い成果物の整理orchestune-maintenance) |
@@ -125,7 +126,67 @@ orchestune recover --issue <N> --to blocked-human-review --apply
 
 ---
 
-## 4. 詳細リファレンスへのリンク
+## 4. Web AI 定期タスクによる自動巡回参加（3 ステップ導入）
+
+GitHub 上の open な EPIC Issue をタスクボードに見立て、VM 付き Web AI（定期タスク等）が常駐 Webhook サーバーや公開 API なしで自律的に子タスクを 1 件ずつ実装・PR 作成・完了報告できる運用手順です。
+
+### Step 1: 対象リポジトリへスキルを導入する
+
+リポジトリルートで `orchestune-worker` を含むスキル一式を導入し、リポジトリに配置します。
+
+```bash
+orchestune skills install --target all --scope project
+```
+
+### Step 2: 最小権限の GitHub 認証（Fine-grained PAT）を設定する
+
+Web AI の VM 環境へ対象リポジトリ限定の **Fine-grained PAT**（または `gh auth login`）を設定します。必要な最小権限は次のとおりです。
+
+| Repository permission | 権限レベル | 用途 |
+| :--- | :--- | :--- |
+| **Contents** | Read and write | ブランチ push、リモート CAS リース（`refs/orchestune/leases/*`）の取得・解放 |
+| **Issues** | Read and write | EPIC / 子 Issue の参照、Outcome Record コメント投稿、状態ラベル遷移 |
+| **Pull requests** | Read and write | PR 作成・更新、レビュー返信コメントの投稿 |
+| **Actions** | Read-only | リモート CI ワークフロー実行状態の確認 |
+| **Checks** | Read-only | PR Required Checks（リモート CI 証跡）の確認 |
+
+定期実行の先頭で `gh auth status` を確認し、**未認証または権限不足の場合は状態変更や再試行を行わず安全に停止**してください。
+
+### Step 3: Web AI の定期タスクを登録する
+
+エフェメラル VM（起動ごとにローカルの `run_state.json` や worktree が消える環境）では、1 回の定期起動を **空振り時の軽量プリチェック → 短め TTL claim → 実装・PR・レビュー → `complete --apply`** で完結させます。
+
+```bash
+# 1. 未 clone の場合は blobless clone、既存 checkout なら最新化
+git clone --filter=blob:none <repo_url> && cd <repo_dir>
+# （既存 checkout の場合: git fetch --prune）
+
+# 2. 認証確認（未認証なら即停止）
+gh auth status
+
+# 3. 空振り時の軽量 dry-run プリチェック（Exit 23 なら worktree 作成せず即終了）
+orchestune agent claim --next --any-parent --json
+
+# 4. 候補がある場合のみ短め TTL（3600 秒）で確保し、orchestune-worker に従って 1 件完結
+orchestune agent claim --next --any-parent --apply --ttl 3600 --json
+```
+
+> **プロンプト設定例**: 「`skills/orchestune-worker/SKILL.md` に従い、`parent_issue_number` を省略して `--any-parent` で dry-run プリチェックを実行してください。Exit `23` なら即終了し、候補がある場合のみ `--apply --ttl 3600` で 1 件確保して実装・PR・レビュー・`orchestune agent complete --apply` まで完結させてください（`max_tasks: 1`）。」
+
+### 制御側（`--integrate-only`）との役割分担
+
+単一制御所有者契約を維持するため、Web AI ワーカーと制御側マシンで責務を明確に分離します。
+
+| 役割 | 実行者 | 主な責務 | 禁止事項 |
+| :--- | :--- | :--- | :--- |
+| **実行ワーカー（Pull 側）** | Web AI 定期タスク（複数可） | `--any-parent` 巡回、短め TTL（`--ttl 3600`）での claim、実装・テスト・PR・レビュー、`orchestune agent complete --apply`（リモート CI 証跡＋リース解放） | `orchestune-dispatch` の実行、`gh issue edit` による直接ラベル操作、リモートリースの強制削除 |
+| **単一制御・統合所有者（Push 側）** | 制御マシン（1 台のみ） | `orchestune-dispatch --apply --integrate-only -p <EPIC>`（必要に応じて `--loop`）による親ブランチ統合・子クローズ・GC、および**失効リモートリースの Fail-Closed 回収**（open PR なしなら `status:queued` へ復帰、未マージ open PR ありなら `--adopt-pr` 案内付きで `status:blocked-human-review` へ遷移） | 複数マシンからの `orchestune-dispatch` 同時実行 |
+
+コマンド詳細と EPIC ランキング規則は [usage.md — Pull 型参加ワーカー](usage/claim-and-complete.md#pull-型参加ワーカーorchestune-agent-claim---next-と-orchestune-worker) を参照してください。
+
+---
+
+## 5. 詳細リファレンスへのリンク
 
 - **環境構築・クラウド実行・GitHub Actions 単一実行者契約**: [setup.md](setup.md)
 - **全コマンド仕様・分解計画スキーマ・統合ゲート詳細**: [usage.md](usage.md)
