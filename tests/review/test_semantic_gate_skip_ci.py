@@ -13,7 +13,7 @@ from orchestune.review.semantic_gate import (
 )
 from orchestune.review.semantic_gate import SemanticReviewPhase as P
 from tests.e2e.test_layer2_semantic_review_gate import World
-from tests.review.semantic_review_state_support import HEAD, IDENTITY
+from tests.review.semantic_review_state_support import HEAD, IDENTITY, retry_req
 from tests.review.test_semantic_gate import active, run
 
 
@@ -84,4 +84,17 @@ def test_skipped_by_human_handles_ci_failure_and_pending() -> None:
     assert dec_fail.next_phase == P.ESCALATED
     assert dec_fail.reason == "ci_failed"
     assert dec_fail.next_state.escalation_reason == "ci_failed"
+    assert dec_fail.next_state.escalated_from == P.SKIPPED_BY_HUMAN
     assert dec_fail.next_state.ci_verified_sha is None
+
+    # Retrying an escalation from SKIPPED_BY_HUMAN returns to SKIPPED_BY_HUMAN
+    # so CI can be re-verified without restarting semantic review.
+    dec_retry = run(dec_fail.next_state, retry_request=retry_req())
+    assert dec_retry.next_phase == P.SKIPPED_BY_HUMAN
+    assert dec_retry.reason == "retry_requested"
+
+    ci_ok = SemanticCiObservation(HEAD, SemanticCiConclusion.SUCCESS)
+    dec_healed = run(dec_retry.next_state, ci=ci_ok)
+    assert dec_healed.next_phase == P.SKIPPED_BY_HUMAN
+    assert dec_healed.reason == "ci_verified_after_skip"
+    assert dec_healed.next_state.ci_verified_sha == HEAD

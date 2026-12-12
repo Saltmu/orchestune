@@ -354,7 +354,13 @@ _PHASE_TIMEOUTS: Mapping[SemanticReviewPhase, str] = {
     _P.CI_VERIFICATION: "ci_timeout_seconds",
 }
 _RETRYABLE_PHASES = frozenset(
-    {_P.NOT_STARTED, _P.REVIEW_PENDING, _P.FIX_IN_PROGRESS, _P.CI_VERIFICATION}
+    {
+        _P.NOT_STARTED,
+        _P.REVIEW_PENDING,
+        _P.FIX_IN_PROGRESS,
+        _P.CI_VERIFICATION,
+        _P.SKIPPED_BY_HUMAN,
+    }
 )
 
 
