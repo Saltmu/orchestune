@@ -1,0 +1,1814 @@
+{
+  "scores": {
+    "1/b66b04cbf3409a006a5a02d873128e72a4e3e877edd9061ccbae8af05298a42f": {
+      "scores": [
+        0.9812145894610059,
+        0.9668584956167511,
+        0.9785769943453355
+      ],
+      "usage": {
+        "total_tokens": 352,
+        "total_input_tokens": 352,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 352
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.4099,
+      "attempts": 1
+    },
+    "1/2945f89c60b97325003a351c81a36af5a2b1638f3035cbdc86851652eb4db0a2": {
+      "scores": [
+        0.25824198691662315,
+        0.6607260150613737,
+        0.07081582344949368
+      ],
+      "usage": {
+        "total_tokens": 321,
+        "total_input_tokens": 321,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 321
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3319,
+      "attempts": 1
+    },
+    "1/d5ff094a9054ed63e144f9dc569fdad7ee50abba749508f79a61ad63a7c71dda": {
+      "scores": [
+        0.2133865003106834,
+        0.9837114364794121,
+        0.9807885406226072
+      ],
+      "usage": {
+        "total_tokens": 325,
+        "total_input_tokens": 325,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 325
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.4591,
+      "attempts": 1
+    },
+    "1/e4ccc7b356a2e724c0a4950d0ef81179534434173d54d5040424a1eabb843fdd": {
+      "scores": [
+        0.6607260150613737,
+        0.07081582344949368
+      ],
+      "usage": {
+        "total_tokens": 244,
+        "total_input_tokens": 244,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 244
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3136,
+      "attempts": 1
+    },
+    "1/c40ed1ec1db83ed5a98d1843de304153f4061e0e2f06936f1e2ee5de9a5e857d": {
+      "scores": [
+        0.978585210243848,
+        0.028667716520293714,
+        0.9752889342816325
+      ],
+      "usage": {
+        "total_tokens": 325,
+        "total_input_tokens": 325,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 325
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3393,
+      "attempts": 1
+    },
+    "1/a7ddc7933a8b87200cb55ff360b848070bb3bcb9e4b4406c393062e738850f52": {
+      "scores": [
+        0.25824198691662315,
+        0.07081582344949368
+      ],
+      "usage": {
+        "total_tokens": 244,
+        "total_input_tokens": 244,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 244
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.2945,
+      "attempts": 1
+    },
+    "1/f926b4538c0fc247cea804aa6fea3d63feedfd48b3c9d727411162834bc2b412": {
+      "scores": [
+        0.9736696330614654,
+        0.9752299113334872,
+        0.045408978092772216
+      ],
+      "usage": {
+        "total_tokens": 325,
+        "total_input_tokens": 325,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 325
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.2055,
+      "attempts": 1
+    },
+    "1/09a941775f515a8247ceb19fb97c39c4fa267187eb2bf98a8ae5297794d42fbf": {
+      "scores": [
+        0.25824198691662315,
+        0.6607260150613737
+      ],
+      "usage": {
+        "total_tokens": 244,
+        "total_input_tokens": 244,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 244
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3468,
+      "attempts": 1
+    },
+    "1/addb5668c4a37bdfaeb9832d3f21ed773e4f302f05f26479d059c5f8675b1796": {
+      "scores": [
+        0.04277151108741396,
+        0.9656592299221304,
+        0.97535750252218
+      ],
+      "usage": {
+        "total_tokens": 346,
+        "total_input_tokens": 346,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 346
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3323,
+      "attempts": 1
+    },
+    "1/93e0dc50edc4ed713d974d033905bc438f930f3be85773ed723347c7d284a3c4": {
+      "scores": [
+        0.9561280025021811,
+        0.04680313406983558,
+        0.9683855226508823
+      ],
+      "usage": {
+        "total_tokens": 346,
+        "total_input_tokens": 346,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 346
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3174,
+      "attempts": 1
+    },
+    "1/e67c2f8abccbb60800cf27251508bea54e765a7e7b7776fccafe87e61d2a8821": {
+      "scores": [
+        0.9596843836069157,
+        0.9381918570920658,
+        0.032948746988548404
+      ],
+      "usage": {
+        "total_tokens": 346,
+        "total_input_tokens": 346,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 346
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.2809,
+      "attempts": 1
+    },
+    "1/50f729c55a72d9b671979cd85f6a58fc2f095271024322ef8abcc6bc216794d8": {
+      "scores": [
+        0.9668584956167511,
+        0.9785769943453355
+      ],
+      "usage": {
+        "total_tokens": 280,
+        "total_input_tokens": 280,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 280
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3297,
+      "attempts": 1
+    },
+    "1/d4a449a02cf22348d342f36e14999eb6d1af874add05ee01f93fbe8a93cefa65": {
+      "scores": [
+        0.07634516328001847,
+        0.6463162590419558,
+        0.1061540582115108
+      ],
+      "usage": {
+        "total_tokens": 305,
+        "total_input_tokens": 305,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 305
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.4075,
+      "attempts": 1
+    },
+    "1/79a247578c3f2005c09840a5706f69899af9f2dffd5932d6f8dc1f0f1d28170d": {
+      "scores": [
+        0.9812145894610059,
+        0.9785769943453355
+      ],
+      "usage": {
+        "total_tokens": 280,
+        "total_input_tokens": 280,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 280
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3269,
+      "attempts": 1
+    },
+    "1/cb75c60495a818062e1f82c1dbe14ce79859c92b05b270d6d32ef495b378849c": {
+      "scores": [
+        0.46847026091739513,
+        0.12840128000826329,
+        0.04806028075187448
+      ],
+      "usage": {
+        "total_tokens": 305,
+        "total_input_tokens": 305,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 305
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3249,
+      "attempts": 1
+    },
+    "1/9b3ec2775804a9ab7801f9732b6545e077b713121d0a841c253bfff1fd533f1f": {
+      "scores": [
+        0.9812145894610059,
+        0.9668584956167511
+      ],
+      "usage": {
+        "total_tokens": 280,
+        "total_input_tokens": 280,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 280
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3168,
+      "attempts": 1
+    },
+    "1/798395192105dfc11932a7cbf1eceac691cbc9bea3e140b499adef250dab6a03": {
+      "scores": [
+        0.28408758261887945,
+        0.9123533791656496,
+        0.06579039088066313
+      ],
+      "usage": {
+        "total_tokens": 305,
+        "total_input_tokens": 305,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 305
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3224,
+      "attempts": 1
+    },
+    "1/3f74ef5aacb7934cedad1c5d569ec920e4d586b007d6637b7fc6f4e480d90e0a": {
+      "scores": [
+        0.9595391607715864,
+        0.9755485430860052,
+        0.9763421803695277
+      ],
+      "usage": {
+        "total_tokens": 352,
+        "total_input_tokens": 352,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 352
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3327,
+      "attempts": 1
+    },
+    "1/4dcc67674af4db9eb2346f4782295d988c8a521b1cd5283449049b89b8942f01": {
+      "scores": [
+        0.972993196633868,
+        0.9850010455176753,
+        0.9792640006637707
+      ],
+      "usage": {
+        "total_tokens": 352,
+        "total_input_tokens": 352,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 352
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3711,
+      "attempts": 1
+    },
+    "1/9ad699812bed614dea4c822f02411cbc575c6178a6adbc31fd7e3f89c7a10683": {
+      "scores": [
+        0.9543182903186083,
+        0.9721550348785671,
+        0.9774122149791503
+      ],
+      "usage": {
+        "total_tokens": 438,
+        "total_input_tokens": 438,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 438
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3014,
+      "attempts": 1
+    },
+    "1/cafb3b7f86645c9bdae04b84af844f22a884602c3541ec693afe715ee1749cfe": {
+      "scores": [
+        0.8795147657570161,
+        0.9369437844934805,
+        0.9022401591682364
+      ],
+      "usage": {
+        "total_tokens": 395,
+        "total_input_tokens": 395,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 395
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3362,
+      "attempts": 1
+    },
+    "1/41f6cfcf4ff8f6da50769c076baecf9676760554a120087ef9c6f948ed687829": {
+      "scores": [
+        0.08722734776098198,
+        0.9590739584374427,
+        0.9681965952074922
+      ],
+      "usage": {
+        "total_tokens": 399,
+        "total_input_tokens": 399,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 399
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3442,
+      "attempts": 1
+    },
+    "1/28b7439be847e04d7faee553e93fd8f5bf419fc83d9697dd51379f80f475dbf6": {
+      "scores": [
+        0.9369437844934805,
+        0.9022401591682364
+      ],
+      "usage": {
+        "total_tokens": 306,
+        "total_input_tokens": 306,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 306
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3464,
+      "attempts": 1
+    },
+    "1/d9be82fbbaed4c39e3898facffbbecd33cc3d1ff8faa0272d8e1d7e58d5e0002": {
+      "scores": [
+        0.9601041331906791,
+        0.15498276652437026,
+        0.975645551108857
+      ],
+      "usage": {
+        "total_tokens": 396,
+        "total_input_tokens": 396,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 396
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.2954,
+      "attempts": 1
+    },
+    "1/2a822713e68bee749bc328b657c88acc46bb61f29a11cb101829910c04db5056": {
+      "scores": [
+        0.8795147657570161,
+        0.9022401591682364
+      ],
+      "usage": {
+        "total_tokens": 303,
+        "total_input_tokens": 303,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 303
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3318,
+      "attempts": 1
+    },
+    "1/628e17e7b24f29d163b7a6f6d9cb072415f6bb98145e5dceacdd9188c1ed8127": {
+      "scores": [
+        0.9280041332481955,
+        0.9573070666111511,
+        0.074542063600566
+      ],
+      "usage": {
+        "total_tokens": 398,
+        "total_input_tokens": 398,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 398
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.2579,
+      "attempts": 1
+    },
+    "1/5b1c3805976c03942c99ee70ddb4cc8067848909bdacc2b67a38a6002de971b2": {
+      "scores": [
+        0.8795147657570161,
+        0.9369437844934805
+      ],
+      "usage": {
+        "total_tokens": 305,
+        "total_input_tokens": 305,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 305
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3147,
+      "attempts": 1
+    },
+    "1/38a50f7eec65903e6ce595643c8cb7b21f16fac913b7c806a8ad4e8bc4fc01a0": {
+      "scores": [
+        0.30847523251462,
+        0.904061301766229,
+        0.9436475022074219
+      ],
+      "usage": {
+        "total_tokens": 429,
+        "total_input_tokens": 429,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 429
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3214,
+      "attempts": 1
+    },
+    "1/93abf9fa93894261f4168fa7f7ae7ec811554543650662a0c9d82dde29e81552": {
+      "scores": [
+        0.8500732610488114,
+        0.08125817658843469,
+        0.9596014077942528
+      ],
+      "usage": {
+        "total_tokens": 426,
+        "total_input_tokens": 426,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 426
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3621,
+      "attempts": 1
+    },
+    "1/e0cd1ba0b8152b3b393710c82825ff034bb78ec42b32cd48746501c1dbc1c31f": {
+      "scores": [
+        0.9523704142892587,
+        0.8814493846625616,
+        0.048230876350555264
+      ],
+      "usage": {
+        "total_tokens": 428,
+        "total_input_tokens": 428,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 428
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.2868,
+      "attempts": 1
+    },
+    "1/43d0677ea1679476bb14b3bfd55ecf253f8a1722b40494013f171a5fc8e7ea0f": {
+      "scores": [
+        0.9721550348785671,
+        0.9774122149791503
+      ],
+      "usage": {
+        "total_tokens": 356,
+        "total_input_tokens": 356,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 356
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.304,
+      "attempts": 1
+    },
+    "1/bfe9061a845d8f21d9dcb44684a1c1ec6c1457b96ba2a39be1b7693e851479d1": {
+      "scores": [
+        0.177703632856676,
+        0.6409141716147779,
+        0.9061003239186831
+      ],
+      "usage": {
+        "total_tokens": 369,
+        "total_input_tokens": 369,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 369
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3353,
+      "attempts": 1
+    },
+    "1/74874c979002d2c4a7bee44ed1753a91163b00253ad55a661cce2358ffadebf1": {
+      "scores": [
+        0.9543182903186083,
+        0.9774122149791503
+      ],
+      "usage": {
+        "total_tokens": 353,
+        "total_input_tokens": 353,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 353
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3037,
+      "attempts": 1
+    },
+    "1/bc80bddabb1130bff1dacbc8b647d6df4b24d950092e12bb5dc2aeec7b95c106": {
+      "scores": [
+        0.8048785186545067,
+        0.19056360463602437,
+        0.8570917633200652
+      ],
+      "usage": {
+        "total_tokens": 366,
+        "total_input_tokens": 366,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 366
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3104,
+      "attempts": 1
+    },
+    "1/f6e4db92747499fb7e1039feac3ff86ba7572b5258acde0032a05d31b2d1517b": {
+      "scores": [
+        0.9543182903186083,
+        0.9721550348785671
+      ],
+      "usage": {
+        "total_tokens": 355,
+        "total_input_tokens": 355,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 355
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3393,
+      "attempts": 1
+    },
+    "1/5a68c961ca2e95486bd2317a25faed9348a84004b297db43bc57a2a09cd42b17": {
+      "scores": [
+        0.8972289529050711,
+        0.8750937070533756,
+        0.125064902089512
+      ],
+      "usage": {
+        "total_tokens": 368,
+        "total_input_tokens": 368,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 368
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.4046,
+      "attempts": 1
+    },
+    "1/dff5087351477eb85dd2fc45be86bfaccc8a07c17c7f5a503115ae873729c166": {
+      "scores": [
+        0.9529318541208297,
+        0.9224864078779772,
+        0.9700329667339769
+      ],
+      "usage": {
+        "total_tokens": 438,
+        "total_input_tokens": 438,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 438
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3507,
+      "attempts": 1
+    },
+    "1/44108cd6df73f45a82e58a21edc9cc38eb823c4a35f7f39dcdaba0df7e136f63": {
+      "scores": [
+        0.9550563148397745,
+        0.9650311291664345,
+        0.9687495126615452
+      ],
+      "usage": {
+        "total_tokens": 438,
+        "total_input_tokens": 438,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 438
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3473,
+      "attempts": 1
+    },
+    "2/b66b04cbf3409a006a5a02d873128e72a4e3e877edd9061ccbae8af05298a42f": {
+      "scores": [
+        0.9812145894610059,
+        0.9668584956167511,
+        0.9785769943453355
+      ],
+      "usage": {
+        "total_tokens": 352,
+        "total_input_tokens": 352,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 352
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3194,
+      "attempts": 1
+    },
+    "2/2945f89c60b97325003a351c81a36af5a2b1638f3035cbdc86851652eb4db0a2": {
+      "scores": [
+        0.25824198691662315,
+        0.6607260150613737,
+        0.07081582344949368
+      ],
+      "usage": {
+        "total_tokens": 321,
+        "total_input_tokens": 321,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 321
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.409,
+      "attempts": 1
+    },
+    "2/d5ff094a9054ed63e144f9dc569fdad7ee50abba749508f79a61ad63a7c71dda": {
+      "scores": [
+        0.2133865003106834,
+        0.9837114364794121,
+        0.9807885406226072
+      ],
+      "usage": {
+        "total_tokens": 325,
+        "total_input_tokens": 325,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 325
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3034,
+      "attempts": 1
+    },
+    "2/e4ccc7b356a2e724c0a4950d0ef81179534434173d54d5040424a1eabb843fdd": {
+      "scores": [
+        0.6607260150613737,
+        0.07081582344949368
+      ],
+      "usage": {
+        "total_tokens": 244,
+        "total_input_tokens": 244,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 244
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3111,
+      "attempts": 1
+    },
+    "2/c40ed1ec1db83ed5a98d1843de304153f4061e0e2f06936f1e2ee5de9a5e857d": {
+      "scores": [
+        0.978585210243848,
+        0.028667716520293714,
+        0.9752889342816325
+      ],
+      "usage": {
+        "total_tokens": 325,
+        "total_input_tokens": 325,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 325
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.302,
+      "attempts": 1
+    },
+    "2/a7ddc7933a8b87200cb55ff360b848070bb3bcb9e4b4406c393062e738850f52": {
+      "scores": [
+        0.25824198691662315,
+        0.07081582344949368
+      ],
+      "usage": {
+        "total_tokens": 244,
+        "total_input_tokens": 244,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 244
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.319,
+      "attempts": 1
+    },
+    "2/f926b4538c0fc247cea804aa6fea3d63feedfd48b3c9d727411162834bc2b412": {
+      "scores": [
+        0.9736696330614654,
+        0.9752299113334872,
+        0.045408978092772216
+      ],
+      "usage": {
+        "total_tokens": 325,
+        "total_input_tokens": 325,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 325
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3685,
+      "attempts": 1
+    },
+    "2/09a941775f515a8247ceb19fb97c39c4fa267187eb2bf98a8ae5297794d42fbf": {
+      "scores": [
+        0.25824198691662315,
+        0.6607260150613737
+      ],
+      "usage": {
+        "total_tokens": 244,
+        "total_input_tokens": 244,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 244
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3761,
+      "attempts": 1
+    },
+    "2/addb5668c4a37bdfaeb9832d3f21ed773e4f302f05f26479d059c5f8675b1796": {
+      "scores": [
+        0.04277151108741396,
+        0.9656592299221304,
+        0.97535750252218
+      ],
+      "usage": {
+        "total_tokens": 346,
+        "total_input_tokens": 346,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 346
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.2881,
+      "attempts": 1
+    },
+    "2/93e0dc50edc4ed713d974d033905bc438f930f3be85773ed723347c7d284a3c4": {
+      "scores": [
+        0.9561280025021811,
+        0.04680313406983558,
+        0.9683855226508823
+      ],
+      "usage": {
+        "total_tokens": 346,
+        "total_input_tokens": 346,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 346
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3167,
+      "attempts": 1
+    },
+    "2/e67c2f8abccbb60800cf27251508bea54e765a7e7b7776fccafe87e61d2a8821": {
+      "scores": [
+        0.9596843836069157,
+        0.9381918570920658,
+        0.032948746988548404
+      ],
+      "usage": {
+        "total_tokens": 346,
+        "total_input_tokens": 346,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 346
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.344,
+      "attempts": 1
+    },
+    "2/50f729c55a72d9b671979cd85f6a58fc2f095271024322ef8abcc6bc216794d8": {
+      "scores": [
+        0.9668584956167511,
+        0.9785769943453355
+      ],
+      "usage": {
+        "total_tokens": 280,
+        "total_input_tokens": 280,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 280
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.2959,
+      "attempts": 1
+    },
+    "2/d4a449a02cf22348d342f36e14999eb6d1af874add05ee01f93fbe8a93cefa65": {
+      "scores": [
+        0.07634516328001847,
+        0.6463162590419558,
+        0.1061540582115108
+      ],
+      "usage": {
+        "total_tokens": 305,
+        "total_input_tokens": 305,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 305
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.2959,
+      "attempts": 1
+    },
+    "2/79a247578c3f2005c09840a5706f69899af9f2dffd5932d6f8dc1f0f1d28170d": {
+      "scores": [
+        0.9812145894610059,
+        0.9785769943453355
+      ],
+      "usage": {
+        "total_tokens": 280,
+        "total_input_tokens": 280,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 280
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.2833,
+      "attempts": 1
+    },
+    "2/cb75c60495a818062e1f82c1dbe14ce79859c92b05b270d6d32ef495b378849c": {
+      "scores": [
+        0.46847026091739513,
+        0.12840128000826329,
+        0.04806028075187448
+      ],
+      "usage": {
+        "total_tokens": 305,
+        "total_input_tokens": 305,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 305
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.2635,
+      "attempts": 1
+    },
+    "2/9b3ec2775804a9ab7801f9732b6545e077b713121d0a841c253bfff1fd533f1f": {
+      "scores": [
+        0.9812145894610059,
+        0.9668584956167511
+      ],
+      "usage": {
+        "total_tokens": 280,
+        "total_input_tokens": 280,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 280
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3393,
+      "attempts": 1
+    },
+    "2/798395192105dfc11932a7cbf1eceac691cbc9bea3e140b499adef250dab6a03": {
+      "scores": [
+        0.28408758261887945,
+        0.9123533791656496,
+        0.06579039088066313
+      ],
+      "usage": {
+        "total_tokens": 305,
+        "total_input_tokens": 305,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 305
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.2794,
+      "attempts": 1
+    },
+    "2/3f74ef5aacb7934cedad1c5d569ec920e4d586b007d6637b7fc6f4e480d90e0a": {
+      "scores": [
+        0.9595391607715864,
+        0.9755485430860052,
+        0.9763421803695277
+      ],
+      "usage": {
+        "total_tokens": 352,
+        "total_input_tokens": 352,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 352
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.341,
+      "attempts": 1
+    },
+    "2/4dcc67674af4db9eb2346f4782295d988c8a521b1cd5283449049b89b8942f01": {
+      "scores": [
+        0.972993196633868,
+        0.9850010455176753,
+        0.9792640006637707
+      ],
+      "usage": {
+        "total_tokens": 352,
+        "total_input_tokens": 352,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 352
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3732,
+      "attempts": 1
+    },
+    "2/9ad699812bed614dea4c822f02411cbc575c6178a6adbc31fd7e3f89c7a10683": {
+      "scores": [
+        0.9543182903186083,
+        0.9721550348785671,
+        0.9774122149791503
+      ],
+      "usage": {
+        "total_tokens": 438,
+        "total_input_tokens": 438,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 438
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3461,
+      "attempts": 1
+    },
+    "2/cafb3b7f86645c9bdae04b84af844f22a884602c3541ec693afe715ee1749cfe": {
+      "scores": [
+        0.8795147657570161,
+        0.9369437844934805,
+        0.9022401591682364
+      ],
+      "usage": {
+        "total_tokens": 395,
+        "total_input_tokens": 395,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 395
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.1819,
+      "attempts": 1
+    },
+    "2/41f6cfcf4ff8f6da50769c076baecf9676760554a120087ef9c6f948ed687829": {
+      "scores": [
+        0.08722734776098198,
+        0.9590739584374427,
+        0.9681965952074922
+      ],
+      "usage": {
+        "total_tokens": 399,
+        "total_input_tokens": 399,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 399
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.2833,
+      "attempts": 1
+    },
+    "2/28b7439be847e04d7faee553e93fd8f5bf419fc83d9697dd51379f80f475dbf6": {
+      "scores": [
+        0.9369437844934805,
+        0.9022401591682364
+      ],
+      "usage": {
+        "total_tokens": 306,
+        "total_input_tokens": 306,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 306
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3178,
+      "attempts": 1
+    },
+    "2/d9be82fbbaed4c39e3898facffbbecd33cc3d1ff8faa0272d8e1d7e58d5e0002": {
+      "scores": [
+        0.9601041331906791,
+        0.15498276652437026,
+        0.975645551108857
+      ],
+      "usage": {
+        "total_tokens": 396,
+        "total_input_tokens": 396,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 396
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.2654,
+      "attempts": 1
+    },
+    "2/2a822713e68bee749bc328b657c88acc46bb61f29a11cb101829910c04db5056": {
+      "scores": [
+        0.8795147657570161,
+        0.9022401591682364
+      ],
+      "usage": {
+        "total_tokens": 303,
+        "total_input_tokens": 303,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 303
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3255,
+      "attempts": 1
+    },
+    "2/628e17e7b24f29d163b7a6f6d9cb072415f6bb98145e5dceacdd9188c1ed8127": {
+      "scores": [
+        0.9280041332481955,
+        0.9573070666111511,
+        0.074542063600566
+      ],
+      "usage": {
+        "total_tokens": 398,
+        "total_input_tokens": 398,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 398
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3713,
+      "attempts": 1
+    },
+    "2/5b1c3805976c03942c99ee70ddb4cc8067848909bdacc2b67a38a6002de971b2": {
+      "scores": [
+        0.8795147657570161,
+        0.9369437844934805
+      ],
+      "usage": {
+        "total_tokens": 305,
+        "total_input_tokens": 305,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 305
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3349,
+      "attempts": 1
+    },
+    "2/38a50f7eec65903e6ce595643c8cb7b21f16fac913b7c806a8ad4e8bc4fc01a0": {
+      "scores": [
+        0.30847523251462,
+        0.904061301766229,
+        0.9436475022074219
+      ],
+      "usage": {
+        "total_tokens": 429,
+        "total_input_tokens": 429,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 429
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3006,
+      "attempts": 1
+    },
+    "2/93abf9fa93894261f4168fa7f7ae7ec811554543650662a0c9d82dde29e81552": {
+      "scores": [
+        0.8500732610488114,
+        0.08125817658843469,
+        0.9596014077942528
+      ],
+      "usage": {
+        "total_tokens": 426,
+        "total_input_tokens": 426,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 426
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.2755,
+      "attempts": 1
+    },
+    "2/e0cd1ba0b8152b3b393710c82825ff034bb78ec42b32cd48746501c1dbc1c31f": {
+      "scores": [
+        0.9523704142892587,
+        0.8814493846625616,
+        0.048230876350555264
+      ],
+      "usage": {
+        "total_tokens": 428,
+        "total_input_tokens": 428,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 428
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3175,
+      "attempts": 1
+    },
+    "2/43d0677ea1679476bb14b3bfd55ecf253f8a1722b40494013f171a5fc8e7ea0f": {
+      "scores": [
+        0.9721550348785671,
+        0.9774122149791503
+      ],
+      "usage": {
+        "total_tokens": 356,
+        "total_input_tokens": 356,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 356
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.1852,
+      "attempts": 1
+    },
+    "2/bfe9061a845d8f21d9dcb44684a1c1ec6c1457b96ba2a39be1b7693e851479d1": {
+      "scores": [
+        0.177703632856676,
+        0.6409141716147779,
+        0.9061003239186831
+      ],
+      "usage": {
+        "total_tokens": 369,
+        "total_input_tokens": 369,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 369
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3058,
+      "attempts": 1
+    },
+    "2/74874c979002d2c4a7bee44ed1753a91163b00253ad55a661cce2358ffadebf1": {
+      "scores": [
+        0.9543182903186083,
+        0.9774122149791503
+      ],
+      "usage": {
+        "total_tokens": 353,
+        "total_input_tokens": 353,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 353
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.292,
+      "attempts": 1
+    },
+    "2/bc80bddabb1130bff1dacbc8b647d6df4b24d950092e12bb5dc2aeec7b95c106": {
+      "scores": [
+        0.8048785186545067,
+        0.19056360463602437,
+        0.8570917633200652
+      ],
+      "usage": {
+        "total_tokens": 366,
+        "total_input_tokens": 366,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 366
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3346,
+      "attempts": 1
+    },
+    "2/f6e4db92747499fb7e1039feac3ff86ba7572b5258acde0032a05d31b2d1517b": {
+      "scores": [
+        0.9543182903186083,
+        0.9721550348785671
+      ],
+      "usage": {
+        "total_tokens": 355,
+        "total_input_tokens": 355,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 355
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.4472,
+      "attempts": 1
+    },
+    "2/5a68c961ca2e95486bd2317a25faed9348a84004b297db43bc57a2a09cd42b17": {
+      "scores": [
+        0.8972289529050711,
+        0.8750937070533756,
+        0.125064902089512
+      ],
+      "usage": {
+        "total_tokens": 368,
+        "total_input_tokens": 368,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 368
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.1703,
+      "attempts": 1
+    },
+    "2/dff5087351477eb85dd2fc45be86bfaccc8a07c17c7f5a503115ae873729c166": {
+      "scores": [
+        0.9529318541208297,
+        0.9224864078779772,
+        0.9700329667339769
+      ],
+      "usage": {
+        "total_tokens": 438,
+        "total_input_tokens": 438,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 438
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3011,
+      "attempts": 1
+    },
+    "2/44108cd6df73f45a82e58a21edc9cc38eb823c4a35f7f39dcdaba0df7e136f63": {
+      "scores": [
+        0.9550563148397745,
+        0.9650311291664345,
+        0.9687495126615452
+      ],
+      "usage": {
+        "total_tokens": 438,
+        "total_input_tokens": 438,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 438
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "seconds": 0.3596,
+      "attempts": 1
+    }
+  },
+  "blind": {
+    "L-1/gemini-3.1-flash-lite": {
+      "code": "# Ambiguities:\n# 1. Does \"exceeds_limit\" imply a strict inequality (value > limit) or non-strict (value >= limit)?\n#    R0 and R1 suggest non-strict (value <= limit returns False), but R2 is the only one confirming the True case.\n# 2. Are the arguments for exceeds_limit (limit, value) or (value, limit)? \n#    Assuming (limit, value) based on the phrasing \"With limit X and value Y\".\n\ndef test_r0():\n    # Requirement: R0\n    # Setup: limit = 2, value = 1\n    # Action: exceeds_limit(2, 1)\n    # Assertion: result is False\n    assert exceeds_limit(2, 1) == False\n\ndef test_r1():\n    # Requirement: R1\n    # Setup: limit = 2, value = 2\n    # Action: exceeds_limit(2, 2)\n    # Assertion: result is False\n    assert exceeds_limit(2, 2) == False\n\ndef test_r2():\n    # Requirement: R2\n    # Setup: limit = 2, value = 3\n    # Action: exceeds_limit(2, 3)\n    # Assertion: result is True\n    assert exceeds_limit(2, 3) == True",
+      "sha256": "6a4f48ab878c2ebac84d46f119bba60dfde7cf7af3e2131a6712bf30b83e9838",
+      "version": "gemini-3.1-flash-lite",
+      "usage": {
+        "promptTokenCount": 131,
+        "candidatesTokenCount": 304,
+        "totalTokenCount": 435,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 131
+          }
+        ],
+        "serviceTier": "standard"
+      },
+      "seconds": 2.1124,
+      "attempts": 1
+    },
+    "L-1/gemini-3-flash-preview": {
+      "code": "# Ambiguities:\n# 1. The order of positional arguments for exceeds_limit is not explicitly defined (assumed exceeds_limit(limit, value)).\n# 2. The expected data types for limit and value (e.g., int, float) are not specified.\n\ndef test_r0():\n    # Requirement ID: R0\n    # Setup: limit = 2, value = 1\n    # Action: result = exceeds_limit(2, 1)\n    # Observable Assertion: result is False\n    assert exceeds_limit(2, 1) is False\n\ndef test_r1():\n    # Requirement ID: R1\n    # Setup: limit = 2, value = 2\n    # Action: result = exceeds_limit(2, 2)\n    # Observable Assertion: result is False\n    assert exceeds_limit(2, 2) is False\n\ndef test_r2():\n    # Requirement ID: R2\n    # Setup: limit = 2, value = 3\n    # Action: result = exceeds_limit(2, 3)\n    # Observable Assertion: result is True\n    assert exceeds_limit(2, 3) is True",
+      "sha256": "9982d978415be47f522d002d84d4e70b05113481fda53d6e8d980b41bbb3a109",
+      "version": "gemini-3-flash-preview",
+      "usage": {
+        "promptTokenCount": 131,
+        "candidatesTokenCount": 264,
+        "totalTokenCount": 1264,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 131
+          }
+        ],
+        "thoughtsTokenCount": 869,
+        "serviceTier": "standard"
+      },
+      "seconds": 5.3192,
+      "attempts": 1
+    },
+    "L0/gemini-3.1-flash-lite": {
+      "code": "# Ambiguities:\n# 1. What is the signature of exceeds_limit? (Assuming exceeds_limit(limit, value))\n# 2. What is the return type of exceeds_limit? (Assuming boolean)\n\ndef test_r0_exceeds_limit_with_limit_2_and_value_2():\n    # Requirement ID: R0\n    # Setup: limit = 2, value = 2\n    # Action: exceeds_limit(2, 2)\n    # Observable Assertion: result is False\n    assert exceeds_limit(2, 2) is False\n\ndef test_r1_exceeds_limit_with_limit_2_and_value_3():\n    # Requirement ID: R1\n    # Setup: limit = 2, value = 3\n    # Action: exceeds_limit(2, 3)\n    # Observable Assertion: result is True\n    assert exceeds_limit(2, 3) is True",
+      "sha256": "c8f6b74b6777787205ff7d032a340f330b3c618328d0c1a70eb8cd512c4df57b",
+      "version": "gemini-3.1-flash-lite",
+      "usage": {
+        "promptTokenCount": 112,
+        "candidatesTokenCount": 216,
+        "totalTokenCount": 328,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 112
+          }
+        ],
+        "serviceTier": "standard"
+      },
+      "seconds": 1.2117,
+      "attempts": 1
+    },
+    "L0/gemini-3-flash-preview": {
+      "code": "# Ambiguities:\n# 1. The exact argument order for exceeds_limit is not explicitly defined (assumed exceeds_limit(limit, value)).\n# 2. The data types for limit and value (e.g., int, float) are not specified.\n\ndef test_r0():\n    \"\"\"\n    Requirement ID: R0\n    Setup: limit = 2, value = 2\n    Action: exceeds_limit(2, 2)\n    Observable Assertion: The function returns False\n    \"\"\"\n    assert exceeds_limit(2, 2) is False\n\ndef test_r1():\n    \"\"\"\n    Requirement ID: R1\n    Setup: limit = 2, value = 3\n    Action: exceeds_limit(2, 3)\n    Observable Assertion: The function returns True\n    \"\"\"\n    assert exceeds_limit(2, 3) is True",
+      "sha256": "52f83e8dc4392a1887a92f19cc05c6b59992df16eff6ccb6f5a6a93be32142a1",
+      "version": "gemini-3-flash-preview",
+      "usage": {
+        "promptTokenCount": 112,
+        "candidatesTokenCount": 196,
+        "totalTokenCount": 1045,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 112
+          }
+        ],
+        "thoughtsTokenCount": 737,
+        "serviceTier": "standard"
+      },
+      "seconds": 4.36,
+      "attempts": 1
+    },
+    "L1/gemini-3.1-flash-lite": {
+      "code": "```python\n# Ambiguities:\n# - The signature of exceeds_limit is unknown. Assuming exceeds_limit(limit, value).\n# - The return type is assumed to be boolean based on the requirements.\n\ndef test_r0_exceeds_limit_below_threshold():\n    # Requirement: R0\n    # Setup: limit = 2, value = 1\n    # Action: exceeds_limit(2, 1)\n    # Observable Assertion: result is False\n    assert exceeds_limit(2, 1) is False\n\ndef test_r1_exceeds_limit_above_threshold():\n    # Requirement: R1\n    # Setup: limit = 2, value = 3\n    # Action: exceeds_limit(2, 3)\n    # Observable Assertion: result is True\n    assert exceeds_limit(2, 3) is True\n```",
+      "sha256": "934ea9caacea3cccf9f298714ca15adab88c7b9f14766db05c6e3a7e3d93173e",
+      "version": "gemini-3.1-flash-lite",
+      "usage": {
+        "promptTokenCount": 112,
+        "candidatesTokenCount": 197,
+        "totalTokenCount": 309,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 112
+          }
+        ],
+        "serviceTier": "standard"
+      },
+      "seconds": 1.3882,
+      "attempts": 1
+    },
+    "L1/gemini-3-flash-preview": {
+      "code": "# Ambiguities:\n# 1. The behavior when 'value' is exactly equal to 'limit' is not specified.\n# 2. The supported data types for 'limit' and 'value' (e.g., integers, floats) are not specified.\n# 3. The exact positional order of arguments for exceeds_limit is not explicitly defined; assumed (limit, value).\n\ndef test_r0():\n    \"\"\"\n    Requirement ID: R0\n    Setup: limit = 2, value = 1\n    Action: exceeds_limit(2, 1)\n    Observable Assertion: The function returns False\n    \"\"\"\n    assert exceeds_limit(2, 1) == False\n\ndef test_r1():\n    \"\"\"\n    Requirement ID: R1\n    Setup: limit = 2, value = 3\n    Action: exceeds_limit(2, 3)\n    Observable Assertion: The function returns True\n    \"\"\"\n    assert exceeds_limit(2, 3) == True",
+      "sha256": "48549249f5bd18dd771a089600ccd4d35c1da21b58b31d37e0b7afa94268bba6",
+      "version": "gemini-3-flash-preview",
+      "usage": {
+        "promptTokenCount": 112,
+        "candidatesTokenCount": 221,
+        "totalTokenCount": 1582,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 112
+          }
+        ],
+        "thoughtsTokenCount": 1249,
+        "serviceTier": "standard"
+      },
+      "seconds": 6.4261,
+      "attempts": 1
+    },
+    "L2/gemini-3.1-flash-lite": {
+      "code": "# Ambiguities:\n# 1. The return type of exceeds_limit is assumed to be boolean, but the requirements imply a boundary condition (inclusive vs exclusive).\n# 2. The function signature is assumed to be exceeds_limit(limit, value).\n\ndef test_exceeds_limit_r0():\n    # Requirement ID: R0\n    # Setup: limit = 2, value = 1\n    # Action: exceeds_limit(2, 1)\n    # Observable Assertion: result is False\n    assert exceeds_limit(2, 1) == False\n\ndef test_exceeds_limit_r1():\n    # Requirement ID: R1\n    # Setup: limit = 2, value = 2\n    # Action: exceeds_limit(2, 2)\n    # Observable Assertion: result is False\n    assert exceeds_limit(2, 2) == False",
+      "sha256": "02cef13fede97ea6ac04daada59f78064fbf5e94c1676b4277e3dd7b88941dd5",
+      "version": "gemini-3.1-flash-lite",
+      "usage": {
+        "promptTokenCount": 112,
+        "candidatesTokenCount": 199,
+        "totalTokenCount": 311,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 112
+          }
+        ],
+        "serviceTier": "standard"
+      },
+      "seconds": 1.2923,
+      "attempts": 1
+    },
+    "L2/gemini-3-flash-preview": {
+      "code": "# Ambiguities:\n# 1. The positional order of arguments for 'exceeds_limit' is not explicitly defined. \n#    The tests assume the signature is exceeds_limit(limit, value).\n# 2. The data types for 'limit' and 'value' (e.g., int, float, decimal) are not specified.\n# 3. The behavior when 'value' is greater than 'limit' is not defined in the requirements.\n\ndef test_r0():\n    # Requirement ID: R0\n    # Setup: limit = 2, value = 1\n    # Action: result = exceeds_limit(2, 1)\n    # Observable Assertion: result is False\n    assert exceeds_limit(2, 1) is False\n\ndef test_r1():\n    # Requirement ID: R1\n    # Setup: limit = 2, value = 2\n    # Action: result = exceeds_limit(2, 2)\n    # Observable Assertion: result is False\n    assert exceeds_limit(2, 2) is False",
+      "sha256": "2ec9eefe8faeb08005e08e146d726b893c7bddcc14e6bba8f53f413f34729621",
+      "version": "gemini-3-flash-preview",
+      "usage": {
+        "promptTokenCount": 112,
+        "candidatesTokenCount": 237,
+        "totalTokenCount": 1521,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 112
+          }
+        ],
+        "thoughtsTokenCount": 1172,
+        "serviceTier": "standard"
+      },
+      "seconds": 6.1531,
+      "attempts": 1
+    },
+    "R-1/gemini-3.1-flash-lite": {
+      "code": "# Ambiguities:\n# 1. What is the signature of `retry_disposition`? (Assuming: retry_disposition(limit, requeues, pending))\n# 2. What is the exact return type/value for NEW, EXHAUSTED, and RESUME? (Assuming: constants or strings)\n\ndef test_r0_review_timeout_limit_3_requeue_1_pending_false():\n    # Requirement: R0\n    # Setup: limit=3, requeues=1, pending=False\n    # Action: result = retry_disposition(3, 1, False)\n    # Assertion: assert result == NEW\n    assert retry_disposition(3, 1, False) == NEW\n\ndef test_r1_review_timeout_limit_3_requeue_2_pending_false():\n    # Requirement: R1\n    # Setup: limit=3, requeues=2, pending=False\n    # Action: result = retry_disposition(3, 2, False)\n    # Assertion: assert result == EXHAUSTED\n    assert retry_disposition(3, 2, False) == EXHAUSTED\n\ndef test_r2_review_timeout_limit_3_requeue_2_pending_true():\n    # Requirement: R2\n    # Setup: limit=3, requeues=2, pending=True\n    # Action: result = retry_disposition(3, 2, True)\n    # Assertion: assert result == RESUME\n    assert retry_disposition(3, 2, True) == RESUME",
+      "sha256": "acd10d83582e300088038a21e2c893314a2b5570a5780d1e72711337c2cf09ef",
+      "version": "gemini-3.1-flash-lite",
+      "usage": {
+        "promptTokenCount": 165,
+        "candidatesTokenCount": 360,
+        "totalTokenCount": 525,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 165
+          }
+        ],
+        "serviceTier": "standard"
+      },
+      "seconds": 1.6479,
+      "attempts": 1
+    },
+    "R-1/gemini-3-flash-preview": {
+      "code": "# Ambiguities:\n# 1. The exact signature of 'retry_disposition' is unknown; assumed (limit, requeue_count, pending).\n# 2. The types and definitions of 'NEW', 'EXHAUSTED', and 'RESUME' are unknown; assumed as global constants or enums.\n# 3. It is unclear if 'requeue_count' represents the count before or after the current increment.\n# 4. The relationship between 'limit 3' and exhaustion at '2 requeues' is counter-intuitive but followed as per R1.\n\ndef test_r0():\n    # Requirement: R0\n    # Setup: Review timeout limit 3, 1 requeue, pending=False\n    # Action: Invoke retry_disposition with positional arguments\n    # Assertion: Result matches NEW\n    assert retry_disposition(3, 1, False) == NEW\n\ndef test_r1():\n    # Requirement: R1\n    # Setup: Review timeout limit 3, 2 requeues, pending=False\n    # Action: Invoke retry_disposition with positional arguments\n    # Assertion: Result matches EXHAUSTED\n    assert retry_disposition(3, 2, False) == EXHAUSTED\n\ndef test_r2():\n    # Requirement: R2\n    # Setup: Review timeout limit 3, 2 requeues, pending=True\n    # Action: Invoke retry_disposition with positional arguments\n    # Assertion: Result matches RESUME\n    assert retry_disposition(3, 2, True) == RESUME",
+      "sha256": "22ee94d9fc0ce640926c3a2bda2349c69bedf4b57df944b7ac64419dd45438d6",
+      "version": "gemini-3-flash-preview",
+      "usage": {
+        "promptTokenCount": 165,
+        "candidatesTokenCount": 352,
+        "totalTokenCount": 1427,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 165
+          }
+        ],
+        "thoughtsTokenCount": 910,
+        "serviceTier": "standard"
+      },
+      "seconds": 5.3994,
+      "attempts": 1
+    },
+    "R0/gemini-3.1-flash-lite": {
+      "code": "# Ambiguities:\n# 1. The signature of `retry_disposition` is unknown. Assuming (limit, requeue_count, pending).\n# 2. The exact return values (EXHAUSTED, RESUME) are assumed to be constants or strings.\n# 3. The state management of \"requeues\" is assumed to be passed as an integer argument.\n\ndef test_r0_retry_disposition_exhausted():\n    # Requirement: R0\n    # Setup: limit=3, requeue_count=2, pending=False\n    # Action: call retry_disposition(3, 2, False)\n    # Assertion: result is EXHAUSTED\n    assert retry_disposition(3, 2, False) == \"EXHAUSTED\"\n\ndef test_r1_retry_disposition_resume():\n    # Requirement: R1\n    # Setup: limit=3, requeue_count=2, pending=True\n    # Action: call retry_disposition(3, 2, True)\n    # Assertion: result is RESUME\n    assert retry_disposition(3, 2, True) == \"RESUME\"",
+      "sha256": "0466f7e76d2e66cbbe721c4d06115f2f90568f8ef78149b1d7560b63aeb89b08",
+      "version": "gemini-3.1-flash-lite",
+      "usage": {
+        "promptTokenCount": 136,
+        "candidatesTokenCount": 265,
+        "totalTokenCount": 401,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 136
+          }
+        ],
+        "serviceTier": "standard"
+      },
+      "seconds": 1.6208,
+      "attempts": 1
+    },
+    "R0/gemini-3-flash-preview": {
+      "code": "# Ambiguities:\n# 1. The exact signature and parameter order of retry_disposition are not specified.\n# 2. The data types for EXHAUSTED and RESUME (e.g., Enum, String, Integer) are not specified.\n# 3. Whether \"after 2 requeues\" means the current count is 2 or if it refers to the state during the 3rd attempt is not explicitly defined.\n\ndef test_r0():\n    \"\"\"\n    Requirement: R0\n    Setup: Set review timeout limit to 3, current requeue count to 2, and pending status to False.\n    Action: Call retry_disposition with limit 3, count 2, and pending False.\n    Observable Assertion: The function returns EXHAUSTED.\n    \"\"\"\n    limit = 3\n    requeues = 2\n    pending = False\n    \n    result = retry_disposition(limit, requeues, pending)\n    \n    assert result == EXHAUSTED\n\ndef test_r1():\n    \"\"\"\n    Requirement: R1\n    Setup: Set review timeout limit to 3, current requeue count to 2, and pending status to True.\n    Action: Call retry_disposition with limit 3, count 2, and pending True.\n    Observable Assertion: The function returns RESUME.\n    \"\"\"\n    limit = 3\n    requeues = 2\n    pending = True\n    \n    result = retry_disposition(limit, requeues, pending)\n    \n    assert result == RESUME",
+      "sha256": "b3fcb4498f33092c4b94a1ce9b1841ae18342888f34a5890cfd31ad5082bea00",
+      "version": "gemini-3-flash-preview",
+      "usage": {
+        "promptTokenCount": 136,
+        "candidatesTokenCount": 351,
+        "totalTokenCount": 1257,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 136
+          }
+        ],
+        "thoughtsTokenCount": 770,
+        "serviceTier": "standard"
+      },
+      "seconds": 5.3202,
+      "attempts": 1
+    },
+    "R1/gemini-3.1-flash-lite": {
+      "code": "# Ambiguities:\n# 1. What is the signature of `retry_disposition`? (Assuming: retry_disposition(limit, requeues, pending))\n# 2. What are the exact values for the return constants NEW and RESUME? (Assuming: NEW, RESUME)\n\ndef test_r0_review_timeout_limit_3_requeue_1_pending_false():\n    # Requirement: R0\n    # Setup: limit=3, requeues=1, pending=False\n    # Action: result = retry_disposition(3, 1, False)\n    # Assertion: assert result == NEW\n    assert retry_disposition(3, 1, False) == NEW\n\ndef test_r1_review_timeout_limit_3_requeue_2_pending_true():\n    # Requirement: R1\n    # Setup: limit=3, requeues=2, pending=True\n    # Action: result = retry_disposition(3, 2, True)\n    # Assertion: assert result == RESUME\n    assert retry_disposition(3, 2, True) == RESUME",
+      "sha256": "e45b4d8f0f709f3d8602a14c243df68abb9a44d0de175bb186d2a5c6a5b6edf7",
+      "version": "gemini-3.1-flash-lite",
+      "usage": {
+        "promptTokenCount": 133,
+        "candidatesTokenCount": 255,
+        "totalTokenCount": 388,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 133
+          }
+        ],
+        "serviceTier": "standard"
+      },
+      "seconds": 0.9375,
+      "attempts": 1
+    },
+    "R1/gemini-3-flash-preview": {
+      "code": "```python\n# Ambiguities:\n# 1. The exact data types for NEW and RESUME are not specified (assumed as constants/enums).\n# 2. The behavior when requeue_count equals or exceeds timeout_limit is not defined.\n# 3. It is unclear if 'requeue_count' represents the count before or after the current operation.\n\ndef test_r0():\n    # Requirement: R0\n    # Setup: timeout_limit=3, requeue_count=1, pending=False\n    # Action: Call retry_disposition with specified arguments\n    # Assertion: Result is NEW\n    result = retry_disposition(3, 1, False)\n    assert result == NEW\n\ndef test_r1():\n    # Requirement: R1\n    # Setup: timeout_limit=3, requeue_count=2, pending=True\n    # Action: Call retry_disposition with specified arguments\n    # Assertion: Result is RESUME\n    result = retry_disposition(3, 2, True)\n    assert result == RESUME\n```",
+      "sha256": "93a739cce0c5ff9631390a6b29f162872321ad99842db3c8c5f6db4dcbee8684",
+      "version": "gemini-3-flash-preview",
+      "usage": {
+        "promptTokenCount": 133,
+        "candidatesTokenCount": 243,
+        "totalTokenCount": 779,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 133
+          }
+        ],
+        "thoughtsTokenCount": 403,
+        "serviceTier": "standard"
+      },
+      "seconds": 3.4045,
+      "attempts": 1
+    },
+    "R2/gemini-3.1-flash-lite": {
+      "code": "# Ambiguities:\n# 1. What is the signature of `retry_disposition`? (Assuming: retry_disposition(limit, requeues, pending))\n# 2. What are the exact values for the return constants NEW and EXHAUSTED? (Assuming: NEW, EXHAUSTED)\n\ndef test_r0_review_timeout_limit_3_requeue_1_pending_false():\n    # Requirement: R0\n    # Setup: limit=3, requeues=1, pending=False\n    # Action: result = retry_disposition(3, 1, False)\n    # Assertion: assert result == NEW\n    assert retry_disposition(3, 1, False) == NEW\n\ndef test_r1_review_timeout_limit_3_requeue_2_pending_false():\n    # Requirement: R1\n    # Setup: limit=3, requeues=2, pending=False\n    # Action: result = retry_disposition(3, 2, False)\n    # Assertion: assert result == EXHAUSTED\n    assert retry_disposition(3, 2, False) == EXHAUSTED",
+      "sha256": "ad1635152da39b4331b932a4276264552a78e2d45703e32156afde68e9afef03",
+      "version": "gemini-3.1-flash-lite",
+      "usage": {
+        "promptTokenCount": 135,
+        "candidatesTokenCount": 263,
+        "totalTokenCount": 398,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 135
+          }
+        ],
+        "serviceTier": "standard"
+      },
+      "seconds": 1.228,
+      "attempts": 1
+    },
+    "R2/gemini-3-flash-preview": {
+      "code": "# Ambiguities:\n# 1. The exact signature and parameter order of retry_disposition are not defined; assumed (limit, requeue_count, pending).\n# 2. The types for NEW and EXHAUSTED are unknown (e.g., string, enum, or constant).\n# 3. The definition of \"after X requeues\" is assumed to mean the current requeue count is X.\n# 4. It is unclear why a limit of 3 results in EXHAUSTED after only 2 requeues; the test follows the requirement literally.\n\ndef test_r0():\n    # Requirement ID: R0\n    # Setup: Review timeout limit 3, requeue count 1, pending status False\n    # Action: Invoke retry_disposition(3, 1, False)\n    # Assertion: The returned value is NEW\n    assert retry_disposition(3, 1, False) == NEW\n\ndef test_r1():\n    # Requirement ID: R1\n    # Setup: Review timeout limit 3, requeue count 2, pending status False\n    # Action: Invoke retry_disposition(3, 2, False)\n    # Assertion: The returned value is EXHAUSTED\n    assert retry_disposition(3, 2, False) == EXHAUSTED",
+      "sha256": "736cdbd03c9f293f2eeff2925c3f84fea69497eed23ccab1bab20a0037c05cae",
+      "version": "gemini-3-flash-preview",
+      "usage": {
+        "promptTokenCount": 135,
+        "candidatesTokenCount": 296,
+        "totalTokenCount": 2134,
+        "promptTokensDetails": [
+          {
+            "modality": "TEXT",
+            "tokenCount": 135
+          }
+        ],
+        "thoughtsTokenCount": 1703,
+        "serviceTier": "standard"
+      },
+      "seconds": 8.9675,
+      "attempts": 1
+    }
+  }
+}
