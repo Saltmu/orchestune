@@ -809,6 +809,11 @@ def _process_lease_entry(
     return result
 
 
+def has_pending_lease_recoveries(repo_root: Path) -> bool:
+    """Return True if any pending lease recovery records await reconciliation."""
+    return bool(_load_pending_lease_recoveries(repo_root))
+
+
 def collect_expired_remote_leases(
     repo_root: Path,
     forge: Any,
@@ -825,7 +830,7 @@ def collect_expired_remote_leases(
         entries = list_remote_leases(repo_root)
     except RemoteRefReadError as exc:
         _gc_logger.warning("Failed to list remote leases: %s", exc)
-        entries = ()
+        return []
     pending = _load_pending_lease_recoveries(repo_root)
     if not entries and not pending:
         return []

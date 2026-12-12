@@ -565,3 +565,81 @@ def test_transient_forge_failure_retains_pending_recovery_and_retries(
         tmp_path, forge, (), apply=True, now=now_dt.timestamp()
     )
     assert third == []
+
+
+def test_pending_recovery_stops_fail_closed_on_remote_lease_enumeration_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from orchestune.infra.git_cli import RemoteRefReadError
+
+    now_dt = datetime(2026, 12, 12, 3, 0, 0, tzinfo=UTC)
+    entry = _make_entry(711, now_dt=now_dt)
+    gc_phase_mod._record_pending_lease_recovery(tmp_path, entry)
+    issue = IssueRecord(
+        number=711,
+        title="Task 711",
+        body="",
+        state="OPEN",
+        labels=(StatusLabel.IN_PROGRESS.value,),
+        created_at=_iso(now_dt - timedelta(hours=3)),
+    )
+    forge = _RecordingForge({711: issue})
+
+    monkeypatch.setattr(gc_phase_mod, "has_origin_remote", lambda _r: True)
+
+    def _raise_enum(_r: Any) -> tuple[RemoteLeaseEntry, ...]:
+        raise RemoteRefReadError("git ls-remote failed")
+
+    monkeypatch.setattr(gc_phase_mod, "list_remote_leases", _raise_enum)
+
+    res = gc_phase_mod.collect_expired_remote_leases(
+        tmp_path, forge, (), apply=True, now=now_dt.timestamp()
+    )
+    assert res == []
+    assert forge.issues[711].labels == (StatusLabel.IN_PROGRESS.value,)
+    assert forge.comments == []
+
+
+def test_standalone_gc_reconciles_pending_only_recoveries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ws = ClaimWorkspace(
+        repository_root=tmp_path,
+        run_state_path=tmp_path / "run_state.json",
+        lock_path=tmp_path / "run_state.lock",
+        worktree_root=tmp_path / "worktrees",
+        common_dir=tmp_path / ".git",
+        repository_identity="Saltmu/orchestune",
+    )
+    now_dt = datetime(2026, 12, 12, 3, 0, 0, tzinfo=UTC)
+    entry = _make_entry(712, now_dt=now_dt)
+    gc_phase_mod._record_pending_lease_recovery(tmp_path, entry)
+    forge = _RecordingForge(
+        {
+            712: IssueRecord(
+                number=712,
+                title="Task 712",
+                body="",
+                state="OPEN",
+                labels=(StatusLabel.IN_PROGRESS.value,),
+                created_at=_iso(now_dt - timedelta(hours=3)),
+            )
+        }
+    )
+
+    monkeypatch.setattr(gc_service_mod, "has_origin_remote", lambda _r: True)
+    monkeypatch.setattr(gc_service_mod, "list_remote_leases", lambda _r: ())
+    monkeypatch.setattr(gc_phase_mod, "has_origin_remote", lambda _r: True)
+    monkeypatch.setattr(gc_phase_mod, "list_remote_leases", lambda _r: ())
+
+    typed_forge: Any = forge
+    items = gc_service_mod._remote_lease_gc_items(
+        ws,
+        typed_forge,
+        lambda: typed_forge,
+        apply=True,
+    )
+    assert len(items) == 1
+    assert items[0].issue_number == 712
+    assert items[0].action == "requeued"
+    assert StatusLabel.QUEUED.value in forge.issues[712].labels
