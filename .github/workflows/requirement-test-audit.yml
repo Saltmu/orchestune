@@ -1,0 +1,62 @@
+name: Requirement Test Audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      prior_usd:
+        description: Reconciled cumulative USD if checkpoint expired
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: requirement-test-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/cache/restore@v4
+        with:
+          path: audit-output/checkpoint.json
+          key: requirement-audit-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: requirement-audit-v1-
+      - name: Prepare conservative interruption reserve
+        env:
+          PRIOR_USD: ${{ inputs.prior_usd }}
+        run: python scripts/requirement_test_audit.py reserve
+      - uses: actions/cache/save@v4
+        if: hashFiles('audit-output/checkpoint.json') != ''
+        with:
+          path: audit-output/checkpoint.json
+          key: requirement-audit-v1-${{ github.run_id }}-${{ github.run_attempt }}-reserve
+      - name: Run bounded audit
+        timeout-minutes: 17
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python scripts/requirement_test_audit.py
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('audit-output/checkpoint.json') != ''
+        with:
+          path: audit-output/checkpoint.json
+          key: requirement-audit-v1-${{ github.run_id }}-${{ github.run_attempt }}-final
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: requirement-audit-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            audit-output/report.json
+            audit-output/checkpoint.json
+          retention-days: 14
+          if-no-files-found: warn
