@@ -457,6 +457,18 @@ class _Step:
         return self.reserve(reason, retry=self.state.fix_retries + 1)
 
 
+def _skip_with_ci(step: _Step, reason: str) -> SemanticTransitionDecision:
+    """Move to SKIPPED_BY_HUMAN, recording ci_verified_sha when CI is already green."""
+    s, ci = step.state, step.obs.ci
+    if (
+        ci is not None
+        and ci.sha == s.head_sha
+        and ci.conclusion == SemanticCiConclusion.SUCCESS
+    ):
+        return step.move(_P.SKIPPED_BY_HUMAN, reason, ci_verified_sha=s.head_sha)
+    return step.move(_P.SKIPPED_BY_HUMAN, reason)
+
+
 def evaluate_semantic_review_transition(
     state: SemanticReviewStateV1, observation: SemanticTransitionObservation
 ) -> SemanticTransitionDecision:
@@ -477,6 +489,13 @@ def evaluate_semantic_review_transition(
     if read_change is not None:
         return read_change
     if state.phase in TERMINAL_PASSED_PHASES:
+        if (
+            state.phase == _P.SKIPPED_BY_HUMAN
+            and state.ci_verified_sha != state.head_sha
+        ):
+            ci_decision = _skip_with_ci(step, "ci_verified_after_skip")
+            if ci_decision.next_state.ci_verified_sha == state.head_sha:
+                return ci_decision
         return step.hold("terminal_passed")
     override = observation.override
     if (
@@ -485,11 +504,11 @@ def evaluate_semantic_review_transition(
         and override.attempt_id == state.attempt_id
         and override.head_sha == observation.observed_head_sha
     ):
-        return step.move(_P.SKIPPED_BY_HUMAN, "human_override")
+        return _skip_with_ci(step, "human_override")
     if state.phase == _P.ESCALATED:
         return _on_escalated(step)
     if observation.mode == SemanticReviewMode.OFF:
-        return step.move(_P.SKIPPED_BY_HUMAN, "mode_off")
+        return _skip_with_ci(step, "mode_off")
     expired = _structural_expired(step)
     if expired is not None:
         return step.escalate(expired)

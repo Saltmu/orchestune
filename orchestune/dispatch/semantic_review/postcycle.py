@@ -312,10 +312,18 @@ def _resolve_semantic_review_ports(
     return replace(ports, **overrides) if overrides else ports
 
 
+def _needs_ci_after_skip(state: SemanticReviewStateV1) -> bool:
+    return (
+        state.phase == _P.SKIPPED_BY_HUMAN and state.ci_verified_sha != state.head_sha
+    )
+
+
 def _is_target(attempt: OpenAttempt) -> bool:
     if attempt.state_error is not None:
         return True
-    return attempt.state is not None and attempt.state.phase in _TARGET_PHASES
+    return attempt.state is not None and (
+        attempt.state.phase in _TARGET_PHASES or _needs_ci_after_skip(attempt.state)
+    )
 
 
 def _has_semantic_marker(body: object) -> bool:
@@ -445,7 +453,9 @@ class SemanticReviewCycleRunner:
         ctx: _Attempt | None = None
         try:
             ctx = self._evidence.restore(pr)
-            if ctx.state.phase not in _TARGET_PHASES:
+            if ctx.state.phase not in _TARGET_PHASES and not _needs_ci_after_skip(
+                ctx.state
+            ):
                 return self._report(ctx, "not_pending", ctx.state)
             return self._carry_out(ctx, self._decide(ctx))
         except ForgeAuthError:
@@ -697,6 +707,8 @@ class SemanticReviewCycleRunner:
             return True
         if decision.reason == "ci_pending" and ctx.state.phase == _P.CI_VERIFICATION:
             return True
+        if _needs_ci_after_skip(decision.next_state):
+            return True
         return (
             ctx.state.phase == _P.ESCALATED
             and not self._effects.escalation_recorded(ctx.state)
@@ -760,14 +772,17 @@ class SemanticReviewCycleRunner:
         state = ctx.state
         if decision.requires_fix_promotion:
             return self._promote(ctx, decision)
-        if decision.reason != "ci_pending" or state.phase != _P.CI_VERIFICATION:
+        needs_skip_ci = _needs_ci_after_skip(decision.next_state)
+        if (
+            decision.reason != "ci_pending" or state.phase != _P.CI_VERIFICATION
+        ) and not needs_skip_ci:
             return decision
         self._lease.revalidate(
             ctx, self._config.semantic_ci_timeout_seconds + CLAIM_TTL_SECONDS
         )
-        ci = self._verify_ci(ctx.pr.temp_branch, state.head_sha)
+        ci = self._verify_ci(ctx.pr.temp_branch, decision.next_state.head_sha)
         if ci is None:
-            raise _Stop("ci_discarded", head_sha=state.head_sha)
+            raise _Stop("ci_discarded", head_sha=decision.next_state.head_sha)
         assert ctx.obs is not None
         # Decided at the end of the run: the next phase starts (and its deadline
         # counts) from now, and an attempt deadline passed during CI applies.
