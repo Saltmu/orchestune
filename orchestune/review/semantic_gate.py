@@ -305,6 +305,7 @@ class SemanticTransitionObservation:
     retry_request: SemanticReviewRetryV1 | None = None
     review_complete: bool = False
     reviewed_sha: str | None = None
+    review_requested: bool = True
     judgments: SemanticJudgmentDecision | None = None
     ci: SemanticCiObservation | None = None
     operation: SemanticOperationObservation | None = None
@@ -719,6 +720,16 @@ def _on_fix(step: _Step) -> SemanticTransitionDecision:
         return step.escalate("operation_output_unknown")
     if op.output_sha == s.head_sha:
         if not _review_evidence(step):
+            if not step.obs.review_requested:
+                return step.move(
+                    _P.CI_VERIFICATION,
+                    "unchanged_after_ci_fix",
+                    operation_status=SemanticOperationStatus.COMPLETED,
+                    fix_output_sha=s.head_sha,
+                    fix_completed=True,
+                    read_report_digest=step.obs.read_report_digest,
+                    **_EVIDENCE_CLEARED,
+                )
             return step.hold("review_evidence_missing")
         return _route_judgments(step)
     if step.obs.observed_head_sha != op.output_sha:

@@ -521,6 +521,7 @@ class SemanticReviewCycleRunner:
             else None,
             review_complete=ctx.review.complete,
             reviewed_sha=state.head_sha if ctx.review.complete else None,
+            review_requested=bool(ctx.review.requests),
             judgments=judgments,
             operation=operation,
         )
