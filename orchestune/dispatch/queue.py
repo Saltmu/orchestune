@@ -95,14 +95,18 @@ def _resolve_repo_root(config: DispatcherConfig, cwd: Path | None) -> Path | Non
 
 
 def _create_queue_lock(
-    config: DispatcherConfig, cwd: Path | None, rt: QueueRuntime
+    config: DispatcherConfig,
+    cwd: Path | None,
+    rt: QueueRuntime,
+    *,
+    mode: str = "single",
 ) -> DispatchLockSession:
     if rt.open_queue_lock is not None:
         return rt.open_queue_lock(config, cwd)
     return DispatchLockSession(
         repository_root=_resolve_repo_root(config, cwd),
         parent_issue_number=None,
-        mode="queue",
+        mode=mode,
         policy=config.dispatch_remote_lock,
         ttl_seconds=config.dispatch_lock_ttl_seconds,
         scope="queue",
@@ -702,6 +706,25 @@ def _execute_auto_queue_under_lock(
         iteration += 1
 
 
+def _emit_queue_lock_contended(
+    output: CliOutput,
+    queue_lock: DispatchLockSession | None,
+    elapsed: float,
+    exc: DispatchLockError,
+) -> int:
+    _emit_summary(
+        output,
+        reason=LoopStopReason.LOCK_CONTENDED,
+        exit_code=int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR),
+        completed=(),
+        active=getattr(queue_lock, "parent_issue_number", None),
+        cycles=0,
+        elapsed=elapsed,
+        action=str(exc),
+    )
+    return int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+
+
 def _run_with_queue_lock(
     config: DispatcherConfig,
     *,
@@ -709,11 +732,14 @@ def _run_with_queue_lock(
     cwd: Path | None,
     runtime: QueueRuntime | None,
     executor: Callable[[_QueueContext], int],
+    mode: str = "single",
 ) -> int:
     rt = runtime or QueueRuntime()
     started = rt.monotonic()
     output = rt.make_output(rt.stderr)
-    queue_lock = _create_queue_lock(config, cwd, rt) if config.apply else None
+    queue_lock = (
+        _create_queue_lock(config, cwd, rt, mode=mode) if config.apply else None
+    )
     repo_root = _resolve_repo_root(config, cwd) if config.apply else None
     local_lock, err_code = (
         _acquire_queue_locks(config, queue_lock, rt, output, started)
@@ -736,17 +762,9 @@ def _run_with_queue_lock(
         with active_lock_repo_root(repo_root) if config.apply else nullcontext(), hb:
             return executor(ctx)
     except DispatchLockError as exc:
-        _emit_summary(
-            output,
-            reason=LoopStopReason.LOCK_CONTENDED,
-            exit_code=int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR),
-            completed=(),
-            active=getattr(queue_lock, "parent_issue_number", None),
-            cycles=0,
-            elapsed=rt.monotonic() - started,
-            action=str(exc),
+        return _emit_queue_lock_contended(
+            output, queue_lock, rt.monotonic() - started, exc
         )
-        return int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
     finally:
         if local_lock is not None:
             local_lock.release()
@@ -769,6 +787,7 @@ def run_explicit_epic_queue(
         cwd=cwd,
         runtime=runtime,
         executor=lambda ctx: _execute_queue_under_lock(ctx, loop_options),
+        mode="loop" if loop_options is not None else "single",
     )
 
 
@@ -787,4 +806,5 @@ def run_auto_epic_queue(
         cwd=cwd,
         runtime=runtime,
         executor=lambda ctx: _execute_auto_queue_under_lock(ctx, loop_options),
+        mode="loop" if loop_options is not None else "single",
     )
