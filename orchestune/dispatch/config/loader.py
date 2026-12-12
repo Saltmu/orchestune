@@ -724,23 +724,39 @@ def _dispatch_cli_args(
     return parsed_args
 
 
-def _resolve_parent_and_queue(
-    args: DispatchCliArgs, target_cwd: Path
+def resolve_parent_target(
+    args: DispatchCliArgs, cwd: Path | None = None
 ) -> tuple[int, ParentQueueConfig]:
+    """Resolve parent target and EPIC queue mode in priority order."""
     raw_parents = getattr(args, "parents", None)
-    if raw_parents is None:
-        return resolve_parent_issue(args.parent_issue, target_cwd), ParentQueueConfig(
-            mode=EpicQueueMode.SINGLE
-        )
-    if args.parent_issue is not None:
+    parent_issue = getattr(args, "parent_issue", None)
+    if parent_issue is not None and raw_parents is not None:
         raise config_contracts.ConfigError(
             "--parents cannot be combined with -p / --parent-issue"
         )
-    explicit_parents = _parse_parents_arg(raw_parents)
-    return explicit_parents[0], ParentQueueConfig(
-        mode=EpicQueueMode.EXPLICIT,
-        explicit_parents=explicit_parents,
-    )
+    if parent_issue is not None:
+        if parent_issue <= 0:
+            raise config_contracts.ConfigError(
+                "parent issue must be a positive integer"
+            )
+        return parent_issue, ParentQueueConfig(mode=EpicQueueMode.SINGLE)
+    if raw_parents is not None:
+        explicit_parents = _parse_parents_arg(raw_parents)
+        return explicit_parents[0], ParentQueueConfig(
+            mode=EpicQueueMode.EXPLICIT,
+            explicit_parents=explicit_parents,
+        )
+    branch = _get_current_git_branch(cwd)
+    match = re.match(r"^parent/issue-([1-9][0-9]*)$", branch)
+    if match:
+        return int(match.group(1)), ParentQueueConfig(mode=EpicQueueMode.SINGLE)
+    return 0, ParentQueueConfig(mode=EpicQueueMode.AUTO)
+
+
+def _resolve_parent_and_queue(
+    args: DispatchCliArgs, target_cwd: Path
+) -> tuple[int, ParentQueueConfig]:
+    return resolve_parent_target(args, target_cwd)
 
 
 def _load_validated_toml(

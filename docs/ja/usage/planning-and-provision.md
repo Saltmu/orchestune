@@ -151,11 +151,12 @@ orchestune provision --apply --plan decomposition_plan.md --parent-issue 123
 `--parent-issue` を指定して実行すると、計画ファイルのフロントマターへ `parent_issue_source: adopted` が自動的に永続化されます。そのため、**2回目以降の `orchestune provision` では `--parent-issue` を再指定しなくても自動的に同じ親Issueが採用・再利用されます**。もし採用済みの親Issueが存在しない場合は、重複起票を防ぐために新規作成へ倒れずエラーで停止します。
 
 > [!NOTE]
-> `orchestune-dispatch` の実行時には、対象親Issue配下の子ブランチを親ブランチ（`parent/issue-<番号>`）経由で二層マージさせるため、引き続き `--parent-issue <番号>` を指定してください。
+> `orchestune-dispatch` の実行時は、特定の親を対象にする場合は `-p <番号>`（または `--parent-issue <番号>`）、明示キューを使う場合は `--parents <n1,n2,...>` を指定してください。`parent/issue-<N>` 以外のブランチで双方を省略すると自動 EPIC キューモードで実行されます。
 
 ### 起票ルール
 
-* **ラベル**: `depends_on` が空、または依存先サブタスクが全て `status:done` なら `status:queued`、未解決の依存があれば `status:blocked`。`priority` に応じて `priority:high`/`medium`/`low`、`risk: true` なら `risk:flagged`。
+* **ラベル**: `orchestune provision` は新規作成・採用した親 EPIC Issue に `orchestune:epic` ラベルを付与し、`orchestune dispatch` の自動 EPIC キューが単一のラベル検索で OPEN な EPIC を低コスト発見できるようにします。子サブタスクには `depends_on` が空または依存先がすべて `status:done` なら `status:queued`（それ以外は `status:blocked`）、`priority` に応じて `priority:high`/`medium`/`low`、`risk: true` なら `risk:flagged` を付与します。
+* **自動 EPIC キューの順序制御（`blocked_by` と `priority:*`）**: 自動 EPIC キューモードでは、OPEN な EPIC を `priority:high` > `priority:medium` > `priority:low`（未設定時は `medium`）、同順位なら Issue 番号昇順で選択します。OPEN な `blocked_by` 依存先が残っている EPIC や保留ラベル（`status:blocked-human-review`、`status:external-lock`、`status:manual-merge-required`）を持つ EPIC は解消されるまでスキップされます。
 * **冪等性の判定順**: (1) そのサブタスクの `issue_number` が設定済みならそれを再利用、(2) 未設定なら親Issue配下の既存子Issueの本文に埋め込まれたFootprint YAMLの `subtask_id` と照合して一致すれば再利用、(3) どちらもなければ新規作成。
 * 実行には `gh` CLIのインストール・認証が必要です（`orchestune doctor --fix` で事前確認・不足ラベル作成）。`gh` が使えない環境でのフォールバックは [orchestune-provision スキル](../../../skills/orchestune-provision/SKILL.md) を参照してください。
 

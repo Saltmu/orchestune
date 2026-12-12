@@ -88,11 +88,22 @@ class TestDispatcherConfigLoading:
             applied=False,
         )
 
-    def test_parent_issue_is_required_when_absent_from_cli_and_config(self, tmp_path):
-        with pytest.raises(SystemExit) as error:
-            main([], cwd=tmp_path)
+    def test_omitted_parent_issue_enters_auto_queue_mode(self, tmp_path, monkeypatch):
+        from orchestune.dispatch import dispatcher
+        from orchestune.dispatch.queue_contracts import EpicQueueMode
 
-        assert error.value.code == 2
+        captured = {}
+
+        def fake_auto_queue(config, *, loop_options=None, run_cycle, cwd=None):
+            captured["mode"] = config.parent_queue.mode
+            captured["apply"] = config.apply
+            return 0
+
+        monkeypatch.setattr(dispatcher, "run_auto_epic_queue", fake_auto_queue)
+        code = main([], cwd=tmp_path)
+        assert code == 0
+        assert captured["mode"] == EpicQueueMode.AUTO
+        assert captured["apply"] is False
 
     def test_dispatcher_config_requires_parent_issue_number(self):
         with pytest.raises(TypeError, match="parent_issue_number"):
