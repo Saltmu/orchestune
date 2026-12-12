@@ -643,3 +643,122 @@ def test_standalone_gc_reconciles_pending_only_recoveries(
     assert items[0].issue_number == 712
     assert items[0].action == "requeued"
     assert StatusLabel.QUEUED.value in forge.issues[712].labels
+
+
+def test_unreadable_remote_lease_ref_blocks_pending_recovery_fail_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    now_dt = datetime(2026, 12, 12, 3, 0, 0, tzinfo=UTC)
+    entry = _make_entry(713, now_dt=now_dt)
+    gc_phase_mod._record_pending_lease_recovery(tmp_path, entry)
+    unreadable = RemoteLeaseEntry(
+        ref=lease_ref_for_issue(713),
+        commit_sha="e" * 40,
+        record=None,
+        parse_error="corrupt_blob",
+    )
+    forge = _RecordingForge(
+        {
+            713: IssueRecord(
+                number=713,
+                title="Task 713",
+                body="",
+                state="OPEN",
+                labels=(StatusLabel.IN_PROGRESS.value,),
+                created_at=_iso(now_dt - timedelta(hours=3)),
+            )
+        }
+    )
+
+    monkeypatch.setattr(gc_phase_mod, "has_origin_remote", lambda _r: True)
+    monkeypatch.setattr(gc_phase_mod, "list_remote_leases", lambda _r: (unreadable,))
+
+    results = gc_phase_mod.collect_expired_remote_leases(
+        tmp_path, forge, (), apply=True, now=now_dt.timestamp()
+    )
+    assert [r["action"] for r in results] == ["corrupt_lease_warning"]
+    assert forge.issues[713].labels == (StatusLabel.IN_PROGRESS.value,)
+    assert forge.comments == []
+
+
+def test_comment_failure_after_label_transition_retries_comment_on_next_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from orchestune.claim.adopt_pr import duplicate_marker
+
+    now_dt = datetime(2026, 12, 12, 3, 0, 0, tzinfo=UTC)
+    entry = _make_entry(714, now_dt=now_dt, lease_duration_seconds=3600)
+    pr_stale = PrRecord(
+        number=2714,
+        head_ref="task/issue-714-x",
+        changed_files=(),
+        created_at=_iso(now_dt - timedelta(hours=5)),
+        closes_issue_numbers=(714,),
+        base_ref="parent/issue-2088",
+        state="OPEN",
+        title="WIP PR 714",
+        head_sha="f" * 40,
+    )
+    forge = _RecordingForge(
+        {
+            714: IssueRecord(
+                number=714,
+                title="Task 714",
+                body="",
+                state="OPEN",
+                labels=(StatusLabel.IN_PROGRESS.value,),
+                created_at=_iso(now_dt - timedelta(hours=5)),
+            )
+        },
+        open_prs=(pr_stale,),
+    )
+    orig_add_comment = forge.add_comment
+    fail_once = {"remaining": 1}
+
+    def _flaky_add_comment(issue_number: int | str, body: str) -> None:
+        if fail_once["remaining"] > 0:
+            fail_once["remaining"] -= 1
+            raise RuntimeError("transient comment failure")
+        orig_add_comment(issue_number, body)
+
+    monkeypatch.setattr(forge, "add_comment", _flaky_add_comment)
+    monkeypatch.setattr(gc_phase_mod, "has_origin_remote", lambda _r: True)
+    leases: list[RemoteLeaseEntry] = [entry]
+    monkeypatch.setattr(gc_phase_mod, "list_remote_leases", lambda _r: tuple(leases))
+    monkeypatch.setattr(
+        gc_phase_mod,
+        "_pr_activity_timestamp",
+        lambda pr, _root: gc_phase_mod._parse_iso_utc(pr.created_at),
+    )
+
+    def _release(_r: Any, *, issue_number: int, **_kw: Any) -> LeaseOperationResult:
+        leases.clear()
+        return LeaseOperationResult(
+            status=LeaseOpStatus.RELEASED, ref=lease_ref_for_issue(issue_number)
+        )
+
+    monkeypatch.setattr(gc_phase_mod, "release_remote_lease", _release)
+
+    first = gc_phase_mod.collect_expired_remote_leases(
+        tmp_path, forge, (pr_stale,), apply=True, now=now_dt.timestamp()
+    )
+    assert len(first) == 1
+    assert first[0]["action"] == "released"
+    assert first[0]["requeue_action"] == "requeue_failed"
+    assert StatusLabel.BLOCKED_HUMAN_REVIEW.value in forge.issues[714].labels
+    assert forge.comments == []
+
+    second = gc_phase_mod.collect_expired_remote_leases(
+        tmp_path, forge, (pr_stale,), apply=True, now=now_dt.timestamp()
+    )
+    assert len(second) == 1
+    assert second[0]["action"] == "recovered_pending"
+    assert second[0]["requeue_action"] == "blocked_human_review"
+    assert len(forge.comments) == 1
+    assert duplicate_marker(pr_stale) in forge.comments[0][1]
+    assert "--adopt-pr 2714" in forge.comments[0][1]
+
+    third = gc_phase_mod.collect_expired_remote_leases(
+        tmp_path, forge, (pr_stale,), apply=True, now=now_dt.timestamp()
+    )
+    assert third == []
