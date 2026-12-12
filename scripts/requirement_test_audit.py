@@ -77,7 +77,7 @@ def validate(manifest):
         raise Stop("unsupported_model")
     if not all(
         positive(limits[k], v)
-        for k, v in {"run_usd": 0.1, "trial_usd": 1, "wall_seconds": 1200}.items()
+        for k, v in {"run_usd": 0.1, "trial_usd": 1, "wall_seconds": 900}.items()
     ):
         raise Stop("invalid_limits")
     if limits["artifact_days"] != 14 or limits["max_retries"] != 3:

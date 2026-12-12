@@ -168,3 +168,16 @@ def test_reconcile(tmp_path, monkeypatch):
     monkeypatch.setenv("PRIOR_USD", "0.3")
     audit.prepare()
     assert json.loads(path.read_text(encoding="utf-8"))["spent"] == 0.4
+
+
+def test_report_headroom():
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/requirement-test-audit.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    job = workflow["jobs"]["audit"]
+    step = next(s for s in job["steps"] if "GEMINI_API_KEY" in s.get("env", {}))
+    limits = json.loads((ROOT / audit.MANIFEST).read_text(encoding="utf-8"))["limits"]
+    assert limits["wall_seconds"] + 120 <= step["timeout-minutes"] * 60
+    assert step["timeout-minutes"] < job["timeout-minutes"] <= 20

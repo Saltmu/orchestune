@@ -5,7 +5,7 @@
   "limits": {
     "run_usd": 0.1,
     "trial_usd": 1,
-    "wall_seconds": 1200,
+    "wall_seconds": 900,
     "artifact_days": 14,
     "max_retries": 3
   },
