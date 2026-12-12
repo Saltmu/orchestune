@@ -204,8 +204,10 @@ def _remote_lease_gc_items(
             key=str(ev.get("issue_number") or ev.get("ref") or "remote_lease"),
             issue_number=int(ev.get("issue_number") or 0),
             result=None,
-            action=str(ev["action"]),
-            reason=str(ev.get("error") or "expired_remote_lease"),
+            action=str(ev.get("requeue_action") or ev["action"]),
+            reason=str(
+                ev.get("error") or ev.get("requeue_action") or "expired_remote_lease"
+            ),
             worktree_path="",
             worktree_action="none",
         )

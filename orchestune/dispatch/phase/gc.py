@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from orchestune.claim.lease_contracts import LeaseOpStatus, RemoteLeaseEntry
 from orchestune.claim.remote_lease import list_remote_leases, release_remote_lease
@@ -73,6 +73,7 @@ from orchestune.dispatch.gc.zombies import (
 from orchestune.infra.git_cli import RemoteRefReadError, run_git
 from orchestune.labels import StatusLabel
 from orchestune.ledger.run_state import ActiveWorktree, RunState
+from orchestune.ledger.status_labels import transition_status_label
 from orchestune.models import IssueRecord, PrRecord
 from orchestune.task_metadata import TaskMetadata
 
@@ -494,6 +495,49 @@ def _has_recent_open_pr_activity(
     return False
 
 
+def _pr_inactivity_window_seconds(entry: RemoteLeaseEntry, ttl_seconds: int) -> int:
+    if entry.record is None:
+        return ttl_seconds
+    acquired_dt = _parse_iso_utc(entry.record.acquired_at)
+    expires_dt = _parse_iso_utc(entry.record.expires_at)
+    if acquired_dt is None or expires_dt is None:
+        return ttl_seconds
+    lease_duration = max(0, int((expires_dt - acquired_dt).total_seconds()))
+    return min(ttl_seconds, lease_duration)
+
+
+def _reclaimable_issue(
+    entry: RemoteLeaseEntry,
+    repo_root: Path,
+    forge: Any,
+    open_prs: Sequence[PrRecord],
+    now_dt: datetime,
+    ttl_seconds: int,
+) -> IssueRecord | None:
+    if entry.record is None or not entry.record.is_expired(now=now_dt):
+        return None
+    try:
+        issue = cast(IssueRecord | None, forge.get_issue(entry.record.issue_number))
+    except Exception:  # noqa: BLE001 - fail-closed when Forge state cannot be verified
+        return None
+    if issue is None:
+        return None
+    labels = set(issue.labels)
+    if (
+        issue.state.upper() == "CLOSED"
+        or StatusLabel.DONE.value in labels
+        or StatusLabel.QUEUED.value in labels
+    ):
+        return issue
+    if StatusLabel.IN_PROGRESS.value in labels:
+        pr_window = _pr_inactivity_window_seconds(entry, ttl_seconds)
+        if not _has_recent_open_pr_activity(
+            issue.number, open_prs, repo_root, now_dt, pr_window
+        ):
+            return issue
+    return None
+
+
 def _is_expired_lease_reclaimable(
     entry: RemoteLeaseEntry,
     repo_root: Path,
@@ -502,26 +546,71 @@ def _is_expired_lease_reclaimable(
     now_dt: datetime,
     ttl_seconds: int,
 ) -> bool:
-    if entry.record is None or not entry.record.is_expired(now=now_dt):
-        return False
-    try:
-        issue = forge.get_issue(entry.record.issue_number)
-    except Exception:  # noqa: BLE001 - fail-closed when Forge state cannot be verified
-        return False
-    if issue is None:
-        return False
-    labels = set(issue.labels)
+    return (
+        _reclaimable_issue(entry, repo_root, forge, open_prs, now_dt, ttl_seconds)
+        is not None
+    )
+
+
+def _recover_in_progress_issue_after_release(
+    entry: RemoteLeaseEntry,
+    issue: IssueRecord,
+    forge: Any,
+    prs: Sequence[PrRecord],
+) -> str | None:
+    if entry.record is None:
+        return None
     if (
-        issue.state.upper() == "CLOSED"
-        or StatusLabel.DONE.value in labels
-        or StatusLabel.QUEUED.value in labels
+        issue.state.upper() != "OPEN"
+        or StatusLabel.IN_PROGRESS.value not in issue.labels
     ):
-        return True
-    if StatusLabel.IN_PROGRESS.value in labels:
-        return not _has_recent_open_pr_activity(
-            issue.number, open_prs, repo_root, now_dt, ttl_seconds
+        return None
+    if not (
+        callable(getattr(forge, "add_label", None))
+        and callable(getattr(forge, "remove_label", None))
+    ):
+        return None
+    matching_prs = [
+        pr for pr in prs if entry.record.issue_number in pr.closes_issue_numbers
+    ]
+    can_comment = callable(getattr(forge, "add_comment", None))
+    try:
+        if matching_prs:
+            pr_ref = matching_prs[0]
+            transition_status_label(
+                forge,
+                issue.number,
+                StatusLabel.BLOCKED_HUMAN_REVIEW.value,
+                (StatusLabel.IN_PROGRESS.value,),
+            )
+            if can_comment:
+                forge.add_comment(
+                    issue.number,
+                    f"失効したリモートリースを回収しました（`claim_id={entry.record.claim_id}`, `worker_id={entry.record.worker_id}`, `expires_at={entry.record.expires_at}`）。\n\n"
+                    f"未マージの open PR #{pr_ref.number} が存在するため、`status:blocked-human-review` へ遷移しました。"
+                    "引き継ぐ場合は内容を確認のうえ以下を実行してください:\n"
+                    f"`orchestune agent claim {issue.number} --apply --adopt-pr {pr_ref.number}`",
+                )
+            return "blocked_human_review"
+        transition_status_label(
+            forge,
+            issue.number,
+            StatusLabel.QUEUED.value,
+            (StatusLabel.IN_PROGRESS.value,),
         )
-    return False
+        if can_comment:
+            forge.add_comment(
+                issue.number,
+                f"失効したリモートリースを回収し、`status:queued` へ復帰しました（`claim_id={entry.record.claim_id}`, `worker_id={entry.record.worker_id}`, `expires_at={entry.record.expires_at}`）。",
+            )
+        return "requeued"
+    except Exception as exc:  # noqa: BLE001 - lease is already released; preserve auditability
+        _gc_logger.warning(
+            "Failed to update labels/comment after releasing expired lease for issue #%s: %s",
+            issue.number,
+            exc,
+        )
+        return "requeue_failed"
 
 
 def _process_lease_entry(
@@ -541,22 +630,37 @@ def _process_lease_entry(
             "action": "corrupt_lease_warning",
             "error": entry.parse_error or "missing_record",
         }
-    if not _is_expired_lease_reclaimable(
-        entry, repo_root, forge, prs, now_dt, ttl_seconds
-    ):
+    issue = _reclaimable_issue(entry, repo_root, forge, prs, now_dt, ttl_seconds)
+    if issue is None:
         return None
-    if apply:
-        release_remote_lease(
-            repo_root,
-            issue_number=entry.record.issue_number,
-            claim_id=entry.record.claim_id,
-            expected_sha=entry.commit_sha,
-        )
-    return {
+    if not apply:
+        return {
+            "issue_number": entry.record.issue_number,
+            "ref": entry.ref,
+            "action": "preview_release",
+        }
+    release_res = release_remote_lease(
+        repo_root,
+        issue_number=entry.record.issue_number,
+        claim_id=entry.record.claim_id,
+        expected_sha=entry.commit_sha,
+    )
+    if release_res.status != LeaseOpStatus.RELEASED:
+        return {
+            "issue_number": entry.record.issue_number,
+            "ref": entry.ref,
+            "action": f"release_{release_res.status.value}",
+            "error": release_res.detail or release_res.status.value,
+        }
+    requeue_action = _recover_in_progress_issue_after_release(entry, issue, forge, prs)
+    result: dict[str, Any] = {
         "issue_number": entry.record.issue_number,
         "ref": entry.ref,
-        "action": "released" if apply else "preview_release",
+        "action": "released",
     }
+    if requeue_action is not None:
+        result["requeue_action"] = requeue_action
+    return result
 
 
 def collect_expired_remote_leases(
