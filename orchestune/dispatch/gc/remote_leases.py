@@ -1,0 +1,387 @@
+"""Fail-Closed expired remote lease recovery and pending-recovery reconciliation."""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, cast
+
+from orchestune.claim.adopt_pr import duplicate_marker
+from orchestune.claim.lease_contracts import (
+    RemoteLeaseEntry,
+    RemoteLeaseRecord,
+    parse_issue_number_from_lease_ref,
+)
+from orchestune.labels import StatusLabel
+from orchestune.ledger.status_labels import transition_status_label
+from orchestune.models import IssueRecord, PrRecord
+from orchestune.pr_link_notice import pr_matches_issue
+
+_logger = logging.getLogger(__name__)
+
+
+def build_recovery_plan(
+    entry: RemoteLeaseEntry,
+    issue: IssueRecord,
+    prs: Sequence[PrRecord],
+) -> tuple[str, str, str]:
+    """Return (requeue_action, target_label, comment_body) for an expired in-progress lease."""
+    assert entry.record is not None
+    matching_prs = [pr for pr in prs if pr_matches_issue(pr, entry.record.issue_number)]
+    if matching_prs:
+        pr_ref = matching_prs[0]
+        marker_line = f"{duplicate_marker(pr_ref)}\n" if pr_ref.head_sha else ""
+        comment_body = (
+            f"{marker_line}失効したリモートリースを回収しました（`claim_id={entry.record.claim_id}`, "
+            f"`worker_id={entry.record.worker_id}`, `expires_at={entry.record.expires_at}`）。\n\n"
+            f"未マージの open PR #{pr_ref.number} が存在するため、`status:blocked-human-review` へ遷移しました。"
+            "引き継ぐ場合は内容を確認のうえ以下を実行してください:\n"
+            f"`orchestune agent claim {issue.number} --apply --adopt-pr {pr_ref.number}`"
+        )
+        return (
+            "blocked_human_review",
+            StatusLabel.BLOCKED_HUMAN_REVIEW.value,
+            comment_body,
+        )
+    comment_body = (
+        f"失効したリモートリースを回収し、`status:queued` へ復帰しました（`claim_id={entry.record.claim_id}`, "
+        f"`worker_id={entry.record.worker_id}`, `expires_at={entry.record.expires_at}`）。"
+    )
+    return ("requeued", StatusLabel.QUEUED.value, comment_body)
+
+
+def _post_recovery_comment(
+    entry: RemoteLeaseEntry,
+    issue_number: int,
+    forge: Any,
+    *,
+    target_action: str,
+    comment_body: str,
+    repo_root: Path | None,
+) -> str:
+    if not callable(getattr(forge, "add_comment", None)):
+        return target_action
+    try:
+        forge.add_comment(issue_number, comment_body)
+    except Exception as exc:  # noqa: BLE001 - labels succeeded; retain comment retry
+        _logger.warning(
+            "Failed to post recovery comment after label transition for issue #%s: %s",
+            issue_number,
+            exc,
+        )
+        if repo_root is not None:
+            record_pending_comment_retry(
+                repo_root,
+                entry,
+                requeue_action=target_action,
+                comment_body=comment_body,
+            )
+        return "requeue_failed"
+    return target_action
+
+
+def _recover_in_progress_issue_after_release(
+    entry: RemoteLeaseEntry,
+    issue: IssueRecord,
+    forge: Any,
+    prs: Sequence[PrRecord],
+    *,
+    repo_root: Path | None = None,
+) -> str | None:
+    if entry.record is None:
+        return None
+    if (
+        issue.state.upper() != "OPEN"
+        or StatusLabel.IN_PROGRESS.value not in issue.labels
+    ):
+        return None
+    if not (
+        callable(getattr(forge, "add_label", None))
+        and callable(getattr(forge, "remove_label", None))
+    ):
+        return None
+    target_action, target_label, comment_body = build_recovery_plan(entry, issue, prs)
+    try:
+        transition_status_label(
+            forge,
+            issue.number,
+            target_label,
+            (StatusLabel.IN_PROGRESS.value,),
+        )
+    except Exception as exc:  # noqa: BLE001 - lease is already released; preserve auditability
+        _logger.warning(
+            "Failed to update labels after releasing expired lease for issue #%s: %s",
+            issue.number,
+            exc,
+        )
+        return "requeue_failed"
+    return _post_recovery_comment(
+        entry,
+        issue.number,
+        forge,
+        target_action=target_action,
+        comment_body=comment_body,
+        repo_root=repo_root,
+    )
+
+
+def pending_lease_recoveries_path(repo_root: Path) -> Path:
+    git_dir = repo_root / ".git"
+    if git_dir.is_dir():
+        return git_dir / "orchestune" / "pending_lease_recoveries.json"
+    return repo_root / ".orchestune" / "pending_lease_recoveries.json"
+
+
+def load_pending_lease_recoveries(repo_root: Path) -> dict[int, dict[str, Any]]:
+    path = pending_lease_recoveries_path(repo_root)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {
+                int(k): v
+                for k, v in data.items()
+                if isinstance(v, dict) and isinstance(v.get("record"), dict)
+            }
+    except (OSError, ValueError, TypeError):
+        return {}
+    return {}
+
+
+def save_pending_lease_recoveries(
+    repo_root: Path, mapping: dict[int, dict[str, Any]]
+) -> None:
+    path = pending_lease_recoveries_path(repo_root)
+    if not mapping:
+        if path.is_file():
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {str(k): v for k, v in sorted(mapping.items())}
+    path.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+
+
+def record_pending_lease_recovery(repo_root: Path, entry: RemoteLeaseEntry) -> None:
+    if entry.record is None:
+        return
+    mapping = load_pending_lease_recoveries(repo_root)
+    mapping[entry.record.issue_number] = {
+        "phase": "labels",
+        "ref": entry.ref,
+        "commit_sha": entry.commit_sha,
+        "record": entry.record.to_json_dict(),
+    }
+    save_pending_lease_recoveries(repo_root, mapping)
+
+
+def record_pending_comment_retry(
+    repo_root: Path,
+    entry: RemoteLeaseEntry,
+    *,
+    requeue_action: str,
+    comment_body: str,
+) -> None:
+    if entry.record is None:
+        return
+    mapping = load_pending_lease_recoveries(repo_root)
+    mapping[entry.record.issue_number] = {
+        "phase": "comment",
+        "requeue_action": requeue_action,
+        "comment_body": comment_body,
+        "ref": entry.ref,
+        "commit_sha": entry.commit_sha,
+        "record": entry.record.to_json_dict(),
+    }
+    save_pending_lease_recoveries(repo_root, mapping)
+
+
+def clear_pending_lease_recovery(repo_root: Path, issue_number: int) -> None:
+    mapping = load_pending_lease_recoveries(repo_root)
+    if issue_number in mapping:
+        mapping.pop(issue_number, None)
+        save_pending_lease_recoveries(repo_root, mapping)
+
+
+def has_pending_lease_recoveries(repo_root: Path) -> bool:
+    """Return True if any pending lease recovery records await reconciliation."""
+    return bool(load_pending_lease_recoveries(repo_root))
+
+
+def active_lease_issue_numbers(entries: Sequence[RemoteLeaseEntry]) -> set[int]:
+    """Return issue numbers represented by live or unreadable lease refs."""
+    active_issue_numbers: set[int] = set()
+    for entry in entries:
+        if entry.record is not None:
+            active_issue_numbers.add(entry.record.issue_number)
+        else:
+            parsed_num = parse_issue_number_from_lease_ref(entry.ref)
+            if parsed_num is not None:
+                active_issue_numbers.add(parsed_num)
+    return active_issue_numbers
+
+
+def _reconcile_pending_comment_phase(
+    issue_number: int,
+    entry: RemoteLeaseEntry,
+    issue: IssueRecord | None,
+    raw: dict[str, Any],
+    forge: Any,
+    *,
+    apply: bool,
+) -> tuple[bool, dict[str, Any] | None]:
+    if issue is None or issue.state.upper() != "OPEN":
+        return (True, None)
+    if not apply:
+        return (
+            False,
+            {
+                "issue_number": issue_number,
+                "ref": entry.ref,
+                "action": "preview_pending_recovery",
+            },
+        )
+    comment_body = str(raw.get("comment_body") or "")
+    if comment_body and callable(getattr(forge, "add_comment", None)):
+        try:
+            forge.add_comment(issue_number, comment_body)
+        except Exception as exc:  # noqa: BLE001 - retry on next run
+            _logger.warning(
+                "Failed to retry recovery comment for issue #%s: %s",
+                issue_number,
+                exc,
+            )
+            return (
+                False,
+                {
+                    "issue_number": issue_number,
+                    "ref": entry.ref,
+                    "action": "requeue_failed",
+                },
+            )
+    item: dict[str, Any] = {
+        "issue_number": issue_number,
+        "ref": entry.ref,
+        "action": "recovered_pending",
+    }
+    if raw.get("requeue_action") is not None:
+        item["requeue_action"] = str(raw["requeue_action"])
+    return (True, item)
+
+
+def _reconcile_pending_labels_phase(
+    repo_root: Path,
+    issue_number: int,
+    entry: RemoteLeaseEntry,
+    issue: IssueRecord | None,
+    forge: Any,
+    prs: Sequence[PrRecord],
+    *,
+    apply: bool,
+) -> tuple[bool, bool, dict[str, Any] | None]:
+    if (
+        issue is None
+        or issue.state.upper() != "OPEN"
+        or StatusLabel.IN_PROGRESS.value not in issue.labels
+    ):
+        return (True, False, None)
+    if not apply:
+        return (
+            False,
+            False,
+            {
+                "issue_number": issue_number,
+                "ref": entry.ref,
+                "action": "preview_pending_recovery",
+            },
+        )
+    requeue_action = _recover_in_progress_issue_after_release(
+        entry, issue, forge, prs, repo_root=repo_root
+    )
+    if requeue_action == "requeue_failed":
+        return (
+            False,
+            True,
+            {
+                "issue_number": issue_number,
+                "ref": entry.ref,
+                "action": "requeue_failed",
+            },
+        )
+    recovered_item: dict[str, Any] = {
+        "issue_number": issue_number,
+        "ref": entry.ref,
+        "action": "recovered_pending",
+    }
+    if requeue_action is not None:
+        recovered_item["requeue_action"] = requeue_action
+    return (True, False, recovered_item)
+
+
+def _reconcile_single_pending_recovery(
+    repo_root: Path,
+    issue_number: int,
+    raw: dict[str, Any],
+    forge: Any,
+    prs: Sequence[PrRecord],
+    *,
+    apply: bool,
+) -> tuple[bool, bool, dict[str, Any] | None]:
+    """Return (drop_from_map, reload_map, event_item)."""
+    try:
+        record = RemoteLeaseRecord.from_json_text(json.dumps(raw.get("record") or {}))
+        entry = RemoteLeaseEntry(
+            ref=str(raw.get("ref") or f"refs/orchestune/leases/issue-{issue_number}"),
+            commit_sha=str(raw.get("commit_sha") or ""),
+            record=record,
+        )
+    except Exception:  # noqa: BLE001 - drop malformed pending entry
+        return (True, False, None)
+    try:
+        issue = cast(IssueRecord | None, forge.get_issue(issue_number))
+    except Exception:  # noqa: BLE001 - fail-closed when Forge state cannot be verified
+        return (False, False, None)
+    if str(raw.get("phase") or "labels") == "comment":
+        drop, item = _reconcile_pending_comment_phase(
+            issue_number, entry, issue, raw, forge, apply=apply
+        )
+        return (drop, False, item)
+    return _reconcile_pending_labels_phase(
+        repo_root, issue_number, entry, issue, forge, prs, apply=apply
+    )
+
+
+def reconcile_pending_lease_recoveries(
+    repo_root: Path,
+    forge: Any,
+    prs: Sequence[PrRecord],
+    *,
+    apply: bool,
+    active_issue_numbers: set[int],
+) -> list[dict[str, Any]]:
+    mapping = load_pending_lease_recoveries(repo_root)
+    if not mapping:
+        return []
+    results: list[dict[str, Any]] = []
+    changed = False
+    for issue_number in sorted(mapping):
+        if issue_number in active_issue_numbers:
+            continue
+        drop, reload_map, item = _reconcile_single_pending_recovery(
+            repo_root, issue_number, mapping[issue_number], forge, prs, apply=apply
+        )
+        if reload_map:
+            mapping = load_pending_lease_recoveries(repo_root)
+        if drop:
+            mapping.pop(issue_number, None)
+            changed = True
+        if item is not None:
+            results.append(item)
+    if changed:
+        save_pending_lease_recoveries(repo_root, mapping)
+    return results
