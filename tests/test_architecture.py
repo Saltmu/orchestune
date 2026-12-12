@@ -46,12 +46,11 @@ REPO_ROOT = (Path(__file__).parents[1]).resolve()
 SKILLS_ROOT = (REPO_ROOT / "skills").resolve()
 DOCS_ROOT = (REPO_ROOT / "docs").resolve()
 DOC_LANGUAGES = ("en", "ja")
-# `local-ci-developer` documents this repo's own dev workflow (TDD/local CI
-# rules) and `issue-design-review` names this repo's own tests and paths; both
-# are deliberately never linked into other projects by `setup_skills` (see
-# `SKILLS_EXCLUDED_FROM_SETUP`), so they have no reason to ship in the
-# distributed package either.
-PACKAGING_EXCLUDED_SKILLS = frozenset({"local-ci-developer", "issue-design-review"})
+# Repository-only workflows rely on this checkout and are absent from the
+# installer bundles and the wheel/sdist force-include tables.
+PACKAGING_EXCLUDED_SKILLS = frozenset(
+    {"local-ci-developer", "issue-design-review", "requirement-test-audit"}
+)
 
 
 def test_dispatch_dependency_boundary() -> None:
