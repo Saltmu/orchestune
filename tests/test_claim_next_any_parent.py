@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -491,3 +492,22 @@ def test_any_parent_apply_sets_parent_issue_number_and_selection_reason(
     assert outcome.selection_reason is not None
     assert "100" in outcome.selection_reason
     assert select_next_claim_candidate is not None
+
+
+def test_discover_eligible_epics_excludes_blocker_called_process_error_without_aborting() -> (
+    None
+):
+    forge = _FakeForge(
+        epics=[
+            _epic(201, priority="high", blocked_by=(777,)),
+            _epic(202, priority="medium"),
+        ],
+        raise_on_get_issue={
+            777: subprocess.CalledProcessError(1, ["gh", "issue", "view", "777"])
+        },
+    )
+    result = discover_eligible_epics(forge)
+    assert [e.number for e in result.epics] == [202]
+    assert len(result.skips) == 1
+    assert result.skips[0].issue_number == 201
+    assert result.skips[0].reason == "epic_blocked"

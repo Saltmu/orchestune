@@ -961,7 +961,7 @@ def _prepare_workspace_context(  # noqa: PLR0913
         return None, [], epic_skips, err
     try:
         in_progress = forge.list_issues_by_label(StatusLabel.IN_PROGRESS)
-    except (ForgeError, OSError) as exc:
+    except (ForgeError, subprocess.SubprocessError, OSError) as exc:
         return (
             None,
             [],

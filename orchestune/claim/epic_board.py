@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -93,7 +94,7 @@ def _has_open_or_unresolvable_blocker(
         if blocker_num not in blocker_cache:
             try:
                 blocker_cache[blocker_num] = forge.get_issue(blocker_num)
-            except (ForgeError, OSError):
+            except (ForgeError, subprocess.SubprocessError, OSError):
                 return f"unresolvable blocker #{blocker_num}"
         blocker = blocker_cache[blocker_num]
         if blocker is None:
@@ -191,7 +192,7 @@ def _gather_epic_sub_issues(
     for epic in epics:
         try:
             children = forge.list_sub_issues(epic.number)
-        except (ForgeError, OSError) as exc:
+        except (ForgeError, subprocess.SubprocessError, OSError) as exc:
             return (
                 [],
                 {},
@@ -222,7 +223,7 @@ def collect_any_parent_candidates(
     """Discover eligible EPICs and gather their sub-issues Fail-Closed."""
     try:
         discovery = discover_eligible_epics(forge, parent_labels=parent_labels)
-    except (ForgeError, OSError) as exc:
+    except (ForgeError, subprocess.SubprocessError, OSError) as exc:
         err = _forge_unavailable(f"Failed to discover eligible EPICs: {exc}")
         return [], {}, {}, (), err
     if not discovery.epics:
