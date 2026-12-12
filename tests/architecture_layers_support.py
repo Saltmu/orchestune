@@ -224,6 +224,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "dispatch.gc.outcome_decision",
             "dispatch.gc.prior_merge",
             "dispatch.gc.zombies",
+            "dispatch.gc.remote_leases",
             "dispatch.gc.usage_limit",
             "dispatch.gc.unclaimed",
             "dispatch.gc.confirmed",

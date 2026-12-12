@@ -420,6 +420,53 @@ def recovery_abandoned_in_progress(env: Env) -> None:
     apply_abandoned_in_progress_label(env.forge, ISSUE, target, current)
 
 
+def expired_lease_recovery(env: Env) -> None:
+    from orchestune.claim.lease_contracts import (
+        RemoteLeaseEntry,
+        RemoteLeaseRecord,
+        lease_ref_for_issue,
+    )
+    from orchestune.dispatch.phase import gc as gc_phase
+    from orchestune.models import PrRecord
+
+    record = RemoteLeaseRecord(
+        schema_version=1,
+        issue_number=ISSUE,
+        parent_issue_number=2088,
+        owner_kind="interactive",
+        claim_id="claim-driver",
+        worker_id="worker-driver",
+        footprint=("a.py",),
+        shared_contract=None,
+        acquired_at="2026-12-12T00:00:00Z",
+        expires_at="2026-12-12T01:00:00Z",
+    )
+    entry = RemoteLeaseEntry(
+        ref=lease_ref_for_issue(ISSUE),
+        commit_sha="a" * 40,
+        record=record,
+    )
+    issue = make_issue(ISSUE, labels=env.held)
+    prs = (
+        (
+            PrRecord(
+                number=99,
+                head_ref=f"task/issue-{ISSUE}-x",
+                changed_files=(),
+                created_at="2026-12-12T00:00:00Z",
+                closes_issue_numbers=(ISSUE,),
+                base_ref="parent/issue-2088",
+                state="OPEN",
+                title=f"PR {ISSUE}",
+                head_sha="b" * 40,
+            ),
+        )
+        if env.params.get("with_pr")
+        else ()
+    )
+    gc_phase._recover_in_progress_issue_after_release(entry, issue, env.forge, prs)
+
+
 DRIVERS: dict[str, Driver] = {
     "remediation_init": remediation_init,
     "claim_apply_status_label": claim_apply_status_label,
@@ -434,6 +481,7 @@ DRIVERS: dict[str, Driver] = {
     "rebase_wip_backup_failure": rebase_wip_backup_failure,
     "rebase_failure": rebase_failure,
     "zombie_requeue": zombie_requeue,
+    "expired_lease_recovery": expired_lease_recovery,
     "usage_limit_requeue": usage_limit_requeue,
     "prior_parent_repair": prior_parent_repair,
     "prior_parent_normalize_closed": prior_parent_normalize_closed,
