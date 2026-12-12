@@ -67,6 +67,7 @@ def test_worker_skill_documents_auto_patrol_precheck_bootstrap_and_auth() -> Non
         "parent_issue_number",
     ):
         assert token in text, f"Missing expected token {token!r} in {WORKER_SKILL_PATH}"
+    assert "--any-parent --parent-label <label> --apply --ttl 3600 --json" in text
 
 
 @pytest.mark.parametrize("lang", ["ja", "en"])

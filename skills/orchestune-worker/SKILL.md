@@ -97,11 +97,15 @@ orchestune agent claim --next -p <parent_issue_number> --json
 
 #### 2.2 Acquire Claim & Remote Lease
 
-When the dry-run finds an eligible candidate (Exit `0`), acquire the task and its remote CAS lease. For ephemeral or scheduled Web AI sessions, pass a short lease TTL (`--ttl 3600`, or `ttl_seconds` if configured; CLI default is `14400`) so that if the VM times out or disappears, the control plane (`orchestune-dispatch --apply --integrate-only`) can safely recover the expired lease:
+When the dry-run finds an eligible candidate (Exit `0`), acquire the task and its remote CAS lease using the **same scope filters** (`--parent-label` flags if `parent_labels` is configured, because preview filters are not retained across invocations).
+For ephemeral or scheduled Web AI sessions, pass a short lease TTL (`--ttl 3600`, or `ttl_seconds` if configured; CLI default is `14400`) so that if the VM times out or disappears, the control plane (`orchestune-dispatch --apply --integrate-only`) can safely recover the expired lease:
 
 ```bash
 # Auto-patrol with short TTL for ephemeral/scheduled sessions
 orchestune agent claim --next --any-parent --apply --ttl 3600 --json
+
+# Auto-patrol with EPIC label filter(s) preserved from Step 2.1
+orchestune agent claim --next --any-parent --parent-label <label> --apply --ttl 3600 --json
 
 # Or target a single EPIC explicitly
 orchestune agent claim --next -p <parent_issue_number> --apply --json
