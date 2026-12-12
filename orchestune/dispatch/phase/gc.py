@@ -17,6 +17,7 @@ from orchestune.claim.adopt_pr import duplicate_marker
 from orchestune.claim.lease_contracts import (
     LeaseOpStatus,
     RemoteLeaseEntry,
+    RemoteLeaseRecord,
     parse_issue_number_from_lease_ref,
 )
 from orchestune.claim.remote_lease import list_remote_leases, release_remote_lease
@@ -778,8 +779,6 @@ def _reconcile_single_pending_recovery(
 ) -> tuple[bool, bool, dict[str, Any] | None]:
     """Return (drop_from_map, reload_map, event_item)."""
     try:
-        from orchestune.claim.lease_contracts import RemoteLeaseRecord
-
         record = RemoteLeaseRecord.from_json_text(json.dumps(raw.get("record") or {}))
         entry = RemoteLeaseEntry(
             ref=str(raw.get("ref") or f"refs/orchestune/leases/issue-{issue_number}"),

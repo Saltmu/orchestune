@@ -96,6 +96,7 @@ CALL_SITES: dict[str, int] = {
     "dispatch/rebase.py::_prepare_wip_backup_for_rebase": 1,
     "dispatch/rebase.py::_handle_rebase_failure": 1,
     "dispatch/gc/zombies.py::_notify_requeued_reclaim": 1,
+    "dispatch/phase/gc.py::_recover_in_progress_issue_after_release": 1,
     "dispatch/prior_parent_merge.py::_apply_verified_repair": 1,
     "dispatch/prior_parent_merge.py::_normalize_closed_issue_label": 1,
     "dispatch/gc/completion.py::_apply_blocked_hold": 1,
@@ -348,6 +349,10 @@ def _rebase_and_gc() -> list[Case]:
     )
     fail = _for("dispatch/rebase.py::_handle_rebase_failure", "rebase_failure")
     zombie = _for("dispatch/gc/zombies.py::_notify_requeued_reclaim", "zombie_requeue")
+    expired_lease = _for(
+        "dispatch/phase/gc.py::_recover_in_progress_issue_after_release",
+        "expired_lease_recovery",
+    )
     cases = [
         notify("aux-added-directly", (Q,), B, (Q,), AUX, {B, RC}),
         notify("aux-replay", (B, RC), B, (Q,), AUX, {B, RC}),
@@ -362,6 +367,8 @@ def _rebase_and_gc() -> list[Case]:
         zombie("blocked", (B,), Q, (B,), NRM, {Q}),
         zombie("both", (P, B), Q, (P, B), REP, {Q}, snapshot=(P, B)),
         zombie("stale-snapshot", (Q,), Q, (P,), SLF, {Q}, snapshot=(P,)),
+        expired_lease("requeue-no-pr", (P,), Q, (P,), NRM, {Q}, with_pr=False),
+        expired_lease("escalate-with-pr", (P,), H, (P,), NRM, {H}, with_pr=True),
     ]
 
 
