@@ -104,9 +104,16 @@ class TestDecideChildReviewGatePure:
         ]
         decision = decide_child_review_gate(inputs)
         assert decision.passed is False
-        assert len(decision.failures) == 1
-        assert decision.failures[0].reason == "legacy"
-        assert decision.failures[0].issue_number == 10
+        assert decision.failures == (
+            ChildReviewGateFailure(
+                issue_number=10,
+                reason="legacy",
+                subtask_id="task-1",
+                expected_sha=sha,
+                actual_sha=sha,
+                actual_verdict=None,
+            ),
+        )
         assert decision.digest != ""
 
     def test_failure_skipped(self):
@@ -128,8 +135,16 @@ class TestDecideChildReviewGatePure:
         ]
         decision = decide_child_review_gate(inputs)
         assert decision.passed is False
-        assert len(decision.failures) == 1
-        assert decision.failures[0].reason == "skipped"
+        assert decision.failures == (
+            ChildReviewGateFailure(
+                issue_number=10,
+                reason="skipped",
+                subtask_id="task-1",
+                expected_sha=sha,
+                actual_sha=sha,
+                actual_verdict="skipped",
+            ),
+        )
 
     def test_failure_not_pass_verdict(self):
         """Verdict other than 'pass' or 'skipped' (e.g. 'fail', 'changes_requested') is classified as 'not_pass'."""
@@ -152,8 +167,16 @@ class TestDecideChildReviewGatePure:
         ]
         decision = decide_child_review_gate(inputs)
         assert decision.passed is False
-        assert len(decision.failures) == 1
-        assert decision.failures[0].reason == "not_pass"
+        assert decision.failures == (
+            ChildReviewGateFailure(
+                issue_number=10,
+                reason="not_pass",
+                subtask_id="task-1",
+                expected_sha=sha,
+                actual_sha=sha,
+                actual_verdict="changes_requested",
+            ),
+        )
 
     def test_failure_not_pass_result_not_done(self):
         """result != 'done' is classified as 'not_pass'."""
@@ -175,8 +198,16 @@ class TestDecideChildReviewGatePure:
         ]
         decision = decide_child_review_gate(inputs)
         assert decision.passed is False
-        assert len(decision.failures) == 1
-        assert decision.failures[0].reason == "not_pass"
+        assert decision.failures == (
+            ChildReviewGateFailure(
+                issue_number=10,
+                reason="not_pass",
+                subtask_id="task-1",
+                expected_sha=sha,
+                actual_sha=sha,
+                actual_verdict="pass",
+            ),
+        )
 
     def test_failure_sha_mismatch_reviewed_head_sha(self):
         """reviewed_head_sha does not match expected_commit_oid."""
@@ -200,8 +231,16 @@ class TestDecideChildReviewGatePure:
         ]
         decision = decide_child_review_gate(inputs)
         assert decision.passed is False
-        assert len(decision.failures) == 1
-        assert decision.failures[0].reason == "sha_mismatch"
+        assert decision.failures == (
+            ChildReviewGateFailure(
+                issue_number=10,
+                reason="sha_mismatch",
+                subtask_id="task-1",
+                expected_sha=sha_expected,
+                actual_sha=sha_reviewed,
+                actual_verdict="pass",
+            ),
+        )
 
     def test_failure_sha_mismatch_head_sha(self):
         """head_sha does not match expected_commit_oid."""
@@ -225,8 +264,16 @@ class TestDecideChildReviewGatePure:
         ]
         decision = decide_child_review_gate(inputs)
         assert decision.passed is False
-        assert len(decision.failures) == 1
-        assert decision.failures[0].reason == "sha_mismatch"
+        assert decision.failures == (
+            ChildReviewGateFailure(
+                issue_number=10,
+                reason="sha_mismatch",
+                subtask_id="task-1",
+                expected_sha=sha_expected,
+                actual_sha=sha_head,
+                actual_verdict="pass",
+            ),
+        )
 
     def test_failure_absent(self):
         """OutcomeLookupState.ABSENT is classified as 'absent'."""
@@ -240,8 +287,14 @@ class TestDecideChildReviewGatePure:
         ]
         decision = decide_child_review_gate(inputs)
         assert decision.passed is False
-        assert len(decision.failures) == 1
-        assert decision.failures[0].reason == "absent"
+        assert decision.failures == (
+            ChildReviewGateFailure(
+                issue_number=10,
+                reason="absent",
+                subtask_id="task-1",
+                expected_sha="1" * 40,
+            ),
+        )
 
     def test_failure_lookup_unknown(self):
         """OutcomeLookupState.UNKNOWN is classified as 'lookup_unknown'."""
@@ -255,8 +308,35 @@ class TestDecideChildReviewGatePure:
         ]
         decision = decide_child_review_gate(inputs)
         assert decision.passed is False
-        assert len(decision.failures) == 1
-        assert decision.failures[0].reason == "lookup_unknown"
+        assert decision.failures == (
+            ChildReviewGateFailure(
+                issue_number=10,
+                reason="lookup_unknown",
+                subtask_id="task-1",
+                expected_sha="1" * 40,
+            ),
+        )
+
+    def test_failure_found_state_without_record_is_absent(self):
+        """FOUND with record=None must fail closed as 'absent', not crash."""
+        inputs = [
+            ChildReviewGateInput(
+                issue_number=10,
+                subtask_id="task-1",
+                expected_commit_oid="1" * 40,
+                lookup_result=OutcomeLookupResult(OutcomeLookupState.FOUND, None),
+            )
+        ]
+        decision = decide_child_review_gate(inputs)
+        assert decision.passed is False
+        assert decision.failures == (
+            ChildReviewGateFailure(
+                issue_number=10,
+                reason="absent",
+                subtask_id="task-1",
+                expected_sha="1" * 40,
+            ),
+        )
 
 
 class TestDigestAndCommentFormatting:
@@ -274,6 +354,85 @@ class TestDigestAndCommentFormatting:
         d2 = compute_review_gate_digest([f2, f1])
         assert d1 == d2
         assert len(d1) == 64
+
+    def test_digest_golden_value_pins_normalization(self):
+        """The digest is persisted in GitHub comment markers; pin its format.
+
+        Covers None issue/subtask/sha fallbacks and sort ordering. Any
+        normalization change must update this value consciously (#2384).
+        """
+        failures = [
+            ChildReviewGateFailure(
+                issue_number=20,
+                subtask_id="task-2",
+                reason="sha_mismatch",
+                expected_sha="2" * 40,
+            ),
+            ChildReviewGateFailure(
+                issue_number=None, reason="integration_evidence_missing"
+            ),
+            ChildReviewGateFailure(
+                issue_number=10, reason="skipped", expected_sha="1" * 40
+            ),
+            # issue 0 pins the None sort fallback below every real issue;
+            # same-issue subtask pair pins the subtask sort fallback.
+            ChildReviewGateFailure(
+                issue_number=0, reason="absent", expected_sha="0" * 40
+            ),
+            ChildReviewGateFailure(
+                issue_number=10,
+                subtask_id="0-task",
+                reason="absent",
+                expected_sha="3" * 40,
+            ),
+        ]
+        assert compute_review_gate_digest(failures) == (
+            "1f73ee8c2b099964798d6002f4d28cc5da35a61c92970d383755685ad67dd8ce"
+        )
+        assert compute_review_gate_digest(list(reversed(failures))) == (
+            "1f73ee8c2b099964798d6002f4d28cc5da35a61c92970d383755685ad67dd8ce"
+        )
+
+    def test_digest_differs_when_failure_set_differs(self):
+        base = ChildReviewGateFailure(
+            issue_number=10,
+            subtask_id="task-1",
+            reason="skipped",
+            expected_sha="1" * 40,
+        )
+        digest = compute_review_gate_digest([base])
+        variants = [
+            ChildReviewGateFailure(
+                issue_number=11,
+                subtask_id="task-1",
+                reason="skipped",
+                expected_sha="1" * 40,
+            ),
+            ChildReviewGateFailure(
+                issue_number=10,
+                subtask_id="task-2",
+                reason="skipped",
+                expected_sha="1" * 40,
+            ),
+            ChildReviewGateFailure(
+                issue_number=10,
+                subtask_id="task-1",
+                reason="not_pass",
+                expected_sha="1" * 40,
+            ),
+            ChildReviewGateFailure(
+                issue_number=10,
+                subtask_id="task-1",
+                reason="skipped",
+                expected_sha="2" * 40,
+            ),
+            ChildReviewGateFailure(
+                issue_number=10, reason="skipped", expected_sha="1" * 40
+            ),
+        ]
+        for variant in variants:
+            assert compute_review_gate_digest([variant]) != digest
+        assert compute_review_gate_digest([base, variants[0]]) != digest
 
     def test_comment_formatting_contains_marker_and_digest(self):
         f1 = ChildReviewGateFailure(
@@ -405,6 +564,7 @@ class TestFetchChildReviewGateOutcome:
         ]
 
         result = fetch_child_review_gate_outcome(forge, 10)
+        forge.list_comments.assert_called_once_with(10)
         assert result.state == OutcomeLookupState.FOUND
         assert result.record == record
 
