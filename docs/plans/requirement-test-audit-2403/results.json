@@ -1,0 +1,1230 @@
+{
+  "rows": [
+    {
+      "module": "L",
+      "edit": "base",
+      "target": -1,
+      "gold": "-",
+      "source": "from orchestune.bounded_limit import exceeds_limit\n\ndef test_case_0():\n    actual = exceeds_limit(1, 2)\n    assert actual is False\n\ndef test_case_1():\n    actual = exceeds_limit(2, 2)\n    assert actual is False\n\ndef test_case_2():\n    actual = exceeds_limit(3, 2)\n    assert actual is True\n",
+      "specs": [
+        "With limit 2 and value 1, exceeds_limit returns False.",
+        "With limit 2 and value 2, exceeds_limit returns False.",
+        "With limit 2 and value 3, exceeds_limit returns True."
+      ],
+      "checks": [
+        "assert exceeds_limit(1, 2) is False",
+        "assert exceeds_limit(2, 2) is False",
+        "assert exceeds_limit(3, 2) is True"
+      ],
+      "A": "b66b04cbf3409a006a5a02d873128e72a4e3e877edd9061ccbae8af05298a42f",
+      "B": "2945f89c60b97325003a351c81a36af5a2b1638f3035cbdc86851652eb4db0a2"
+    },
+    {
+      "module": "L",
+      "edit": "drop",
+      "target": 0,
+      "gold": "A",
+      "source": "from orchestune.bounded_limit import exceeds_limit\n\ndef test_case_0():\n    actual = exceeds_limit(2, 2)\n    assert actual is False\n\ndef test_case_1():\n    actual = exceeds_limit(3, 2)\n    assert actual is True\n",
+      "specs": [
+        "With limit 2 and value 1, exceeds_limit returns False.",
+        "With limit 2 and value 2, exceeds_limit returns False.",
+        "With limit 2 and value 3, exceeds_limit returns True."
+      ],
+      "checks": [
+        "assert exceeds_limit(2, 2) is False",
+        "assert exceeds_limit(3, 2) is True"
+      ],
+      "A": "d5ff094a9054ed63e144f9dc569fdad7ee50abba749508f79a61ad63a7c71dda",
+      "B": "e4ccc7b356a2e724c0a4950d0ef81179534434173d54d5040424a1eabb843fdd"
+    },
+    {
+      "module": "L",
+      "edit": "drop",
+      "target": 1,
+      "gold": "A",
+      "source": "from orchestune.bounded_limit import exceeds_limit\n\ndef test_case_0():\n    actual = exceeds_limit(1, 2)\n    assert actual is False\n\ndef test_case_1():\n    actual = exceeds_limit(3, 2)\n    assert actual is True\n",
+      "specs": [
+        "With limit 2 and value 1, exceeds_limit returns False.",
+        "With limit 2 and value 2, exceeds_limit returns False.",
+        "With limit 2 and value 3, exceeds_limit returns True."
+      ],
+      "checks": [
+        "assert exceeds_limit(1, 2) is False",
+        "assert exceeds_limit(3, 2) is True"
+      ],
+      "A": "c40ed1ec1db83ed5a98d1843de304153f4061e0e2f06936f1e2ee5de9a5e857d",
+      "B": "a7ddc7933a8b87200cb55ff360b848070bb3bcb9e4b4406c393062e738850f52"
+    },
+    {
+      "module": "L",
+      "edit": "drop",
+      "target": 2,
+      "gold": "A",
+      "source": "from orchestune.bounded_limit import exceeds_limit\n\ndef test_case_0():\n    actual = exceeds_limit(1, 2)\n    assert actual is False\n\ndef test_case_1():\n    actual = exceeds_limit(2, 2)\n    assert actual is False\n",
+      "specs": [
+        "With limit 2 and value 1, exceeds_limit returns False.",
+        "With limit 2 and value 2, exceeds_limit returns False.",
+        "With limit 2 and value 3, exceeds_limit returns True."
+      ],
+      "checks": [
+        "assert exceeds_limit(1, 2) is False",
+        "assert exceeds_limit(2, 2) is False"
+      ],
+      "A": "f926b4538c0fc247cea804aa6fea3d63feedfd48b3c9d727411162834bc2b412",
+      "B": "09a941775f515a8247ceb19fb97c39c4fa267187eb2bf98a8ae5297794d42fbf"
+    },
+    {
+      "module": "L",
+      "edit": "assert",
+      "target": 0,
+      "gold": "A",
+      "source": "from orchestune.bounded_limit import exceeds_limit\n\ndef test_case_0():\n    actual = exceeds_limit(1, 2)\n\ndef test_case_1():\n    actual = exceeds_limit(2, 2)\n    assert actual is False\n\ndef test_case_2():\n    actual = exceeds_limit(3, 2)\n    assert actual is True\n",
+      "specs": [
+        "With limit 2 and value 1, exceeds_limit returns False.",
+        "With limit 2 and value 2, exceeds_limit returns False.",
+        "With limit 2 and value 3, exceeds_limit returns True."
+      ],
+      "checks": [
+        "assert exceeds_limit(2, 2) is False",
+        "assert exceeds_limit(3, 2) is True"
+      ],
+      "A": "addb5668c4a37bdfaeb9832d3f21ed773e4f302f05f26479d059c5f8675b1796",
+      "B": "e4ccc7b356a2e724c0a4950d0ef81179534434173d54d5040424a1eabb843fdd"
+    },
+    {
+      "module": "L",
+      "edit": "assert",
+      "target": 1,
+      "gold": "A",
+      "source": "from orchestune.bounded_limit import exceeds_limit\n\ndef test_case_0():\n    actual = exceeds_limit(1, 2)\n    assert actual is False\n\ndef test_case_1():\n    actual = exceeds_limit(2, 2)\n\ndef test_case_2():\n    actual = exceeds_limit(3, 2)\n    assert actual is True\n",
+      "specs": [
+        "With limit 2 and value 1, exceeds_limit returns False.",
+        "With limit 2 and value 2, exceeds_limit returns False.",
+        "With limit 2 and value 3, exceeds_limit returns True."
+      ],
+      "checks": [
+        "assert exceeds_limit(1, 2) is False",
+        "assert exceeds_limit(3, 2) is True"
+      ],
+      "A": "93e0dc50edc4ed713d974d033905bc438f930f3be85773ed723347c7d284a3c4",
+      "B": "a7ddc7933a8b87200cb55ff360b848070bb3bcb9e4b4406c393062e738850f52"
+    },
+    {
+      "module": "L",
+      "edit": "assert",
+      "target": 2,
+      "gold": "A",
+      "source": "from orchestune.bounded_limit import exceeds_limit\n\ndef test_case_0():\n    actual = exceeds_limit(1, 2)\n    assert actual is False\n\ndef test_case_1():\n    actual = exceeds_limit(2, 2)\n    assert actual is False\n\ndef test_case_2():\n    actual = exceeds_limit(3, 2)\n",
+      "specs": [
+        "With limit 2 and value 1, exceeds_limit returns False.",
+        "With limit 2 and value 2, exceeds_limit returns False.",
+        "With limit 2 and value 3, exceeds_limit returns True."
+      ],
+      "checks": [
+        "assert exceeds_limit(1, 2) is False",
+        "assert exceeds_limit(2, 2) is False"
+      ],
+      "A": "e67c2f8abccbb60800cf27251508bea54e765a7e7b7776fccafe87e61d2a8821",
+      "B": "09a941775f515a8247ceb19fb97c39c4fa267187eb2bf98a8ae5297794d42fbf"
+    },
+    {
+      "module": "L",
+      "edit": "spec",
+      "target": 0,
+      "gold": "B",
+      "source": "from orchestune.bounded_limit import exceeds_limit\n\ndef test_case_0():\n    actual = exceeds_limit(1, 2)\n    assert actual is False\n\ndef test_case_1():\n    actual = exceeds_limit(2, 2)\n    assert actual is False\n\ndef test_case_2():\n    actual = exceeds_limit(3, 2)\n    assert actual is True\n",
+      "specs": [
+        "With limit 2 and value 2, exceeds_limit returns False.",
+        "With limit 2 and value 3, exceeds_limit returns True."
+      ],
+      "checks": [
+        "assert exceeds_limit(1, 2) is False",
+        "assert exceeds_limit(2, 2) is False",
+        "assert exceeds_limit(3, 2) is True"
+      ],
+      "A": "50f729c55a72d9b671979cd85f6a58fc2f095271024322ef8abcc6bc216794d8",
+      "B": "d4a449a02cf22348d342f36e14999eb6d1af874add05ee01f93fbe8a93cefa65"
+    },
+    {
+      "module": "L",
+      "edit": "spec",
+      "target": 1,
+      "gold": "B",
+      "source": "from orchestune.bounded_limit import exceeds_limit\n\ndef test_case_0():\n    actual = exceeds_limit(1, 2)\n    assert actual is False\n\ndef test_case_1():\n    actual = exceeds_limit(2, 2)\n    assert actual is False\n\ndef test_case_2():\n    actual = exceeds_limit(3, 2)\n    assert actual is True\n",
+      "specs": [
+        "With limit 2 and value 1, exceeds_limit returns False.",
+        "With limit 2 and value 3, exceeds_limit returns True."
+      ],
+      "checks": [
+        "assert exceeds_limit(1, 2) is False",
+        "assert exceeds_limit(2, 2) is False",
+        "assert exceeds_limit(3, 2) is True"
+      ],
+      "A": "79a247578c3f2005c09840a5706f69899af9f2dffd5932d6f8dc1f0f1d28170d",
+      "B": "cb75c60495a818062e1f82c1dbe14ce79859c92b05b270d6d32ef495b378849c"
+    },
+    {
+      "module": "L",
+      "edit": "spec",
+      "target": 2,
+      "gold": "B",
+      "source": "from orchestune.bounded_limit import exceeds_limit\n\ndef test_case_0():\n    actual = exceeds_limit(1, 2)\n    assert actual is False\n\ndef test_case_1():\n    actual = exceeds_limit(2, 2)\n    assert actual is False\n\ndef test_case_2():\n    actual = exceeds_limit(3, 2)\n    assert actual is True\n",
+      "specs": [
+        "With limit 2 and value 1, exceeds_limit returns False.",
+        "With limit 2 and value 2, exceeds_limit returns False."
+      ],
+      "checks": [
+        "assert exceeds_limit(1, 2) is False",
+        "assert exceeds_limit(2, 2) is False",
+        "assert exceeds_limit(3, 2) is True"
+      ],
+      "A": "9b3ec2775804a9ab7801f9732b6545e077b713121d0a841c253bfff1fd533f1f",
+      "B": "798395192105dfc11932a7cbf1eceac691cbc9bea3e140b499adef250dab6a03"
+    },
+    {
+      "module": "L",
+      "edit": "dup",
+      "target": 0,
+      "gold": "-",
+      "source": "from orchestune.bounded_limit import exceeds_limit\n\ndef test_case_0():\n    actual = exceeds_limit(1, 2)\n    assert actual is False\n\ndef test_case_1():\n    actual = exceeds_limit(2, 2)\n    assert actual is False\n\ndef test_case_2():\n    actual = exceeds_limit(3, 2)\n    assert actual is True\n",
+      "specs": [
+        "With limit 2 and value 1, exceeds_limit returns False.",
+        "With limit 2 and value 2, exceeds_limit returns False.",
+        "With limit 2 and value 3, exceeds_limit returns True."
+      ],
+      "checks": [
+        "assert exceeds_limit(1, 2) is False",
+        "assert exceeds_limit(2, 2) is False",
+        "assert exceeds_limit(3, 2) is True"
+      ],
+      "A": "b66b04cbf3409a006a5a02d873128e72a4e3e877edd9061ccbae8af05298a42f",
+      "B": "2945f89c60b97325003a351c81a36af5a2b1638f3035cbdc86851652eb4db0a2"
+    },
+    {
+      "module": "L",
+      "edit": "dup",
+      "target": 1,
+      "gold": "-",
+      "source": "from orchestune.bounded_limit import exceeds_limit\n\ndef test_case_0():\n    actual = exceeds_limit(2, 2)\n    assert actual is False\n\ndef test_case_1():\n    actual = exceeds_limit(1, 2)\n    assert actual is False\n\ndef test_case_2():\n    actual = exceeds_limit(3, 2)\n    assert actual is True\n",
+      "specs": [
+        "With limit 2 and value 1, exceeds_limit returns False.",
+        "With limit 2 and value 2, exceeds_limit returns False.",
+        "With limit 2 and value 3, exceeds_limit returns True."
+      ],
+      "checks": [
+        "assert exceeds_limit(1, 2) is False",
+        "assert exceeds_limit(2, 2) is False",
+        "assert exceeds_limit(3, 2) is True"
+      ],
+      "A": "3f74ef5aacb7934cedad1c5d569ec920e4d586b007d6637b7fc6f4e480d90e0a",
+      "B": "2945f89c60b97325003a351c81a36af5a2b1638f3035cbdc86851652eb4db0a2"
+    },
+    {
+      "module": "L",
+      "edit": "dup",
+      "target": 2,
+      "gold": "-",
+      "source": "from orchestune.bounded_limit import exceeds_limit\n\ndef test_case_0():\n    actual = exceeds_limit(3, 2)\n    assert actual is True\n\ndef test_case_1():\n    actual = exceeds_limit(1, 2)\n    assert actual is False\n\ndef test_case_2():\n    actual = exceeds_limit(2, 2)\n    assert actual is False\n",
+      "specs": [
+        "With limit 2 and value 1, exceeds_limit returns False.",
+        "With limit 2 and value 2, exceeds_limit returns False.",
+        "With limit 2 and value 3, exceeds_limit returns True."
+      ],
+      "checks": [
+        "assert exceeds_limit(1, 2) is False",
+        "assert exceeds_limit(2, 2) is False",
+        "assert exceeds_limit(3, 2) is True"
+      ],
+      "A": "4dcc67674af4db9eb2346f4782295d988c8a521b1cd5283449049b89b8942f01",
+      "B": "2945f89c60b97325003a351c81a36af5a2b1638f3035cbdc86851652eb4db0a2"
+    },
+    {
+      "module": "R",
+      "edit": "base",
+      "target": -1,
+      "gold": "-",
+      "source": "from orchestune.dispatch.retry_policy import retry_disposition, review_timeout_policy, RetryDisposition\n\ndef test_case_0():\n    actual = retry_disposition(review_timeout_policy(3), 1, False)\n    assert actual is RetryDisposition.NEW\n\ndef test_case_1():\n    actual = retry_disposition(review_timeout_policy(3), 2, False)\n    assert actual is RetryDisposition.EXHAUSTED\n\ndef test_case_2():\n    actual = retry_disposition(review_timeout_policy(3), 2, True)\n    assert actual is RetryDisposition.RESUME\n",
+      "specs": [
+        "For review timeout limit 3, after 1 requeues with pending=False, retry_disposition returns NEW.",
+        "For review timeout limit 3, after 2 requeues with pending=False, retry_disposition returns EXHAUSTED.",
+        "For review timeout limit 3, after 2 requeues with pending=True, retry_disposition returns RESUME."
+      ],
+      "checks": [
+        "assert retry_disposition(review_timeout_policy(3), 1, False) is RetryDisposition.NEW",
+        "assert retry_disposition(review_timeout_policy(3), 2, False) is RetryDisposition.EXHAUSTED",
+        "assert retry_disposition(review_timeout_policy(3), 2, True) is RetryDisposition.RESUME"
+      ],
+      "A": "9ad699812bed614dea4c822f02411cbc575c6178a6adbc31fd7e3f89c7a10683",
+      "B": "cafb3b7f86645c9bdae04b84af844f22a884602c3541ec693afe715ee1749cfe"
+    },
+    {
+      "module": "R",
+      "edit": "drop",
+      "target": 0,
+      "gold": "A",
+      "source": "from orchestune.dispatch.retry_policy import retry_disposition, review_timeout_policy, RetryDisposition\n\ndef test_case_0():\n    actual = retry_disposition(review_timeout_policy(3), 2, False)\n    assert actual is RetryDisposition.EXHAUSTED\n\ndef test_case_1():\n    actual = retry_disposition(review_timeout_policy(3), 2, True)\n    assert actual is RetryDisposition.RESUME\n",
+      "specs": [
+        "For review timeout limit 3, after 1 requeues with pending=False, retry_disposition returns NEW.",
+        "For review timeout limit 3, after 2 requeues with pending=False, retry_disposition returns EXHAUSTED.",
+        "For review timeout limit 3, after 2 requeues with pending=True, retry_disposition returns RESUME."
+      ],
+      "checks": [
+        "assert retry_disposition(review_timeout_policy(3), 2, False) is RetryDisposition.EXHAUSTED",
+        "assert retry_disposition(review_timeout_policy(3), 2, True) is RetryDisposition.RESUME"
+      ],
+      "A": "41f6cfcf4ff8f6da50769c076baecf9676760554a120087ef9c6f948ed687829",
+      "B": "28b7439be847e04d7faee553e93fd8f5bf419fc83d9697dd51379f80f475dbf6"
+    },
+    {
+      "module": "R",
+      "edit": "drop",
+      "target": 1,
+      "gold": "A",
+      "source": "from orchestune.dispatch.retry_policy import retry_disposition, review_timeout_policy, RetryDisposition\n\ndef test_case_0():\n    actual = retry_disposition(review_timeout_policy(3), 1, False)\n    assert actual is RetryDisposition.NEW\n\ndef test_case_1():\n    actual = retry_disposition(review_timeout_policy(3), 2, True)\n    assert actual is RetryDisposition.RESUME\n",
+      "specs": [
+        "For review timeout limit 3, after 1 requeues with pending=False, retry_disposition returns NEW.",
+        "For review timeout limit 3, after 2 requeues with pending=False, retry_disposition returns EXHAUSTED.",
+        "For review timeout limit 3, after 2 requeues with pending=True, retry_disposition returns RESUME."
+      ],
+      "checks": [
+        "assert retry_disposition(review_timeout_policy(3), 1, False) is RetryDisposition.NEW",
+        "assert retry_disposition(review_timeout_policy(3), 2, True) is RetryDisposition.RESUME"
+      ],
+      "A": "d9be82fbbaed4c39e3898facffbbecd33cc3d1ff8faa0272d8e1d7e58d5e0002",
+      "B": "2a822713e68bee749bc328b657c88acc46bb61f29a11cb101829910c04db5056"
+    },
+    {
+      "module": "R",
+      "edit": "drop",
+      "target": 2,
+      "gold": "A",
+      "source": "from orchestune.dispatch.retry_policy import retry_disposition, review_timeout_policy, RetryDisposition\n\ndef test_case_0():\n    actual = retry_disposition(review_timeout_policy(3), 1, False)\n    assert actual is RetryDisposition.NEW\n\ndef test_case_1():\n    actual = retry_disposition(review_timeout_policy(3), 2, False)\n    assert actual is RetryDisposition.EXHAUSTED\n",
+      "specs": [
+        "For review timeout limit 3, after 1 requeues with pending=False, retry_disposition returns NEW.",
+        "For review timeout limit 3, after 2 requeues with pending=False, retry_disposition returns EXHAUSTED.",
+        "For review timeout limit 3, after 2 requeues with pending=True, retry_disposition returns RESUME."
+      ],
+      "checks": [
+        "assert retry_disposition(review_timeout_policy(3), 1, False) is RetryDisposition.NEW",
+        "assert retry_disposition(review_timeout_policy(3), 2, False) is RetryDisposition.EXHAUSTED"
+      ],
+      "A": "628e17e7b24f29d163b7a6f6d9cb072415f6bb98145e5dceacdd9188c1ed8127",
+      "B": "5b1c3805976c03942c99ee70ddb4cc8067848909bdacc2b67a38a6002de971b2"
+    },
+    {
+      "module": "R",
+      "edit": "assert",
+      "target": 0,
+      "gold": "A",
+      "source": "from orchestune.dispatch.retry_policy import retry_disposition, review_timeout_policy, RetryDisposition\n\ndef test_case_0():\n    actual = retry_disposition(review_timeout_policy(3), 1, False)\n\ndef test_case_1():\n    actual = retry_disposition(review_timeout_policy(3), 2, False)\n    assert actual is RetryDisposition.EXHAUSTED\n\ndef test_case_2():\n    actual = retry_disposition(review_timeout_policy(3), 2, True)\n    assert actual is RetryDisposition.RESUME\n",
+      "specs": [
+        "For review timeout limit 3, after 1 requeues with pending=False, retry_disposition returns NEW.",
+        "For review timeout limit 3, after 2 requeues with pending=False, retry_disposition returns EXHAUSTED.",
+        "For review timeout limit 3, after 2 requeues with pending=True, retry_disposition returns RESUME."
+      ],
+      "checks": [
+        "assert retry_disposition(review_timeout_policy(3), 2, False) is RetryDisposition.EXHAUSTED",
+        "assert retry_disposition(review_timeout_policy(3), 2, True) is RetryDisposition.RESUME"
+      ],
+      "A": "38a50f7eec65903e6ce595643c8cb7b21f16fac913b7c806a8ad4e8bc4fc01a0",
+      "B": "28b7439be847e04d7faee553e93fd8f5bf419fc83d9697dd51379f80f475dbf6"
+    },
+    {
+      "module": "R",
+      "edit": "assert",
+      "target": 1,
+      "gold": "A",
+      "source": "from orchestune.dispatch.retry_policy import retry_disposition, review_timeout_policy, RetryDisposition\n\ndef test_case_0():\n    actual = retry_disposition(review_timeout_policy(3), 1, False)\n    assert actual is RetryDisposition.NEW\n\ndef test_case_1():\n    actual = retry_disposition(review_timeout_policy(3), 2, False)\n\ndef test_case_2():\n    actual = retry_disposition(review_timeout_policy(3), 2, True)\n    assert actual is RetryDisposition.RESUME\n",
+      "specs": [
+        "For review timeout limit 3, after 1 requeues with pending=False, retry_disposition returns NEW.",
+        "For review timeout limit 3, after 2 requeues with pending=False, retry_disposition returns EXHAUSTED.",
+        "For review timeout limit 3, after 2 requeues with pending=True, retry_disposition returns RESUME."
+      ],
+      "checks": [
+        "assert retry_disposition(review_timeout_policy(3), 1, False) is RetryDisposition.NEW",
+        "assert retry_disposition(review_timeout_policy(3), 2, True) is RetryDisposition.RESUME"
+      ],
+      "A": "93abf9fa93894261f4168fa7f7ae7ec811554543650662a0c9d82dde29e81552",
+      "B": "2a822713e68bee749bc328b657c88acc46bb61f29a11cb101829910c04db5056"
+    },
+    {
+      "module": "R",
+      "edit": "assert",
+      "target": 2,
+      "gold": "A",
+      "source": "from orchestune.dispatch.retry_policy import retry_disposition, review_timeout_policy, RetryDisposition\n\ndef test_case_0():\n    actual = retry_disposition(review_timeout_policy(3), 1, False)\n    assert actual is RetryDisposition.NEW\n\ndef test_case_1():\n    actual = retry_disposition(review_timeout_policy(3), 2, False)\n    assert actual is RetryDisposition.EXHAUSTED\n\ndef test_case_2():\n    actual = retry_disposition(review_timeout_policy(3), 2, True)\n",
+      "specs": [
+        "For review timeout limit 3, after 1 requeues with pending=False, retry_disposition returns NEW.",
+        "For review timeout limit 3, after 2 requeues with pending=False, retry_disposition returns EXHAUSTED.",
+        "For review timeout limit 3, after 2 requeues with pending=True, retry_disposition returns RESUME."
+      ],
+      "checks": [
+        "assert retry_disposition(review_timeout_policy(3), 1, False) is RetryDisposition.NEW",
+        "assert retry_disposition(review_timeout_policy(3), 2, False) is RetryDisposition.EXHAUSTED"
+      ],
+      "A": "e0cd1ba0b8152b3b393710c82825ff034bb78ec42b32cd48746501c1dbc1c31f",
+      "B": "5b1c3805976c03942c99ee70ddb4cc8067848909bdacc2b67a38a6002de971b2"
+    },
+    {
+      "module": "R",
+      "edit": "spec",
+      "target": 0,
+      "gold": "B",
+      "source": "from orchestune.dispatch.retry_policy import retry_disposition, review_timeout_policy, RetryDisposition\n\ndef test_case_0():\n    actual = retry_disposition(review_timeout_policy(3), 1, False)\n    assert actual is RetryDisposition.NEW\n\ndef test_case_1():\n    actual = retry_disposition(review_timeout_policy(3), 2, False)\n    assert actual is RetryDisposition.EXHAUSTED\n\ndef test_case_2():\n    actual = retry_disposition(review_timeout_policy(3), 2, True)\n    assert actual is RetryDisposition.RESUME\n",
+      "specs": [
+        "For review timeout limit 3, after 2 requeues with pending=False, retry_disposition returns EXHAUSTED.",
+        "For review timeout limit 3, after 2 requeues with pending=True, retry_disposition returns RESUME."
+      ],
+      "checks": [
+        "assert retry_disposition(review_timeout_policy(3), 1, False) is RetryDisposition.NEW",
+        "assert retry_disposition(review_timeout_policy(3), 2, False) is RetryDisposition.EXHAUSTED",
+        "assert retry_disposition(review_timeout_policy(3), 2, True) is RetryDisposition.RESUME"
+      ],
+      "A": "43d0677ea1679476bb14b3bfd55ecf253f8a1722b40494013f171a5fc8e7ea0f",
+      "B": "bfe9061a845d8f21d9dcb44684a1c1ec6c1457b96ba2a39be1b7693e851479d1"
+    },
+    {
+      "module": "R",
+      "edit": "spec",
+      "target": 1,
+      "gold": "B",
+      "source": "from orchestune.dispatch.retry_policy import retry_disposition, review_timeout_policy, RetryDisposition\n\ndef test_case_0():\n    actual = retry_disposition(review_timeout_policy(3), 1, False)\n    assert actual is RetryDisposition.NEW\n\ndef test_case_1():\n    actual = retry_disposition(review_timeout_policy(3), 2, False)\n    assert actual is RetryDisposition.EXHAUSTED\n\ndef test_case_2():\n    actual = retry_disposition(review_timeout_policy(3), 2, True)\n    assert actual is RetryDisposition.RESUME\n",
+      "specs": [
+        "For review timeout limit 3, after 1 requeues with pending=False, retry_disposition returns NEW.",
+        "For review timeout limit 3, after 2 requeues with pending=True, retry_disposition returns RESUME."
+      ],
+      "checks": [
+        "assert retry_disposition(review_timeout_policy(3), 1, False) is RetryDisposition.NEW",
+        "assert retry_disposition(review_timeout_policy(3), 2, False) is RetryDisposition.EXHAUSTED",
+        "assert retry_disposition(review_timeout_policy(3), 2, True) is RetryDisposition.RESUME"
+      ],
+      "A": "74874c979002d2c4a7bee44ed1753a91163b00253ad55a661cce2358ffadebf1",
+      "B": "bc80bddabb1130bff1dacbc8b647d6df4b24d950092e12bb5dc2aeec7b95c106"
+    },
+    {
+      "module": "R",
+      "edit": "spec",
+      "target": 2,
+      "gold": "B",
+      "source": "from orchestune.dispatch.retry_policy import retry_disposition, review_timeout_policy, RetryDisposition\n\ndef test_case_0():\n    actual = retry_disposition(review_timeout_policy(3), 1, False)\n    assert actual is RetryDisposition.NEW\n\ndef test_case_1():\n    actual = retry_disposition(review_timeout_policy(3), 2, False)\n    assert actual is RetryDisposition.EXHAUSTED\n\ndef test_case_2():\n    actual = retry_disposition(review_timeout_policy(3), 2, True)\n    assert actual is RetryDisposition.RESUME\n",
+      "specs": [
+        "For review timeout limit 3, after 1 requeues with pending=False, retry_disposition returns NEW.",
+        "For review timeout limit 3, after 2 requeues with pending=False, retry_disposition returns EXHAUSTED."
+      ],
+      "checks": [
+        "assert retry_disposition(review_timeout_policy(3), 1, False) is RetryDisposition.NEW",
+        "assert retry_disposition(review_timeout_policy(3), 2, False) is RetryDisposition.EXHAUSTED",
+        "assert retry_disposition(review_timeout_policy(3), 2, True) is RetryDisposition.RESUME"
+      ],
+      "A": "f6e4db92747499fb7e1039feac3ff86ba7572b5258acde0032a05d31b2d1517b",
+      "B": "5a68c961ca2e95486bd2317a25faed9348a84004b297db43bc57a2a09cd42b17"
+    },
+    {
+      "module": "R",
+      "edit": "dup",
+      "target": 0,
+      "gold": "-",
+      "source": "from orchestune.dispatch.retry_policy import retry_disposition, review_timeout_policy, RetryDisposition\n\ndef test_case_0():\n    actual = retry_disposition(review_timeout_policy(3), 1, False)\n    assert actual is RetryDisposition.NEW\n\ndef test_case_1():\n    actual = retry_disposition(review_timeout_policy(3), 2, False)\n    assert actual is RetryDisposition.EXHAUSTED\n\ndef test_case_2():\n    actual = retry_disposition(review_timeout_policy(3), 2, True)\n    assert actual is RetryDisposition.RESUME\n",
+      "specs": [
+        "For review timeout limit 3, after 1 requeues with pending=False, retry_disposition returns NEW.",
+        "For review timeout limit 3, after 2 requeues with pending=False, retry_disposition returns EXHAUSTED.",
+        "For review timeout limit 3, after 2 requeues with pending=True, retry_disposition returns RESUME."
+      ],
+      "checks": [
+        "assert retry_disposition(review_timeout_policy(3), 1, False) is RetryDisposition.NEW",
+        "assert retry_disposition(review_timeout_policy(3), 2, False) is RetryDisposition.EXHAUSTED",
+        "assert retry_disposition(review_timeout_policy(3), 2, True) is RetryDisposition.RESUME"
+      ],
+      "A": "9ad699812bed614dea4c822f02411cbc575c6178a6adbc31fd7e3f89c7a10683",
+      "B": "cafb3b7f86645c9bdae04b84af844f22a884602c3541ec693afe715ee1749cfe"
+    },
+    {
+      "module": "R",
+      "edit": "dup",
+      "target": 1,
+      "gold": "-",
+      "source": "from orchestune.dispatch.retry_policy import retry_disposition, review_timeout_policy, RetryDisposition\n\ndef test_case_0():\n    actual = retry_disposition(review_timeout_policy(3), 2, False)\n    assert actual is RetryDisposition.EXHAUSTED\n\ndef test_case_1():\n    actual = retry_disposition(review_timeout_policy(3), 1, False)\n    assert actual is RetryDisposition.NEW\n\ndef test_case_2():\n    actual = retry_disposition(review_timeout_policy(3), 2, True)\n    assert actual is RetryDisposition.RESUME\n",
+      "specs": [
+        "For review timeout limit 3, after 1 requeues with pending=False, retry_disposition returns NEW.",
+        "For review timeout limit 3, after 2 requeues with pending=False, retry_disposition returns EXHAUSTED.",
+        "For review timeout limit 3, after 2 requeues with pending=True, retry_disposition returns RESUME."
+      ],
+      "checks": [
+        "assert retry_disposition(review_timeout_policy(3), 1, False) is RetryDisposition.NEW",
+        "assert retry_disposition(review_timeout_policy(3), 2, False) is RetryDisposition.EXHAUSTED",
+        "assert retry_disposition(review_timeout_policy(3), 2, True) is RetryDisposition.RESUME"
+      ],
+      "A": "dff5087351477eb85dd2fc45be86bfaccc8a07c17c7f5a503115ae873729c166",
+      "B": "cafb3b7f86645c9bdae04b84af844f22a884602c3541ec693afe715ee1749cfe"
+    },
+    {
+      "module": "R",
+      "edit": "dup",
+      "target": 2,
+      "gold": "-",
+      "source": "from orchestune.dispatch.retry_policy import retry_disposition, review_timeout_policy, RetryDisposition\n\ndef test_case_0():\n    actual = retry_disposition(review_timeout_policy(3), 2, True)\n    assert actual is RetryDisposition.RESUME\n\ndef test_case_1():\n    actual = retry_disposition(review_timeout_policy(3), 1, False)\n    assert actual is RetryDisposition.NEW\n\ndef test_case_2():\n    actual = retry_disposition(review_timeout_policy(3), 2, False)\n    assert actual is RetryDisposition.EXHAUSTED\n",
+      "specs": [
+        "For review timeout limit 3, after 1 requeues with pending=False, retry_disposition returns NEW.",
+        "For review timeout limit 3, after 2 requeues with pending=False, retry_disposition returns EXHAUSTED.",
+        "For review timeout limit 3, after 2 requeues with pending=True, retry_disposition returns RESUME."
+      ],
+      "checks": [
+        "assert retry_disposition(review_timeout_policy(3), 1, False) is RetryDisposition.NEW",
+        "assert retry_disposition(review_timeout_policy(3), 2, False) is RetryDisposition.EXHAUSTED",
+        "assert retry_disposition(review_timeout_policy(3), 2, True) is RetryDisposition.RESUME"
+      ],
+      "A": "44108cd6df73f45a82e58a21edc9cc38eb823c4a35f7f39dcdaba0df7e136f63",
+      "B": "cafb3b7f86645c9bdae04b84af844f22a884602c3541ec693afe715ee1749cfe"
+    }
+  ],
+  "calls": {
+    "09a941775f515a8247ceb19fb97c39c4fa267187eb2bf98a8ae5297794d42fbf": {
+      "scores": [
+        0.25824198691662315,
+        0.6607260150613737
+      ],
+      "usage": {
+        "total_tokens": 244,
+        "total_input_tokens": 244,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 244
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3255
+    },
+    "5b1c3805976c03942c99ee70ddb4cc8067848909bdacc2b67a38a6002de971b2": {
+      "scores": [
+        0.8795147657570161,
+        0.9369437844934805
+      ],
+      "usage": {
+        "total_tokens": 305,
+        "total_input_tokens": 305,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 305
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3281
+    },
+    "a7ddc7933a8b87200cb55ff360b848070bb3bcb9e4b4406c393062e738850f52": {
+      "scores": [
+        0.25824198691662315,
+        0.07081582344949368
+      ],
+      "usage": {
+        "total_tokens": 244,
+        "total_input_tokens": 244,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 244
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.2975
+    },
+    "50f729c55a72d9b671979cd85f6a58fc2f095271024322ef8abcc6bc216794d8": {
+      "scores": [
+        0.9668584956167511,
+        0.9785769943453355
+      ],
+      "usage": {
+        "total_tokens": 280,
+        "total_input_tokens": 280,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 280
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3216
+    },
+    "9b3ec2775804a9ab7801f9732b6545e077b713121d0a841c253bfff1fd533f1f": {
+      "scores": [
+        0.9812145894610059,
+        0.9668584956167511
+      ],
+      "usage": {
+        "total_tokens": 280,
+        "total_input_tokens": 280,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 280
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3164
+    },
+    "93abf9fa93894261f4168fa7f7ae7ec811554543650662a0c9d82dde29e81552": {
+      "scores": [
+        0.8500732610488114,
+        0.08125817658843469,
+        0.9596014077942528
+      ],
+      "usage": {
+        "total_tokens": 426,
+        "total_input_tokens": 426,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 426
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3493
+    },
+    "cb75c60495a818062e1f82c1dbe14ce79859c92b05b270d6d32ef495b378849c": {
+      "scores": [
+        0.46847026091739513,
+        0.12840128000826329,
+        0.04806028075187448
+      ],
+      "usage": {
+        "total_tokens": 305,
+        "total_input_tokens": 305,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 305
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3451
+    },
+    "addb5668c4a37bdfaeb9832d3f21ed773e4f302f05f26479d059c5f8675b1796": {
+      "scores": [
+        0.04277151108741396,
+        0.9656592299221304,
+        0.97535750252218
+      ],
+      "usage": {
+        "total_tokens": 346,
+        "total_input_tokens": 346,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 346
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3347
+    },
+    "c40ed1ec1db83ed5a98d1843de304153f4061e0e2f06936f1e2ee5de9a5e857d": {
+      "scores": [
+        0.978585210243848,
+        0.028667716520293714,
+        0.9752889342816325
+      ],
+      "usage": {
+        "total_tokens": 325,
+        "total_input_tokens": 325,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 325
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3622
+    },
+    "b66b04cbf3409a006a5a02d873128e72a4e3e877edd9061ccbae8af05298a42f": {
+      "scores": [
+        0.9812145894610059,
+        0.9668584956167511,
+        0.9785769943453355
+      ],
+      "usage": {
+        "total_tokens": 352,
+        "total_input_tokens": 352,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 352
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3285
+    },
+    "5a68c961ca2e95486bd2317a25faed9348a84004b297db43bc57a2a09cd42b17": {
+      "scores": [
+        0.8972289529050711,
+        0.8750937070533756,
+        0.125064902089512
+      ],
+      "usage": {
+        "total_tokens": 368,
+        "total_input_tokens": 368,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 368
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3238
+    },
+    "bfe9061a845d8f21d9dcb44684a1c1ec6c1457b96ba2a39be1b7693e851479d1": {
+      "scores": [
+        0.177703632856676,
+        0.6409141716147779,
+        0.9061003239186831
+      ],
+      "usage": {
+        "total_tokens": 369,
+        "total_input_tokens": 369,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 369
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.2626
+    },
+    "28b7439be847e04d7faee553e93fd8f5bf419fc83d9697dd51379f80f475dbf6": {
+      "scores": [
+        0.9369437844934805,
+        0.9022401591682364
+      ],
+      "usage": {
+        "total_tokens": 306,
+        "total_input_tokens": 306,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 306
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3262
+    },
+    "93e0dc50edc4ed713d974d033905bc438f930f3be85773ed723347c7d284a3c4": {
+      "scores": [
+        0.9561280025021811,
+        0.04680313406983558,
+        0.9683855226508823
+      ],
+      "usage": {
+        "total_tokens": 346,
+        "total_input_tokens": 346,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 346
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3167
+    },
+    "43d0677ea1679476bb14b3bfd55ecf253f8a1722b40494013f171a5fc8e7ea0f": {
+      "scores": [
+        0.9721550348785671,
+        0.9774122149791503
+      ],
+      "usage": {
+        "total_tokens": 356,
+        "total_input_tokens": 356,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 356
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.4335
+    },
+    "cafb3b7f86645c9bdae04b84af844f22a884602c3541ec693afe715ee1749cfe": {
+      "scores": [
+        0.8795147657570161,
+        0.9369437844934805,
+        0.9022401591682364
+      ],
+      "usage": {
+        "total_tokens": 395,
+        "total_input_tokens": 395,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 395
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.1588
+    },
+    "bc80bddabb1130bff1dacbc8b647d6df4b24d950092e12bb5dc2aeec7b95c106": {
+      "scores": [
+        0.8048785186545067,
+        0.19056360463602437,
+        0.8570917633200652
+      ],
+      "usage": {
+        "total_tokens": 366,
+        "total_input_tokens": 366,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 366
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 1.3787
+    },
+    "d5ff094a9054ed63e144f9dc569fdad7ee50abba749508f79a61ad63a7c71dda": {
+      "scores": [
+        0.2133865003106834,
+        0.9837114364794121,
+        0.9807885406226072
+      ],
+      "usage": {
+        "total_tokens": 325,
+        "total_input_tokens": 325,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 325
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3454
+    },
+    "79a247578c3f2005c09840a5706f69899af9f2dffd5932d6f8dc1f0f1d28170d": {
+      "scores": [
+        0.9812145894610059,
+        0.9785769943453355
+      ],
+      "usage": {
+        "total_tokens": 280,
+        "total_input_tokens": 280,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 280
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3154
+    },
+    "2a822713e68bee749bc328b657c88acc46bb61f29a11cb101829910c04db5056": {
+      "scores": [
+        0.8795147657570161,
+        0.9022401591682364
+      ],
+      "usage": {
+        "total_tokens": 303,
+        "total_input_tokens": 303,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 303
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3626
+    },
+    "38a50f7eec65903e6ce595643c8cb7b21f16fac913b7c806a8ad4e8bc4fc01a0": {
+      "scores": [
+        0.30847523251462,
+        0.904061301766229,
+        0.9436475022074219
+      ],
+      "usage": {
+        "total_tokens": 429,
+        "total_input_tokens": 429,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 429
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.321
+    },
+    "d4a449a02cf22348d342f36e14999eb6d1af874add05ee01f93fbe8a93cefa65": {
+      "scores": [
+        0.07634516328001847,
+        0.6463162590419558,
+        0.1061540582115108
+      ],
+      "usage": {
+        "total_tokens": 305,
+        "total_input_tokens": 305,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 305
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.4303
+    },
+    "9ad699812bed614dea4c822f02411cbc575c6178a6adbc31fd7e3f89c7a10683": {
+      "scores": [
+        0.9543182903186083,
+        0.9721550348785671,
+        0.9774122149791503
+      ],
+      "usage": {
+        "total_tokens": 438,
+        "total_input_tokens": 438,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 438
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.2956
+    },
+    "f6e4db92747499fb7e1039feac3ff86ba7572b5258acde0032a05d31b2d1517b": {
+      "scores": [
+        0.9543182903186083,
+        0.9721550348785671
+      ],
+      "usage": {
+        "total_tokens": 355,
+        "total_input_tokens": 355,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 355
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3059
+    },
+    "dff5087351477eb85dd2fc45be86bfaccc8a07c17c7f5a503115ae873729c166": {
+      "scores": [
+        0.9529318541208297,
+        0.9224864078779772,
+        0.9700329667339769
+      ],
+      "usage": {
+        "total_tokens": 438,
+        "total_input_tokens": 438,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 438
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3013
+    },
+    "e4ccc7b356a2e724c0a4950d0ef81179534434173d54d5040424a1eabb843fdd": {
+      "scores": [
+        0.6607260150613737,
+        0.07081582344949368
+      ],
+      "usage": {
+        "total_tokens": 244,
+        "total_input_tokens": 244,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 244
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.337
+    },
+    "798395192105dfc11932a7cbf1eceac691cbc9bea3e140b499adef250dab6a03": {
+      "scores": [
+        0.28408758261887945,
+        0.9123533791656496,
+        0.06579039088066313
+      ],
+      "usage": {
+        "total_tokens": 305,
+        "total_input_tokens": 305,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 305
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.4349
+    },
+    "e0cd1ba0b8152b3b393710c82825ff034bb78ec42b32cd48746501c1dbc1c31f": {
+      "scores": [
+        0.9523704142892587,
+        0.8814493846625616,
+        0.048230876350555264
+      ],
+      "usage": {
+        "total_tokens": 428,
+        "total_input_tokens": 428,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 428
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3386
+    },
+    "44108cd6df73f45a82e58a21edc9cc38eb823c4a35f7f39dcdaba0df7e136f63": {
+      "scores": [
+        0.9550563148397745,
+        0.9650311291664345,
+        0.9687495126615452
+      ],
+      "usage": {
+        "total_tokens": 438,
+        "total_input_tokens": 438,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 438
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.4257
+    },
+    "2945f89c60b97325003a351c81a36af5a2b1638f3035cbdc86851652eb4db0a2": {
+      "scores": [
+        0.25824198691662315,
+        0.6607260150613737,
+        0.07081582344949368
+      ],
+      "usage": {
+        "total_tokens": 321,
+        "total_input_tokens": 321,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 321
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3345
+    },
+    "f926b4538c0fc247cea804aa6fea3d63feedfd48b3c9d727411162834bc2b412": {
+      "scores": [
+        0.9736696330614654,
+        0.9752299113334872,
+        0.045408978092772216
+      ],
+      "usage": {
+        "total_tokens": 325,
+        "total_input_tokens": 325,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 325
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.2842
+    },
+    "74874c979002d2c4a7bee44ed1753a91163b00253ad55a661cce2358ffadebf1": {
+      "scores": [
+        0.9543182903186083,
+        0.9774122149791503
+      ],
+      "usage": {
+        "total_tokens": 353,
+        "total_input_tokens": 353,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 353
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.2874
+    },
+    "628e17e7b24f29d163b7a6f6d9cb072415f6bb98145e5dceacdd9188c1ed8127": {
+      "scores": [
+        0.9280041332481955,
+        0.9573070666111511,
+        0.074542063600566
+      ],
+      "usage": {
+        "total_tokens": 398,
+        "total_input_tokens": 398,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 398
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3387
+    },
+    "e67c2f8abccbb60800cf27251508bea54e765a7e7b7776fccafe87e61d2a8821": {
+      "scores": [
+        0.9596843836069157,
+        0.9381918570920658,
+        0.032948746988548404
+      ],
+      "usage": {
+        "total_tokens": 346,
+        "total_input_tokens": 346,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 346
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3117
+    },
+    "4dcc67674af4db9eb2346f4782295d988c8a521b1cd5283449049b89b8942f01": {
+      "scores": [
+        0.972993196633868,
+        0.9850010455176753,
+        0.9792640006637707
+      ],
+      "usage": {
+        "total_tokens": 352,
+        "total_input_tokens": 352,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 352
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3107
+    },
+    "41f6cfcf4ff8f6da50769c076baecf9676760554a120087ef9c6f948ed687829": {
+      "scores": [
+        0.08722734776098198,
+        0.9590739584374427,
+        0.9681965952074922
+      ],
+      "usage": {
+        "total_tokens": 399,
+        "total_input_tokens": 399,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 399
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3127
+    },
+    "d9be82fbbaed4c39e3898facffbbecd33cc3d1ff8faa0272d8e1d7e58d5e0002": {
+      "scores": [
+        0.9601041331906791,
+        0.15498276652437026,
+        0.975645551108857
+      ],
+      "usage": {
+        "total_tokens": 396,
+        "total_input_tokens": 396,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 396
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3153
+    },
+    "3f74ef5aacb7934cedad1c5d569ec920e4d586b007d6637b7fc6f4e480d90e0a": {
+      "scores": [
+        0.9595391607715864,
+        0.9755485430860052,
+        0.9763421803695277
+      ],
+      "usage": {
+        "total_tokens": 352,
+        "total_input_tokens": 352,
+        "input_tokens_by_modality": [
+          {
+            "modality": "text",
+            "tokens": 352
+          }
+        ],
+        "total_output_tokens": 0
+      },
+      "attempts": 1,
+      "seconds": 0.3158
+    }
+  }
+}
