@@ -17,6 +17,7 @@ from orchestune.claim.contracts import (
     ClaimOverlapWarning,
     ClaimRequest,
 )
+from orchestune.claim.epic_board import EpicBoardQuery
 from orchestune.claim.lease_contracts import DEFAULT_REMOTE_LEASE_TTL_SECONDS
 from orchestune.claim.next_selector import (
     claim_next_task,
@@ -36,6 +37,19 @@ def _add_next_options(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=None,
         help="parent issue number for --next (defaults to current parent/issue-<N> branch)",
+    )
+    parser.add_argument(
+        "--any-parent",
+        action="store_true",
+        help="discover eligible tasks across all open EPIC issues (requires --next)",
+    )
+    parser.add_argument(
+        "--parent-label",
+        action="append",
+        dest="parent_labels",
+        default=[],
+        metavar="LABEL",
+        help="filter EPIC issues by label (repeatable; requires --any-parent)",
     )
     parser.add_argument(
         "--json",
@@ -223,6 +237,10 @@ def _run_claim(
             state_path=args.state,
             timeout_seconds=args.timeout,
             claim_task_fn=claim_task,
+            board_query=EpicBoardQuery(
+                any_parent=args.any_parent,
+                parent_labels=tuple(args.parent_labels),
+            ),
         )
     if args.resume:
         return _resume_or_preview(args, "", observe_external)
@@ -281,6 +299,7 @@ def _outcome_json_payload(outcome: ClaimOutcome, *, preview: bool) -> dict[str, 
         "exit_code": exit_code,
         "mode": "preview" if preview else "apply",
         "issue_number": outcome.issue_number if outcome.issue_number > 0 else None,
+        "parent_issue_number": outcome.parent_issue_number,
         "claim_id": outcome.claim_id,
         "branch": outcome.branch,
         "worktree_path": str(outcome.worktree_path) if outcome.worktree_path else None,
@@ -348,7 +367,13 @@ def _validate_cli_args(
         parser.error("--ttl must be a positive integer")
     if args.add_paths and not args.amend_footprint:
         parser.error("--add-path requires --amend-footprint")
-    if args.next and args.parent_issue is None:
+    if args.any_parent and not args.next:
+        parser.error("--any-parent requires --next")
+    if args.parent_labels and not args.any_parent:
+        parser.error("--parent-label requires --any-parent")
+    if args.any_parent and args.parent_issue is not None:
+        parser.error("cannot specify both --any-parent and --parent-issue (-p)")
+    if args.next and not args.any_parent and args.parent_issue is None:
         inferred = infer_parent_issue_from_branch()
         if inferred is None:
             parser.error(
