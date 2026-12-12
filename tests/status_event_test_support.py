@@ -305,6 +305,10 @@ EVENT_BY_SOURCE: dict[str, tuple[Route, ...]] = {
             "pending-reclaim-resumed",
         ),
     ),
+    "dispatch/gc/remote_leases.py::_recover_in_progress_issue_after_release": (
+        _r(_E.RECLAIM, _K.PLAIN, "requeue-no-pr"),
+        _r(_E.ESCALATE, _K.PLAIN, "escalate-with-pr"),
+    ),
     "dispatch/prior_parent_merge.py::_apply_verified_repair": (
         _r(
             _E.COMPLETE,

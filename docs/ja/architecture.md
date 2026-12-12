@@ -209,7 +209,7 @@ Orchestuneの目標は「常に自動解決する」ことではなく、**収�
 - **DTOをL1より下のL0に置く理由**: `GitHubForge`（L1）が`IssueRecord`・`PrRecord`を返すため、純粋なDTOをL1より上位に置くと依存が上向きになります。
 - **L4の定義**: 「`main()`を持ち、`cli`以外からimportされない」ことで定義されます。`cli`が各サブコマンドのエントリポイントへ振り分ける唯一の例外であり、`ALLOWED_L4_DEPENDENTS`で管理されます。
 - **機能パッケージの層分割例**:
-  - `claim`: 分散リース契約（L0 `claim.lease_contracts`）、Git ref CASリース・3層Footprint照合（L2 `claim.remote_lease` / `claim.distributed_footprint`）、選出・取得ワークフロー（L3 `claim.service`）、CLI（L4 `claim.cli`）。
+  - `claim`: 分散リース契約（L0 `claim.lease_contracts`）、Git ref CASリース・3層Footprint照合・適格EPIC発見（L2 `claim.remote_lease` / `claim.distributed_footprint` / `claim.epic_board`）、選出・取得ワークフロー（L3 `claim.service`）、CLI（L4 `claim.cli`）。
   - `dispatch` リモート排他ロック: schema v1 契約（L0 `dispatch.remote_lock_contracts`）、Git ref CAS 取得・期限切れ奪取・延長・解放・セッション管理（L2 `dispatch.remote_lock`）、`--apply` / `--loop` 統合と Fail-Closed 終了コード `2`（L3 `dispatch.loop` / L4 `dispatch.dispatcher`）。
   - `review` / `complete`: 第1層レビュー証跡スキーマ（L0 `review.local_evidence`）、ローカルCLIレビュー起動・`ci_evidence.json` v2検証（L2 `complete.local_review_runner` / `complete.ci_evidence_models`）。
   - `read_dependencies`: 共有v1契約と純粋判定（L0 `read_dependencies.*`）、Git object・snapshot操作（L1 `read_dependencies.git` / `storage`）、既存フロー接続（L2 `claim.read_checkpoint`, `complete.read_evidence`, `integrator.read_*`, `dispatch.semantic_review.read_context`）。
