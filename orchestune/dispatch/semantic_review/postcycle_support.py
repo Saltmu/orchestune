@@ -12,6 +12,7 @@ from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.semantic_review.ci import (
     RemoteHeadFn,
     SemanticCiObservation,
+    verify_remote_semantic_ci,
     verify_semantic_ci,
 )
 from orchestune.dispatch.semantic_review.cleanup import run_attempt_cleanup
@@ -32,6 +33,14 @@ def semantic_ci_verifier(
     def verify(
         temp_branch: str, expected_head_sha: str
     ) -> SemanticCiObservation | None:
+        if config.ci_evidence_source == "remote":
+            return verify_remote_semantic_ci(
+                temp_branch,
+                expected_head_sha,
+                config=config,
+                repository_root=repository_root,
+                remote_head_fn=remote_head_fn,
+            )
         return verify_semantic_ci(
             temp_branch,
             expected_head_sha,
