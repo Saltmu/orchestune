@@ -220,6 +220,7 @@ def _acquire_single_parent_lock(
 
 def _run_single_shot_queue(ctx: _QueueContext, active_parents: Sequence[int]) -> int:
     active_parent = active_parents[0]
+    ctx.queue_lock.renew_if_needed()
     ctx.queue_lock.update_active_parent(active_parent)
     _emit_line(
         ctx.output,
@@ -234,6 +235,7 @@ def _run_single_shot_queue(ctx: _QueueContext, active_parents: Sequence[int]) ->
     finally:
         if parent_lock is not None:
             parent_lock.release(warn_fn=lambda msg: _emit_line(ctx.output, msg))
+    ctx.queue_lock.renew_if_needed()
     exit_code = outcome.exit_code
     if outcome.auth_error:
         reason, exit_code = LoopStopReason.AUTH_ERROR, int(DispatchLoopExitCode.ERROR)
@@ -375,6 +377,7 @@ def _run_loop_step(
             action=f"orchestune status -p {active_parent}",
         )
         return int(DispatchLoopExitCode.LIMIT_REACHED)
+    ctx.queue_lock.renew_if_needed()
     ctx.queue_lock.update_active_parent(active_parent)
     rem_list = _format_issues(active_parents[idx + 1 :])
     _emit_line(
@@ -384,6 +387,7 @@ def _run_loop_step(
     loop_exit, epic_cycles, last_outcome = _run_one_epic_in_loop(
         ctx, loop_options, active_parent, rem_dur, state.remaining_cycles
     )
+    ctx.queue_lock.renew_if_needed()
     state.total_cycles += epic_cycles
     if state.remaining_cycles is not None:
         state.remaining_cycles = max(0, state.remaining_cycles - epic_cycles)
@@ -525,8 +529,20 @@ def run_explicit_epic_queue(
         started=started,
     )
     try:
-        with active_lock_repo_root(repo_root):
+        with active_lock_repo_root(repo_root), queue_lock.heartbeat():
             return _execute_queue_under_lock(ctx, loop_options)
+    except DispatchLockError as exc:
+        _emit_summary(
+            output,
+            reason=LoopStopReason.LOCK_CONTENDED,
+            exit_code=int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR),
+            completed=(),
+            active=getattr(queue_lock, "parent_issue_number", None),
+            cycles=0,
+            elapsed=rt.monotonic() - started,
+            action=str(exc),
+        )
+        return int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
     finally:
         if local_lock is not None:
             local_lock.release()

@@ -110,13 +110,20 @@ class _FakeLockSession:
         *,
         use_remote: bool = True,
         acquire_error: DispatchLockError | None = None,
+        renew_error: DispatchLockError | None = None,
+        fail_renew_after_calls: int | None = None,
     ) -> None:
         self.use_remote = use_remote
         self.acquire_error = acquire_error
+        self.renew_error = renew_error
+        self.fail_renew_after_calls = fail_renew_after_calls
         self.acquire_calls: list[bool] = []
         self.active_parents: list[int | None] = []
+        self.renew_calls = 0
+        self.heartbeat_entered = False
         self.released = False
         self.held_record = object() if use_remote else None
+        self.parent_issue_number: int | None = None
 
     def acquire(self, *, check_queue_lock: bool = True) -> bool:
         self.acquire_calls.append(check_queue_lock)
@@ -125,15 +132,26 @@ class _FakeLockSession:
         return self.use_remote
 
     def update_active_parent(self, parent_issue_number: int | None) -> None:
+        self.parent_issue_number = parent_issue_number
         self.active_parents.append(parent_issue_number)
 
     def renew_if_needed(self) -> None:
-        return None
+        self.renew_calls += 1
+        if self.renew_error is not None and (
+            self.fail_renew_after_calls is None
+            or self.renew_calls >= self.fail_renew_after_calls
+        ):
+            raise self.renew_error
 
     def heartbeat(self, *, interval_seconds: float | None = None) -> Any:
-        from contextlib import nullcontext
+        from contextlib import contextmanager
 
-        return nullcontext()
+        @contextmanager
+        def _hb() -> Any:
+            self.heartbeat_entered = True
+            yield
+
+        return _hb()
 
     def release(self, *, warn_fn: Any = None) -> None:
         self.released = True
@@ -666,3 +684,47 @@ def test_queue_shares_max_duration_seconds_across_epics(tmp_path: Path) -> None:
     )
     assert code == DispatchLoopExitCode.LIMIT_REACHED
     assert "limit_reached" in stderr.getvalue()
+
+
+def test_queue_enters_heartbeat_and_halts_on_renewal_failure(tmp_path: Path) -> None:
+    cfg = _base_config(tmp_path, (101, 102), {101: "OPEN", 102: "OPEN"})
+    stderr = io.StringIO()
+    dispatched: list[int | None] = []
+
+    def run_cycle(c: DispatcherConfig) -> CycleExecutionOutcome:
+        dispatched.append(c.parent_issue_number)
+        return CycleExecutionOutcome(0, run_result=_make_run_result("parent_closed"))
+
+    queue_lock = _FakeLockSession(
+        use_remote=True,
+        renew_error=DispatchLockError(
+            DispatchLockStatus.CONFLICT, "queue lock lost during execution"
+        ),
+        fail_renew_after_calls=2,
+    )
+    loop_rt = _LoopRuntime(
+        stderr=stderr,
+        find_children_by_parent=lambda forge, parent: ChildDiscoveryResult(
+            issues=[_make_issue(parent * 10 + 1, labels=("status:queued",))],
+            metadata_search_supported=False,
+        ),
+        open_lock=lambda cfg: _FakeLockSession(use_remote=True),  # type: ignore[arg-type,return-value]
+    )
+    rt = QueueRuntime(
+        stderr=stderr,
+        open_queue_lock=lambda *_: queue_lock,  # type: ignore[arg-type,return-value]
+        run_git=lambda *_, **__: GitResult(0, "", ""),
+        loop_runtime=loop_rt,
+    )
+    code = run_explicit_epic_queue(
+        cfg,
+        loop_options=DispatchLoopOptions(interval=0, max_cycles=5),
+        run_cycle=run_cycle,
+        cwd=tmp_path,
+        runtime=rt,
+    )
+    assert code == DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR
+    assert queue_lock.heartbeat_entered is True
+    assert queue_lock.released is True
+    assert dispatched == [101]
+    assert "lock_contended" in stderr.getvalue()
