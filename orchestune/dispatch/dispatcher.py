@@ -43,6 +43,8 @@ from orchestune.dispatch.postcycle import (
 from orchestune.dispatch.pre_scheduling_integration import (
     _decide_semantic_review_enabled as _decide_semantic_review_enabled,
 )
+from orchestune.dispatch.queue import run_explicit_epic_queue
+from orchestune.dispatch.queue_contracts import EpicQueueMode
 from orchestune.dispatch.remote_lock import (
     DispatchLockError,
     DispatchLockSession,
@@ -688,18 +690,35 @@ def _main_with_sink(
     config.progress = sink
     rt_kwargs: dict[str, Any] = {"runtime": runtime} if runtime is not None else {}
     try:
-        if loop_options is not None:
-            return _run_loop_apply(cwd, config, loop_options, **rt_kwargs)
-        if not config.apply:
-            with _cycle_output(config, sink) as output:
-                return _execute_and_save(config, output, **rt_kwargs)
-        return _run_single_apply(cwd, config, sink, **rt_kwargs)
+        return _dispatch_by_mode(cwd, config, sink, loop_options, rt_kwargs)
     except KeyboardInterrupt:
         sink.emit("execution", "failed", reason="interrupted; report not created")
         raise
     except Exception as exc:  # noqa: BLE001 - boundary: normalize phase, execution, and report callback failures into existing status/exit results
         safe_stderr(f"Error: {exc}")
         return 1
+
+
+def _dispatch_by_mode(
+    cwd: Path | None,
+    config: DispatcherConfig,
+    sink: DispatchProgressSink,
+    loop_options: Any,
+    rt_kwargs: dict[str, Any],
+) -> int:
+    if config.parent_queue.mode == EpicQueueMode.EXPLICIT:
+        return run_explicit_epic_queue(
+            config,
+            loop_options=loop_options,
+            run_cycle=_make_loop_cycle_runner(**rt_kwargs),
+            cwd=cwd,
+        )
+    if loop_options is not None:
+        return _run_loop_apply(cwd, config, loop_options, **rt_kwargs)
+    if not config.apply:
+        with _cycle_output(config, sink) as output:
+            return _execute_and_save(config, output, **rt_kwargs)
+    return _run_single_apply(cwd, config, sink, **rt_kwargs)
 
 
 def _run_loop_apply(
@@ -712,11 +731,7 @@ def _run_loop_apply(
     repo_root = (
         None if config.dispatch_remote_lock == "off" else _resolve_lock_repo_root(cwd)
     )
-    runner = (
-        _make_loop_cycle_runner()
-        if runtime is None
-        else _make_loop_cycle_runner(runtime=runtime)
-    )
+    runner = _make_loop_cycle_runner(runtime=runtime)
     with active_lock_repo_root(repo_root):
         return run_dispatch_loop(config, loop_options, run_cycle=runner)
 
@@ -826,13 +841,11 @@ def _make_loop_cycle_runner(
 
     def _run_cycle(config: DispatcherConfig) -> CycleExecutionOutcome:
         nonlocal auth_verified, prev_cycle_idle
-        kwargs: dict[str, Any] = {}
+        kwargs: dict[str, Any] = {"runtime": runtime} if runtime is not None else {}
         if auth_verified:
             kwargs["skip_auth_check"] = True
         if prev_cycle_idle:
             kwargs["prev_cycle_idle"] = True
-        if runtime is not None:
-            kwargs["runtime"] = runtime
         outcome = _run_loop_cycle(config, **kwargs)
         auth_verified = False if outcome.auth_error else _cycle_auth_verified(outcome)
         prev_cycle_idle = _is_idle_cycle_outcome(outcome)
@@ -1047,16 +1060,13 @@ def _dispatcher_run_kwargs(
     prev_cycle_idle: bool,
     runtime: DispatcherRuntime | None = None,
 ) -> dict[str, Any]:
-    run_kwargs: dict[str, Any] = {}
-    if lock_session is not None:
-        run_kwargs["lock_session"] = lock_session
-    if skip_auth_check:
-        run_kwargs["skip_auth_check"] = True
-    if prev_cycle_idle:
-        run_kwargs["prev_cycle_idle"] = True
-    if runtime is not None:
-        run_kwargs["runtime"] = runtime
-    return run_kwargs
+    pairs = (
+        ("lock_session", lock_session),
+        ("skip_auth_check", skip_auth_check or None),
+        ("prev_cycle_idle", prev_cycle_idle or None),
+        ("runtime", runtime),
+    )
+    return {k: v for k, v in pairs if v is not None}
 
 
 def _try_save_cycle_report(

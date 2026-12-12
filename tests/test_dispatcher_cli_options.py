@@ -190,6 +190,7 @@ class TestDispatcherCliSingleResponsibility:
         assert destinations == {
             "help",
             "parent_issue",
+            "parents",
             "apply",
             "dispatch_target",
             "max_concurrent",

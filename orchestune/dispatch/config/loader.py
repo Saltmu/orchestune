@@ -30,6 +30,7 @@ from orchestune.dag.similarity import DEFAULT_SIMILARITY_THRESHOLD
 from orchestune.dispatch.config.model import (
     VALID_FINAL_ACCEPTANCE_REVIEW_MODES,
     DispatcherConfig,
+    ParentQueueConfig,
 )
 from orchestune.dispatch.config.schema import (
     extract_reviewer_by_target,
@@ -43,6 +44,7 @@ from orchestune.dispatch.execution_profiles import (
     extract_target_name,
     validate_profile_for_target,
 )
+from orchestune.dispatch.queue_contracts import EpicQueueMode
 from orchestune.dispatch.reporting.report_output import _check_target
 from orchestune.dispatch.targets import (
     ROUTINE_ID_ENV_VAR,
@@ -115,6 +117,7 @@ class SemanticConfigInputs(TypedDict, total=False):
 
 class DispatcherConfigInputs(TypedDict):
     parent_issue_number: int
+    parent_queue: ParentQueueConfig
     apply: bool
     run_state_path: Path
     worktree_root: Path
@@ -183,6 +186,15 @@ def _add_core_cli_arguments(parser: argparse.ArgumentParser) -> None:
         help=(
             "Parent GitHub Issue that groups the work "
             "(inferred from the current branch when omitted)."
+        ),
+    )
+    parser.add_argument(
+        "--parents",
+        type=str,
+        default=None,
+        help=(
+            "Comma-separated parent GitHub Issue numbers to run sequentially "
+            "(cannot be combined with -p/--parent-issue)."
         ),
     )
     add_apply_switch(parser, help="Update labels, create worktrees, and launch agents.")
@@ -332,6 +344,39 @@ def _get_current_git_branch(cwd: Path | None = None) -> str:
     except OSError:
         pass
     return ""
+
+
+def _parse_parents_arg(raw: str) -> tuple[int, ...]:
+    stripped = raw.strip()
+    if not stripped:
+        raise config_contracts.ConfigError(
+            "--parents must be a comma-separated list of positive integers"
+        )
+    parts = [part.strip() for part in stripped.split(",")]
+    if any(not part for part in parts):
+        raise config_contracts.ConfigError(
+            "--parents must be a comma-separated list of positive integers"
+        )
+    parsed: list[int] = []
+    seen: set[int] = set()
+    for part in parts:
+        try:
+            num = int(part)
+        except ValueError as exc:
+            raise config_contracts.ConfigError(
+                f"--parents contains non-integer value: {part!r}"
+            ) from exc
+        if num <= 0:
+            raise config_contracts.ConfigError(
+                f"--parents values must be positive integers (got {num})"
+            )
+        if num in seen:
+            raise config_contracts.ConfigError(
+                f"--parents contains duplicate issue number: {num}"
+            )
+        seen.add(num)
+        parsed.append(num)
+    return tuple(parsed)
 
 
 def resolve_parent_issue(cli_parent_issue: int | None, cwd: Path | None = None) -> int:
@@ -634,12 +679,15 @@ def _assemble_dispatcher_config(
     dispatch_target: DispatchTarget | None,
     execution_profile_config: ExecutionProfileConfig,
     forge: Forge | None = None,
+    *,
+    parent_queue: ParentQueueConfig | None = None,
 ) -> DispatcherConfig:
     ci_raw = toml_data.get("ci_command")
     ci_cmd = parse_ci_command(ci_raw) if ci_raw is not None else None
     repair_codes = list(toml_data.get("consistency_repair_code", []))
     config_kwargs: dict[str, object] = {
         "parent_issue_number": parent_issue,
+        "parent_queue": parent_queue or ParentQueueConfig(mode=EpicQueueMode.SINGLE),
         "apply": args.apply,
         **cast(ResolvedPaths, paths),
         "dispatch_target": dispatch_target,
@@ -676,6 +724,37 @@ def _dispatch_cli_args(
     return parsed_args
 
 
+def _resolve_parent_and_queue(
+    args: DispatchCliArgs, target_cwd: Path
+) -> tuple[int, ParentQueueConfig]:
+    raw_parents = getattr(args, "parents", None)
+    if raw_parents is None:
+        return resolve_parent_issue(args.parent_issue, target_cwd), ParentQueueConfig(
+            mode=EpicQueueMode.SINGLE
+        )
+    if args.parent_issue is not None:
+        raise config_contracts.ConfigError(
+            "--parents cannot be combined with -p / --parent-issue"
+        )
+    explicit_parents = _parse_parents_arg(raw_parents)
+    return explicit_parents[0], ParentQueueConfig(
+        mode=EpicQueueMode.EXPLICIT,
+        explicit_parents=explicit_parents,
+    )
+
+
+def _load_validated_toml(
+    target_cwd: Path, load_config_fn: Callable[[Path], TomlTable] | None
+) -> tuple[Path, TomlTable]:
+    primary_root, checkout_root = claim_workspace.resolve_checkout_roots(target_cwd)
+    raw_toml = (
+        find_and_load_config_file(checkout_root, primary_root=primary_root)
+        if load_config_fn is None
+        else load_config_fn(checkout_root)
+    )
+    return primary_root, validate_toml_config(raw_toml) if raw_toml else {}
+
+
 def load_and_resolve_config(
     cli_args: list[str] | None = None,
     cwd: Path | None = None,
@@ -690,15 +769,9 @@ def load_and_resolve_config(
     """End-to-end config resolution: CLI parsing -> TOML validation -> DispatcherConfig."""
     args = _dispatch_cli_args(cli_args, parsed_args)
     target_cwd = cwd or Path.cwd()
-    primary_root, checkout_root = claim_workspace.resolve_checkout_roots(target_cwd)
+    primary_root, toml_data = _load_validated_toml(target_cwd, load_config_fn)
 
-    if load_config_fn is None:
-        raw_toml = find_and_load_config_file(checkout_root, primary_root=primary_root)
-    else:
-        raw_toml = load_config_fn(checkout_root)
-    toml_data = validate_toml_config(raw_toml) if raw_toml else {}
-
-    parent_issue = resolve_parent_issue(args.parent_issue, target_cwd)
+    parent_issue, parent_queue = _resolve_parent_and_queue(args, target_cwd)
     paths = _resolve_paths(
         toml_data, primary_root, target_cwd, resolve_paths_fn=resolve_paths_fn
     )
@@ -706,7 +779,7 @@ def load_and_resolve_config(
     exec_profile_cfg = extract_execution_profile_config(toml_data)
 
     installed_review_vendors = frozenset(
-        name for name in ("claude", "codex") if shutil.which(name)
+        n for n in ("claude", "codex") if shutil.which(n)
     )
     dispatch_target = _resolve_and_build_target(
         args,
@@ -727,6 +800,7 @@ def load_and_resolve_config(
         dispatch_target,
         exec_profile_cfg,
         forge=forge,
+        parent_queue=parent_queue,
     )
     _finalize_loaded_config(config, target_cwd, installed_review_vendors)
     return config
