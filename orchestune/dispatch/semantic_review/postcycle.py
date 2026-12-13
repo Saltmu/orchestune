@@ -90,6 +90,8 @@ from orchestune.review.rounds import (
 from orchestune.review.semantic_gate import (
     ACTIVE_PENDING_PHASES,
     IN_FLIGHT_OPERATION_STATUSES,
+    REASON_CI_PENDING,
+    REASON_CI_VERIFICATION_TIMEOUT,
     IntegrationAttemptIdentity,
     SemanticCiObservation,
     SemanticOperationObservation,
@@ -105,6 +107,28 @@ from orchestune.review.semantic_gate import (
 
 _P = SemanticReviewPhase
 _POLL_REUSE_PHASES = frozenset({_P.REVIEW_PENDING, _P.FIX_IN_PROGRESS, _P.ESCALATED})
+
+
+def _should_observe_ci(
+    state: SemanticReviewStateV1,
+    decision: SemanticTransitionDecision,
+    *,
+    ci_observed: bool,
+    remote: bool,
+) -> bool:
+    """このサイクルでCIを観測するか（副作用なし、#2436）。
+
+    通常の ci_pending に加え、remote で未観測のままフェーズ期限切れに
+    なった最初の判定だけを暫定扱いにして1回照会する。観測後の再判定が
+    確定判断になる。local の期限後新規起動はしない。
+    """
+    if state.phase != _P.CI_VERIFICATION:
+        return False
+    if decision.reason == REASON_CI_PENDING:
+        return True
+    return (
+        remote and not ci_observed and decision.reason == REASON_CI_VERIFICATION_TIMEOUT
+    )
 
 
 def _can_reuse_restored_read_report(
@@ -705,7 +729,12 @@ class SemanticReviewCycleRunner:
     def _needs_work(self, ctx: _Attempt, decision: SemanticTransitionDecision) -> bool:
         if decision.next_state != ctx.state or decision.requires_fix_promotion:
             return True
-        if decision.reason == "ci_pending" and ctx.state.phase == _P.CI_VERIFICATION:
+        if _should_observe_ci(
+            ctx.state,
+            decision,
+            ci_observed=ctx.obs is not None and ctx.obs.ci is not None,
+            remote=self._config.ci_evidence_source == "remote",
+        ):
             return True
         if _needs_ci_after_skip(decision.next_state):
             return True
@@ -724,6 +753,18 @@ class SemanticReviewCycleRunner:
                 ctx, "held", decision.next_state, reason=decision.reason
             )
         if not self._config.apply:
+            # 暫定の期限切れは確定済み停止ではなく観測予定として区別する。
+            if decision.reason == REASON_CI_VERIFICATION_TIMEOUT and (
+                _should_observe_ci(
+                    ctx.state,
+                    decision,
+                    ci_observed=ctx.obs is not None and ctx.obs.ci is not None,
+                    remote=self._config.ci_evidence_source == "remote",
+                )
+            ):
+                return self._report(
+                    ctx, "planned", ctx.state, reason="ci_observation_planned"
+                )
             return self._report(
                 ctx, "planned", decision.next_state, reason=decision.reason
             )
@@ -774,8 +815,14 @@ class SemanticReviewCycleRunner:
             return self._promote(ctx, decision)
         needs_skip_ci = _needs_ci_after_skip(decision.next_state)
         if (
-            decision.reason != "ci_pending" or state.phase != _P.CI_VERIFICATION
-        ) and not needs_skip_ci:
+            not _should_observe_ci(
+                state,
+                decision,
+                ci_observed=ctx.obs is not None and ctx.obs.ci is not None,
+                remote=self._config.ci_evidence_source == "remote",
+            )
+            and not needs_skip_ci
+        ):
             return decision
         self._lease.revalidate(
             ctx, self._config.semantic_ci_timeout_seconds + CLAIM_TTL_SECONDS
