@@ -148,3 +148,32 @@ class TestTargetResolutionWithGit:
         dec_impl = decide_route(RouteRequest(intent="implement", issue=77), obs)
         assert dec_impl.route == "stop_cross_repo_mismatch"
         assert dec_impl.requires_confirmation is True
+
+    def test_linked_worktree_config_overrides_primary_for_fork_remotes(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _init_repo(
+            tmp_path / "primary", remote_url="https://github.com/fork/app.git"
+        )
+        subprocess.run(
+            ["git", "remote", "add", "upstream", "https://github.com/org/app.git"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+        (repo / "orchestune.toml").write_text('repo = "fork/app"\n', encoding="utf-8")
+        wt = tmp_path / "wt-1"
+        subprocess.run(
+            ["git", "worktree", "add", "-b", "task/wt-1", str(wt)],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+        (wt / "orchestune.toml").write_text('repo = "org/app"\n', encoding="utf-8")
+
+        res = resolve_target(cwd=wt, issue=42)
+        assert res.error is None
+        assert res.target.repo == "org/app"
+        assert res.target.local_repo == "org/app"
+        assert res.target.checkout_root == wt.resolve().as_posix()
+        assert res.target.primary_root == repo.resolve().as_posix()

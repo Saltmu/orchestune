@@ -137,10 +137,14 @@ def _read_git_remotes(checkout_root: Path) -> dict[str, str]:
     return remotes
 
 
-def _configured_repo(primary_root: Path) -> tuple[str | None, str | None]:
+def _configured_repo(
+    checkout_root: Path, primary_root: Path
+) -> tuple[str | None, str | None]:
     """Read optional configured repository slug from host config if present."""
     try:
-        config: Mapping[str, Any] = find_and_load_config_file(primary_root)
+        config: Mapping[str, Any] = find_and_load_config_file(
+            checkout_root, primary_root=primary_root
+        )
     except ConfigError:
         return None, "invalid_config"
     for key in ("repository", "repo"):
@@ -208,7 +212,7 @@ def resolve_target(
     candidates: tuple[str, ...] = ()
 
     if checkout_root is not None and primary_root is not None:
-        configured, cfg_err = _configured_repo(primary_root)
+        configured, cfg_err = _configured_repo(checkout_root, primary_root)
         if cfg_err is not None:
             repo_error = cfg_err
         else:
