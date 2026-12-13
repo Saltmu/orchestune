@@ -198,6 +198,23 @@ orchestune skills doctor --target all --scope project --offline
 > [!TIP]
 > **旧セットアップからの移行**: 以前のバージョンや手動シンボリックリンクで配置していた場合は、`orchestune skills install --target all --scope user --migrate-legacy` を実行することで、manifest 管理された新形式へ安全に移行できます。
 
+### 自然言語からの統一操作窓口（`orchestune` スキル / `orchestune agent route`）
+
+スキルを導入すると、`orchestune` スキルが自然言語の依頼を既存のスキル・CLI へ案内する統一操作窓口として機能します。エージェントはまず読み取り専用の `orchestune agent route --json` で対象リポジトリ・Issue の状態・確認要否を決定的に判定し、副作用なしに適切なルートへ委譲します。
+
+- **依頼例**:
+  - 状態確認（読み取り専用）: `#123 の状況を教えて`（`--intent status` — claim・編集・PR は実行しません）
+  - 設計詰め: `#123 の設計を詰めて` / `#123 を設計のみで進めて`（`--intent refine` または `--design-only` — 実装・claim へ進みません）
+  - 実装・再開: `#123 を実装して` / `impl #123` / `止まっていた #123 を再開して`（親 EPIC は直接 claim せず子タスクを選択、他ワーカー実行中や `ready + handed_off` は二重着手せず報告）
+  - 分解・並列開発: `この大きな機能を並列で実装したい` / `分解して Issue 作成までして`（`--intent plan` — 承認前に起票・ディスパッチしません）
+  - GitHub なしのローカル試用: `まず GitHub なしで試したい`（`--intent trial` — `orchestune trial start` を案内）
+- **明示確認が入る境界**:
+  - 分解計画からの Issue 起票・並列ディスパッチ実行前
+  - 停止中タスクの復旧プラン適用前（まずプレビューを表示）
+  - 候補が複数ある場合、指示が矛盾している場合、リモートやリポジトリの解決が曖昧な場合
+  - 導入先リポジトリのワークフロー定義が未整備・プレースホルダー未記入・マージ推奨の場合（既存ファイルを無断で上書きしません）
+
+
 ### 作業用セッションディレクトリの作成 (`orchestune agent scratch create`)
 
 サブエージェントやスキルが一時的な計画・分解・レビュー成果物を作成する際は、`orchestune agent scratch` コマンドを使用します:

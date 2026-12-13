@@ -1,7 +1,7 @@
 ---
 name: "orchestune"
-description: "Single entry-point skill for a 'big rock' (large task): decompose it into subtasks, validate the dependency DAG, iterate with the user until approved, then hand off to orchestune-provision for Issue creation (and optionally orchestune-dispatch when explicitly requested)."
-version: "1.0.0"
+description: "Unified entry-point skill for Orchestune: routes natural-language requests (status, refine, implement, plan/decompose, resume, trial) via deterministic read-only CLI inspection to the right existing Skill or CLI with explicit confirmation boundaries."
+version: "2.0.0"
 category: "Development"
 input_schema:
   type: "object"
@@ -11,7 +11,7 @@ output_schema:
   properties: {}
 ---
 
-# Orchestune Core Skill
+# Orchestune Unified Entrypoint Skill
 
 Before taking any actions for this skill, read and follow all instructions in the canonical skill definition:
 [skills/orchestune/SKILL.md](../../skills/orchestune/SKILL.md)

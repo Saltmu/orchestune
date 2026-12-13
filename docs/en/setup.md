@@ -198,6 +198,23 @@ orchestune skills doctor --target all --scope project --offline
 > [!TIP]
 > **Migrating legacy symlinks/copies**: If skills were previously linked or copied using manual symlinks or an earlier Orchestune version, run `orchestune skills install --target all --scope user --migrate-legacy` to safely upgrade them into manifest-managed skill directories.
 
+### Unified Natural-Language Entrypoint (`orchestune` skill / `orchestune agent route`)
+
+Once skills are installed, the `orchestune` skill acts as the unified natural-language entrypoint to existing Skills and CLIs. The agent first runs read-only `orchestune agent route --json` to deterministically resolve the target repository, Issue state, and confirmation requirements with zero side effects.
+
+- **Example requests**:
+  - Status check (read-only): `Check status of #123` (`--intent status` — never claims, edits, or opens PRs)
+  - Design refinement: `Refine design of #123` / `Keep #123 design-only` (`--intent refine` or `--design-only` — never claims or implements)
+  - Implement / Resume: `Implement #123` / `impl #123` / `Resume stopped #123` (parent EPICs never claim the parent directly; active other-worker claims and `ready + handed_off` tasks stop without re-implementing)
+  - Decompose & parallelize: `Decompose and parallelize this feature` / `Plan and stop after filing issues` (`--intent plan` — never provisions or dispatches before approval)
+  - Local trial without GitHub: `Try locally without GitHub` (`--intent trial` — guides to `orchestune trial start`)
+- **Explicit confirmation boundaries**:
+  - Before provisioning Issues or starting parallel dispatch from a decomposition plan
+  - Before applying recovery to a stopped task (always previews first)
+  - When multiple targets match, instructions conflict, or repository/remote resolution is ambiguous
+  - When the host repository's workflow skill is missing, has unfilled placeholders, or needs merging (never overwrites existing files)
+
+
 ### Creating Scratch Directories (`orchestune agent scratch create`)
 
 When subagents or skills create temporary planning, decomposition, or review artifacts, use the `orchestune agent scratch` command:

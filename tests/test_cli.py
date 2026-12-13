@@ -442,7 +442,7 @@ Run and monitor
   dispatch     Dispatcher/scheduler tool
   status       Monitor dispatched agent sessions (--watch for live view)
   review       Inspect, retry or override a Layer-2 semantic review
-  agent        Agent and skill internal commands (claim, complete, scratch, workflow, context)
+  agent        Agent and skill internal commands (claim, complete, scratch, workflow, context, route)
 Recovery and maintenance
   replan       Preview or replace an unstarted decomposition generation
   remediate    Preview parent-scope remediation tasks

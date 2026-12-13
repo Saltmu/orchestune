@@ -331,9 +331,13 @@ class TestDocsSchemaConsistency:
         skill = (REPO_ROOT / "skills" / "orchestune" / "SKILL.md").read_text(
             encoding="utf-8"
         )
-        assert "execution_profile:" in skill
-        assert "execution_profiles.<profile>.<target>" in skill
+        decomposition = (
+            REPO_ROOT / "skills" / "orchestune" / "references" / "decomposition.md"
+        ).read_text(encoding="utf-8")
+        assert "execution_profile:" in decomposition
+        assert "execution_profiles.<profile>.<target>" in decomposition
         assert "model_tier" not in skill
+        assert "model_tier" not in decomposition
 
 
 class TestDocsExecutionProfilesConsistency:
