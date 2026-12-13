@@ -11,20 +11,6 @@
     {
       "category": "skill_long_lines",
       "limit": 400,
-      "lines": 7,
-      "path": "skills/orchestune-dispatch/SKILL.md",
-      "symbol": null
-    },
-    {
-      "category": "skill_long_lines",
-      "limit": 400,
-      "lines": 6,
-      "path": "skills/orchestune-provision/SKILL.md",
-      "symbol": null
-    },
-    {
-      "category": "skill_long_lines",
-      "limit": 400,
       "lines": 1,
       "path": "skills/orchestune-readiness/SKILL.md",
       "symbol": null
