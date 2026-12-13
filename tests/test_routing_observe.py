@@ -1,0 +1,229 @@
+"""Read-only observation tests for `orchestune.routing.observe`."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from orchestune.claim.workspace import resolve_claim_workspace
+from orchestune.issue_parsing import PARENT_MARKER
+from orchestune.models import IssueRecord
+from orchestune.routing.contracts import RouteRequest
+from orchestune.routing.decide import decide_route
+from orchestune.routing.observe import observe_route_state
+
+pytestmark = pytest.mark.integration
+
+
+class _ReadOnlyFakeForge:
+    """Fake forge that fails if any mutating method is called."""
+
+    def __init__(
+        self,
+        issues: dict[int, IssueRecord],
+        sub_issues: dict[int, list[IssueRecord]] | None = None,
+    ) -> None:
+        self.issues = issues
+        self.sub_issues = sub_issues or {}
+        self.calls: list[str] = []
+
+    def check_auth(self) -> None:
+        self.calls.append("check_auth")
+
+    def get_issue(self, number: int) -> IssueRecord:
+        self.calls.append(f"get_issue:{number}")
+        return self.issues[number]
+
+    def list_sub_issues(self, number: int) -> list[IssueRecord]:
+        self.calls.append(f"list_sub_issues:{number}")
+        return self.sub_issues.get(number, [])
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"Unexpected mutating or unknown forge call: {name}")
+
+
+def _init_git_repo(path: Path, slug: str) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["git", "init", "-b", "main"], cwd=path, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "t@e.com"],
+        cwd=path,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "T"], cwd=path, check=True, capture_output=True
+    )
+    (path / "README.md").write_text("# test\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "add", "README.md"], cwd=path, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "commit", "-m", "init"], cwd=path, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "remote", "add", "origin", f"https://github.com/{slug}.git"],
+        cwd=path,
+        check=True,
+        capture_output=True,
+    )
+    return path
+
+
+def test_observe_has_zero_local_or_github_mutations(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path / "repo", "acme/alpha")
+    forge = _ReadOnlyFakeForge(
+        issues={
+            10: IssueRecord(
+                number=10,
+                title="Task",
+                body="do x",
+                labels=(),
+                state="OPEN",
+                created_at="2026-01-01T00:00:00Z",
+            )
+        }
+    )
+    obs = observe_route_state(
+        RouteRequest(intent="status", issue_ref="#10", cwd=repo),
+        forge=forge,
+    )
+    assert obs.issue_state == "OPEN"
+    assert obs.claim_state == "none"
+    assert not (repo / "run_state.json").exists()
+    assert set(forge.calls).issubset(
+        {"check_auth", "get_issue:10", "list_sub_issues:10"}
+    )
+
+
+def test_parent_epic_detected_without_agents_md(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path / "external", "acme/ext")
+    assert not (repo / ".agents" / "AGENTS.md").exists()
+
+    # Case 1: [EPIC] + PARENT_MARKER
+    forge_marker = _ReadOnlyFakeForge(
+        issues={
+            20: IssueRecord(
+                number=20,
+                title="[EPIC] Big feature",
+                body=f"Plan\n{PARENT_MARKER}\n",
+                labels=(),
+                state="OPEN",
+                created_at="2026-01-01T00:00:00Z",
+            )
+        }
+    )
+    obs1 = observe_route_state(
+        RouteRequest(intent="implement", issue_ref="#20", cwd=repo),
+        forge=forge_marker,
+    )
+    assert obs1.is_parent_epic is True
+    assert (
+        decide_route(RouteRequest(intent="implement", issue=20), obs1).route
+        == "delegate_worker_pull"
+    )
+
+    # Case 2: sub-issues without [EPIC] prefix
+    forge_sub = _ReadOnlyFakeForge(
+        issues={
+            21: IssueRecord(
+                number=21,
+                title="Umbrella",
+                body="",
+                labels=(),
+                state="OPEN",
+                created_at="2026-01-01T00:00:00Z",
+            )
+        },
+        sub_issues={
+            21: [
+                IssueRecord(
+                    number=22,
+                    title="Child",
+                    body="",
+                    labels=(),
+                    state="OPEN",
+                    created_at="2026-01-01T00:00:00Z",
+                )
+            ]
+        },
+    )
+    obs2 = observe_route_state(
+        RouteRequest(intent="implement", issue_ref="#21", cwd=repo),
+        forge=forge_sub,
+    )
+    assert obs2.is_parent_epic is True
+    assert (
+        decide_route(RouteRequest(intent="implement", issue=21), obs2).route
+        == "delegate_worker_pull"
+    )
+
+
+def test_handed_off_claim_blocks_reimplementation_and_isolates_repos(
+    tmp_path: Path,
+) -> None:
+    repo_a = _init_git_repo(tmp_path / "repo-a", "acme/alpha")
+    repo_b = _init_git_repo(tmp_path / "repo-b", "acme/beta")
+
+    from orchestune.ledger.active_records import (
+        ActiveCompletionJournal,
+        ActiveWorktree,
+        ActiveWorktreeCore,
+        ClaimInfo,
+    )
+    from orchestune.ledger.run_state import RunState, save_run_state
+
+    ws_a = resolve_claim_workspace(repo_a)
+    active = ActiveWorktree(
+        core=ActiveWorktreeCore(
+            issue_number=10,
+            branch="task/issue-10",
+            worktree_path=(repo_a / "worktrees" / "task-10").as_posix(),
+            declared_footprint=(),
+        ),
+        claim=ClaimInfo(
+            claim_id="claim-a-10",
+            owner_kind="interactive",
+            repository_id=ws_a.repository_identity,
+        ),
+        completion=ActiveCompletionJournal(
+            completion_handoff_ready=True,
+            completion_id="comp-a-10",
+        ),
+    )
+    save_run_state(RunState(active_worktrees={"10": active}), ws_a.run_state_path)
+
+    forge = _ReadOnlyFakeForge(
+        issues={
+            10: IssueRecord(
+                number=10,
+                title="Task 10",
+                body="",
+                labels=(),
+                state="OPEN",
+                created_at="2026-01-01T00:00:00Z",
+            )
+        }
+    )
+
+    obs_a = observe_route_state(
+        RouteRequest(intent="implement", issue_ref="#10", cwd=repo_a),
+        forge=forge,
+    )
+    assert obs_a.claim_state == "handed_off"
+    assert (
+        decide_route(RouteRequest(intent="implement", issue=10), obs_a).route
+        == "already_handed_off"
+    )
+
+    # Repo B has no run_state.json -> completely isolated from Repo A's claim on #10
+    obs_b = observe_route_state(
+        RouteRequest(intent="implement", issue_ref="#10", cwd=repo_b),
+        forge=forge,
+    )
+    assert obs_b.claim_state == "none"

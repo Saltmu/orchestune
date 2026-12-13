@@ -155,7 +155,7 @@ _COMMAND_SPECS: tuple[_Command, ...] = (
     ),
     _Command(
         "agent",
-        "Agent and skill internal commands (claim, complete, scratch, workflow, context)",
+        "Agent and skill internal commands (claim, complete, scratch, workflow, context, route)",
         "Run and monitor",
         handler=None,
     ),
@@ -198,6 +198,13 @@ _AGENT_COMMAND_SPECS = (
         "Rebuild and export the local context index",
         "",
         "orchestune.context.cli",
+        exit_with_return=True,
+    ),
+    _Command(
+        "route",
+        "Read-only unified routing from user intent and observed state",
+        "",
+        "orchestune.routing.cli",
         exit_with_return=True,
     ),
 )

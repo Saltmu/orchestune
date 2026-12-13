@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import shutil as shutil  # compatibility patch surface
 import subprocess
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from orchestune.infra.command_metrics import measure_gh_call
@@ -227,10 +229,18 @@ class GitHubForge(GitHubIssueMixin, GitHubPullRequestMixin, GitHubRepoAdminMixin
 
     supports_bounded_execution = True
 
-    def __init__(self, *, timeout_seconds: float | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        timeout_seconds: float | None = None,
+        repo: str | None = None,
+        cwd: Path | str | None = None,
+    ) -> None:
         if timeout_seconds is not None and timeout_seconds <= 0:
             raise ValueError("Forge timeout must be positive")
         self.timeout_seconds = timeout_seconds
+        self.repo = repo
+        self.cwd = Path(cwd) if cwd is not None else None
         self._authenticated_user_cache: str | None = None
         self._actor_permission_cache: dict[str, str] = {}
 
@@ -251,12 +261,20 @@ class GitHubForge(GitHubIssueMixin, GitHubPullRequestMixin, GitHubRepoAdminMixin
                     ) from error
                 raise
 
+    def _context_kwargs(self) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {}
+        if self.repo is not None:
+            kwargs["env"] = {**os.environ, "GH_REPO": self.repo}
+        if self.cwd is not None:
+            kwargs["cwd"] = self.cwd
+        return kwargs
+
     def _run_bounded(
         self, args: list[str], input_text: str | None, timeout: float | None
     ) -> str:
-        timeout_kwargs: dict[str, Any] = (
-            {"timeout": timeout} if timeout is not None else {}
-        )
+        extra_kwargs = self._context_kwargs()
+        if timeout is not None:
+            extra_kwargs["timeout"] = timeout
         if input_text is None:
             return _decode(
                 subprocess.run(
@@ -266,16 +284,23 @@ class GitHubForge(GitHubIssueMixin, GitHubPullRequestMixin, GitHubRepoAdminMixin
                     encoding="utf-8",
                     errors="replace",
                     check=True,
-                    **timeout_kwargs,
+                    **extra_kwargs,
                 ).stdout
             )
-        if timeout is not None:
-            return self._run_with_stdin(args, input_text, timeout_seconds=timeout)
-        return self._run_with_stdin(args, input_text)
+        return self._run_with_stdin(
+            args,
+            input_text,
+            timeout_seconds=timeout,
+            extra_kwargs=self._context_kwargs(),
+        )
 
     @staticmethod
     def _run_with_stdin(
-        args: list[str], input_text: str, *, timeout_seconds: float | None = None
+        args: list[str],
+        input_text: str,
+        *,
+        timeout_seconds: float | None = None,
+        extra_kwargs: dict[str, Any] | None = None,
     ) -> str:
         """#664: 標準入力へ渡す本文をバイト列で書き込む。
 
@@ -286,9 +311,9 @@ class GitHubForge(GitHubIssueMixin, GitHubPullRequestMixin, GitHubRepoAdminMixin
         改行変換そのものを回避する。
         """
         payload = normalize_newlines(input_text).encode("utf-8")
-        timeout_kwargs: dict[str, Any] = (
-            {"timeout": timeout_seconds} if timeout_seconds is not None else {}
-        )
+        timeout_kwargs: dict[str, Any] = dict(extra_kwargs) if extra_kwargs else {}
+        if timeout_seconds is not None:
+            timeout_kwargs["timeout"] = timeout_seconds
         result = subprocess.run(
             args, input=payload, capture_output=True, check=False, **timeout_kwargs
         )
