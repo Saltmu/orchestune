@@ -262,3 +262,17 @@ All `run_state.json` fields fall into three categories, with **GitHub (Issue sta
 | Volatile active leases | `active_worktrees`, `usage_limit_cooldowns` | Active leases and future cooldowns are always protected; expired cooldowns are compacted. Keeps a clean boundary for future Git-ref remote leases (#1952). |
 | Runtime caches | `launch_history`, `completed_worktrees`, `task_reclaim_counts`, `task_reclaim_lookup_cursor`, `last_reconciled_at` | Entries past the retention window or for closed Issues are archived and pruned; `task_reclaim_lookup_cursor` is clamped to the remaining length. |
 | Crash-recovery and audit history | `pending_lock_release_notices`, `completion_journal`, `completion_reservations`, `completion_replay_receipts`, `recovery_receipts` | Incomplete records, `InvalidLedgerRecord`, and active references are always preserved. Completed (`handed_off`) historical entries past retention or for closed Issues are archived and compacted so stale reservations cannot permanently block follow-up work or GC (#1972). |
+
+## 3. Structured Recovery Plan Preview and Approved Execution (`--plan`)
+
+Inspect why an Issue stopped, which artifacts remain intact, and which ordered steps are safe before applying any change:
+
+```bash
+orchestune recover --issue 2442 --plan --json
+orchestune recover --issue 2442 --plan --approve-plan <DIGEST> --apply
+```
+
+- Preview is strictly read-only and emits `schema_version`, `target`, `cause`, `evidence`, `resume_point`, `preserved_artifacts`, `steps` (`executable`, `waiting`, `manual`), and a canonical `digest` that excludes display timestamps and prose.
+- `--plan` rejects mixing with legacy overrides (`--to`, `--confirm-external-stopped`, `--allow-repo-mismatch`, `--reason`). When a parent Issue has multiple blocked children, select a specific child Issue before applying.
+- Approved execution re-observes state under lock and refuses with exit code `43` if the digest changed (for example, SHA or claim generation changed, worker restarted, API failed, or contradictory markers appeared). In v1, automatic mutation is limited to restoring a missing claim ownership marker (`restore_marker`) while preserving uncommitted changes, other reservations, and completion evidence; re-running the same approved command after restoration is a no-op.
+- Post-handoff `sha_mismatch` and `final_pr_conflict` stop in `manual` mode without re-sending `complete` or bypassing review gates. Re-run `--plan --json` after resolving the stop condition to verify the updated state.

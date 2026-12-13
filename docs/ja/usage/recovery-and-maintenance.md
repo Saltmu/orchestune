@@ -238,3 +238,17 @@ gs://<bucket>/telemetry/repo=<owner>__<repo>/dt=<YYYY-MM-DD>/<YYYYMMDDTHHMMSSZ>-
 | 稼働中揮発リース | `active_worktrees`, `usage_limit_cooldowns` | 進行中リースと未来のクールダウンは常に保護。期限切れクールダウンは圧縮対象。将来的な Git ref リモートリース（#1952）移行時に差し替え可能な境界を維持する。 |
 | 実行時キャッシュ | `launch_history`, `completed_worktrees`, `task_reclaim_counts`, `task_reclaim_lookup_cursor`, `last_reconciled_at` | 保持期間超過分・クローズ済み分を安全に圧縮・アーカイブし、`task_reclaim_lookup_cursor` は残件数範囲内へ丸める。 |
 | クラッシュ再開・監査履歴 | `pending_lock_release_notices`, `completion_journal`, `completion_reservations`, `completion_replay_receipts`, `recovery_receipts` | 未完了・`InvalidLedgerRecord`・アクティブ参照分は常に保護。完了済み（`handed_off` 済み・保持期間超過または対象 Issue クローズ済み）の旧世代履歴はアーカイブ後に圧縮し、旧世代予約の残留が後続タスクや GC を永続ブロックする事象（#1972 型）を防ぐ。 |
+
+## 3. 停止原因と最新状態からの復旧プラン生成・承認実行（`--plan`）
+
+停止中の Issue に対して、停止原因・根拠・維持される成果・順序付き手順を読み取り専用で確認し、承認した digest と一致する場合だけ安全に適用できます:
+
+```bash
+orchestune recover --issue 2442 --plan --json
+orchestune recover --issue 2442 --plan --approve-plan <DIGEST> --apply
+```
+
+- プレビューは GitHub・台帳・worktree を一切変更せず、`schema_version`・`target`・`cause`・`evidence`・`resume_point`・`preserved_artifacts`・`steps`（`executable` / `waiting` / `manual`）および表示時刻・文面を除外した正規化 `digest` を返します。
+- `--plan` は従来の復旧先指定（`--to`、`--confirm-external-stopped`、`--allow-repo-mismatch`、`--reason`）との混用を拒否します。親 Issue 配下に複数の停止候補がある場合は、対象の子 Issue を個別指定するまで適用しません。
+- 承認適用時はロック下で再観測し、SHA・世代変更、worker 再起動、API 障害、根拠の矛盾などで `digest` が不一致になった場合は終了コード `43` で無変更のまま再計画を求めます。初版の自動変更は欠損した claim marker の復元（`restore_marker`）に限定され、未コミット差分・他の予約・完了証跡を保持します。復元済み状態での再実行は二重適用せず no-op で収束します。
+- handoff 後の `sha_mismatch` や `final_pr_conflict` は `manual` で停止し、`complete` の再送やゲート迂回は提案も実行もしません。停止条件の解消後に `--plan --json` を再実行して最新状態を確認してください。

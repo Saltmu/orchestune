@@ -1089,4 +1089,7 @@ def format_blocked_triage_lines(
         )
         lines.append(f"    推奨コマンド: {cmd}")
         lines.append(f"    補足: {entry.recommended_note}")
+        lines.append(
+            f"    復旧プラン: orchestune recover --issue {entry.issue_number} --plan --json"
+        )
     return lines

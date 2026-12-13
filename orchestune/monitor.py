@@ -471,6 +471,9 @@ def _triage_json_payload(
                 "counts": dict(entry.counts),
                 "recommended_command": quote_command(entry.recommended_command),
                 "recommended_note": entry.recommended_note,
+                "recovery_plan_command": (
+                    f"orchestune recover --issue {entry.issue_number} --plan --json"
+                ),
             }
             for entry in entries
         ],
