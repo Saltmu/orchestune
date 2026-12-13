@@ -181,3 +181,91 @@ def test_report_headroom():
     limits = json.loads((ROOT / audit.MANIFEST).read_text(encoding="utf-8"))["limits"]
     assert limits["wall_seconds"] + 120 <= step["timeout-minutes"] * 60
     assert step["timeout-minutes"] < job["timeout-minutes"] <= 20
+
+
+def _case(**overrides):
+    case = {
+        "issue": 1,
+        "pr": 2,
+        "negative_commit": "a" * 40,
+        "positive_commit": "b" * 40,
+        "negative_files": ["tests/test_x.py"],
+        "positive_files": ["tests/test_x.py"],
+        "atoms": [
+            {
+                "id": "I1-1",
+                "text": "Behavior holds.",
+                "source": "issue acceptance criteria, written before the fix",
+                "expected": {"negative": "low", "positive": "high"},
+            }
+        ],
+    }
+    case.update(overrides)
+    return {"schema_version": 1, "cases": [case]}
+
+
+def test_cases_file_registered():
+    data = json.loads((ROOT / audit.CASES).read_text(encoding="utf-8"))
+    audit.validate_cases_file(data)
+    assert [c["issue"] for c in data["cases"]] == [2435, 2436, 2434]
+    assert sum(len(c["atoms"]) for c in data["cases"]) == 9
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: d.update(schema_version=2),
+        lambda d: d["cases"][0].update(negative_commit="short"),
+        lambda d: d["cases"][0].update(negative_files=["../outside.py"]),
+        lambda d: d["cases"][0].update(positive_files=[]),
+        lambda d: d["cases"][0]["atoms"][0].update(source=""),
+        lambda d: d["cases"][0]["atoms"][0]["expected"].update(negative="middle"),
+        lambda d: d["cases"][0]["atoms"].append(dict(d["cases"][0]["atoms"][0])),
+    ],
+)
+def test_cases_file_invalid(mutate):
+    data = _case()
+    mutate(data)
+    with pytest.raises(audit.Stop):
+        audit.validate_cases_file(data)
+
+
+def test_case_bundle_missing_file():
+    sha = audit.head(ROOT)
+    bundle = audit.case_bundle(
+        ROOT, sha, ["tests/test_ci_workflow.py", "tests/test_absent.py"]
+    )
+    assert "# file: tests/test_ci_workflow.py" in bundle
+    assert "# file: tests/test_absent.py" not in bundle
+    assert audit.case_bundle(ROOT, sha, ["tests/test_absent.py"]) == (
+        "(no test file existed)"
+    )
+
+
+def test_calibration_math():
+    cases = _case()["cases"]
+    rows = [
+        {"target": "case-1", "direction": "neg", "id": "I1-1", "score": 0.1},
+        {"target": "case-1", "direction": "pos", "id": "I1-1", "score": 0.95},
+    ]
+    result = audit.calibration(rows, cases)
+    assert result["atoms"] == 1
+    assert result["negative_agreement"] == 1.0
+    assert result["positive_agreement"] == 1.0
+    assert result["auc"] == 1.0
+    assert result["mismatches"] == []
+    rows[0]["score"] = 0.99
+    result = audit.calibration(rows, cases)
+    assert result["negative_agreement"] == 0.0
+    assert result["auc"] == 0.0
+    assert result["mismatches"][0]["id"] == "I1-1"
+
+
+def test_run_cases_local(monkeypatch):
+    monkeypatch.setattr(audit, "post", fake)
+    result = audit.run_cases(ROOT, "private")
+    assert len(result["rows"]) == 18
+    assert result["calibration"]["atoms"] == 9
+    assert result["input_tokens"] == 600
+    with pytest.raises(audit.Stop):
+        audit.run_cases(ROOT, "")
