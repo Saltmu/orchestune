@@ -2,7 +2,7 @@
 
 ## 開発・検証・品質管理
 
-- **大きな作業の分解・起票・自動並列ディスパッチ（Push 統括）**: [orchestune スキル](../skills/orchestune/SKILL.md)
+- **大きな作業の分解・DAG検証・Issue起票（既定で provision まで、任意の並列ディスパッチ）**: [orchestune スキル](../skills/orchestune/SKILL.md)
 - **Issue 番号付きの実装指示（例: `impl #xxxx`）**:
   - 着手前に対象 Issue `#xxxx` を確認し、**親 Issue（`[EPIC]`＋親マーカー、または sub-issues／子 Issue を持つ親）であれば親自体を実装・`claim` せず [orchestune-worker スキル](../skills/orchestune-worker/SKILL.md) へ自動フォールバック**して `orchestune agent claim --next -p <xxxx> --apply --json` で次の着手可能な子タスクを引き取る（取得した `worktree_path` 内で下の `local-ci-developer` を実行）。
   - 通常の個別 Issue・子 Issue・単発修正であれば、そのまま [local-ci-developer スキル](../skills/local-ci-developer/SKILL.md) を実行する。
