@@ -155,11 +155,18 @@ def _select_pr_record(
         prs = forge.list_open_prs()
     except Exception as error:  # noqa: BLE001 - capture PR query failure into plan observation
         return None, (f"pr_read_failed: {error}",)
+    for issue_num in candidate_issues:
+        matched = sorted(
+            (pr for pr in prs if pr_matches_issue(pr, issue_num)),
+            key=lambda item: item.number,
+        )
+        if matched:
+            return matched[0], ()
     if diag.open_prs:
         for pr in prs:
             if pr.number in diag.open_prs:
                 return pr, ()
-    for issue_num in candidate_issues:
+    for issue_num in ():
         matched = sorted(
             (pr for pr in prs if pr_matches_issue(pr, issue_num)),
             key=lambda item: item.number,
@@ -247,8 +254,8 @@ def _derive_review_and_ci(
         and not recorded_sha.startswith(pr.head_sha)
     ):
         review_state = "sha_mismatch"
-    elif "semantic-review" in categories and pr and pr.review_decision == "":
-        review_state = "in_progress"
+    elif "semantic-review" in categories:
+        review_state = "in_progress" if pr and pr.review_decision == "" else "missing"
     elif "child-review-gate" in categories:
         review_state = "missing"
     elif pr and pr.review_decision == "APPROVED":
@@ -274,7 +281,14 @@ def _extract_pr_review_kwargs(
     child_reviewed_sha: str | None = None,
 ) -> dict[str, object]:
     counts = classify_comments(bodies) if bodies else {}
-    categories = tuple(sorted(k for k, v in counts.items() if v > 0))
+    cat_set = {k for k, v in counts.items() if v > 0}
+    if any(
+        "orchestune:notice:semantic-review:" in body
+        or "orchestune:semantic-review" in body
+        for body in bodies
+    ):
+        cat_set.add("semantic-review")
+    categories = tuple(sorted(cat_set))
     comment_sha, gate_reason, conflict_branch, conflict_files = _extract_comment_facts(
         bodies
     )
@@ -354,24 +368,14 @@ def _resolve_handoff_state(
     state: RunState,
     forge: Forge | None,
 ) -> tuple[bool, str | None]:
-    completed = diag_ready or any(
-        _issue_has_handoff_evidence(num, state, forge)
-        for num in dict.fromkeys([target_issue, *gate_children])
-    )
-    reviewed_sha = next(
-        (
-            sha
-            for num in gate_children
-            if (
-                sha := _child_outcome_head_sha(
-                    forge, num, _active_claim_id_for_issue(state, num)
-                )
-            )
-            is not None
-        ),
-        None,
-    )
-    return completed, reviewed_sha
+    if gate_children:
+        primary_child = gate_children[0]
+        active_id = _active_claim_id_for_issue(state, primary_child)
+        completed = _issue_has_handoff_evidence(primary_child, state, forge)
+        reviewed_sha = _child_outcome_head_sha(forge, primary_child, active_id)
+        return completed, reviewed_sha
+    completed = diag_ready or _issue_has_handoff_evidence(target_issue, state, forge)
+    return completed, None
 
 
 def _observe_plan_input(
@@ -396,7 +400,7 @@ def _observe_plan_input(
     diag = observe_recovery(target_issue, state, workspace, cwd, forge=forge)
     bodies, comment_errors = _read_comments(forge, target_issue)
     gate_children = [row[0] for row in _extract_gate_failure_rows(bodies)]
-    pr, pr_errors = _select_pr_record(forge, diag, [target_issue, *gate_children])
+    pr, pr_errors = _select_pr_record(forge, diag, [*gate_children, target_issue])
     handoff_completed, child_reviewed_sha = _resolve_handoff_state(
         target_issue, gate_children, diag.completion_handoff_ready, state, forge
     )

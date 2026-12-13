@@ -648,3 +648,32 @@ class TestPlanServiceHelpers:
         assert plan.cause == "post_handoff_gate_failure"
         assert plan.steps[0].mode == "manual"
         assert plan.steps[0].action == "manual_review_after_handoff"
+
+    def test_semantic_review_notice_is_observed_and_never_already_recovered(
+        self,
+    ) -> None:
+        from types import SimpleNamespace
+
+        from orchestune.recovery.plan_builder import build_recovery_plan
+        from orchestune.recovery.plan_contracts import RecoveryPlanInput
+        from orchestune.recovery.plan_service import _extract_pr_review_kwargs
+
+        body = "<!-- orchestune:notice:semantic-review:1:key-1 -->\nEscalated to human."
+        kw = _extract_pr_review_kwargs(
+            SimpleNamespace(open_prs=()),  # type: ignore[arg-type]
+            [body],
+            None,
+            False,
+        )
+        assert "semantic-review" in kw["marker_categories"]  # type: ignore[operator]
+        plan = build_recovery_plan(
+            RecoveryPlanInput(
+                repository_id="repo-1",
+                requested_issue_number=200,
+                target_issue_number=200,
+                marker_categories=kw["marker_categories"],  # type: ignore[arg-type]
+                review_state=kw["review_state"],  # type: ignore[arg-type]
+            )
+        )
+        assert plan.cause != "already_recovered"
+        assert len(plan.steps) == 1
