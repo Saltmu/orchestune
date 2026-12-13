@@ -15,6 +15,9 @@ from orchestune.issue_parsing import find_children_by_parent
 from orchestune.labels import StatusLabel
 from orchestune.ledger.run_state import RunState, load_run_state_readonly
 from orchestune.models import PrRecord
+from orchestune.outcome_record import find_child_outcome_record
+from orchestune.ownership_contracts import CompleteStage
+from orchestune.pr_link_notice import pr_matches_issue
 from orchestune.recovery.contracts import RecoveryRequest
 from orchestune.recovery.diagnose import RecoveryObservation, observe_recovery
 from orchestune.recovery.plan_builder import build_recovery_plan
@@ -30,8 +33,31 @@ from orchestune.recovery.service import recover_claim
 _REVIEWED_SHA_RE = re.compile(
     r"(?:reviewed_sha|expected_sha|head|sha)=([0-9a-fA-F]{7,40})"
 )
+_GATE_FAILURE_ROW_RE = re.compile(
+    r"^\|\s*#(\d+)\s*\|[^|]*\|\s*`([^`]+)`\s*\|\s*(?:`([0-9a-fA-F]{7,40})`|—)\s*\|"
+)
 _CONFLICT_BRANCH_RE = re.compile(r"parent/issue-\d+")
 _CONFLICT_FILE_LINE_RE = re.compile(r"^\s*[-*]\s+`([^`\n]+)`\s*$")
+_HANDOFF_STAGES = frozenset(
+    {
+        CompleteStage.HANDED_OFF_TO_GC.value,
+        "handoff_ready",
+        "handed_off",
+        "completed",
+    }
+)
+
+
+def _extract_gate_failure_rows(
+    bodies: Sequence[str],
+) -> list[tuple[int, str, str | None]]:
+    rows: list[tuple[int, str, str | None]] = []
+    for body in bodies:
+        for line in body.splitlines():
+            row = _GATE_FAILURE_ROW_RE.match(line.strip())
+            if row:
+                rows.append((int(row.group(1)), row.group(2), row.group(3)))
+    return rows
 
 
 def _extract_comment_facts(
@@ -41,6 +67,11 @@ def _extract_comment_facts(
     gate_reason: str | None = None
     conflict_branch: str | None = None
     conflict_files: list[str] = []
+    for _child, reason, sha in _extract_gate_failure_rows(bodies):
+        if reason == "sha_mismatch":
+            gate_reason = "sha_mismatch"
+        if sha and recorded_sha is None:
+            recorded_sha = sha
     for body in bodies:
         has_conflict = "final_pr_conflict" in body or "final-pr-base-conflict" in body
         if "sha_mismatch" in body:
@@ -104,19 +135,65 @@ def _read_comments(
 
 
 def _select_pr_record(
-    forge: Forge | None, diag: RecoveryObservation
+    forge: Forge | None,
+    diag: RecoveryObservation,
+    candidate_issues: Sequence[int],
 ) -> tuple[PrRecord | None, tuple[str, ...]]:
-    if forge is None or not diag.open_prs:
+    if forge is None:
         return None, ()
-    target_pr = diag.open_prs[0]
     try:
         prs = forge.list_open_prs()
     except Exception as error:  # noqa: BLE001 - capture PR query failure into plan observation
         return None, (f"pr_read_failed: {error}",)
-    for pr in prs:
-        if pr.number == target_pr:
-            return pr, ()
+    if diag.open_prs:
+        for pr in prs:
+            if pr.number in diag.open_prs:
+                return pr, ()
+    for issue_num in candidate_issues:
+        matched = sorted(
+            (pr for pr in prs if pr_matches_issue(pr, issue_num)),
+            key=lambda item: item.number,
+        )
+        if matched:
+            return matched[0], ()
     return None, ()
+
+
+def _journal_entry_handed_off(entry: object, issue_num: int) -> bool:
+    if isinstance(entry, dict):
+        if entry.get("issue_number") != issue_num:
+            return False
+        return bool(
+            entry.get("handoff_ready") is True
+            or entry.get("completion_handoff_ready") is True
+            or entry.get("stage") in _HANDOFF_STAGES
+        )
+    if getattr(entry, "issue_number", None) != issue_num:
+        return False
+    stage = getattr(entry, "stage", None)
+    return bool(stage in _HANDOFF_STAGES or getattr(entry, "posting_evidence", None))
+
+
+def _issue_has_handoff_evidence(
+    issue_num: int,
+    state: RunState,
+    forge: Forge | None,
+) -> bool:
+    if any(cw.issue_number == issue_num for cw in state.completed_worktrees):
+        return True
+    if any(
+        _journal_entry_handed_off(entry, issue_num)
+        for entry in state.completion_journal.values()
+    ):
+        return True
+    if forge is not None:
+        try:
+            raw = forge.list_all_issue_comments(issue_num)
+        except Exception:  # noqa: BLE001 - ignore child comment lookup errors here
+            return False
+        if isinstance(raw, list) and find_child_outcome_record(raw, issue_num):
+            return True
+    return False
 
 
 def _derive_review_and_ci(
@@ -153,6 +230,7 @@ def _extract_pr_review_kwargs(
     diag: RecoveryObservation,
     bodies: Sequence[str],
     pr: PrRecord | None,
+    handoff_completed: bool,
 ) -> dict[str, object]:
     counts = classify_comments(bodies) if bodies else {}
     categories = tuple(sorted(k for k, v in counts.items() if v > 0))
@@ -164,6 +242,7 @@ def _extract_pr_review_kwargs(
     )
     return {
         "marker_categories": categories,
+        "handoff_completed": handoff_completed,
         "pr_number": pr.number if pr else (diag.open_prs[0] if diag.open_prs else None),
         "pr_head_sha": (pr.head_sha or None) if pr else None,
         "pr_base_sha": (pr.base_ref or None) if pr else None,
@@ -185,6 +264,7 @@ def _build_plan_input_from_diag(
     bodies: Sequence[str],
     pr: PrRecord | None,
     errors: Sequence[str],
+    handoff_completed: bool,
 ) -> RecoveryPlanInput:
     requested_issue, target_issue, parent_issue, candidates = target_scope
     other_reservations = sum(
@@ -192,7 +272,7 @@ def _build_plan_input_from_diag(
         for active in state.active_worktrees.values()
         if active.core.issue_number != target_issue
     )
-    pr_kwargs = _extract_pr_review_kwargs(diag, bodies, pr)
+    pr_kwargs = _extract_pr_review_kwargs(diag, bodies, pr, handoff_completed)
     return RecoveryPlanInput(
         repository_id=workspace.repository_identity,
         requested_issue_number=requested_issue,
@@ -214,7 +294,6 @@ def _build_plan_input_from_diag(
         marker_matches_generation=diag.marker_matches_generation,
         completion_id=diag.completion_id,
         completion_stage=diag.completion_stage,
-        handoff_completed=diag.completion_handoff_ready,
         uncommitted_changes=diag.worktree_status == "dirty",
         other_reservations_count=other_reservations,
         observation_errors=tuple(errors),
@@ -244,7 +323,12 @@ def _observe_plan_input(
         )
     diag = observe_recovery(target_issue, state, workspace, cwd, forge=forge)
     bodies, comment_errors = _read_comments(forge, target_issue)
-    pr, pr_errors = _select_pr_record(forge, diag)
+    gate_children = [row[0] for row in _extract_gate_failure_rows(bodies)]
+    pr, pr_errors = _select_pr_record(forge, diag, [target_issue, *gate_children])
+    handoff_completed = diag.completion_handoff_ready or any(
+        _issue_has_handoff_evidence(num, state, forge)
+        for num in dict.fromkeys([target_issue, *gate_children])
+    )
     errors = list(parent_errors) + list(comment_errors) + list(pr_errors)
     if diag.forge_error:
         errors.append(f"forge_error: {diag.forge_error}")
@@ -258,6 +342,7 @@ def _observe_plan_input(
         bodies=bodies,
         pr=pr,
         errors=errors,
+        handoff_completed=handoff_completed,
     )
 
 

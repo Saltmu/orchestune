@@ -493,3 +493,101 @@ class TestPlanServiceHelpers:
             (301,),
             (),
         )
+
+    def test_select_pr_discovers_matching_pr_when_diag_open_prs_is_empty(
+        self,
+    ) -> None:
+        from types import SimpleNamespace
+
+        from orchestune.models import PrRecord
+        from orchestune.recovery.plan_service import _select_pr_record
+
+        matching_pr = PrRecord(
+            number=88,
+            head_ref="task/issue-101-stopped-claim",
+            base_ref="main",
+            title="fix (#101)",
+            body="Closes #101",
+            head_sha="deadbeef",
+            changed_files=(),
+            review_decision="APPROVED",
+            is_ci_passing=True,
+        )
+        fake_forge = SimpleNamespace(list_open_prs=lambda: [matching_pr])
+        diag = SimpleNamespace(open_prs=())
+        found, errors = _select_pr_record(fake_forge, diag, [101])  # type: ignore[arg-type]
+        assert errors == ()
+        assert found == matching_pr
+
+    def test_parent_escalation_comment_resolves_post_handoff_child_sha_mismatch(
+        self,
+    ) -> None:
+        from types import SimpleNamespace
+
+        from orchestune.integrator.review_gate import (
+            ChildReviewGateFailure,
+            format_child_review_gate_escalation_comment,
+        )
+        from orchestune.ledger.run_state import CompletionJournalRecord, RunState
+        from orchestune.ownership_contracts import CompleteStage
+        from orchestune.recovery.plan_builder import build_recovery_plan
+        from orchestune.recovery.plan_contracts import RecoveryPlanInput
+        from orchestune.recovery.plan_service import (
+            _extract_comment_facts,
+            _extract_gate_failure_rows,
+            _issue_has_handoff_evidence,
+        )
+
+        comment = format_child_review_gate_escalation_comment(
+            [
+                ChildReviewGateFailure(
+                    issue_number=101,
+                    subtask_id="sub-1",
+                    reason="sha_mismatch",
+                    expected_sha="aaaa1111bbbb2222",
+                )
+            ],
+            digest="d" * 64,
+        )
+        rows = _extract_gate_failure_rows([comment])
+        assert rows == [(101, "sha_mismatch", "aaaa111")]
+        sha, reason, _branch, _files = _extract_comment_facts([comment])
+        assert reason == "sha_mismatch"
+        assert sha == "aaaa111"
+
+        state = RunState(
+            completion_journal={
+                "k1": CompletionJournalRecord(
+                    repository_id="repo-1",
+                    issue_number=101,
+                    generation_id="g1",
+                    completion_id="c1",
+                    owner_token_digest="tok",
+                    request_fingerprint="fp",
+                    result="done",
+                    target_label="status:done",
+                    outcome_payload={},
+                    stage=CompleteStage.HANDED_OFF_TO_GC,
+                )
+            }
+        )
+        fake_forge = SimpleNamespace(list_all_issue_comments=lambda _n: [])
+        handoff = _issue_has_handoff_evidence(101, state, fake_forge)  # type: ignore[arg-type]
+        assert handoff is True
+
+        plan = build_recovery_plan(
+            RecoveryPlanInput(
+                repository_id="repo-1",
+                requested_issue_number=100,
+                target_issue_number=100,
+                claim_id=None,
+                handoff_completed=handoff,
+                recorded_review_sha=sha,
+                pr_head_sha="cccc333",
+                gate_reason=reason,
+            )
+        )
+        assert plan.cause == "post_handoff_sha_mismatch"
+        assert plan.steps[0].mode == "manual"
+        assert plan.steps[0].action == "manual_review_after_handoff"
+        assert "--child-review-gate off" not in plan.steps[0].reason
