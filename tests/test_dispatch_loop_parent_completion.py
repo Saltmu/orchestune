@@ -185,3 +185,29 @@ def test_final_pr_ready_respects_max_duration_seconds(config, runtime):
         )
         == 4
     )
+
+
+def test_final_pr_ready_respects_max_cycles(config, runtime):
+    """#2456: final_pr_ready待機中でもmax_cycles到達でLIMIT_REACHEDになる。"""
+    run = Mock(
+        return_value=outcome(
+            phases=[
+                PhaseResult(
+                    "process_parent_completion",
+                    PhaseStatus.SUCCESS,
+                    {"status": "final_pr_ready", "pr_number": 99},
+                )
+            ]
+        )
+    )
+    assert (
+        run_dispatch_loop(
+            config,
+            DispatchLoopOptions(interval=1, max_cycles=2),
+            run_cycle=run,
+            runtime=runtime,
+        )
+        == 4
+    )
+    assert run.call_count == 2
+    assert "final_pr_ready pr=#99" in runtime.stderr.getvalue()
