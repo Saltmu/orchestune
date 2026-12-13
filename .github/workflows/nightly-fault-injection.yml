@@ -2,7 +2,9 @@ name: Nightly Fault Injection
 
 on:
   schedule:
-    - cron: "0 18 * * *"
+    # 03:37 JST. Off-the-hour minute: top-of-hour schedules were starting
+    # 13-15h late (#2471); shifting the minute is an experiment to reduce delay.
+    - cron: "37 18 * * *"
   workflow_dispatch:
 
 permissions:

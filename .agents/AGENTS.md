@@ -2,7 +2,7 @@
 
 ## 開発・検証・品質管理
 
-- **自然言語からの統一操作窓口（状態確認・設計詰め・実装・分解・再開・ローカルお試し）**: [orchestune スキル](../skills/orchestune/SKILL.md)（読み取り専用の `orchestune agent route --json` で対象リポジトリ・Issue 状態・確認要否を決定的に判定してから既存スキル／CLI へ委譲する）
+- **自然言語からの統一操作窓口（状態確認・設計詰め・実装・分解/provision・再開・ローカルお試し）**: [orchestune スキル](../skills/orchestune/SKILL.md)（読み取り専用の `orchestune agent route --json` で対象リポジトリ・Issue 状態・確認要否を決定的に判定してから既存スキル／CLI へ委譲する。分解は既定で `orchestune-provision` までとし、並列ディスパッチは明示要求時のみ）
 - **Issue 番号付きの実装指示（例: `impl #xxxx`）**:
   - 着手前に対象 Issue `#xxxx` を確認し、**親 Issue（`[EPIC]`＋親マーカー、または sub-issues／子 Issue を持つ親）であれば親自体を実装・`claim` せず [orchestune-worker スキル](../skills/orchestune-worker/SKILL.md) へ自動フォールバック**して `orchestune agent claim --next -p <xxxx> --apply --json` で次の着手可能な子タスクを引き取る（取得した `worktree_path` 内で下の `local-ci-developer` を実行）。
   - 通常の個別 Issue・子 Issue・単発修正であれば、そのまま [local-ci-developer スキル](../skills/local-ci-developer/SKILL.md) を実行する。
