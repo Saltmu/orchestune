@@ -393,13 +393,18 @@ def test_parent_multiple_blocked_children_blocks_apply_and_status_detail_guides(
     assert "orchestune recover --issue 302 --plan --json" in text
 
     parent_outcome = run_recovery_plan(
-        RecoveryPlanRequest(issue_number=300), cwd=tmp_path, forge=forge
+        RecoveryPlanRequest(issue_number=300, state_path=tmp_path / "run_state.json"),
+        cwd=tmp_path,
+        forge=forge,
     )
     assert parent_outcome.plan.cause == "ambiguous_parent_children"
     assert parent_outcome.plan.target["candidate_children"] == [301, 302]
     refused = run_recovery_plan(
         RecoveryPlanRequest(
-            issue_number=300, apply=True, approve_plan=parent_outcome.plan.digest
+            issue_number=300,
+            apply=True,
+            approve_plan=parent_outcome.plan.digest,
+            state_path=tmp_path / "run_state.json",
         ),
         cwd=tmp_path,
         forge=forge,
