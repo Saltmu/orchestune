@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from subprocess import run as real_run
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+from orchestune.claim import service as claim_service
 from orchestune.claim.contracts import ClaimRequest
 from orchestune.claim.service import claim_task
+from orchestune.complete import service as complete_service
 from orchestune.complete.ci_evidence import CiEvidenceError
 from orchestune.complete.service import complete_task
 from orchestune.dependencies.assessment import assess_dependencies
@@ -74,11 +77,12 @@ def _claim(ws: dict[str, Path], number: int) -> Any:
         )
 
     with (
-        patch(
-            "orchestune.claim.service.run_git",
+        patch.object(
+            claim_service,
+            "run_git",
             return_value=MagicMock(returncode=0, stdout="c" * 40),
         ),
-        patch("orchestune.claim.service.prepare_task_worktree", side_effect=prepare),
+        patch.object(claim_service, "prepare_task_worktree", side_effect=prepare),
     ):
         result = claim_task(
             ClaimRequest(issue_number=number, state_path=ws["state_path"]),
@@ -99,9 +103,7 @@ def _publish(ws, claim, number, mp, head, ci):
         run_state_path=ws["state_path"],
         repository_identity=str(ws["repo_root"] / ".git"),
     )
-    mp.setattr(
-        "orchestune.complete.service.resolve_claim_workspace", lambda **kw: workspace
-    )
+    mp.setattr(complete_service, "resolve_claim_workspace", lambda **kw: workspace)
     forge.pr = replace(forge.pr, head_ref=claim.branch)
     request = replace(
         request,
@@ -112,8 +114,8 @@ def _publish(ws, claim, number, mp, head, ci):
     )
     if ci != "ok":
         missing = MagicMock(side_effect=CiEvidenceError(ci))
-        mp.setattr("orchestune.complete.service.validate_ci_evidence", missing)
-        mp.setattr("orchestune.complete.service.run_local_ci_if_needed", missing)
+        mp.setattr(complete_service, "validate_ci_evidence", missing)
+        mp.setattr(complete_service, "run_local_ci_if_needed", missing)
     result = complete_task(request, forge=forge)
     if ci != "ok":
         assert not result.success and ci in str(result.failure), result
@@ -167,7 +169,7 @@ def replay(states, ws, mp, env, forge, fault=""):
                 assert dependencies_completed(
                     assess_dependencies(TaskDependencies(resolved=(1110,)), view)
                 )
-            with patch("subprocess.run", real_run):
+            with patch.object(subprocess, "run", real_run):
                 claim = _claim(ws, number)
         elif phase in ("ci", "wait"):
             ci = (
