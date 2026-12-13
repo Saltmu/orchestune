@@ -557,16 +557,16 @@ class TestPlanServiceHelpers:
 
         state = RunState(
             completion_journal={
-                "k1": CompletionJournalRecord(
+                "repo-1::101::g1::c1": CompletionJournalRecord(
                     repository_id="repo-1",
                     issue_number=101,
                     generation_id="g1",
                     completion_id="c1",
-                    owner_token_digest="tok",
-                    request_fingerprint="fp",
+                    owner_token_digest="a" * 64,
+                    request_fingerprint="b" * 64,
                     result="done",
                     target_label="status:done",
-                    outcome_payload={},
+                    outcome_payload={"result": "done", "issue": 101},
                     stage=CompleteStage.HANDED_OFF_TO_GC,
                 )
             }
@@ -626,3 +626,25 @@ class TestPlanServiceHelpers:
             digest="e" * 64,
         )
         assert _extract_comment_facts([comment]) == (None, None, None, ())
+
+    def test_post_handoff_non_mismatch_gate_failure_preserves_manual_stop(
+        self,
+    ) -> None:
+        from orchestune.recovery.plan_builder import build_recovery_plan
+        from orchestune.recovery.plan_contracts import RecoveryPlanInput
+
+        plan = build_recovery_plan(
+            RecoveryPlanInput(
+                repository_id="repo-1",
+                requested_issue_number=100,
+                target_issue_number=100,
+                marker_categories=("child-review-gate",),
+                handoff_completed=True,
+                review_state="missing",
+                recorded_review_sha="deadbeef",
+                pr_head_sha="deadbeef",
+            )
+        )
+        assert plan.cause == "post_handoff_gate_failure"
+        assert plan.steps[0].mode == "manual"
+        assert plan.steps[0].action == "manual_review_after_handoff"

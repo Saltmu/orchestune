@@ -169,22 +169,35 @@ def _select_pr_record(
     return None, ()
 
 
-def _journal_entry_handed_off(entry: object, issue_num: int) -> bool:
-    if isinstance(entry, dict):
-        if entry.get("issue_number") != issue_num:
-            return False
-        return bool(
-            entry.get("handoff_ready") is True
-            or entry.get("completion_handoff_ready") is True
-            or entry.get("stage") in _HANDOFF_STAGES
-        )
-    if getattr(entry, "issue_number", None) != issue_num:
+def _active_claim_id_for_issue(state: RunState, issue_num: int) -> str | None:
+    for active in state.active_worktrees.values():
+        if active.core.issue_number == issue_num and active.claim.claim_id:
+            return active.claim.claim_id
+    return None
+
+
+def _journal_entry_handed_off(
+    entry: object, issue_num: int, active_claim_id: str | None
+) -> bool:
+    getter = entry.get if isinstance(entry, dict) else lambda k: getattr(entry, k, None)
+    if getter("issue_number") != issue_num:
         return False
-    stage = getattr(entry, "stage", None)
-    return bool(stage in _HANDOFF_STAGES or getattr(entry, "posting_evidence", None))
+    entry_gen = getter("generation_id") or getter("claim_id")
+    if active_claim_id is not None and entry_gen != active_claim_id:
+        return False
+    raw_stage = getter("stage")
+    stage = getattr(raw_stage, "value", raw_stage)
+    return bool(
+        getter("handoff_ready") is True
+        or getter("completion_handoff_ready") is True
+        or stage in _HANDOFF_STAGES
+        or getter("posting_evidence")
+    )
 
 
-def _child_outcome_head_sha(forge: Forge | None, issue_num: int) -> str | None:
+def _child_outcome_head_sha(
+    forge: Forge | None, issue_num: int, active_claim_id: str | None = None
+) -> str | None:
     if forge is None:
         return None
     try:
@@ -194,7 +207,11 @@ def _child_outcome_head_sha(forge: Forge | None, issue_num: int) -> str | None:
     if not isinstance(raw, list):
         return None
     record = find_child_outcome_record(raw, issue_num)
-    return (record.head_sha or None) if record is not None else None
+    if record is None:
+        return None
+    if active_claim_id is not None and record.claim_id != active_claim_id:
+        return None
+    return record.head_sha or None
 
 
 def _issue_has_handoff_evidence(
@@ -202,14 +219,17 @@ def _issue_has_handoff_evidence(
     state: RunState,
     forge: Forge | None,
 ) -> bool:
-    if any(cw.issue_number == issue_num for cw in state.completed_worktrees):
+    active_claim_id = _active_claim_id_for_issue(state, issue_num)
+    if active_claim_id is None and any(
+        cw.issue_number == issue_num for cw in state.completed_worktrees
+    ):
         return True
     if any(
-        _journal_entry_handed_off(entry, issue_num)
+        _journal_entry_handed_off(entry, issue_num, active_claim_id)
         for entry in state.completion_journal.values()
     ):
         return True
-    return _child_outcome_head_sha(forge, issue_num) is not None
+    return _child_outcome_head_sha(forge, issue_num, active_claim_id) is not None
 
 
 def _derive_review_and_ci(
@@ -327,6 +347,33 @@ def _build_plan_input_from_diag(
     )
 
 
+def _resolve_handoff_state(
+    target_issue: int,
+    gate_children: Sequence[int],
+    diag_ready: bool,
+    state: RunState,
+    forge: Forge | None,
+) -> tuple[bool, str | None]:
+    completed = diag_ready or any(
+        _issue_has_handoff_evidence(num, state, forge)
+        for num in dict.fromkeys([target_issue, *gate_children])
+    )
+    reviewed_sha = next(
+        (
+            sha
+            for num in gate_children
+            if (
+                sha := _child_outcome_head_sha(
+                    forge, num, _active_claim_id_for_issue(state, num)
+                )
+            )
+            is not None
+        ),
+        None,
+    )
+    return completed, reviewed_sha
+
+
 def _observe_plan_input(
     requested_issue: int,
     state: RunState,
@@ -350,17 +397,8 @@ def _observe_plan_input(
     bodies, comment_errors = _read_comments(forge, target_issue)
     gate_children = [row[0] for row in _extract_gate_failure_rows(bodies)]
     pr, pr_errors = _select_pr_record(forge, diag, [target_issue, *gate_children])
-    handoff_completed = diag.completion_handoff_ready or any(
-        _issue_has_handoff_evidence(num, state, forge)
-        for num in dict.fromkeys([target_issue, *gate_children])
-    )
-    child_reviewed_sha = next(
-        (
-            sha
-            for num in gate_children
-            if (sha := _child_outcome_head_sha(forge, num)) is not None
-        ),
-        None,
+    handoff_completed, child_reviewed_sha = _resolve_handoff_state(
+        target_issue, gate_children, diag.completion_handoff_ready, state, forge
     )
     errors = list(parent_errors) + list(comment_errors) + list(pr_errors)
     if diag.forge_error:

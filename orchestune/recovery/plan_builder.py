@@ -340,6 +340,25 @@ def _decide_review_or_conflict(
         )
     if _has_pre_handoff_review_gap(obs):
         return _decide_pre_handoff_review(obs)
+    if obs.handoff_completed and (
+        obs.review_state in {"missing", "in_progress"}
+        or any(
+            category in obs.marker_categories
+            for category in ("child-review-gate", "semantic-review")
+        )
+    ):
+        step = RecoveryPlanStep(
+            action="manual_review_after_handoff",
+            mode="manual",
+            preconditions=("canonical_gate_passed",),
+            expected_result="正規のゲート通過を確認するまで統合せず停止する。",
+            reason="handoff 後に未解消のレビューゲート停止が残っています。同じ claim の complete 再実行やゲート無効化では解消できません。",
+        )
+        return (
+            "post_handoff_gate_failure",
+            "人手判断（正規ゲート通過まで統合停止）",
+            (step,),
+        )
     if obs.gate_reason == "final_pr_conflict" or obs.conflict_files:
         return _decide_final_pr_conflict(obs)
     return None
