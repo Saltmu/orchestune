@@ -226,7 +226,7 @@ def test_end_to_end_real_mutmut_cache_and_single_module_cli(tmp_path: Path) -> N
     assert [m["module"] for m in payload_a["modules"]] == ["alpha", "nodata"]
 
     alpha = payload_a["modules"][0]
-    assert alpha["status"] == "complete"
+    assert alpha["status"] == "complete", alpha
     assert alpha["measured_count"] == alpha["target_count"] > 0
     assert alpha["total_kill_zero"] == ["tests/test_alpha.py::test_zero_kill"]
     assert any(

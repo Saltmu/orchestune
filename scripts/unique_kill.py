@@ -74,7 +74,9 @@ class _Recorder:
             self.collection_errors.append(str(getattr(report, "nodeid", "<collect>")))
 
     def pytest_runtest_logreport(self, report: object) -> None:
-        nodeid = str(getattr(report, "nodeid", ""))
+        raw_id = str(getattr(report, "nodeid", ""))
+        path_part, sep, rest = raw_id.partition("::")
+        nodeid = f"{path_part.replace(chr(92), chr(47))}{sep}{rest}"
         when = str(getattr(report, "when", ""))
         outcome = str(getattr(report, "outcome", ""))
         if when == "setup" and outcome == "failed":
@@ -251,10 +253,15 @@ def read_module_cache(
     exit_codes = meta.get("exit_code_by_key") if isinstance(meta, dict) else None
     if not isinstance(exit_codes, dict):
         raise CacheError(f"Meta cache missing 'exit_code_by_key': {meta_path}")
+
+    def _norm(nid: str) -> str:
+        head, sep, tail = nid.partition("::")
+        return f"{head.replace(chr(92), chr(47))}{sep}{tail}"
+
     covering: set[str] = {
-        node_id
+        _norm(node_id)
         for mangled_key, node_ids in tests_map.items()
-        if get_module_from_key(mangled_key) == target.dotted_name
+        if get_module_from_key(mangled_key).replace("\\", ".") == target.dotted_name
         for node_id in node_ids
     }
     killed: list[str] = []
@@ -324,7 +331,10 @@ def execute_pytest_isolated(
     payload_path.write_text(json.dumps(payload), encoding="utf-8")
     env = dict(os.environ)
     env["MUTANT_UNDER_TEST"] = mutant_id
-    env["TMPDIR"] = str(tmp_sub.resolve())
+    tmp_resolved = str(tmp_sub.resolve())
+    env["TMPDIR"] = tmp_resolved
+    env["TEMP"] = tmp_resolved
+    env["TMP"] = tmp_resolved
     env.pop("PYTHONPATH", None)
     remaining = deadline - time.monotonic()
     if remaining <= 0:
