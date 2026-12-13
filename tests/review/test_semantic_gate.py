@@ -608,7 +608,9 @@ def test_override_for_another_attempt_or_head_is_ignored(
 @pytest.mark.parametrize("phase", sorted(TERMINAL_PASSED_PHASES))
 def test_passed_terminals_trigger_nothing(phase: SemanticReviewPhase) -> None:
     override = SemanticReviewHumanOverrideV1(IDENTITY.attempt_id, HEAD, "skip")
-    assert_hold(make_state(phase=phase), "terminal_passed", override=override)
+    # 未検証のSKIPPED_BY_HUMANは終端ではなくCI待ち（#2434）。
+    state = make_state(phase=phase, ci_verified_sha=HEAD)
+    assert_hold(state, "terminal_passed", override=override)
 
 
 # --- explicit retry / restart -----------------------------------------------
