@@ -10,7 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from orchestune.claim.local_identity import registered_claim_path
+from orchestune.claim.local_identity import (
+    caller_claim_id,
+    registered_claim_path,
+    validate_local_claim,
+)
 from orchestune.claim.workspace import (
     ClaimWorkspace,
     repository_identities_equal,
@@ -38,7 +42,6 @@ from orchestune.routing.contracts import (
     RouteTarget,
 )
 from orchestune.routing.target_resolution import resolve_target
-from orchestune.worktree_ops.claim_marker import read_claim_marker
 
 _STOPPED_LABELS = frozenset({StatusLabel.BLOCKED, StatusLabel.BLOCKED_HUMAN_REVIEW})
 
@@ -220,25 +223,33 @@ def _classify_active_claim(
     if early is not None:
         return early
 
-    marker = read_claim_marker(wt_path) if active.core.worktree_path else None
-    if (
-        active.claim.owner_kind == "interactive"
-        and marker is not None
-        and marker.get("claim_id") == active.claim.claim_id
-    ):
-        sess_dir, sess_ok, sess_err = _validate_session_dir(
-            explicit_session,
-            wt_path if active.core.worktree_path else None,
-            issue.number,
-        )
-        return _ClaimObservation(
-            state="own_active",
-            evidence=("owner_kind:interactive", "marker:verified"),
-            worktree_path=wt_str,
-            session_dir=sess_dir,
-            session_valid=sess_ok,
-            session_error=sess_err,
-        )
+    if active.claim.owner_kind == "interactive" and active.core.worktree_path:
+        try:
+            caller_id = caller_claim_id(workspace.repository_root)
+            validate_local_claim(
+                active,
+                caller_id,
+                cwd=workspace.repository_root,
+                state_path=workspace.run_state_path,
+            )
+        except (ValueError, subprocess.CalledProcessError, OSError, RuntimeError):
+            caller_owned = False
+        else:
+            caller_owned = True
+        if caller_owned:
+            sess_dir, sess_ok, sess_err = _validate_session_dir(
+                explicit_session,
+                wt_path,
+                issue.number,
+            )
+            return _ClaimObservation(
+                state="own_active",
+                evidence=("owner_kind:interactive", "marker:verified"),
+                worktree_path=wt_str,
+                session_dir=sess_dir,
+                session_valid=sess_ok,
+                session_error=sess_err,
+            )
     return _ClaimObservation(
         state="unknown_owner",
         evidence=("local_claim:unverified_owner",),
@@ -392,6 +403,27 @@ def _build_full_observation(
     )
 
 
+def _partial_observation(
+    target: RouteTarget,
+    caps: _Capabilities,
+    *,
+    wf: _WorkflowObservation | None = None,
+    repo_error: str | None = None,
+    repo_candidates: tuple[str, ...] = (),
+) -> RouteObservation:
+    return RouteObservation(
+        target=target,
+        repo_error=repo_error,
+        repo_candidates=repo_candidates,
+        workflow_status=wf.status if wf else "unknown",
+        workflow_targets=wf.targets if wf else (),
+        workflow_missing=wf.missing if wf else (),
+        workflow_template_placeholders=wf.template_placeholders if wf else False,
+        recovery_plan_supported=caps.recovery_plan,
+        trial_parallel_supported=caps.trial_parallel,
+    )
+
+
 def observe_route_state(
     request: RouteRequest,
     *,
@@ -403,42 +435,23 @@ def observe_route_state(
     """Collect read-only repository, GitHub, claim, and workflow observations."""
     cwd = (request.cwd or Path.cwd()).resolve()
     resolution = resolve_target(
-        cwd=cwd,
-        issue_ref=request.issue_ref,
-        issue=request.issue,
-        repo=request.repo,
+        cwd=cwd, issue_ref=request.issue_ref, issue=request.issue, repo=request.repo
     )
     caps = _resolve_capabilities(recovery_plan_supported, trial_parallel_supported)
     if request.intent == "trial":
-        return RouteObservation(
-            target=resolution.target,
-            recovery_plan_supported=caps.recovery_plan,
-            trial_parallel_supported=caps.trial_parallel,
-        )
+        return _partial_observation(resolution.target, caps)
     if resolution.error is not None:
-        return RouteObservation(
-            target=resolution.target,
+        return _partial_observation(
+            resolution.target,
+            caps,
             repo_error=resolution.error,
             repo_candidates=resolution.candidates,
-            recovery_plan_supported=caps.recovery_plan,
-            trial_parallel_supported=caps.trial_parallel,
         )
     read_only = request.intent == "status" or request.constraints.no_changes
     if not read_only and _is_cross_repo(resolution.target):
-        return RouteObservation(
-            target=resolution.target,
-            recovery_plan_supported=caps.recovery_plan,
-            trial_parallel_supported=caps.trial_parallel,
-        )
-    wf = _observe_workflow(resolution.target.primary_root, extra_skills_roots)
+        return _partial_observation(resolution.target, caps)
+    checkout = resolution.target.checkout_root or resolution.target.primary_root
+    wf = _observe_workflow(checkout, extra_skills_roots)
     if resolution.target.issue is None:
-        return RouteObservation(
-            target=resolution.target,
-            workflow_status=wf.status,
-            workflow_targets=wf.targets,
-            workflow_missing=wf.missing,
-            workflow_template_placeholders=wf.template_placeholders,
-            recovery_plan_supported=caps.recovery_plan,
-            trial_parallel_supported=caps.trial_parallel,
-        )
+        return _partial_observation(resolution.target, caps, wf=wf)
     return _observe_issue_state(request, cwd, resolution.target, wf, caps, forge)

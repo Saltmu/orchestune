@@ -344,3 +344,104 @@ def test_default_capability_detection_finds_installed_recovery_plan(
         "--plan",
         "--json",
     )
+
+
+def test_active_interactive_claim_requires_caller_in_claimed_worktree(
+    tmp_path: Path,
+) -> None:
+    repo = _init_git_repo(tmp_path / "repo", "acme/alpha")
+    wt = tmp_path / "wt-61"
+    subprocess.run(
+        ["git", "worktree", "add", "-b", "task/issue-61", str(wt)],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    from orchestune.ledger.active_records import (
+        ActiveWorktree,
+        ActiveWorktreeCore,
+        ClaimInfo,
+    )
+    from orchestune.ledger.run_state import RunState, save_run_state
+    from orchestune.worktree_ops.claim_marker import write_claim_marker
+
+    ws = resolve_claim_workspace(repo)
+    active = ActiveWorktree(
+        core=ActiveWorktreeCore(
+            issue_number=61,
+            branch="task/issue-61",
+            worktree_path=wt.as_posix(),
+            declared_footprint=(),
+        ),
+        claim=ClaimInfo(
+            claim_id="claim-61",
+            owner_kind="interactive",
+            repository_id=ws.repository_identity,
+        ),
+    )
+    save_run_state(RunState(active_worktrees={"61": active}), ws.run_state_path)
+    write_claim_marker(
+        wt,
+        claim_id="claim-61",
+        branch="task/issue-61",
+        base_sha=None,
+        branch_created=True,
+    )
+    sess = wt / ".orchestune" / "tmp" / "task-61-20261213T000000Z-abcd"
+    sess.mkdir(parents=True)
+    (sess / "implementation-plan.md").write_text("# Plan\n", encoding="utf-8")
+
+    forge = _ReadOnlyFakeForge(
+        issues={
+            61: IssueRecord(
+                number=61,
+                title="Task 61",
+                body="",
+                labels=(),
+                state="OPEN",
+                created_at="2026-01-01T00:00:00Z",
+            )
+        }
+    )
+
+    # From primary checkout: NOT the claim owner -> unknown_owner -> confirm_owner
+    obs_primary = observe_route_state(
+        RouteRequest(intent="implement", issue_ref="#61", cwd=repo),
+        forge=forge,
+    )
+    assert obs_primary.claim_state == "unknown_owner"
+    dec_primary = decide_route(RouteRequest(intent="implement", issue=61), obs_primary)
+    assert dec_primary.route == "confirm_owner"
+    assert dec_primary.requires_confirmation is True
+
+    # From inside the claimed worktree: verified owner -> own_active -> workflow_next
+    obs_wt = observe_route_state(
+        RouteRequest(intent="implement", issue_ref="#61", cwd=wt),
+        forge=forge,
+    )
+    assert obs_wt.claim_state == "own_active"
+    assert obs_wt.session_valid is True
+    dec_wt = decide_route(RouteRequest(intent="implement", issue=61), obs_wt)
+    assert dec_wt.route == "workflow_next"
+    assert dec_wt.requires_confirmation is False
+
+
+def test_workflow_detection_uses_caller_linked_worktree_not_primary(
+    tmp_path: Path,
+) -> None:
+    repo = _init_git_repo(tmp_path / "repo", "acme/alpha")
+    wt = tmp_path / "wt-wf"
+    subprocess.run(
+        ["git", "worktree", "add", "-b", "feature/wf", str(wt)],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    # Primary checkout has no AGENTS.md, while the linked worktree defines a complete workflow
+    (wt / "AGENTS.md").write_text(
+        "# Discipline\nRun `orchestune agent claim <N> --apply` and `orchestune agent complete --apply`.\n",
+        encoding="utf-8",
+    )
+    obs = observe_route_state(RouteRequest(intent="plan", cwd=wt))
+    assert obs.workflow_status == "custom_complete"
+    assert "AGENTS.md" in obs.workflow_targets
