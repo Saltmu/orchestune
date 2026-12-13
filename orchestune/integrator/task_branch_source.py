@@ -26,6 +26,10 @@ from orchestune.task_branch_resolution import (
 from orchestune.validation import validate_ref_name
 
 
+class MergedPrRecoveryLookupError(Exception):
+    """Merged-PR recovery re-query could not be completed (lookup unknown)."""
+
+
 class TaskBranchSource:
     """Fetches task branches and resolves canonical branch states for integration."""
 
@@ -387,6 +391,46 @@ class TaskBranchSource:
             pr=best_pr,
         )
         return resolution, True, best_pr.merge_commit_oid, ""
+
+    def recover_merged_child_pr(
+        self,
+        task: Task,
+        base_branch: str,
+        *,
+        branch_name: str,
+        merge_commit_oid: str,
+    ) -> PrRecord | None:
+        """#2435: 再起動でresolutionが欠けた復旧証明の元PRを一意に復元する。
+
+        保存済みブランチ名とマージOIDの両方に一致する検証済みMERGED PRが
+        ちょうど1件のときだけ返す。欠落・曖昧はNone（fail closed）、
+        照会自体ができない場合は MergedPrRecoveryLookupError。
+        """
+        base_name = self._verified_parent_base(task, base_branch)
+        if base_name is None:
+            return None
+        try:
+            prs = self.forge.list_merged_prs_for_base(base_name)
+        except Exception as error:  # noqa: BLE001 - boundary: surface lookup failure as unknown, never as absence
+            raise MergedPrRecoveryLookupError(
+                f"failed to list merged PRs for {base_name}: {error}"
+            ) from error
+        get_reopened_at = self._reopened_at_provider(task.issue_number)
+        matches: list[PrRecord] = []
+        for pr in prs:
+            if pr.head_ref != branch_name or pr.merge_commit_oid != merge_commit_oid:
+                continue
+            candidate, uncertain = self._validate_merged_pr_candidate(
+                pr,
+                task=task,
+                base_name=base_name,
+                get_reopened_at=get_reopened_at,
+            )
+            if uncertain:
+                return None
+            if candidate is not None:
+                matches.append(candidate)
+        return matches[0] if len(matches) == 1 else None
 
     def _fetch_legacy_branch(
         self, task: Task, canonical: str
