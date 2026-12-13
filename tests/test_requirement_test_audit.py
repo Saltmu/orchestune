@@ -208,8 +208,8 @@ def test_cases_file_registered():
     data = json.loads((ROOT / audit.CASES).read_text(encoding="utf-8"))
     audit.validate_cases_file(data)
     assert [c["issue"] for c in data["cases"][:3]] == [2435, 2436, 2434]
-    assert len(data["cases"]) == 23
-    assert sum(len(c["atoms"]) for c in data["cases"]) == 83
+    assert len(data["cases"]) == 38
+    assert sum(len(c["atoms"]) for c in data["cases"]) == 141
 
 
 @pytest.mark.parametrize(
@@ -265,8 +265,8 @@ def test_calibration_math():
 def test_run_cases_local(monkeypatch):
     monkeypatch.setattr(audit, "post", fake)
     result = audit.run_cases(ROOT, "private")
-    assert len(result["rows"]) == 166
-    assert result["calibration"]["atoms"] == 83
-    assert result["input_tokens"] == 4600
+    assert len(result["rows"]) == 282
+    assert result["calibration"]["atoms"] == 141
+    assert result["input_tokens"] == 7600
     with pytest.raises(audit.Stop):
         audit.run_cases(ROOT, "")
