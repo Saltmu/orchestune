@@ -18,12 +18,13 @@ description: "Generic template skill orchestrating design/planning, issue filing
 
 | Item | Interactive Mode | Non-Interactive Mode (Auto-Dispatch / Existing Issue) |
 | :--- | :--- | :--- |
-| **Plan Approval (Step 1)** | Present plan & wait; before claim run `orchestune review resolve-bot --target <target> [--override <claude|codex|skip>]` (`claude-cli`, `codex-cli`, `agy-cli`, `grok-cli`; reads `orchestune.toml`/`pyproject.toml` `reviewer-bot`, `reviewer_by_target`; never pass `auto`/guess; unresolved uses `--bot-name skip` without prompting) and record it | Bypass approval after writing `<session-dir>/implementation-plan.md`; run `orchestune review resolve-bot --target <dispatch-target> [--override <claude|codex|skip>]` and record it (never guess on non-zero exit) |
+| **Plan Approval (Step 1)** | Present plan & wait; run `orchestune review resolve-bot --target <target>` (`claude-cli`/`codex-cli`/`agy-cli`/`grok-cli`; `orchestune.toml`/`pyproject.toml` `reviewer-bot`/`reviewer_by_target`; unresolved -> `--bot-name skip`) | Bypass after `<session-dir>/implementation-plan.md`; same resolve-bot |
 | **Issue Creation (Step 2)** | Create via selected backend (`gh` CLI or GitHub MCP/Web) if needed | Use issue number from prompt (skip creation) |
 | **Worktree (Step 2.5)** | Verify initial footprint, then claim and enter worktree | Verify initial footprint; reuse existing task worktree if already claimed |
-| **Review Execution (Step 11)** | Reuse Step 1 reviewer without re-resolving (`--switch-reviewer` needs user instruction); unresolved uses `--bot-name skip` and stops for human review | Same: reuse Step 1 reviewer (`--switch-reviewer` needs user instruction); unresolved uses `--bot-name skip` |
+| **Review Execution (Step 11)** | Reuse Step 1 reviewer (`--switch-reviewer` needs user instruction); unresolved uses `--bot-name skip` and stops for human review | Reuse Step 1 reviewer (`--switch-reviewer` needs user instruction); unresolved uses `--bot-name skip` |
 | **Escalation** | Prompt user | Run `orchestune agent complete --apply --issue <N> --result blocked --reason <REASON>` |
 
+- **Reviewer (Step 1)**: Optional `--override <claude|codex|skip>`; never pass `auto` or guess on non-zero exit.
 - **Fast-Path (Typo / Docs)**: Skip **Steps 3–8 (TDD)** when logic is unchanged; **Step 9 Local CI (`<CI_ENTRYPOINT>`)** stays mandatory.
 - **Session Scratch Dir**: Generate `<session-dir>` via `orchestune agent scratch create <artifact> <issue-or-task>` ([references/scratch.md](references/scratch.md)).
 - **Preflight & Backend (Step 0)**: Run `<PREFLIGHT_CHECK_COMMAND>` and check `gh auth status` / GitHub MCP. Fix one backend (`gh` CLI or MCP) in `<session-dir>/implementation-plan.md`.
