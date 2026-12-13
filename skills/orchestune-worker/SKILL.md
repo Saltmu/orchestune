@@ -8,7 +8,15 @@ input_schema:
   properties:
     parent_issue_number:
       type: "integer"
-      description: "Parent EPIC issue number to pull eligible child tasks from."
+      description: "Optional parent EPIC issue number to pull eligible child tasks from. When omitted, auto-discover across open EPIC issues via `--any-parent`."
+    parent_labels:
+      type: "array"
+      items:
+        type: "string"
+      description: "Optional EPIC labels to filter on when `parent_issue_number` is omitted (passed as repeatable `--parent-label`)."
+    ttl_seconds:
+      type: "integer"
+      description: "Optional remote lease TTL in seconds (recommended: `3600` for ephemeral/scheduled Web AI sessions; CLI default: `14400`)."
     max_tasks:
       type: "integer"
       description: "Optional maximum number of tasks to execute sequentially (default: 1)."
@@ -47,33 +55,66 @@ Once a task worktree is claimed, delegate all development steps to the target re
 
 ## Workflow
 
-### Step 1: Verify Prerequisites
+### Step 1: Verify Prerequisites & Bootstrap Checkout
 
-Before claiming any task, verify from the repository root:
+Before claiming any task, prepare the repository and verify prerequisites:
 
-1. `git status --short` (stop if the primary checkout has uncommitted changes that would interfere with worktree setup).
-2. `gh auth status` (ensure GitHub CLI is authenticated).
-3. `orchestune --version` (ensure the `orchestune` CLI is installed and available).
-4. Confirm the target `parent_issue_number` (either provided by the user or inferred from a `parent/issue-<N>` branch).
+1. **Repository bootstrap (ephemeral VM / uncloned workspace)**:
+   - If the repository is not cloned yet, use a blobless partial clone to minimize startup cost:
+     ```bash
+     git clone --filter=blob:none <repo_url>
+     cd <repo_dir>
+     ```
+   - If using an existing checkout, verify `git status --short` (stop if uncommitted changes would interfere with worktree setup) and refresh remote refs with `git fetch --prune`.
+2. **Authentication check (Fail-Closed)**:
+   - Run `gh auth status` to verify GitHub CLI authentication (e.g., via `GITHUB_TOKEN` or a Fine-grained PAT).
+   - **Minimum Fine-grained PAT repository permissions**: `Contents` (Read and write), `Issues` (Read and write), `Pull requests` (Read and write), `Actions` (Read-only), and `Checks` (Read-only).
+   - If unauthenticated or token permissions are insufficient, **stop safely without mutating state, creating worktrees, or retrying**.
+3. **CLI availability**:
+   - Run `orchestune --version` to verify the `orchestune` CLI is installed and available.
+4. **Target scope selection**:
+   - If `parent_issue_number` is provided (or inferred from a `parent/issue-<N>` branch), target that specific EPIC with `-p <parent_issue_number>`.
+   - If `parent_issue_number` is omitted, use `--any-parent` to auto-patrol all open, unblocked, unheld EPIC issues (optionally narrowed by repeatable `--parent-label <label>` from `parent_labels`).
 
-### Step 2: Claim the Next Eligible Task
+### Step 2: Lightweight Pre-Check & Claim the Next Eligible Task
 
-Preview first if you want to inspect candidates without mutating state:
+#### 2.1 Dry-Run Pre-Check (Quota-Saving)
+
+Always run a read-only dry-run pre-check before mutating state or creating a worktree:
 
 ```bash
+# Auto-patrol across all open EPIC issues (when parent_issue_number is omitted)
+orchestune agent claim --next --any-parent --json
+
+# Auto-patrol narrowed by EPIC label(s)
+orchestune agent claim --next --any-parent --parent-label <label> --json
+
+# Or target a single EPIC explicitly
 orchestune agent claim --next -p <parent_issue_number> --json
 ```
 
-To acquire the next eligible task and its remote CAS lease:
+- If the dry-run exits with **`23` (`NO_ELIGIBLE_TASK`)**, **exit immediately** without creating a worktree, running `uv sync`, or doing further file/LLM exploration. Read `skips` from the JSON output and report a normal `no_eligible_task` summary.
+
+#### 2.2 Acquire Claim & Remote Lease
+
+When the dry-run finds an eligible candidate (Exit `0`), acquire the task and its remote CAS lease using the **same scope filters** (`--parent-label` flags if `parent_labels` is configured, because preview filters are not retained across invocations).
+For ephemeral or scheduled Web AI sessions, pass a short lease TTL (`--ttl 3600`, or `ttl_seconds` if configured; CLI default is `14400`) so that if the VM times out or disappears, the control plane (`orchestune-dispatch --apply --integrate-only`) can safely recover the expired lease:
 
 ```bash
+# Auto-patrol with short TTL for ephemeral/scheduled sessions
+orchestune agent claim --next --any-parent --apply --ttl 3600 --json
+
+# Auto-patrol with EPIC label filter(s) preserved from Step 2.1
+orchestune agent claim --next --any-parent --parent-label <label> --apply --ttl 3600 --json
+
+# Or target a single EPIC explicitly
 orchestune agent claim --next -p <parent_issue_number> --apply --json
 ```
 
 Branch strictly on the exit code and JSON payload:
 
 - **Exit `0` (Claimed)**:
-  - Parse `issue_number`, `claim_id`, `branch`, `worktree_path`, and `base_ref` from the JSON output.
+  - Parse `issue_number`, `parent_issue_number`, `claim_id`, `branch`, `worktree_path`, and `base_ref` from the JSON output.
   - Also inspect `existing_pr_number`, `existing_pr_branch`, `existing_pr_head_sha`, and `existing_pr_rollback_reason` (for rolled-back `status:queued` tasks). When `existing_pr_number` is non-null, `claim --next` has already checked out and synced `existing_pr_branch` into `worktree_path` (avoiding non-fast-forward or divergent-history branches).
   - Change working directory into `worktree_path` (`cd <worktree_path>`).
 - **Exit `23` (`NO_ELIGIBLE_TASK`)**:

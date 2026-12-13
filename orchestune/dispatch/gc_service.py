@@ -42,6 +42,7 @@ from orchestune.dispatch.gc.unclaimed import unclaimed_completion_events
 from orchestune.dispatch.phase.gc import (
     collect_expired_remote_leases,
     has_origin_remote,
+    has_pending_lease_recoveries,
 )
 from orchestune.forge import GitHubForge
 from orchestune.infra.git_cli import RemoteRefReadError
@@ -193,9 +194,10 @@ def _remote_lease_gc_items(
     if repo_root is None or not has_origin_remote(repo_root):
         return []
     try:
-        if not list_remote_leases(repo_root):
-            return []
+        leases = list_remote_leases(repo_root)
     except RemoteRefReadError:
+        return []
+    if not leases and not has_pending_lease_recoveries(repo_root):
         return []
     active_forge = forge if forge is not None else forge_factory()
     events = collect_expired_remote_leases(repo_root, active_forge, (), apply=apply)
@@ -204,8 +206,10 @@ def _remote_lease_gc_items(
             key=str(ev.get("issue_number") or ev.get("ref") or "remote_lease"),
             issue_number=int(ev.get("issue_number") or 0),
             result=None,
-            action=str(ev["action"]),
-            reason=str(ev.get("error") or "expired_remote_lease"),
+            action=str(ev.get("requeue_action") or ev["action"]),
+            reason=str(
+                ev.get("error") or ev.get("requeue_action") or "expired_remote_lease"
+            ),
             worktree_path="",
             worktree_action="none",
         )

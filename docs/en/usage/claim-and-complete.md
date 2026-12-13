@@ -24,6 +24,12 @@ Upon success, the command prints the issue number, claim ID, branch name, prepar
 | Option | Default | Description |
 | :--- | :--- | :--- |
 | `--apply` | disabled | Claim the task, prepare the worktree and update state. |
+| `--next` | disabled | Automatically select and claim the next eligible `status:queued` task (for Pull workers). |
+| `-p` / `--parent-issue <number>` | inferred from current `parent/issue-<N>` branch | Target parent EPIC issue number for `--next`. Cannot be combined with `--any-parent`. |
+| `--any-parent` | disabled | Discover eligible child tasks across all open EPIC issues (requires `--next`; cannot be combined with `-p`). |
+| `--parent-label <LABEL>` | none | Filter EPIC issues discovered by `--any-parent` (repeatable AND filter; requires `--any-parent`). |
+| `--json` | disabled | Emit a single JSON object to stdout. |
+| `--ttl <seconds>` | `14400` | Remote CAS lease TTL in seconds (positive integer). Short TTLs (e.g., `3600`) are recommended for ephemeral scheduled Web AI sessions. |
 | `--resume <claim_id>` | none | Resumes an interrupted claim using its expected generation and verified local worktree. |
 | `--adopt-pr <number>` | none | Claims a verified orphaned PR or a PR named by a duplicate-pr notice from `status:blocked-human-review`; cannot be combined with `--resume` or `--amend-footprint`. |
 | `--amend-footprint` | disabled | Widens the held claim's file reservation. Cannot be combined with `--resume`. See below. |
@@ -116,23 +122,37 @@ Keep the wait to a single `wait_for_review.py` process. Never monitor a backgrou
 
 ### Participating Pull Workers (`orchestune agent claim --next` and `orchestune-worker`)
 
-To participate as an execution worker from a separate machine, clone, or interactive session, use `orchestune agent claim --next` to pull the next eligible task. This enables a Push / Pull hybrid workflow where a single owner runs the control/integration plane while task execution is distributed across multiple machines.
+To participate as an execution worker from a separate machine, clone, interactive session, or scheduled Web AI (ephemeral VM), use `orchestune agent claim --next` to pull the next eligible task. This enables a Push / Pull hybrid workflow where a single owner runs the control/integration plane while task execution is distributed across multiple machines.
 
 ```bash
-# Preview eligible candidates and skip reasons without mutating state or leases
+# Preview eligible candidates and skip reasons for a single EPIC without mutating state or leases
 orchestune agent claim --next -p <parent_issue_number> --json
 
-# Claim the next eligible task, acquire its remote CAS lease, and prepare the worktree
+# Claim the next eligible task from a single EPIC, acquire its remote CAS lease, and prepare the worktree
 orchestune agent claim --next -p <parent_issue_number> --apply --json
+
+# Lightweight dry-run pre-check across all open EPICs (exits 23 immediately when no task is eligible)
+orchestune agent claim --next --any-parent --json
+
+# Filter EPICs by label and claim with a short TTL (3600s) for ephemeral scheduled sessions
+orchestune agent claim --next --any-parent --parent-label <label> --apply --ttl 3600 --json
 ```
+
+#### EPIC Board Auto-Discovery (`--any-parent` / `--parent-label`) & Dry-Run Pre-Check
+
+- **`--any-parent` (requires `--next`; mutually exclusive with `-p`)**: Automatically discovers open `orchestune:epic` issues across the repository and selects the next eligible child task. Held EPICs (`status:blocked-human-review`, `status:external-lock`, `status:manual-merge-required`, `status:blocked`) and EPICs with open or unresolvable `blocked_by` dependencies are **excluded fail-closed**.
+- **`--parent-label <LABEL>` (repeatable; requires `--any-parent`)**: Restricts discovered EPICs to those carrying all specified labels (AND filter).
+- **Deterministic cross-EPIC ranking**: Ranks candidates by parent EPIC priority (`high` > `medium` > `low`) → parent issue number → child priority → `risk: true` first → `created_at` → child issue number.
+- **Lightweight dry-run pre-check**: At the start of a scheduled run, execute `orchestune agent claim --next --any-parent --json` without `--apply`. If it exits with `23` (`NO_ELIGIBLE_TASK`), stop immediately without creating a worktree or doing further exploration.
+- **Short TTL & expired lease recovery**: For ephemeral VM sessions, `--ttl 3600` (CLI default: `14400`s) is recommended. If a session disconnects or times out and its lease expires, GC on the control plane (`orchestune-dispatch --apply --integrate-only`) recovers it fail-closed: it requeues `status:in-progress` back to `status:queued` when no open PR exists, or transitions to `status:blocked-human-review` with `--adopt-pr` guidance when an unmerged open PR exists.
 
 Key exit codes:
 
-- `0`: Claim succeeded (`issue_number`, `claim_id`, `branch`, `worktree_path`, and `base_ref` are returned). Move into `worktree_path` to run implementation, CI, PR creation, and review, then run `orchestune agent complete --apply` to post the Outcome Record and release the remote lease.
-- `23` (`NO_ELIGIBLE_TASK`): Normal exit when no task is currently eligible due to dependencies, 3-layer distributed Footprint conflicts, or active remote leases (see `skips` in the JSON output).
+- `0`: Claim succeeded (`issue_number`, `parent_issue_number`, `claim_id`, `branch`, `worktree_path`, and `base_ref` are returned). Move into `worktree_path` to run implementation, CI, PR creation, and review, then run `orchestune agent complete --apply` to post the Outcome Record and release the remote lease.
+- `23` (`NO_ELIGIBLE_TASK`): Normal exit when no task is currently eligible due to dependencies, 3-layer distributed Footprint conflicts, active remote leases, or no eligible EPICs (see `skips` in the JSON output).
 - `24` (`REMOTE_LEASE_CONFLICT`): Safe stop when another worker won the remote CAS lease race (never mutate labels manually or force-delete leases).
 
-The `skills/orchestune-worker/SKILL.md` skill provides a thin Pull-side wrapper for participating machines and pairs with running `orchestune-dispatch --apply --integrate-only -p <parent_issue_number>` (optionally with `--loop`) on the single control owner for integration and GC.
+The `skills/orchestune-worker/SKILL.md` skill provides a thin Pull-side wrapper for participating machines and pairs with running `orchestune-dispatch --apply --integrate-only -p <parent_issue_number>` (optionally with `--loop`) on the single control owner for integration and GC. See the [Operator Guide](../operator-guide.md) for the 3-step scheduled Web AI onboarding guide.
 
 ---
 

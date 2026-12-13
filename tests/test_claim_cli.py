@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -601,3 +602,118 @@ def test_tty_failure_keeps_conflicting_values_intact_on_narrow_width(monkeypatch
         stream = _use_tty(monkeypatch, 30)
         assert main(["--apply", "123"]) == 20
     assert stream.getvalue() == _CONFLICT_STDERR
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["123", "--any-parent"],
+        ["--next", "-p", "2088", "--parent-label", "board:open"],
+        ["--next", "--any-parent", "-p", "2088"],
+        ["--next", "--any-parent", "--parent-issue", "2088"],
+    ],
+)
+def test_any_parent_and_parent_label_reject_invalid_combinations(argv):
+    from orchestune.claim.cli import main
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(argv)
+    assert exc_info.value.code == 2
+
+
+def test_next_without_any_parent_still_requires_parent_or_branch(monkeypatch):
+    from orchestune.claim import cli as claim_cli_mod
+
+    monkeypatch.setattr(claim_cli_mod, "infer_parent_issue_from_branch", lambda: None)
+    with pytest.raises(SystemExit) as exc_info:
+        claim_cli_mod.main(["--next"])
+    assert exc_info.value.code == 2
+
+
+def test_next_any_parent_forwards_board_query_and_emits_parent_issue_number(
+    tmp_path, capsys, monkeypatch
+):
+    from unittest.mock import MagicMock
+
+    from orchestune.claim import cli as claim_cli_mod
+    from orchestune.claim.epic_board import EpicBoardQuery
+
+    outcome = ClaimOutcome(
+        success=True,
+        issue_number=2389,
+        parent_issue_number=2088,
+        claim_id="claim-2389",
+        branch="task/issue-2389",
+        worktree_path=tmp_path / "wt-2389",
+        base_ref="parent/issue-2088",
+        lease_ref="refs/orchestune/leases/issue-2389",
+        owner_kind=OwnerKind.INTERACTIVE,
+        selection_reason="priority=high",
+    )
+    mock_next = MagicMock(return_value=outcome)
+
+    def _fail_infer():
+        raise AssertionError("should not infer branch when --any-parent")
+
+    monkeypatch.setattr(claim_cli_mod, "_token_directory", lambda _s: tmp_path)
+    monkeypatch.setattr(claim_cli_mod, "infer_parent_issue_from_branch", _fail_infer)
+    monkeypatch.setattr(claim_cli_mod, "claim_next_task", mock_next)
+
+    rc = claim_cli_mod.main(
+        [
+            "--next",
+            "--any-parent",
+            "--parent-label",
+            "board:open",
+            "--parent-label",
+            "team:core",
+            "--json",
+        ]
+    )
+
+    assert rc == 0
+    _, kwargs = mock_next.call_args
+    assert kwargs["parent_issue_number"] is None
+    assert kwargs["board_query"] == EpicBoardQuery(
+        any_parent=True,
+        parent_labels=("board:open", "team:core"),
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["mode"] == "preview"
+    assert payload["issue_number"] == 2389
+    assert payload["parent_issue_number"] == 2088
+    assert payload["base_ref"] == "parent/issue-2088"
+    assert payload["selection_reason"] == "priority=high"
+
+
+def test_next_any_parent_dry_run_returns_exit_23_when_no_eligible_task(
+    tmp_path, capsys, monkeypatch
+):
+    from unittest.mock import MagicMock
+
+    from orchestune.claim import cli as claim_cli_mod
+
+    empty_outcome = ClaimOutcome(
+        success=False,
+        issue_number=0,
+        failure=ClaimFailure(
+            reason=ClaimFailureReason.NO_ELIGIBLE_TASK,
+            message="No eligible queued task found.",
+        ),
+    )
+    mock_next = MagicMock(return_value=empty_outcome)
+    monkeypatch.setattr(claim_cli_mod, "_token_directory", lambda _s: tmp_path)
+    monkeypatch.setattr(claim_cli_mod, "claim_next_task", mock_next)
+
+    rc = claim_cli_mod.main(["--next", "--any-parent", "--json"])
+
+    assert rc == 23
+    assert mock_next.call_args.kwargs["apply"] is False
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is False
+    assert payload["exit_code"] == 23
+    assert payload["mode"] == "preview"
+    assert payload["issue_number"] is None
+    assert payload["parent_issue_number"] is None
+    assert payload["failure_reason"] == "no_eligible_task"

@@ -24,6 +24,12 @@ orchestune agent claim --apply 123
 | オプション | デフォルト値 | 説明 |
 | :--- | :--- | :--- |
 | `--apply` | 無効 | タスクを予約し、worktree と状態を更新する。 |
+| `--next` | 無効 | 着手可能な次の `status:queued` タスクを自動選定して取得する（Pull 型参加ワーカー向け）。 |
+| `-p` / `--parent-issue <番号>` | 現在の `parent/issue-<N>` ブランチから推定 | `--next` で対象にする親 EPIC Issue 番号を指定する。`--any-parent` とは併用不可。 |
+| `--any-parent` | 無効 | すべての open な EPIC Issue から着手可能な子タスクを横断発見する（`--next` が必須、`-p` と併用不可）。 |
+| `--parent-label <LABEL>` | なし | `--any-parent` の探索対象 EPIC をラベルで絞り込む（複数指定可・AND 条件、`--any-parent` が必須）。 |
+| `--json` | 無効 | 結果を単一の JSON オブジェクトとして標準出力へ出力する。 |
+| `--ttl <seconds>` | `14400` | リモート CAS リースの有効期限（正の整数秒）。エフェメラル VM の定期巡回では短め（例: `3600`）を推奨。 |
 | `--resume <claim_id>` | なし | 途中停止した既存の claim を、期待する世代と登録worktreeを照合して再開する。 |
 | `--adopt-pr <番号>` | なし | 検証済みの孤立 PR または duplicate-pr 通知の PR を `status:blocked-human-review` から claim する。`--resume`、`--amend-footprint` とは併用不可。 |
 | `--amend-footprint` | 無効 | 保持中の claim のファイル予約を拡張する。`--resume` とは併用不可。詳細は後述。 |
@@ -116,23 +122,37 @@ MCP の `--validate-request` は、`request_operation: replace`、置換元の i
 
 ### Pull 型参加ワーカー（`orchestune agent claim --next` と `orchestune-worker`）
 
-別マシン・別 clone・対話セッションから実行ワーカーとして参加する場合は、`orchestune agent claim --next` で次の着手可能タスクを取得できます。制御・統合側は単一所有者を維持したまま、タスク実行だけを複数マシンへ分散できます（Push / Pull ハイブリッド運用）。
+別マシン・別 clone・対話セッション・定期実行される Web AI（エフェメラル VM）から実行ワーカーとして参加する場合は、`orchestune agent claim --next` で次の着手可能タスクを取得できます。制御・統合側は単一所有者を維持したまま、タスク実行だけを複数マシンへ分散できます（Push / Pull ハイブリッド運用）。
 
 ```bash
-# プレビュー（候補・スキップ理由のみ確認し、状態やリースは変更しない）
+# 単一 EPIC を指定してプレビュー（候補・スキップ理由のみ確認し、状態やリースは変更しない）
 orchestune agent claim --next -p <parent_issue_number> --json
 
-# 次の着手可能タスクを取得し、リモート CAS リースと worktree を確保
+# 単一 EPIC から次の着手可能タスクを取得し、リモート CAS リースと worktree を確保
 orchestune agent claim --next -p <parent_issue_number> --apply --json
+
+# 全 open EPIC を横断する軽量 dry-run プリチェック（空振り時は Exit 23 で即終了）
+orchestune agent claim --next --any-parent --json
+
+# ラベルで EPIC を絞り込み、短め TTL（3600 秒）で自動巡回取得
+orchestune agent claim --next --any-parent --parent-label <label> --apply --ttl 3600 --json
 ```
+
+#### EPIC ボード自動発見（`--any-parent` / `--parent-label`）と空振りプリチェック
+
+- **`--any-parent`（`--next` 必須、`-p` 併用不可）**: リポジトリ内の open な `orchestune:epic` Issue を自動収集し、横断的に次の着手可能タスクを選定します。保留系ラベル（`status:blocked-human-review`、`status:external-lock`、`status:manual-merge-required`、`status:blocked`）が付いた EPIC や、未解決・取得不能な `blocked_by` 依存を持つ EPIC は **Fail-Closed で除外**されます。
+- **`--parent-label <LABEL>`（複数指定可、`--any-parent` 必須）**: 指定したすべてのラベルを持つ EPIC だけを対象に絞り込みます（AND 条件）。
+- **決定論的な横断ランキング**: 親 EPIC の優先度（`high` > `medium` > `low`）→ 親 Issue 番号 → 子タスクの優先度 → `risk: true` 優先 → `created_at` → 子 Issue 番号の順で 1 件を選定します。
+- **空振り時の軽量プリチェック**: 定期起動の先頭で `--apply` を付けずに `orchestune agent claim --next --any-parent --json` を実行し、終了コード `23`（`NO_ELIGIBLE_TASK`）が返った場合は worktree 作成や追加の調査を行わず即座に終了します。
+- **短め TTL と失効リース回収**: エフェメラル VM の定期セッションでは `--ttl 3600`（CLI 既定は `14400` 秒）を推奨します。セッション切断やタイムアウトでリースが失効した場合、制御側（`orchestune-dispatch --apply --integrate-only`）の GC が Fail-Closed で回収し、未マージの open PR がなければ `status:queued` へ自動復帰、open PR が残っていれば `--adopt-pr` 案内付きで `status:blocked-human-review` へ遷移します。
 
 主な終了コードは次のとおりです。
 
-- `0`: 選出成功。`issue_number` / `claim_id` / `branch` / `worktree_path` / `base_ref` が出力されます。該当 `worktree_path` へ移動して実装・CI・PR・レビューを進め、完了時は `orchestune agent complete --apply` で Outcome Record 投稿とリモートリース解放を行います。
-- `23` (`NO_ELIGIBLE_TASK`): 依存関係・3 層分散 Footprint 競合・既存リモートリース等により着手可能なタスクがない場合の正常終了です（`skips` にスキップ理由が含まれます）。
+- `0`: 選出成功。`issue_number` / `parent_issue_number` / `claim_id` / `branch` / `worktree_path` / `base_ref` が出力されます。該当 `worktree_path` へ移動して実装・CI・PR・レビューを進め、完了時は `orchestune agent complete --apply` で Outcome Record 投稿とリモートリース解放を行います。
+- `23` (`NO_ELIGIBLE_TASK`): 依存関係・3 層分散 Footprint 競合・既存リモートリース・対象 EPIC 不在等により着手可能なタスクがない場合の正常終了です（`skips` にスキップ理由が含まれます）。
 - `24` (`REMOTE_LEASE_CONFLICT`): 同一タスクのリモートリース取得で他者と競合した場合の安全停止です（手動でのラベル操作やリース削除は行いません）。
 
-参加マシン向けの薄いラッパースキルとして `skills/orchestune-worker/SKILL.md` が提供されており、制御側の親マシンが `orchestune-dispatch --apply --integrate-only -p <parent_issue_number>`（必要に応じて `--loop` を併用）で統合と GC に専念する構成と組み合わせて運用できます。
+参加マシン向けの薄いラッパースキルとして `skills/orchestune-worker/SKILL.md` が提供されており、制御側の親マシンが `orchestune-dispatch --apply --integrate-only -p <parent_issue_number>`（必要に応じて `--loop` を併用）で統合と GC に専念する構成と組み合わせて運用できます。Web AI 定期タスクの 3 ステップ導入手順は [Operator Guide](../operator-guide.md) を参照してください。
 
 ---
 
