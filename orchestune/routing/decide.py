@@ -154,6 +154,17 @@ def _check_scope_conflict(
     request: RouteRequest, obs: RouteObservation
 ) -> RouteDecision | None:
     if request.intent == "trial":
+        if request.constraints.no_changes:
+            return _stop_confirm(
+                request,
+                obs,
+                route="clarify_conflict",
+                reason="Explicit no-changes constraint conflicts with running a local trial, which writes local trial state and workspace files.",
+                evidence=("constraint:no_changes", "requested_intent:trial"),
+                missing=("clarified_scope",),
+                action_id="ask_clarification",
+                description="Clarify whether the user wants a read-only explanation or to start a local trial.",
+            )
         return _route_trial(request, obs)
     if (
         request.constraints.no_changes

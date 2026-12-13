@@ -319,3 +319,17 @@ class TestSafetyGuardsAndPrecedence:
         )
         assert dec.route == expected_route
         assert dec.requires_confirmation is expected_confirm
+
+
+def test_trial_with_no_changes_constraint_stops_for_clarification() -> None:
+    req = RouteRequest(
+        intent="trial",
+        constraints=RouteConstraints(no_changes=True),
+    )
+    decision = decide_route(
+        req, _obs(target=_target(issue=None, repo=None, local_repo=None))
+    )
+    assert decision.route == "clarify_conflict"
+    assert decision.requires_confirmation is True
+    assert "constraint:no_changes" in decision.evidence
+    assert "requested_intent:trial" in decision.evidence
