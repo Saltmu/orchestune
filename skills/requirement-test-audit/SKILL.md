@@ -3,9 +3,9 @@ name: requirement-test-audit
 description: Audit whether requirements are actually asserted by tests, using atomization, Gemini Decision 1 scoring, band triage, blind test regeneration, and reverse tracing. Report gaps on demand; never auto-file.
 ---
 
-# Blind-Match Audit （盲検照合監査）
+# Blind-Match Audit
 
-The Blind-Match Audit （盲検照合監査） checks, from the requirement side, whether tests assert what
+The Blind-Match Audit checks, from the requirement side, whether tests assert what
 the specification says. It complements mutation testing: mutation asks
 "would tests notice a behavior change in covered code", this audit asks
 "is each specified behavior asserted at all, and is each asserted behavior
