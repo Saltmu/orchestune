@@ -448,6 +448,8 @@ def test_nightly_fault_injection_workflow_contract():
     triggers = workflow.get("on") if "on" in workflow else workflow[True]
     assert "schedule" in triggers
     assert "workflow_dispatch" in triggers
+    # #2471: keep the cron minute off the hour (schedule delay experiment).
+    assert triggers["schedule"][0]["cron"].split()[0] != "0"
 
     jobs = workflow["jobs"]
     assert len(jobs) == 1
@@ -476,6 +478,8 @@ def test_nightly_mutation_workflow_contract():
     triggers = workflow.get("on") if "on" in workflow else workflow[True]
     assert "schedule" in triggers
     assert "workflow_dispatch" in triggers
+    # #2471: keep the cron minute off the hour (schedule delay experiment).
+    assert triggers["schedule"][0]["cron"].split()[0] != "0"
     # Report-only: never a PR gate.
     assert "pull_request" not in triggers
     assert "push" not in triggers
