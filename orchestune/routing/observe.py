@@ -25,7 +25,7 @@ from orchestune.forge import (
 )
 from orchestune.infra.process_utils import is_process_alive
 from orchestune.installer.workflow_detection import detect_project_workflow
-from orchestune.issue_parsing import is_epic_issue
+from orchestune.issue_parsing import find_children_by_parent, is_epic_issue
 from orchestune.labels import StatusLabel
 from orchestune.ledger.run_state import ActiveWorktree, load_run_state_readonly
 from orchestune.local_trial import contracts as local_trial_contracts
@@ -75,7 +75,7 @@ def _resolve_capabilities(
     rec = (
         bool(
             getattr(recovery_contracts, "RECOVERY_PLAN_SUPPORTED", False)
-            or importlib.util.find_spec("orchestune.recovery.plan") is not None
+            or importlib.util.find_spec("orchestune.recovery.plan_service") is not None
         )
         if recovery_plan_supported is None
         else recovery_plan_supported
@@ -108,23 +108,31 @@ def _observe_workflow(
     )
 
 
-def _detect_parent_epic(issue: IssueRecord, forge: Any) -> tuple[bool, tuple[str, ...]]:
+def _detect_parent_epic(
+    issue: IssueRecord, forge: Any
+) -> tuple[bool, tuple[str, ...], str | None]:
     evidence: list[str] = []
     if is_epic_issue(issue):
         evidence.append("parent_marker_and_epic_title")
     try:
-        sub_issues = forge.list_sub_issues(issue.number)
+        discovery = find_children_by_parent(forge, issue.number)
     except (
         RelationshipUnavailableError,
         ForgeGraphQLUnavailableError,
         ForgeError,
         subprocess.SubprocessError,
         OSError,
-    ):
-        sub_issues = []
-    if sub_issues:
-        evidence.append(f"sub_issues:{len(sub_issues)}")
-    return bool(evidence), tuple(evidence)
+    ) as error:
+        if evidence:
+            return True, tuple(evidence), None
+        return (
+            False,
+            (),
+            f"failed to observe parent/sub-issue relationships for #{issue.number}: {error}",
+        )
+    if discovery.issues:
+        evidence.append(f"sub_issues:{len(discovery.issues)}")
+    return bool(evidence), tuple(evidence), None
 
 
 def _validate_session_dir(
@@ -343,7 +351,11 @@ def _observe_issue_state(
             auth_ok=True,
             issue_fetch_error=f"Issue #{target.issue} not found",
         )
-    is_parent, parent_ev = _detect_parent_epic(issue, active_forge)
+    is_parent, parent_ev, parent_err = _detect_parent_epic(issue, active_forge)
+    if parent_err is not None:
+        return _base_observation(
+            target, wf, caps, auth_ok=True, issue_fetch_error=parent_err
+        )
     claim = _observe_claim(cwd, target, issue, request.session_dir)
     return _build_full_observation(target, issue, is_parent, parent_ev, claim, wf, caps)
 

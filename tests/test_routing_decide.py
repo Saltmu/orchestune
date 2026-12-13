@@ -175,6 +175,7 @@ class TestUsageExamplesMatrix:
             "recover",
             "--issue",
             "123",
+            "--plan",
             "--json",
         )
 

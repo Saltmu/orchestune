@@ -22,8 +22,10 @@ Create the draft in the repository-local, Git-ignored directory
 `.orchestune/tmp/decomposition-<issue-or-task>-<UTC timestamp>-<random>/`
 via `orchestune agent scratch create decomposition <issue-or-task>`, using
 UTC `YYYYMMDDTHHMMSSZ` and a UUID or equivalent unpredictable `<random>` value.
-Before creating that directory or draft, `orchestune agent scratch create`
-verifies `.orchestune/tmp/` is ignored in `.gitignore` and guides the user if missing.
+Before creating that directory or draft, ensure `.orchestune/tmp/` is ignored in
+`.gitignore` (or verified via `git check-ignore -q .orchestune/tmp/orchestune-probe`);
+`orchestune agent scratch create` verifies this read-only check automatically and
+guides the user if missing.
 
 Use `decomposition-plan.md` inside that session directory and reuse its explicit
 path (`<plan-path>`) for every DAG, provision, restore, and replan command.

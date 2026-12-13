@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from orchestune.claim.workspace import resolve_claim_workspace
+from orchestune.forge import ForgeGraphQLUnavailableError
 from orchestune.issue_parsing import PARENT_MARKER
 from orchestune.models import IssueRecord
 from orchestune.routing.contracts import RouteRequest
@@ -25,9 +26,13 @@ class _ReadOnlyFakeForge:
         self,
         issues: dict[int, IssueRecord],
         sub_issues: dict[int, list[IssueRecord]] | None = None,
+        metadata_children: dict[int, list[IssueRecord]] | None = None,
+        sub_issue_error: Exception | None = None,
     ) -> None:
         self.issues = issues
         self.sub_issues = sub_issues or {}
+        self.metadata_children = metadata_children or {}
+        self.sub_issue_error = sub_issue_error
         self.calls: list[str] = []
 
     def check_auth(self) -> None:
@@ -39,7 +44,13 @@ class _ReadOnlyFakeForge:
 
     def list_sub_issues(self, number: int) -> list[IssueRecord]:
         self.calls.append(f"list_sub_issues:{number}")
+        if self.sub_issue_error is not None:
+            raise self.sub_issue_error
         return self.sub_issues.get(number, [])
+
+    def find_issues_by_parent_metadata(self, number: int) -> list[IssueRecord]:
+        self.calls.append(f"find_issues_by_parent_metadata:{number}")
+        return self.metadata_children.get(number, [])
 
     def __getattr__(self, name: str) -> Any:
         raise AssertionError(f"Unexpected mutating or unknown forge call: {name}")
@@ -97,7 +108,12 @@ def test_observe_has_zero_local_or_github_mutations(tmp_path: Path) -> None:
     assert obs.claim_state == "none"
     assert not (repo / "run_state.json").exists()
     assert set(forge.calls).issubset(
-        {"check_auth", "get_issue:10", "list_sub_issues:10"}
+        {
+            "check_auth",
+            "get_issue:10",
+            "list_sub_issues:10",
+            "find_issues_by_parent_metadata:10",
+        }
     )
 
 
@@ -227,3 +243,104 @@ def test_handed_off_claim_blocks_reimplementation_and_isolates_repos(
         forge=forge,
     )
     assert obs_b.claim_state == "none"
+
+
+def test_detects_parent_via_metadata_linked_children_without_epic_marker(
+    tmp_path: Path,
+) -> None:
+    repo = _init_git_repo(tmp_path / "repo", "acme/alpha")
+    child_body = "```yaml\nparent_issue_number: 31\n```\n"
+    forge = _ReadOnlyFakeForge(
+        issues={
+            31: IssueRecord(
+                number=31,
+                title="Umbrella task without EPIC tag",
+                body="No marker",
+                labels=(),
+                state="OPEN",
+                created_at="2026-01-01T00:00:00Z",
+            )
+        },
+        metadata_children={
+            31: [
+                IssueRecord(
+                    number=32,
+                    title="Metadata-linked child",
+                    body=child_body,
+                    labels=(),
+                    state="OPEN",
+                    created_at="2026-01-01T00:00:00Z",
+                )
+            ]
+        },
+    )
+    obs = observe_route_state(
+        RouteRequest(intent="implement", issue_ref="#31", cwd=repo),
+        forge=forge,
+    )
+    assert obs.is_parent_epic is True
+    assert "sub_issues:1" in obs.parent_evidence
+    assert (
+        decide_route(RouteRequest(intent="implement", issue=31), obs).route
+        == "delegate_worker_pull"
+    )
+
+
+def test_stops_routing_when_parent_relationship_observation_fails(
+    tmp_path: Path,
+) -> None:
+    repo = _init_git_repo(tmp_path / "repo", "acme/alpha")
+    forge = _ReadOnlyFakeForge(
+        issues={
+            41: IssueRecord(
+                number=41,
+                title="Ambiguous issue",
+                body="No marker",
+                labels=(),
+                state="OPEN",
+                created_at="2026-01-01T00:00:00Z",
+            )
+        },
+        sub_issue_error=ForgeGraphQLUnavailableError("GraphQL rate limit"),
+    )
+    obs = observe_route_state(
+        RouteRequest(intent="implement", issue_ref="#41", cwd=repo),
+        forge=forge,
+    )
+    assert obs.issue_fetch_error is not None
+    decision = decide_route(RouteRequest(intent="implement", issue=41), obs)
+    assert decision.route == "stop_observation_failed"
+    assert decision.requires_confirmation is True
+
+
+def test_default_capability_detection_finds_installed_recovery_plan(
+    tmp_path: Path,
+) -> None:
+    repo = _init_git_repo(tmp_path / "repo", "acme/alpha")
+    forge = _ReadOnlyFakeForge(
+        issues={
+            51: IssueRecord(
+                number=51,
+                title="Stopped task",
+                body="",
+                labels=("status:blocked",),
+                state="OPEN",
+                created_at="2026-01-01T00:00:00Z",
+            )
+        }
+    )
+    obs = observe_route_state(
+        RouteRequest(intent="resume", issue_ref="#51", cwd=repo),
+        forge=forge,
+    )
+    assert obs.recovery_plan_supported is True
+    decision = decide_route(RouteRequest(intent="resume", issue=51), obs)
+    assert decision.route == "recovery_plan_preview"
+    assert decision.next_action.argv == (
+        "orchestune",
+        "recover",
+        "--issue",
+        "51",
+        "--plan",
+        "--json",
+    )

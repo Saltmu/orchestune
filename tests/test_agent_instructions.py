@@ -147,9 +147,9 @@ def test_workflow_skills_use_unique_scratch_paths_instead_of_fixed_tmp_files():
 
 
 def test_orchestune_skill_verifies_target_ignore_before_writing_plan():
-    instructions = (REPOSITORY_ROOT / "skills" / "orchestune" / "SKILL.md").read_text(
-        encoding="utf-8"
-    )
+    instructions = (
+        REPOSITORY_ROOT / "skills" / "orchestune" / "references" / "decomposition.md"
+    ).read_text(encoding="utf-8")
 
     assert "git check-ignore" in instructions
     assert ".gitignore" in instructions

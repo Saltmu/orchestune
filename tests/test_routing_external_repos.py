@@ -31,6 +31,9 @@ class _ReadOnlyForge:
     def list_sub_issues(self, number: int) -> list[IssueRecord]:
         return []
 
+    def find_issues_by_parent_metadata(self, number: int) -> list[IssueRecord]:
+        return []
+
     def __getattr__(self, name: str) -> Any:
         raise AssertionError(f"Mutating forge call forbidden during routing: {name}")
 

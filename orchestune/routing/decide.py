@@ -388,6 +388,11 @@ def _route_stopped_claim(request: RouteRequest, obs: RouteObservation) -> RouteD
         else ("orchestune", "status", "--detail")
     )
     if obs.recovery_plan_supported:
+        plan_argv = (
+            ("orchestune", "recover", "--issue", str(issue_num), "--plan", "--json")
+            if issue_num is not None
+            else ("orchestune", "status", "--detail")
+        )
         return _stop_confirm(
             request,
             obs,
@@ -400,7 +405,7 @@ def _route_stopped_claim(request: RouteRequest, obs: RouteObservation) -> RouteD
             ),
             missing=(),
             action_id="preview_recovery_plan",
-            argv=argv,
+            argv=plan_argv,
             description="Show the recovery plan preview and confirm target and operations before applying.",
         )
     return _stop_confirm(
