@@ -1,1 +1,1106 @@
-{"cases":[{"atoms":[{"expected":{"negative":"low","positive":"high"},"id":"I2435-1","source":"issue acceptance criteria, written before the fix","text":"When a merged child PR branch has been deleted, review evidence is verified against the child HEAD sha, not the merge commit oid, so no sha_mismatch stop occurs."},{"expected":{"negative":"high","positive":"high"},"id":"I2435-2","source":"issue acceptance criteria, written before the fix; negative control already tested before the fix","text":"If the child HEAD in the outcome record is swapped for a different sha, verification still fails with sha_mismatch."},{"expected":{"negative":"low","positive":"high"},"id":"I2435-3","source":"issue acceptance criteria, written before the fix","text":"After a restart with no stored proof resolution, the merged child PR is re-queried to recover the expected head sha."}],"issue":2435,"negative_commit":"b341c9d1452e93aa84b0c7cfb2aeba8be66ebd24","negative_files":["tests/integrator/test_final_acceptance_review.py","tests/test_integrator_review_gate.py"],"positive_commit":"7352b984849e06d0016829bef471c904175a27fa","positive_files":["tests/integrator/test_final_acceptance_review.py","tests/test_integrator_review_gate.py","tests/integrator/test_merged_child_review_sha.py"],"pr":2437},{"atoms":[{"expected":{"negative":"low","positive":"high"},"id":"I2436-1","source":"issue acceptance criteria, written before the fix","text":"On resume at or after the CI verification phase deadline with remote CI evidence, the target HEAD CI result is queried once and a SUCCESS proceeds to passed instead of ci_verification_timeout."},{"expected":{"negative":"low","positive":"high"},"id":"I2436-2","source":"issue acceptance criteria, written before the fix","text":"With local CI evidence, no new CI run is started after the phase deadline; it escalates as ci_verification_timeout without querying."},{"expected":{"negative":"low","positive":"high"},"id":"I2436-3","source":"issue acceptance criteria, written before the fix","text":"If the overall attempt deadline is reached during the CI query, the success evidence is not saved and it escalates as attempt_timeout."}],"issue":2436,"negative_commit":"b341c9d1452e93aa84b0c7cfb2aeba8be66ebd24","negative_files":["tests/dispatch/test_postcycle_semantic_review.py"],"positive_commit":"c39aa9b669811749ce24dad0632be66d2062e96c","positive_files":["tests/dispatch/test_postcycle_semantic_review.py","tests/dispatch/test_postcycle_ci_observe_timeout.py"],"pr":2438},{"atoms":[{"expected":{"negative":"low","positive":"high"},"id":"I2434-1","source":"issue acceptance criteria, written before the fix","text":"An unverified SKIPPED_BY_HUMAN state with pending CI past the overall attempt deadline escalates as attempt_timeout without querying CI."},{"expected":{"negative":"low","positive":"high"},"id":"I2434-2","source":"issue acceptance criteria, written before the fix","text":"Re-reading the same human override after a skip escalation does not re-enter SKIPPED_BY_HUMAN; only an explicit retry with a new request id resumes."},{"expected":{"negative":"low","positive":"high"},"id":"I2434-3","source":"issue acceptance criteria, written before the fix","text":"A CI FAILURE observed in the same cycle as the initial human override escalates as ci_failed instead of being overwritten by the approval."}],"issue":2434,"negative_commit":"7c8c6294c07463f1d8cfc7fd327baf60d2b49c1c","negative_files":["tests/review/test_semantic_gate_skip_ci.py","tests/dispatch/test_postcycle_ci_observe_timeout.py"],"positive_commit":"7241020e7dfa6ebcfb44b4a1a73326bd009ad08a","positive_files":["tests/review/test_semantic_gate_skip_ci.py","tests/dispatch/test_postcycle_ci_observe_timeout.py"],"pr":2439}],"schema_version":1}
+{
+  "cases": [
+    {
+      "atoms": [
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I2435-1",
+          "source": "issue acceptance criteria, written before the fix",
+          "text": "When a merged child PR branch has been deleted, review evidence is verified against the child HEAD sha, not the merge commit oid, so no sha_mismatch stop occurs."
+        },
+        {
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          },
+          "id": "I2435-2",
+          "source": "issue acceptance criteria, written before the fix; negative control already tested before the fix",
+          "text": "If the child HEAD in the outcome record is swapped for a different sha, verification still fails with sha_mismatch."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I2435-3",
+          "source": "issue acceptance criteria, written before the fix",
+          "text": "After a restart with no stored proof resolution, the merged child PR is re-queried to recover the expected head sha."
+        }
+      ],
+      "issue": 2435,
+      "negative_commit": "b341c9d1452e93aa84b0c7cfb2aeba8be66ebd24",
+      "negative_files": [
+        "tests/integrator/test_final_acceptance_review.py",
+        "tests/test_integrator_review_gate.py"
+      ],
+      "positive_commit": "7352b984849e06d0016829bef471c904175a27fa",
+      "positive_files": [
+        "tests/integrator/test_final_acceptance_review.py",
+        "tests/test_integrator_review_gate.py",
+        "tests/integrator/test_merged_child_review_sha.py"
+      ],
+      "pr": 2437
+    },
+    {
+      "atoms": [
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I2436-1",
+          "source": "issue acceptance criteria, written before the fix",
+          "text": "On resume at or after the CI verification phase deadline with remote CI evidence, the target HEAD CI result is queried once and a SUCCESS proceeds to passed instead of ci_verification_timeout."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I2436-2",
+          "source": "issue acceptance criteria, written before the fix",
+          "text": "With local CI evidence, no new CI run is started after the phase deadline; it escalates as ci_verification_timeout without querying."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I2436-3",
+          "source": "issue acceptance criteria, written before the fix",
+          "text": "If the overall attempt deadline is reached during the CI query, the success evidence is not saved and it escalates as attempt_timeout."
+        }
+      ],
+      "issue": 2436,
+      "negative_commit": "b341c9d1452e93aa84b0c7cfb2aeba8be66ebd24",
+      "negative_files": [
+        "tests/dispatch/test_postcycle_semantic_review.py"
+      ],
+      "positive_commit": "c39aa9b669811749ce24dad0632be66d2062e96c",
+      "positive_files": [
+        "tests/dispatch/test_postcycle_semantic_review.py",
+        "tests/dispatch/test_postcycle_ci_observe_timeout.py"
+      ],
+      "pr": 2438
+    },
+    {
+      "atoms": [
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I2434-1",
+          "source": "issue acceptance criteria, written before the fix",
+          "text": "An unverified SKIPPED_BY_HUMAN state with pending CI past the overall attempt deadline escalates as attempt_timeout without querying CI."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I2434-2",
+          "source": "issue acceptance criteria, written before the fix",
+          "text": "Re-reading the same human override after a skip escalation does not re-enter SKIPPED_BY_HUMAN; only an explicit retry with a new request id resumes."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I2434-3",
+          "source": "issue acceptance criteria, written before the fix",
+          "text": "A CI FAILURE observed in the same cycle as the initial human override escalates as ci_failed instead of being overwritten by the approval."
+        }
+      ],
+      "issue": 2434,
+      "negative_commit": "7c8c6294c07463f1d8cfc7fd327baf60d2b49c1c",
+      "negative_files": [
+        "tests/review/test_semantic_gate_skip_ci.py",
+        "tests/dispatch/test_postcycle_ci_observe_timeout.py"
+      ],
+      "positive_commit": "7241020e7dfa6ebcfb44b4a1a73326bd009ad08a",
+      "positive_files": [
+        "tests/review/test_semantic_gate_skip_ci.py",
+        "tests/dispatch/test_postcycle_ci_observe_timeout.py"
+      ],
+      "pr": 2439
+    },
+    {
+      "issue": 2381,
+      "pr": 2383,
+      "negative_commit": "fca8610a27584ce1d49fa4005ac7e8e177364e06",
+      "positive_commit": "31ac60313db927d3c9e40ac16b9199486f708a36",
+      "negative_files": [
+        "tests/test_recovery_diagnose.py"
+      ],
+      "positive_files": [
+        "tests/test_recovery_diagnose.py"
+      ],
+      "atoms": [
+        {
+          "id": "I2381-1",
+          "text": "With explicit confirmation that external execution has stopped, a handed-off merge-unverified reservation for a closed, status:done issue whose worktree is absent is released instead of remaining wedged.",
+          "source": "issue reproduction and expected-behavior proposal (option 1), written before the fix; no formal acceptance criteria",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2381-2",
+          "text": "Without explicit confirmation that external execution has stopped, a handed-off merge-unverified reservation for a closed, status:done issue whose worktree is absent is not released; confirmation is requested first.",
+          "source": "issue reproduction and expected-behavior proposal (option 1), written before the fix; no formal acceptance criteria",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2381-3",
+          "text": "Even with explicit confirmation, release of a handed-off merge-unverified reservation is refused when the issue is not terminal (open with no status:done label).",
+          "source": "issue reproduction and expected-behavior proposal (option 1), written before the fix; no formal acceptance criteria",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2381-4",
+          "text": "Even with explicit confirmation, release of a handed-off merge-unverified reservation for a terminal issue is refused while its worktree still exists.",
+          "source": "issue reproduction and expected-behavior proposal (option 1), written before the fix; no formal acceptance criteria",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 2166,
+      "pr": 2167,
+      "negative_commit": "9572bb5b1d304c994e01049467a80a722f81988b",
+      "positive_commit": "bba987e87044124689f09dae3d661331764b3b6a",
+      "negative_files": [
+        "tests/test_dispatch_gc_external_execution.py"
+      ],
+      "positive_files": [
+        "tests/test_dispatch_gc_external_execution.py"
+      ],
+      "atoms": [
+        {
+          "id": "I2166-1",
+          "text": "When an issue already has status:done and its external execution stop is unconfirmed, status:blocked-human-review is not added and no status label is removed.",
+          "source": "issue reproduction and expected behavior, written before the fix; no formal acceptance criteria",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2166-2",
+          "text": "When a stale external entry for a status:done issue cannot be confirmed stopped, the entry is held without adding status:blocked-human-review.",
+          "source": "issue reproduction and expected behavior, written before the fix; no formal acceptance criteria",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2166-3",
+          "text": "When a timed-out external entry for a status:done issue cannot be confirmed stopped, the entry is held without adding status:blocked-human-review.",
+          "source": "issue reproduction and expected behavior, written before the fix; no formal acceptance criteria",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2166-4",
+          "text": "When an issue is still in progress (not status:done) and its external execution stop is unconfirmed, status:blocked-human-review is still added.",
+          "source": "issue reproduction and expected behavior, written before the fix; no formal acceptance criteria; negative control already tested before the fix",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 1705,
+      "pr": 1716,
+      "negative_commit": "88de451e02a1167011344dd722366f4c412a682c",
+      "positive_commit": "64d485a3147c073b97295c0460a496a8cc0af621",
+      "negative_files": [
+        "tests/test_claim_adopt_pr.py"
+      ],
+      "positive_files": [
+        "tests/test_claim_adopt_pr.py"
+      ],
+      "atoms": [
+        {
+          "id": "I1705-1",
+          "text": "With a trusted latest duplicate-pr notice, a unique canonical PR, no competing active claim, and no orphan receipt, previewing adoption (--no-apply) succeeds without changing the ledger, labels, or worktree.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1705-2",
+          "text": "When adoption of a duplicate-pr PR is interrupted during worktree creation, resuming the claim succeeds without requiring an orphan receipt.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1705-3",
+          "text": "After a duplicate-pr PR is adopted, the claim records the adopted PR number and its HEAD sha.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1705-4",
+          "text": "Adoption evidence is rejected when the escalation notice author is untrusted or a newer different-reason notice follows the escalation marker, instead of accepting the older marker.",
+          "source": "issue acceptance criteria, written before the fix; negative control already tested before the fix",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 1649,
+      "pr": 1660,
+      "negative_commit": "48b0760ccf535ca52c8fba26846c53992a2d7d3c",
+      "positive_commit": "9b8806397d830e0b6ea8009d5a722cc89a7c282c",
+      "negative_files": [
+        "tests/test_claim_service_edge_cases.py",
+        "tests/test_claim_workspace.py"
+      ],
+      "positive_files": [
+        "tests/test_claim_service_edge_cases.py",
+        "tests/test_claim_workspace.py"
+      ],
+      "atoms": [
+        {
+          "id": "I1649-1",
+          "text": "Recorded and current repository identities that denote the same Windows path but differ only in backslash versus forward-slash separators, mixed separators, UNC form, or drive-letter case are treated as the same repository.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1649-2",
+          "text": "On Windows, resuming a claim whose recorded repository identity uses backslash separators succeeds in a dry run instead of failing with a repository identity mismatch.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1649-3",
+          "text": "Resuming a claim whose recorded repository identity denotes a genuinely different repository is still rejected as a repository identity mismatch.",
+          "source": "issue acceptance criteria, written before the fix; negative control already tested before the fix",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1649-4",
+          "text": "Non-Windows repository identities are preserved unchanged: a POSIX path containing a backslash, an unverified-recovery marker, and an owner/repo identifier are not rewritten, and an absent identity stays absent.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 1299,
+      "pr": 1312,
+      "negative_commit": "e3105be2db7ab93b475348c196f688e4f800d38d",
+      "positive_commit": "4ef61d98315b1baa5f8119d59fa50d468309c2a2",
+      "negative_files": [
+        "tests/test_integrator_tasks.py",
+        "tests/test_status_events_review_pending.py"
+      ],
+      "positive_files": [
+        "tests/test_integrator_tasks.py",
+        "tests/test_not_needed_ledger_loss_guard.py",
+        "tests/test_not_needed_review_guard.py",
+        "tests/test_status_events_review_pending.py"
+      ],
+      "atoms": [
+        {
+          "id": "I1299-1",
+          "text": "When a status:not-needed completion requires independent review and the local ledger is lost while review is still pending, a dependent issue remains waiting and the completion is not treated as done.",
+          "source": "issue acceptance criteria and design direction, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1299-2",
+          "text": "A local-execution status:not-needed completion is exempt from the review hold and is treated as done without a pending-review hold.",
+          "source": "issue acceptance criteria and design direction, written before the fix; exemption maintained from before the fix and already tested before the fix",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1299-3",
+          "text": "When independent review passes, the pending-review hold is removed only after the safe terminal transition, so the completion remains done after the local ledger is lost.",
+          "source": "issue acceptance criteria and design direction, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1299-4",
+          "text": "A status:done subject still carrying the pending-review hold is not an integration candidate and is reported as not integrated because of that hold.",
+          "source": "issue acceptance criteria and design direction, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "atoms": [
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1283-1",
+          "source": "issue acceptance criteria, written before the fix; batch2 pairing corrected from PR #1284 (fix for #1267) to closing PR #1308",
+          "text": "When a blocked issue whose dependencies are complete has its own unreleased completion reservation, a dry run does not preview its promotion."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1283-2",
+          "source": "issue acceptance criteria, written before the fix; batch2 pairing corrected from PR #1284 (fix for #1267) to closing PR #1308",
+          "text": "When an intermediate issue in a dependency chain has its own unreleased completion reservation, a dry run does not preview that intermediate issue's promotion."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1283-3",
+          "source": "issue acceptance criteria, written before the fix; batch2 pairing corrected from PR #1284 (fix for #1267) to closing PR #1308",
+          "text": "When the promotion candidate's own completion reservation is in an invalid stage, a dry run does not preview its promotion."
+        },
+        {
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          },
+          "id": "I1283-4",
+          "source": "issue acceptance criteria, written before the fix; negative control, behaviour already present before the fix; batch2 pairing corrected from PR #1284 (fix for #1267) to closing PR #1308",
+          "text": "When the promotion candidate has no completion reservation of its own, or only an unrelated issue has one, the dry-run promotion preview is still reported."
+        }
+      ],
+      "issue": 1283,
+      "negative_commit": "bc47a3ba68fac1cf97fd274aca4f6a69d51d2dfc",
+      "negative_files": [
+        "tests/test_dependency_liveness_stateful.py",
+        "tests/test_dispatch_status_repair_dependencies.py"
+      ],
+      "positive_commit": "f7c02fba256464b190a0265ee50c1a4a72f5c9bd",
+      "positive_files": [
+        "tests/test_dependency_liveness_stateful.py",
+        "tests/test_dispatch_status_repair_dependencies.py"
+      ],
+      "pr": 1308
+    },
+    {
+      "atoms": [
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1272-1",
+          "source": "issue acceptance criteria, written before the fix",
+          "text": "While the Codex tracker comment shows the Code Review row as Running, online waiting does not finish; it acquires the review only after the tracker completes and real review content arrives."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1272-2",
+          "source": "issue acceptance criteria, written before the fix",
+          "text": "When partial inline findings and a partial review appear while the current tracker still shows Running, the review is reported as in progress rather than complete."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1272-3",
+          "source": "issue acceptance criteria, written before the fix",
+          "text": "When only a Completed tracker table and its explanatory section are present, offline state is unavailable (exit 30) and no review body is produced from the tracker."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1272-4",
+          "source": "issue acceptance criteria, written before the fix",
+          "text": "When a Completed tracker is followed by a real review in the same round, that real review body is acquired (exit 0) and the tracker itself is not among the review items."
+        }
+      ],
+      "issue": 1272,
+      "negative_commit": "27cd2a071b5b253089b21c4e7a33ed74efea7380",
+      "negative_files": [
+        "tests/test_review_acquisition.py",
+        "tests/test_review_offline.py"
+      ],
+      "positive_commit": "7924affe49e6b93c8355660c2af568b9969dce50",
+      "positive_files": [
+        "tests/test_review_acquisition.py",
+        "tests/test_review_offline.py",
+        "tests/test_review_progress_tracker.py"
+      ],
+      "pr": 1289
+    },
+    {
+      "atoms": [
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1269-1",
+          "source": "issue acceptance criteria, written before the fix; batch2 pairing corrected from PR #1273 (test harness for #1265) to closing PR #1290",
+          "text": "When a dependency is locally finalized as not-needed from an outcome record alone, it is closed as not planned with the status:not-needed label added before its in-progress status is removed."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1269-2",
+          "source": "issue acceptance criteria, written before the fix; batch2 pairing corrected from PR #1273 (test harness for #1265) to closing PR #1290",
+          "text": "When a dependency is finalized as not-needed from an outcome record alone, a blocked dependent is promoted in the same cycle."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1269-3",
+          "source": "issue acceptance criteria, written before the fix; batch2 pairing corrected from PR #1273 (test harness for #1265) to closing PR #1290",
+          "text": "A locally finalized not-needed completion is confirmed to the current cycle only after the run state has been saved successfully."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1269-4",
+          "source": "issue acceptance criteria, written before the fix; batch2 pairing corrected from PR #1273 (test harness for #1265) to closing PR #1290",
+          "text": "When saving the run state fails during not-needed finalization, the dependent is not promoted in that cycle, the active entry is retained, and a retry cycle promotes the dependent."
+        }
+      ],
+      "issue": 1269,
+      "negative_commit": "7924affe49e6b93c8355660c2af568b9969dce50",
+      "negative_files": [
+        "tests/test_dependency_liveness_stateful.py",
+        "tests/test_dispatch_cycle_completion_receipts.py",
+        "tests/test_dispatch_gc_completion_worktree.py"
+      ],
+      "positive_commit": "aa28f42bcf38490ca818550d67c97a5b08ba19be",
+      "positive_files": [
+        "tests/test_dependency_liveness_stateful.py",
+        "tests/test_dispatch_cycle_completion_receipts.py",
+        "tests/test_dispatch_gc_completion_worktree.py"
+      ],
+      "pr": 1290
+    },
+    {
+      "atoms": [
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1251-1",
+          "source": "issue expected behaviour and test plan, written before the fix",
+          "text": "When a done task depends on an open task in blocked-human-review state, integration ordering still respects dependencies among the done tasks instead of falling back to load order."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1251-2",
+          "source": "issue expected behaviour and test plan, written before the fix",
+          "text": "When a done task depends on an open task in manual-merge-required state, integration ordering still respects dependencies among the done tasks instead of falling back to load order."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1251-3",
+          "source": "issue expected behaviour and proposed fix, written before the fix",
+          "text": "When a done task depends on a closed not-needed task, integration ordering still respects dependencies among the done tasks, and the not-needed task is not itself returned as a task to merge."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1251-4",
+          "source": "issue expected behaviour and test plan, written before the fix",
+          "text": "When a dependency reference points to no known task, that single unknown reference is ignored with a warning naming it, and the remaining tasks keep their dependency order."
+        }
+      ],
+      "issue": 1251,
+      "negative_commit": "f28fb91e0769b2c50338693377782d9be4b7123d",
+      "negative_files": [
+        "tests/test_integrator_tasks.py"
+      ],
+      "positive_commit": "48890f4a779c0d82c93dcdb9479c3e2911b4506d",
+      "positive_files": [
+        "tests/test_integrator_tasks.py"
+      ],
+      "pr": 1262
+    },
+    {
+      "atoms": [
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1032-1",
+          "source": "issue acceptance criteria, written before the fix",
+          "text": "When a plan lists subtasks at zero indentation under the subtasks key, issue numbers are written back for every subtask and following plan fields are retained."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1032-2",
+          "source": "issue acceptance criteria, written before the fix",
+          "text": "A restored plan file can be used as-is for issue-number write-back without manual re-indentation."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1032-3",
+          "source": "issue acceptance criteria, written before the fix",
+          "text": "Replan apply succeeds on a plan whose subtasks are listed at zero indentation, creating the replacement issues and writing their numbers back."
+        },
+        {
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          },
+          "id": "I1032-4",
+          "source": "issue acceptance criteria, written before the fix",
+          "text": "When a subtask in the plan cannot be resolved for write-back, provisioning fails before creating any issues, so no partial application occurs."
+        }
+      ],
+      "issue": 1032,
+      "negative_commit": "886337eec6cd3b3b777b1922284adc77ac14069d",
+      "negative_files": [
+        "tests/test_plan_persistence.py",
+        "tests/test_plan_writer.py",
+        "tests/test_provisioning_flow.py",
+        "tests/test_replan_apply.py"
+      ],
+      "positive_commit": "5e5bb81a095362480d86e40d23b3994ee333e104",
+      "positive_files": [
+        "tests/test_plan_persistence.py",
+        "tests/test_plan_writer.py",
+        "tests/test_provisioning_flow.py",
+        "tests/test_replan_apply.py"
+      ],
+      "pr": 1036
+    },
+    {
+      "issue": 1014,
+      "pr": 1017,
+      "negative_commit": "082159a6ac72feccb95bf5bc162ef93f775c4461",
+      "positive_commit": "b72acb8dc35483642887d416a4006d872f4f930c",
+      "negative_files": [
+        "tests/test_claim_preflight.py",
+        "tests/test_claim_service.py"
+      ],
+      "positive_files": [
+        "tests/test_claim_preflight.py",
+        "tests/test_claim_service.py"
+      ],
+      "atoms": [
+        {
+          "id": "I1014-1",
+          "text": "When a subtask whose footprint names a parent issue is claimed interactively, without the dispatcher, the parent branch parent/issue-{N} is resolved as the base instead of origin/main.",
+          "source": "issue reproduction/expected behavior, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1014-2",
+          "text": "When a subtask linked to a parent only through the native sub-issue relation is claimed interactively, without the dispatcher, the parent branch parent/issue-{N} is resolved as the base instead of origin/main.",
+          "source": "issue reproduction/expected behavior, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1014-3",
+          "text": "When such a stacked subtask is claimed interactively, the recorded base_ref and base_branch of the active worktree are parent/issue-{N}, not origin/main.",
+          "source": "issue reproduction/expected behavior, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1014-4",
+          "text": "A standalone issue with no parent still resolves the default base (origin/main, or a caller-supplied default).",
+          "source": "issue reproduction/expected behavior, written before the fix; negative control, pre-existing behavior retained",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 865,
+      "pr": 1034,
+      "negative_commit": "e7fd47b2229b0ad98c94f824c6cdc252f9bfa0e7",
+      "positive_commit": "efa0e145fc77b685d332279117b9c2466903bbe8",
+      "negative_files": [
+        "tests/test_dispatch_cycle.py"
+      ],
+      "positive_files": [
+        "tests/test_dispatch_cycle.py"
+      ],
+      "atoms": [
+        {
+          "id": "I865-1",
+          "text": "A closed issue that still lacks a terminal status label is retained among the issues considered in subsequent dispatch cycles, so terminal-label normalization can be retried instead of the issue disappearing from reconciliation.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I865-2",
+          "text": "When the retried terminal-label normalization succeeds in a later cycle, the dependent issue that was blocked on the closed issue is finally promoted to queued.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I865-3",
+          "text": "A closed issue whose prior merge cannot be verified is not given the terminal done label, and its dependent issue is not promoted.",
+          "source": "issue acceptance criteria, written before the fix; negative control, fail-closed behavior already held before the fix",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 819,
+      "pr": 824,
+      "negative_commit": "19014cc876cc4b7dfc7682eebe1bac42d4766983",
+      "positive_commit": "a9ad0b6911ad24b4e935e6e2a1a48019a900a2ce",
+      "negative_files": [
+        "tests/test_integrator_step_automerge.py"
+      ],
+      "positive_files": [
+        "tests/test_integrator_step_automerge.py",
+        "tests/test_integrator_child_branch_cas.py"
+      ],
+      "atoms": [
+        {
+          "id": "I819-1",
+          "text": "If an additional commit is pushed to a child branch after the verified commit, deletion bound to the verified commit is rejected and the branch still points at the newer commit.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I819-2",
+          "text": "When a child branch tip has moved beyond the verified commit, the child issue is neither labeled as integration-included nor closed as completed.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I819-3",
+          "text": "When the child branch tip is unchanged from the verified commit, the branch is deleted as before.",
+          "source": "issue acceptance criteria, written before the fix; negative control, pre-existing normal-path behavior retained",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I819-4",
+          "text": "If the process stops after the child branch was deleted but before the child issue was labeled and closed, a retry completes the labeling and closure from the recorded integration proof.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 818,
+      "pr": 858,
+      "negative_commit": "b2223871dd92ed157bf0e5d2ce23afc82de68dae",
+      "positive_commit": "8a3d3f569a7088d9410627d0d70acdf67d10a8e3",
+      "negative_files": [
+        "tests/test_dispatch_launch_attempts.py"
+      ],
+      "positive_files": [
+        "tests/test_dispatch_launch_attempts.py"
+      ],
+      "atoms": [
+        {
+          "id": "I818-1",
+          "text": "When a worker launch's outcome is unknown because the response was lost after possible acceptance, and local state is then lost, the same attempt is not launched again and is escalated for human review.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I818-2",
+          "text": "After a crash between a successful launch and saving local state or transitioning the status label, a restart with no PR restores the attempt id, the launched phase, and the saved provider handle without launching again.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I818-3",
+          "text": "On startup recovery with no PR, a possibly launched attempt is never returned to the queued state, whether its handle is known or its outcome is unknown.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I818-4",
+          "text": "Looking up an outcome-unknown attempt never by itself permits relaunching: a matched handle is adopted, while a missing or failed lookup escalates for human review instead.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 564,
+      "pr": 565,
+      "negative_commit": "0ab3ec47be876b58b513faa3f8a5f1863bb23c15",
+      "positive_commit": "1bf6d60c20c20cfc6ee35296c1456a9b477bda5c",
+      "negative_files": [
+        "tests/test_wait_for_review.py"
+      ],
+      "positive_files": [
+        "tests/test_wait_for_review.py"
+      ],
+      "atoms": [
+        {
+          "id": "I564-1",
+          "text": "When waiting is resumed with --no-post and a completed bot response posted or updated after the latest review trigger already exists, that response is returned immediately instead of waiting for a further update.",
+          "source": "issue reproduction/expected behavior, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I564-2",
+          "text": "When only an explicitly in-progress bot response exists, waiting continues within the same process until that response is updated to a completed one.",
+          "source": "issue reproduction/expected behavior, written before the fix; negative control, pre-existing behavior retained",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I564-3",
+          "text": "When the underlying GitHub CLI call hangs, it is cut off by a subprocess timeout and surfaces as a bounded error instead of blocking the wait indefinitely.",
+          "source": "issue reproduction/expected behavior, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I564-4",
+          "text": "A completed bot response older than the latest review trigger is not returned on --no-post resume; waiting continues rather than accepting the stale response.",
+          "source": "issue reproduction/expected behavior, written before the fix; negative control, pre-existing behavior retained",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 514,
+      "pr": 519,
+      "negative_commit": "650b334beb7656713fb7ffc2bae61ccec81cc81a",
+      "positive_commit": "964b368794c545775fbab9d17d24b3e0ab5d235e",
+      "negative_files": [
+        "tests/test_dispatch_reconciliation.py"
+      ],
+      "positive_files": [
+        "tests/test_dispatch_reconciliation.py"
+      ],
+      "atoms": [
+        {
+          "id": "I514-1",
+          "text": "When local run state is empty and self-healing runs for a parent issue, launch timestamps within the current window recorded on the parent issue are restored.",
+          "source": "issue acceptance criteria, written before the fix (batch2 PR association corrected: fix is PR #519, not #516)",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I514-2",
+          "text": "When restored in-window launches bring the total in the window to the configured maximum launches per window, no launch quota remains.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I514-3",
+          "text": "When launch history is restored from the parent issue, timestamps older than the window are excluded.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 395,
+      "pr": 399,
+      "negative_commit": "13dee7a49debf220285d9e027b2e866a37474c41",
+      "positive_commit": "9a5a1083e77444b62afe7a38c21ecf13e9c92cff",
+      "negative_files": [
+        "tests/test_dag.py"
+      ],
+      "positive_files": [
+        "tests/test_dag.py"
+      ],
+      "atoms": [
+        {
+          "id": "I395-1",
+          "text": "When a cycle is automatically resolved by dropping a similarity edge, the structured warnings include the dropped edge, identifying the subtasks it connected.",
+          "source": "issue acceptance criteria, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I395-2",
+          "text": "When a cycle is automatically resolved by dropping a similarity edge, the warning is also emitted to the log.",
+          "source": "issue acceptance criteria, written before the fix; negative control already tested before the fix",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 385,
+      "pr": 389,
+      "negative_commit": "d5c83481081b2a564e504a2565da584e6ce34e9b",
+      "positive_commit": "eee528bbba54fe987a67c1345cf4f48588eccdd0",
+      "negative_files": [
+        "tests/test_dispatch_gc_zombies.py"
+      ],
+      "positive_files": [
+        "tests/test_dispatch_gc_zombies.py"
+      ],
+      "atoms": [
+        {
+          "id": "I385-1",
+          "text": "When a timed-out task's process is still alive during reclaim, the process is stopped before a WIP backup of its worktree is taken.",
+          "source": "issue expected behavior, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I385-2",
+          "text": "When a timed-out task with a still-live process is reclaimed, a WIP backup of its worktree is still taken after the process is stopped.",
+          "source": "issue expected behavior, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I385-3",
+          "text": "When a timed-out task's process is already dead during reclaim, no attempt is made to stop it again.",
+          "source": "issue expected behavior, written before the fix; negative control already tested before the fix",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 384,
+      "pr": 388,
+      "negative_commit": "c12ec6f6a27c638b3bd772097471ca05191adce5",
+      "positive_commit": "d5c83481081b2a564e504a2565da584e6ce34e9b",
+      "negative_files": [
+        "tests/test_dispatch_rebase_git.py",
+        "tests/test_dispatch_targets.py"
+      ],
+      "positive_files": [
+        "tests/test_dispatch_rebase_git.py",
+        "tests/test_dispatch_targets.py"
+      ],
+      "atoms": [
+        {
+          "id": "I384-1",
+          "text": "When the Claude Code cloud dispatch target relaunches a task after automatic rebase rewrote its branch, the rewritten branch is re-pushed with lease protection so the remote history can be replaced.",
+          "source": "issue expected behavior, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I384-2",
+          "text": "When the Codex cloud dispatch target relaunches a task after automatic rebase rewrote its branch, the rewritten branch is re-pushed with lease protection so the remote history can be replaced.",
+          "source": "issue expected behavior, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I384-3",
+          "text": "When the re-push after a successful automatic rebase fails, the report posted to the issue identifies a push failure rather than a rebase conflict.",
+          "source": "issue expected behavior, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 327,
+      "pr": 335,
+      "negative_commit": "d34e624adc8b1cf8f2a9e73cb4d6fc6082e32c7a",
+      "positive_commit": "e6a619ebefd26d9457ca7e1b5f4928cfd719524b",
+      "negative_files": [
+        "tests/test_dispatch_cycle.py"
+      ],
+      "positive_files": [
+        "tests/test_dispatch_cycle.py"
+      ],
+      "atoms": [
+        {
+          "id": "I327-1",
+          "text": "When the issue given as the parent issue is not a genuine EPIC issue, dispatch fails with an error identifying that issue and no parent branch creation is attempted.",
+          "source": "issue expected behavior, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I327-2",
+          "text": "When the parent issue title starts with '[EPIC] ' but its body lacks the decomposition-plan parent marker, dispatch rejects it as a parent issue.",
+          "source": "issue expected behavior, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I327-3",
+          "text": "When the parent issue body contains the decomposition-plan parent marker but its title does not start with '[EPIC] ', dispatch rejects it as a parent issue.",
+          "source": "issue expected behavior, written before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I327-4",
+          "text": "When the issue given as the parent issue is a genuine EPIC issue, parent branch creation proceeds.",
+          "source": "issue expected behavior, written before the fix; validation pass-through was not tested before the fix",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    }
+  ],
+  "schema_version": 1
+}
