@@ -6,7 +6,9 @@ name: Nightly Mutation Testing
 
 on:
   schedule:
-    - cron: "0 19 * * *"
+    # 04:23 JST. Off-the-hour minute: top-of-hour schedules were starting
+    # 13-15h late (#2471); shifting the minute is an experiment to reduce delay.
+    - cron: "23 19 * * *"
   workflow_dispatch:
 
 permissions:
