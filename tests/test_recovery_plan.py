@@ -378,6 +378,9 @@ def test_parent_multiple_blocked_children_blocks_apply_and_status_detail_guides(
     monkeypatch.setattr(
         plan_service, "find_children_by_parent", lambda _f, _p: children
     )
+    import subprocess
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     monkeypatch.chdir(tmp_path)
 
     buf = StringIO()
