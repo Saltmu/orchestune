@@ -1,8 +1,8 @@
 name: Nightly Mutation Testing
 
-# Report-only mutation testing for core modules (#2371).
+# Report-only mutation testing for core modules (#2371) and unique-kill analysis (#2395).
 # Survivors never fail this job and this workflow is not a PR gate.
-# See docs/ja/mutation-testing.md for the survivor triage procedure.
+# See docs/ja/mutation-testing.md for the survivor triage and unique-kill procedures.
 
 on:
   schedule:
@@ -64,4 +64,36 @@ jobs:
           path: |
             mutation-results.txt
             mutants/mutmut-cicd-stats.json
+          if-no-files-found: ignore
+
+      - name: Run unique-kill analysis (report-only)
+        if: always()
+        continue-on-error: true
+        env:
+          PYTHONWARNDEFAULTENCODING: "1"
+        run: |
+          set +e
+          uv run python scripts/unique_kill.py \
+            --output-dir mutants/unique-kill \
+            --budget-minutes 60 \
+            --workers 2 \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::unique-kill analysis exited with status ${status}; see unique-kill-report artifact if generated."
+            {
+              echo ""
+              echo "> Warning: unique-kill analysis exited with status \`${status}\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload unique-kill report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unique-kill-report
+          path: |
+            mutants/unique-kill/unique-kill.json
+            mutants/unique-kill/unique-kill.md
           if-no-files-found: ignore
