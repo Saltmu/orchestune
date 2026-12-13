@@ -1,6 +1,6 @@
 # ミューテーションテスト
 
-中核モジュール限定・nightly・report-only のミューテーションテスト（#2371）の運用手順。
+中核モジュール限定・nightly・report-only のミューテーションテスト（#2371）および unique-kill 分析（#2395）の運用手順。
 
 ## 方針
 
@@ -33,10 +33,42 @@ uv run mutmut export-cicd-stats   # mutants/mutmut-cicd-stats.json に集計を�
 
 ## レポートの見方
 
-nightly 実行の成果物は2つある。
+nightly 実行の成果物は次のとおりである。
 
-- ジョブサマリ: `mutmut-cicd-stats.json` の集計（killed / survived / total 等）
+- ジョブサマリ: `mutmut-cicd-stats.json` の集計（killed / survived / total 等）と unique-kill サマリ表
 - `mutation-report` artifact: `mutation-results.txt`（生き残り一覧）と stats JSON
+- `unique-kill-report` artifact: `unique-kill.json` と `unique-kill.md`（テスト別の検出集合・クラスタ・未確定理由）
+
+## unique-kill 分析（#2395）
+
+`mutmut run` が生成した `mutants/` キャッシュを再利用し、同一 kill クラスタと `total=0` を report-only で可視化する。必ず**現在の作業ツリーと同じリビジョンで作成した `mutants/` キャッシュ**を使うこと（別リビジョンのキャッシュでは行番号やノード ID がずれる）。
+
+```bash
+uv sync --frozen
+uv run mutmut run
+uv run python scripts/unique_kill.py --output-dir mutants/unique-kill
+uv run python scripts/unique_kill.py --module status_dependency_policy --output-dir mutants/unique-kill
+```
+
+### 状態と指標の読み方
+
+| 状態 | 意味 | 判定の出力 |
+| :--- | :--- | :--- |
+| `complete` | 対象 killed ミュータント全件の計測が完了 | `total=0` 一覧、同一 kill クラスタ、`unique` 上位・ゼロ件数を出力 |
+| `partial` | 時間予算超過・タイムアウト・再現失敗・エラー等で未確定が残った | 未計測をゼロ扱いしないため、ゼロ一覧・クラスタ・ランキングは出さず未確定理由と対象 ID を記録 |
+| `error` | キャッシュ欠損・形式不一致・ベースライン失敗等 | 判定は出さず `error_reason` を記録（完了済みの他モジュールは掲載） |
+| `no_data` | 対象 killed ミュータントが 0 件 | 判定は出さない |
+
+- **total kill**: 当該モジュールの covering test `t` が検出した mutant ID 集合 `K(t)` の要素数。
+- **unique kill**: `K(t)` のうち他のどのテストも検出しなかった mutant 数。上位表は正の件数の降順（同数は node ID 昇順）で上位 5 件を表示し、ゼロ件数は `total=0` を含む。
+- **同一 kill クラスタ**: 空でない `K(t)` が完全一致する 2 件以上のテスト群（件数だけの一致や空集合同士は除外）。
+
+### 削除・統合判断に関する注意
+
+- **`unique=0` は削除指示ではない**。fail-closed 系の多重防御として意図的に重なっているテストが多い。
+- **`total=0` も対象モジュールの変異に限った観測である**。散文アサーションや別モジュールの振る舞いを検証している場合がある。
+- **統合テストを単一モジュールの結果で削除判断しない**。
+- **parametrized ケースの統合は仕様の可読性や多重防御の意図を確認し、別途判断する**。
 
 ## 生き残りミュータントの仕分け
 

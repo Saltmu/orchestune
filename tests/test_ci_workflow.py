@@ -484,3 +484,37 @@ def test_nightly_mutation_workflow_contract():
     assert "uv sync --frozen" in runs
     assert "mutmut run" in runs
     assert "mutmut export-cicd-stats" in runs
+
+
+def test_nightly_mutation_workflow_runs_unique_kill_report_only() -> None:
+    from pathlib import Path
+
+    workflow_path = (
+        Path(__file__).resolve().parents[1]
+        / ".github"
+        / "workflows"
+        / "nightly-mutation.yml"
+    )
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    job = next(iter(workflow["jobs"].values()))
+    assert job["timeout-minutes"] == 120
+    steps = job["steps"]
+    names = [s.get("name") for s in steps]
+    upload_idx = names.index("Upload mutation report")
+    uk_idx = names.index("Run unique-kill analysis (report-only)")
+    uk_upload_idx = names.index("Upload unique-kill report")
+    assert upload_idx < uk_idx < uk_upload_idx
+
+    uk_step = steps[uk_idx]
+    assert uk_step.get("if") == "always()"
+    assert uk_step.get("continue-on-error") is True
+    assert "scripts/unique_kill.py" in uk_step["run"]
+    assert "--budget-minutes 60" in uk_step["run"]
+    assert "--workers 2" in uk_step["run"]
+    assert "::warning::" in uk_step["run"]
+
+    uk_upload = steps[uk_upload_idx]
+    assert uk_upload.get("if") == "always()"
+    assert uk_upload["with"]["name"] == "unique-kill-report"
+    assert "unique-kill.json" in uk_upload["with"]["path"]
+    assert "unique-kill.md" in uk_upload["with"]["path"]
