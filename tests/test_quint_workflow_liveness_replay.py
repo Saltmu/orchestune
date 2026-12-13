@@ -1,11 +1,11 @@
 """A fixed trace for each workflow plus an independently seeded exploration."""
 
 import json
-import os
 from pathlib import Path
 
 import pytest
 
+from tests.quint_scenarios import REPLAY_DIR
 from tests.quint_workflow_liveness_replay import CASES, replay, trace, validate
 
 pytestmark = pytest.mark.integration
@@ -13,9 +13,7 @@ pytestmark = pytest.mark.integration
 
 @pytest.mark.parametrize("case", [*CASES, "sample"])
 def test_workflow(case, tmp_path, claim_env, monkeypatch, integrator_env, fake_forge):
-    root = (
-        Path(os.environ.get("ORCHESTUNE_QUINT_REPLAY_DIR", str(tmp_path))) / "workflow"
-    )
+    root = Path(REPLAY_DIR or tmp_path) / "workflow"
     root.mkdir(parents=True, exist_ok=True)
     states = trace(root, case)
     try:
@@ -38,6 +36,7 @@ def test_workflow(case, tmp_path, claim_env, monkeypatch, integrator_env, fake_f
     ("case", "fault", "reason"),
     [
         ("single", "reject", "gate"),
+        ("single", "base", "base branch mismatch"),
         ("single", "spin", "progress"),
         ("stale", "accept", "gate"),
     ],

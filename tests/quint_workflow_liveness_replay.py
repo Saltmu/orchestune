@@ -63,7 +63,11 @@ def trace(root: Path, case: str) -> list[dict[str, Any]]:
 
 
 def _claim(ws: dict[str, Path], number: int) -> Any:
-    forge = MockForge({number: _make_issue(number)})
+    issue = _make_issue(number)
+    body = issue.body.replace(
+        "subtask_id: test-task", f"subtask_id: task-{number}\nparent_issue_number: 100"
+    )
+    forge = MockForge({number: replace(issue, body=body)})
 
     def prepare(branch, worktree_root, *args, **kwargs):
         path = Path(worktree_root) / branch.replace("/", "-")
@@ -93,18 +97,25 @@ def _claim(ws: dict[str, Path], number: int) -> Any:
     return result
 
 
-def _publish(ws, claim, number, mp, head, ci):
+def _publish(ws, claim, number, mp, head, ci, *, wrong_base=False):
     path = Path(claim.worktree_path)
     pr = gate.ChildPr(path, head)
     pr.judge_clean(round_number=1, source=pr.bot_reply(at="2026-10-03T00:01:00Z"))
+    check = complete_service._check
     request, forge = gate._publish(path, mp, pr, local_head=head)
+    mp.setattr(complete_service, "_check", check)
+    assert claim.base_ref == "parent/issue-100"
     workspace = MagicMock(
         repository_root=path,
         run_state_path=ws["state_path"],
         repository_identity=str(ws["repo_root"] / ".git"),
     )
     mp.setattr(complete_service, "resolve_claim_workspace", lambda **kw: workspace)
-    forge.pr = replace(forge.pr, head_ref=claim.branch)
+    forge.pr = replace(
+        forge.pr,
+        head_ref=claim.branch,
+        base_ref="main" if wrong_base else claim.base_ref,
+    )
     request = replace(
         request,
         issue_number=number,
@@ -175,7 +186,9 @@ def replay(states, ws, mp, env, forge, fault=""):
             ci = (
                 "pending" if phase == "wait" else "failed" if case == "failed" else "ok"
             )
-            posted = _publish(ws, claim, number, mp, head, ci)
+            posted = _publish(
+                ws, claim, number, mp, head, ci, wrong_base=fault == "base"
+            )
             if ci == "failed":
                 observed = "ciRejected"
         elif phase == "handoff":
