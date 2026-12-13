@@ -1,4 +1,4 @@
-"""Unified auto-diagnosing operator recovery CLI (#2169)."""
+"""Unified auto-diagnosing operator recovery CLI (#2169, #2442)."""
 
 from __future__ import annotations
 
@@ -15,6 +15,9 @@ from orchestune.recovery.contracts import (
     RecoveryRequest,
     RecoveryResult,
 )
+from orchestune.recovery.plan_builder import format_recovery_plan_human
+from orchestune.recovery.plan_contracts import RecoveryPlanRequest
+from orchestune.recovery.plan_service import run_recovery_plan
 from orchestune.recovery.service import recover_claim
 
 
@@ -28,8 +31,19 @@ def _parser() -> argparse.ArgumentParser:
         "--apply", action="store_true", help="apply the diagnosed recovery plan"
     )
     parser.add_argument(
+        "--plan",
+        action="store_true",
+        help="generate a structured recovery plan from stop cause and live state",
+    )
+    parser.add_argument(
+        "--approve-plan",
+        default=None,
+        metavar="DIGEST",
+        help="approve and apply only the recovery plan matching DIGEST",
+    )
+    parser.add_argument(
         "--to",
-        default="auto",
+        default=None,
         choices=sorted(VALID_RECOVERY_TARGETS),
         help="explicit recovery target override (default: auto)",
     )
@@ -60,7 +74,7 @@ def _parser() -> argparse.ArgumentParser:
 def _build_request(args: argparse.Namespace) -> RecoveryRequest:
     return RecoveryRequest(
         issue_number=args.issue,
-        to=args.to,
+        to="auto" if args.to is None else args.to,
         apply=args.apply,
         confirm_external_stopped=args.confirm_external_stopped,
         allow_repo_mismatch=args.allow_repo_mismatch,
@@ -119,9 +133,51 @@ def _emit_result(result: RecoveryResult, *, json_output: bool, applied: bool) ->
     return 0 if result.success else 43
 
 
+def _run_plan_mode(
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    *,
+    forge: Forge | None,
+) -> int:
+    if args.to is not None:
+        parser.error("--plan cannot be combined with --to")
+    if args.confirm_external_stopped:
+        parser.error("--plan cannot be combined with --confirm-external-stopped")
+    if args.allow_repo_mismatch:
+        parser.error("--plan cannot be combined with --allow-repo-mismatch")
+    if args.reason is not None:
+        parser.error("--plan cannot be combined with --reason")
+    plan_request = RecoveryPlanRequest(
+        issue_number=args.issue,
+        apply=bool(args.apply),
+        approve_plan=args.approve_plan,
+        state_path=args.state,
+        timeout_seconds=args.timeout,
+    )
+    try:
+        plan_request.validate()
+    except ValueError as error:
+        parser.error(str(error))
+    outcome = run_recovery_plan(
+        plan_request,
+        forge=forge,
+        forge_factory=GitHubForge if forge is None else None,
+    )
+    output = make_output(machine=bool(args.json))
+    if args.json:
+        output.payload(json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        output.payload(format_recovery_plan_human(outcome))
+    return 0 if outcome.ok else 43
+
+
 def main(argv: Sequence[str] | None = None, *, forge: Forge | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.plan or args.approve_plan is not None:
+        if not args.plan:
+            parser.error("--approve-plan requires --plan")
+        return _run_plan_mode(parser, args, forge=forge)
     request = _build_request(args)
     try:
         request.validate()
