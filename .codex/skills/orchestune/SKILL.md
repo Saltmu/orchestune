@@ -1,6 +1,6 @@
 ---
 name: "orchestune"
-description: "Single entry-point skill for a 'big rock' (large task): decompose it into subtasks, build/validate a dependency DAG, iterate with the user until approved, then hand off to orchestune-provision for Issue creation and orchestune-dispatch for parallel dispatch."
+description: "Single entry-point skill for a 'big rock' (large task): decompose it into subtasks, validate the dependency DAG, iterate with the user until approved, then hand off to orchestune-provision for Issue creation (and optionally orchestune-dispatch when explicitly requested)."
 version: "1.0.0"
 category: "Development"
 input_schema:

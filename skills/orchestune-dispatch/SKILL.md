@@ -21,7 +21,7 @@ This skill accepts filed GitHub Issues (or Issues filed by `orchestune-provision
 
 ## Trigger Conditions
 
-**This is not normally a skill users invoke directly.** The [orchestune skill](../orchestune/SKILL.md) loads it internally as a handoff once decomposition and Issue provisioning are complete.
+**This is not normally a skill users invoke directly.** The [orchestune skill](../orchestune/SKILL.md) loads it as an opt-in handoff when the user explicitly requests parallel dispatch after provisioning.
 
 As an exception, a human may load this skill directly if they only want to re-run or resume dispatch for existing subtask issues (e.g. manual resumption after a lost state file, verifying a cron rerun).
 

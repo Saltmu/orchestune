@@ -69,7 +69,7 @@ Filing Issues from `<plan-path>` is fully codified into the `orchestune provisio
    # orchestune provision --apply --restore-plan <parent_number> --plan <plan-path> --template <template-path>
    ```
    Restoration validates structural consistency between parent and children, checks for concurrent edits, and fails closed without damaging existing files if issues or templates mismatch. For adopted children, it verifies the adoption marker and Footprint against the parent manifest and restores `issue_source: adopted` and the Footprint data from the child.
-4. **Return the list of provisioned Issues to the [orchestune skill](../orchestune/SKILL.md)**, for it to report to the user or hand off to the [orchestune-dispatch skill](../orchestune-dispatch/SKILL.md).
+4. **Return the list of provisioned Issues to the [orchestune skill](../orchestune/SKILL.md)**, for it to report to the user (default) or hand off to [orchestune-dispatch](../orchestune-dispatch/SKILL.md) when explicitly requested.
 
 ### Live preview and apply for adopted child Issues
 

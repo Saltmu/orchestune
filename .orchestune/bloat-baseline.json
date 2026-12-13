@@ -32,13 +32,6 @@
     {
       "category": "skill_long_lines",
       "limit": 400,
-      "lines": 13,
-      "path": "skills/orchestune/SKILL.md",
-      "symbol": null
-    },
-    {
-      "category": "skill_long_lines",
-      "limit": 400,
       "lines": 8,
       "path": "skills/workflow-template/SKILL.md",
       "symbol": null
