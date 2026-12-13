@@ -272,7 +272,10 @@ def read_module_cache(
             raise CacheError(f"Invalid exit code for {mutant_key}: {code!r}")
         if "__mutmut_" in mutant_key:
             covering.update(
-                tests_map.get(mangled_name_from_mutant_name(mutant_key), ())
+                _norm(node_id)
+                for node_id in tests_map.get(
+                    mangled_name_from_mutant_name(mutant_key), ()
+                )
             )
         status = status_by_exit_code[code]
         if status == "killed":
@@ -336,6 +339,8 @@ def execute_pytest_isolated(
     env["TEMP"] = tmp_resolved
     env["TMP"] = tmp_resolved
     env.pop("PYTHONPATH", None)
+    env.pop("PYTEST_ADDOPTS", None)
+    env.pop("PYTEST_CURRENT_TEST", None)
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return RunOutcome(

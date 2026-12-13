@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -150,16 +149,16 @@ def test_read_module_cache_uses_locked_mutmut_format(tmp_path: Path) -> None:
 
 
 def _create_toy_mutmut_project(tmp_path: Path) -> Path:
+    import shutil
+
+    from mutmut.mutation.file_mutation import mutate_file_contents
+
+    alpha_src = "def decide(x: int) -> bool:\n    return x > 0\n"
+    nodata_src = "def label() -> str:\n    return 'fixed'\n"
     (tmp_path / "pkg").mkdir()
     (tmp_path / "pkg" / "__init__.py").write_text("", encoding="utf-8")
-    (tmp_path / "pkg" / "alpha.py").write_text(
-        "def decide(x: int) -> bool:\n    return x > 0\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "pkg" / "nodata.py").write_text(
-        "def label() -> str:\n    return 'fixed'\n",
-        encoding="utf-8",
-    )
+    (tmp_path / "pkg" / "alpha.py").write_text(alpha_src, encoding="utf-8")
+    (tmp_path / "pkg" / "nodata.py").write_text(nodata_src, encoding="utf-8")
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_alpha.py").write_text(
         "import pytest\n"
@@ -177,7 +176,7 @@ def _create_toy_mutmut_project(tmp_path: Path) -> Path:
         "    assert isinstance(label(), str)\n",
         encoding="utf-8",
     )
-    (tmp_path / "pyproject.toml").write_text(
+    pyproject = (
         "[tool.mutmut]\n"
         'source_paths = ["pkg"]\n'
         'only_mutate = ["pkg/alpha.py", "pkg/nodata.py"]\n'
@@ -185,18 +184,56 @@ def _create_toy_mutmut_project(tmp_path: Path) -> Path:
         'pytest_add_cli_args = ["-o", "addopts=", "-p", "no:cacheprovider"]\n'
         'pytest_add_cli_args_test_selection = ["tests/test_alpha.py", "tests/test_nodata.py"]\n'
         "mutate_only_covered_lines = true\n"
-        "timeout_constant = 15.0\n",
+        "timeout_constant = 15.0\n"
+    )
+    (tmp_path / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+
+    mutants_dir = tmp_path / "mutants"
+    (mutants_dir / "pkg").mkdir(parents=True)
+    (mutants_dir / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    shutil.copytree(tmp_path / "tests", mutants_dir / "tests")
+    (mutants_dir / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+
+    alpha_mut = mutate_file_contents("pkg/alpha.py", alpha_src)
+    nodata_mut = mutate_file_contents("pkg/nodata.py", nodata_src)
+    (mutants_dir / "pkg" / "alpha.py").write_text(alpha_mut.code, encoding="utf-8")
+    (mutants_dir / "pkg" / "nodata.py").write_text(nodata_mut.code, encoding="utf-8")
+    (mutants_dir / "pkg" / "alpha.py.meta").write_text(
+        json.dumps(
+            {
+                "exit_code_by_key": {
+                    "pkg.alpha.x_decide__mutmut_1": 0,
+                    "pkg.alpha.x_decide__mutmut_2": 1,
+                }
+            }
+        ),
         encoding="utf-8",
     )
-    proc = subprocess.run(
-        [sys.executable, "-m", "mutmut", "run"],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
+    (mutants_dir / "pkg" / "nodata.py.meta").write_text(
+        json.dumps(
+            {
+                "exit_code_by_key": {
+                    f"pkg.nodata.{name}": 0 for name in nodata_mut.mutant_names
+                }
+            }
+        ),
         encoding="utf-8",
-        check=False,
     )
-    assert proc.returncode in (0, 1, 2), proc.stderr
+    (mutants_dir / "mutmut-stats.json").write_text(
+        json.dumps(
+            {
+                "tests_by_mangled_function_name": {
+                    "pkg.alpha.x_decide": [
+                        "tests/test_alpha.py::test_positive[first]",
+                        "tests/test_alpha.py::test_positive[second]",
+                        "tests/test_alpha.py::test_zero_kill",
+                    ],
+                    "pkg.nodata.x_label": ["tests/test_nodata.py::test_label"],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
     return tmp_path
 
 
