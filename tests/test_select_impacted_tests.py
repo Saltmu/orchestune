@@ -525,3 +525,23 @@ def test_quint_domain_mapping_distinguishes_spec_file_and_broad_dispatch_prefix(
     assert broad_dispatch.quint_required is True
     for expected in select_impacted_tests_mod.QUINT_REQUIRED_TESTS:
         assert expected in broad_dispatch.selected_tests
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "orchestune/claim/service.py",
+        "orchestune/complete/service.py",
+        "orchestune/integrator/review_gate.py",
+        "specs/quint/workflow_liveness.qnt",
+    ],
+)
+def test_workflow_replay_selected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    _make_sample_repo(tmp_path)
+    _seed_quint_tests(tmp_path)
+    _stub_changed_files(monkeypatch, (path,))
+    result = select_impacted_tests(tmp_path, "HEAD")
+    assert result.quint_required
+    assert "tests/test_quint_workflow_liveness_replay.py" in result.selected_tests

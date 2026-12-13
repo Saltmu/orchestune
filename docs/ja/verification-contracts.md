@@ -309,3 +309,11 @@ uv run python -m tests.quint_scenarios regenerate   # モデルを変えたあ�
 ```
 
 1つのシナリオを手元で再実行するには、`tests/fixtures/quint/dependency_liveness_traces.json` のトレースの隣に保存した生成コマンド（`node_modules/.bin/quint run specs/quint/dependency_liveness.qnt --backend=typescript --init=init_<id> …`）を使います。探索のコマンド・seed・境界は `exploration-summary.json` にあります。
+
+### 子の着手から最終 PR までの有界検証（#2445）
+
+`specs/quint/workflow_liveness.qnt` は実行可能な工程に毎巡1回の機会を与える。正常系では外部処理が成功し、HEAD が安定していると仮定する。子ごとに着手、CI と完了処理、証跡引き渡し、統合の4巡、最後に親の PR 作成で1巡を要する。子1件は5巡、A → B は9巡。CI 反映待ちや競合解消は各1巡、再起動時は証跡再読と再巡回で2巡を加える。期限内に所定の終端が観測できない場合は失敗する。全スケジュールに対する無限時間の証明は行わない。
+
+GitHub・Git 操作・外部 CI 応答はテスト用に制御する。claim の台帳と complete が生成したコメントを使い、子のレビューゲート、統合、親の PR 作成判断を検査する。HEAD 不一致、証跡欠落、CI 失敗は停止を期待する。再起動はコメントの永続化と再読で模擬する。実リモートへの push や main へのマージは行わない。
+
+`./scripts/quint-check.sh` 実行後、`uv run pytest -n0 --no-cov tests/test_quint_workflow_liveness_replay.py -k chain` で依存ケースを再現できる。全件は `-k chain` を外す。固定8件と seed `0x2445` の探索（16サンプルから1件再生）を分離し、CI では `ORCHESTUNE_QUINT_REPLAY_DIR/workflow/` に ITF とケース別集計を記録する。
