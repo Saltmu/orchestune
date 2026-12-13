@@ -309,3 +309,11 @@ uv run python -m tests.quint_scenarios regenerate   # after changing the model
 ```
 
 To rerun one scenario by hand, use the command stored beside its trace in `tests/fixtures/quint/dependency_liveness_traces.json` (`node_modules/.bin/quint run specs/quint/dependency_liveness.qnt --backend=typescript --init=init_<id> …`); the exploration command, seed and bounds are in `exploration-summary.json`.
+
+### Bounded progress from claim to final PR (#2445)
+
+`specs/quint/workflow_liveness.qnt` grants each eligible stage one opportunity per fair turn. The happy path assumes successful external responses and a stable HEAD. Each child needs four turns (claim, CI and completion, handoff, integration), followed by one final PR turn. This gives five turns for one child and nine for A → B. Delayed CI and conflict resolution each add one turn. Restart adds two for reloading evidence and revisiting the final PR. Missing the expected terminal by the deadline fails the check. This covers bounded schedules only.
+
+The replay controls GitHub, Git operations and external CI responses. It uses the claim ledger and comments published by complete to exercise child review, integration and final PR decisions. A stale HEAD, absent evidence or failed CI must stop progress. Restart is simulated by persisting and reloading comments. The test never pushes to a remote or merges into main.
+
+After `./scripts/quint-check.sh`, run `uv run pytest -n0 --no-cov tests/test_quint_workflow_liveness_replay.py -k chain` for the dependency case. Omit `-k chain` for all eight fixed cases and a separate exploration (seed `0x2445`, one replay from 16 samples). CI writes ITF and per-case counts to `ORCHESTUNE_QUINT_REPLAY_DIR/workflow/`.
