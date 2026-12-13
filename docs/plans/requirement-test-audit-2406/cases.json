@@ -1100,6 +1100,745 @@
           }
         }
       ]
+    },
+    {
+      "issue": 2442,
+      "pr": 2447,
+      "negative_commit": "84b3156008abb786d0aad56107391fc964615623",
+      "positive_commit": "9d52bfa9acc3b61b25f159366493fc7869700dfb",
+      "negative_files": [
+        "tests/test_recovery_plan.py"
+      ],
+      "positive_files": [
+        "tests/test_recovery_plan.py"
+      ],
+      "atoms": [
+        {
+          "id": "I2442-1",
+          "text": "For the same observed recovery state, the recovery plan digest is identical even when only the display/observation timestamp differs.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2442-2",
+          "text": "Previewing a recovery plan for a missing claim marker changes neither the run-state ledger nor the marker on disk.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2442-3",
+          "text": "Applying an approved recovery plan restores the missing claim marker for the same claim while preserving uncommitted changes, other reservations, and completion evidence.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2442-4",
+          "text": "If the worker restarts or the claim generation changes after a plan is previewed, applying the previously approved digest is rejected and the marker is not restored.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 2375,
+      "pr": 2386,
+      "negative_commit": "920e9e4535b0967ff39b76e66907d6080fbda251",
+      "positive_commit": "cb17fb165b596a7418f6942bbe0b114d8ed8e581",
+      "negative_files": [
+        "tests/test_epic_queue.py"
+      ],
+      "positive_files": [
+        "tests/test_epic_queue.py"
+      ],
+      "atoms": [
+        {
+          "id": "I2375-1",
+          "text": "With an explicit parent queue, an already-closed EPIC is skipped and the remaining EPICs run serially in the given order.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2375-2",
+          "text": "When an EPIC in the queue stops for human intervention, the queue exits with the human-intervention code and does not start any later EPIC.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2375-3",
+          "text": "Specifying both -p/--parent-issue and --parents is rejected as a configuration error with exit code 2.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2375-4",
+          "text": "The --max-cycles budget is shared across all EPICs in the queue, so cycles spent on an earlier EPIC count against the total limit for later EPICs.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 2374,
+      "pr": 2382,
+      "negative_commit": "31ac60313db927d3c9e40ac16b9199486f708a36",
+      "positive_commit": "53f520fded4ba375a7a3fc98df0e6ef4bcbe1c40",
+      "negative_files": [
+        "tests/test_dispatch_remote_lock.py"
+      ],
+      "positive_files": [
+        "tests/test_dispatch_remote_lock.py"
+      ],
+      "atoms": [
+        {
+          "id": "I2374-1",
+          "text": "A legacy v1 dispatch-lock record without a scope field still loads as a parent-scope record and serializes back without a scope key.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2374-2",
+          "text": "A queue-scope lock can be acquired with no active parent, updated to record successive active parents (101 then 102) while held, and released so no active queue lock remains.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2374-3",
+          "text": "While another holder holds an active queue lock, starting single-parent dispatch is rejected with exit code 2 and an error naming the holder and the queue lock ref.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2374-4",
+          "text": "Once a queue lock has expired, a single-parent session can acquire its lock normally.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 2373,
+      "pr": 2378,
+      "negative_commit": "694ec2e2fe25a3102358057c043609209e3962a7",
+      "positive_commit": "de7c4f0402f7645e6fe8626076fc18ff08f436b8",
+      "negative_files": [
+        "tests/test_epic_queue_discovery.py"
+      ],
+      "positive_files": [
+        "tests/test_epic_queue_discovery.py"
+      ],
+      "atoms": [
+        {
+          "id": "I2373-1",
+          "text": "Provisioning a newly created parent EPIC adds the orchestune:epic label to it.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2373-2",
+          "text": "Open EPIC discovery returns the matching open EPIC records including their labels, state, and blocked-by issue numbers.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2373-3",
+          "text": "Next-EPIC selection orders eligible candidates by priority descending and then issue number ascending, selecting the first.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2373-4",
+          "text": "A candidate whose external blocker is open or whose blocker state cannot be determined is excluded, while a candidate whose blocker is closed remains eligible.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 2365,
+      "pr": 2368,
+      "negative_commit": "59ceee53605428d39389cf697456fe1970af4a05",
+      "positive_commit": "10a02c0aaffbb747f110a2ff1b1a8d772afd3401",
+      "negative_files": [
+        "tests/test_maintenance_sync.py"
+      ],
+      "positive_files": [
+        "tests/test_maintenance_sync.py"
+      ],
+      "atoms": [
+        {
+          "id": "I2365-1",
+          "text": "When telemetry sync is not configured, running it with --apply is a no-op that exits 0 and creates no sync state.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2365-2",
+          "text": "A dry-run telemetry sync preview reports the number of records to send and the destination path, and writes no checkpoint.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2365-3",
+          "text": "Applying telemetry sync uploads a create-only .jsonl.gz object containing only structured schema-version-1 records (no raw bodies or secrets) and records the sent records in the checkpoint.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2365-4",
+          "text": "Re-running telemetry sync after a successful apply sends no duplicate records and leaves events.jsonl and run_state.json unchanged.",
+          "source": "issue acceptance criteria/design, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 2363,
+      "pr": 2366,
+      "negative_commit": "a1928ae812e1e81c996c1619ec0110077cdb4655",
+      "positive_commit": "5f20cbae2f9adc978b0c0a4d612dd5868fbe8b1c",
+      "negative_files": [
+        "tests/test_dispatch_cycle_events.py",
+        "tests/test_dispatch_timings.py"
+      ],
+      "positive_files": [
+        "tests/test_dispatch_cycle_events.py",
+        "tests/test_dispatch_timings.py"
+      ],
+      "atoms": [
+        {
+          "id": "I2363-1",
+          "text": "A pre_integration cycle's events.jsonl record reports timings.collection_status as \"ok\" with a non-null elapsed_seconds.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2363-2",
+          "text": "An events.jsonl record identifies its parent issue in a parent_issue field.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2363-3",
+          "text": "Integrator-retry entries in the event record carry a standardized reason_code (for example ci_timed_out normalized to ci_timeout) while preserving the raw reason.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2363-4",
+          "text": "An event record produced without parent-issue or reason data still contains parent_issue as null and empty blocked-escalation and integrator-retry lists, keeping records without these fields compatible.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 2252,
+      "pr": 2258,
+      "negative_commit": "cf0f1a65010b74c9d1916107c65fc2236a11502e",
+      "positive_commit": "f85097476b7fbe7805d0f5818c570053df2ba183",
+      "negative_files": [
+        "tests/test_integrator_review_gate.py"
+      ],
+      "positive_files": [
+        "tests/test_integrator_review_gate.py",
+        "tests/test_post_limit_followup.py"
+      ],
+      "atoms": [
+        {
+          "id": "I2252-1",
+          "text": "After a Round 5 review passes and HEAD then advances to a descendant commit, completing as done with a valid open follow-up issue succeeds and records the actual Round 5 reviewed head together with the follow-up issue number.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2252-2",
+          "text": "Specifying a follow-up issue that is closed, is a pull request, or is the issue or PR itself is rejected instead of completing as done.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2252-3",
+          "text": "If the reviewed Round 5 commit is not an ancestor of the advanced HEAD (history rewritten), post-limit completion is rejected.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2252-4",
+          "text": "The integrator review gate accepts a done record whose head matches the expected commit even though the reviewed head is the earlier Round 5 commit, when the review reached Round 5 with a passing verdict and a follow-up issue is recorded.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 2196,
+      "pr": 2201,
+      "negative_commit": "8cfbc2a80114827bf34c49ea251534bd663385aa",
+      "positive_commit": "2c4cf9fe7f0402956c4c7141f190324a4275fa24",
+      "negative_files": [
+        "tests/test_dispatch_loop.py"
+      ],
+      "positive_files": [
+        "tests/test_dispatch_loop.py",
+        "tests/test_dispatch_loop_parent_completion.py"
+      ],
+      "atoms": [
+        {
+          "id": "I2196-1",
+          "text": "By default, dispatch --loop does not finish when the integration PR becomes ready (final_pr_ready); it keeps cycling until the parent is closed (parent_closed) and then exits successfully.",
+          "source": "issue confirmed-design and test-plan sections, written before implementation; no formal acceptance-criteria section",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2196-2",
+          "text": "With --stop-at-final-pr, dispatch --loop exits successfully as soon as the integration PR is ready, without further cycles.",
+          "source": "issue confirmed-design and test-plan sections, written before implementation; no formal acceptance-criteria section",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2196-3",
+          "text": "While waiting at final_pr_ready, reaching the maximum loop duration stops the loop with the limit exit code instead of waiting indefinitely.",
+          "source": "issue confirmed-design and test-plan sections, written before implementation; no formal acceptance-criteria section",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2196-4",
+          "text": "When the parent is already closed (already_closed) or becomes closed (parent_closed), dispatch --loop exits successfully.",
+          "source": "issue confirmed-design section (pre-existing exit condition retained), written before implementation; no formal acceptance-criteria section",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 2185,
+      "pr": 2192,
+      "negative_commit": "41520fd8ca5cbfe7685a920959f8296e157c4e41",
+      "positive_commit": "19716719e5e6e18da74499f830637cb453c109e5",
+      "negative_files": [
+        "tests/test_dispatch_postcycle.py"
+      ],
+      "positive_files": [
+        "tests/test_dispatch_postcycle.py"
+      ],
+      "atoms": [
+        {
+          "id": "I2185-1",
+          "text": "When a cycle report with completion events and in-progress tasks is identical to the previous cycle report comment, no new comment is posted and the result reports posted=false with reason \"duplicate cycle report\".",
+          "source": "issue acceptance criteria / test viewpoints (section 4), written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2185-2",
+          "text": "Completion events are rendered as rows of a Markdown table (issue, subtask, action, detail) rather than a raw dict dump, and pipe and newline characters in a reason are escaped so the table does not break.",
+          "source": "issue acceptance criteria / test viewpoints (section 4), written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2185-3",
+          "text": "In-progress child tasks are listed once each in a Markdown table section, excluding closed children and children already reported as completed in the same cycle.",
+          "source": "issue acceptance criteria / test viewpoints (section 4), written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2185-4",
+          "text": "A cycle with no events posts no cycle report comment.",
+          "source": "issue design section (pre-existing no-events skip retained), written before implementation",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 2169,
+      "pr": 2175,
+      "negative_commit": "5f7292fb34bacd68301701fc1c76683a40659b68",
+      "positive_commit": "79736f9669e7aa5c15868d0e1f47023d965bd38f",
+      "negative_files": [
+        "tests/test_recovery_cli.py"
+      ],
+      "positive_files": [
+        "tests/test_recovery_cli.py",
+        "tests/test_recovery_diagnose.py"
+      ],
+      "atoms": [
+        {
+          "id": "I2169-1",
+          "text": "Running orchestune recover --issue <N> without --apply only previews the diagnosed recovery plan and does not modify the local run-state ledger.",
+          "source": "issue design proposal and diagnosis decision table, written before implementation; no formal acceptance-criteria section",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2169-2",
+          "text": "orchestune recover --issue <N> --apply executes the diagnosed recovery plan without requiring a mode-selection flag, claim id, or reason.",
+          "source": "issue design proposal and diagnosis decision table, written before implementation; no formal acceptance-criteria section",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2169-3",
+          "text": "When the target's local process is still alive or a completion is in progress, recovery is refused rather than forced.",
+          "source": "issue design proposal and diagnosis decision table (priority 1), written before implementation; no formal acceptance-criteria section",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I2169-4",
+          "text": "Legacy recovery mode flags such as --restart-blocked, --release-to-review, and --takeover-dispatch are no longer accepted.",
+          "source": "issue design proposal (legacy mode flags abolished, no backward compatibility), written before implementation; no formal acceptance-criteria section",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 1980,
+      "pr": 1983,
+      "negative_commit": "0e0e1922987e7e13018b8c5049271847656ddece",
+      "positive_commit": "49233f11acb07460fded9f8bfe31971eb9922a99",
+      "negative_files": [
+        "tests/test_complete_ci_evidence.py"
+      ],
+      "positive_files": [
+        "tests/test_complete_ci_evidence.py",
+        "tests/test_complete_remote_ci_evidence.py"
+      ],
+      "atoms": [
+        {
+          "id": "I1980-1",
+          "text": "When the CI evidence source is configured as remote (or local-or-remote) and every required check for the pull request's current HEAD has completed with a success conclusion, completion is accepted on that remote CI evidence without needing local CI evidence.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1980-2",
+          "text": "When the pull request's remote HEAD SHA does not exactly match the local worktree HEAD SHA, remote CI evidence is rejected (fail-closed) even if the checks on that other commit are green.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1980-3",
+          "text": "When no required CI checks are defined for remote CI evidence, completion is rejected (fail-closed) rather than passing with zero checks.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1980-4",
+          "text": "With the default configuration (no CI evidence source specified, or local), completion uses the existing local CI evidence exactly as before and does not consult remote checks.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 1731,
+      "pr": 1732,
+      "negative_commit": "4632930fa68448c5341e0648ad815936b6fd7085",
+      "positive_commit": "0492e61530927886ea4e4309171c3b60866304e9",
+      "negative_files": [
+        "tests/test_config_wizard_validation.py"
+      ],
+      "positive_files": [
+        "tests/test_config_wizard_validation.py"
+      ],
+      "atoms": [
+        {
+          "id": "I1731-1",
+          "text": "When the ci-command setting is given as a string containing Windows backslash path separators (for example .\\scripts\\ci.sh or C:\\bin\\ci.bat), configuration parsing rejects it with a configuration error whose message guides the user to use forward slashes or the array form.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1731-2",
+          "text": "When the ci-command setting is given in array form containing a Windows backslash path (for example [\"C:\\bin\\ci.bat\"]), it is accepted unchanged as a list without error.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1731-3",
+          "text": "Forward-slash path strings (for example ./scripts/ci.sh) and ordinary command strings (for example pytest -v) continue to parse normally as before.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 1648,
+      "pr": 1729,
+      "negative_commit": "344ddbbd9facba479bcb3c49c58ed7c25722e3a5",
+      "positive_commit": "4632930fa68448c5341e0648ad815936b6fd7085",
+      "negative_files": [
+        "tests/test_dispatch_doctor_readiness.py"
+      ],
+      "positive_files": [
+        "tests/test_dispatch_doctor_readiness.py"
+      ],
+      "atoms": [
+        {
+          "id": "I1648-1",
+          "text": "When a repository has no discipline file (AGENTS.md, CLAUDE.md, or .agents/AGENTS.md), doctor reports the dispatch.readiness.discipline diagnostic as a warning (not an error) with remediation guidance for installing the workflow skill.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1648-2",
+          "text": "By default, doctor emits no authentication readiness diagnostic and performs no GitHub authentication check; the auth readiness diagnostic appears only when online checking is explicitly requested.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1648-3",
+          "text": "When the configuration is invalid, doctor omits the configuration-dependent readiness diagnostics (ci_command, executor, reviewer) while still reporting the discipline, CI definition, and gitignore readiness diagnostics.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1648-4",
+          "text": "When a cloud executor target is configured but its required settings are missing, doctor reports the executor readiness diagnostic as a warning naming the missing setting, rather than reporting it as ok.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 1560,
+      "pr": 1562,
+      "negative_commit": "2bbbc1686caa5c36569792fe6fdbbe07ba315ca6",
+      "positive_commit": "b12ad32a925c3513ba957bea7d806416113063a0",
+      "negative_files": [
+        "tests/test_dispatch_reviewer.py"
+      ],
+      "positive_files": [
+        "tests/test_dispatch_reviewer.py",
+        "tests/test_reviewer_by_target_config.py"
+      ],
+      "atoms": [
+        {
+          "id": "I1560-1",
+          "text": "With reviewer-bot set to auto and a reviewer_by_target table mapping agy-cli to claude, claude-cli to codex, and grok-cli to codex, auto reviewer resolution yields claude for agy-cli, codex for claude-cli, codex for grok-cli, and the built-in default claude for the unlisted codex-cli (partial override).",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1560-2",
+          "text": "When reviewer-bot is explicitly fixed to a vendor (for example codex), that vendor is used regardless of the reviewer_by_target table contents.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1560-3",
+          "text": "When semantic_review_provider is auto, semantic review reviewer resolution follows the same reviewer_by_target table (for example grok-cli resolves to codex and agy-cli to claude).",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1560-4",
+          "text": "An invalid reviewer_by_target table (unknown target key, the auto key, or a value that is not a concrete reviewer vendor) is rejected as a configuration error at startup.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        }
+      ]
+    },
+    {
+      "issue": 1488,
+      "pr": 1491,
+      "negative_commit": "151531fecd0e5835a09b495ca67506294218bc47",
+      "positive_commit": "e3c510457a98b3577ef495af283fd1b8144eff85",
+      "negative_files": [
+        "tests/test_provisioning_repo_root.py"
+      ],
+      "positive_files": [
+        "tests/test_provisioning_repo_root.py"
+      ],
+      "atoms": [
+        {
+          "id": "I1488-1",
+          "text": "When provisioning with an old issue template that still contains the retired {{model_tier}} placeholder, the rejection error includes guidance to run orchestune skills update.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1488-2",
+          "text": "The rejection error for a template containing {{model_tier}} explains that skills update does not update the repository's own .github/issue_template.md copy, and guides the user to remove the old placeholder and migrate the template to the {{execution_profile}} contract.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "low",
+            "positive": "high"
+          }
+        },
+        {
+          "id": "I1488-3",
+          "text": "A template containing the retired {{model_tier}} placeholder is rejected before any provisioning side effects: no issue is created and the plan file is left unchanged.",
+          "source": "issue acceptance criteria, written before implementation",
+          "expected": {
+            "negative": "high",
+            "positive": "high"
+          }
+        }
+      ]
     }
   ],
   "schema_version": 1
