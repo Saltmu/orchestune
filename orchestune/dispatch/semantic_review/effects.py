@@ -237,18 +237,37 @@ class SemanticReviewEffects:
     ) -> None:
         reason = state.escalation_reason or "escalated"
         source = state.escalated_from.value if state.escalated_from else "unknown"
+        if state.escalated_from is SemanticReviewPhase.SKIPPED_BY_HUMAN:
+            # 承認済みCI待ちの停止では再overrideを案内しない（#2434）。
+            details = (
+                f"stopped at `{source}` (round {state.round}, "
+                f"head `{state.head_sha}`); the head is kept. The approved "
+                "skip is waiting on required CI evidence for this head: "
+                "check that the required checks exist and finish. "
+                "Re-posting the same override does not resume it; resume "
+                "with a semantic-review-retry marker with a new request id."
+            )
+            if reason == "attempt_timeout":
+                details += (
+                    " The overall attempt deadline has passed, so a plain "
+                    "retry does not extend it; use the explicit limits-reset "
+                    "retry if more time is intended."
+                )
+            details += guidance
+        else:
+            details = (
+                f"stopped at `{source}` (round {state.round}, head `{state.head_sha}`); "
+                "the head is kept. Resume with a semantic-review-retry marker or skip "
+                "with a semantic-review-override marker bound to this head."
+                f"{guidance}"
+            )
         self._ops.escalate(
             self._forge,
             parent_issue_number=state.parent_issue_number,
             pr_number=ctx.pr.pr_number,
             attempt_id=state.attempt_id,
             reason=reason,
-            details=(
-                f"stopped at `{source}` (round {state.round}, head `{state.head_sha}`); "
-                "the head is kept. Resume with a semantic-review-retry marker or skip "
-                "with a semantic-review-override marker bound to this head."
-                f"{guidance}"
-            ),
+            details=details,
         )
 
     def note_skip(

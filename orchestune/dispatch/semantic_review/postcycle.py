@@ -92,6 +92,7 @@ from orchestune.review.semantic_gate import (
     IN_FLIGHT_OPERATION_STATUSES,
     REASON_CI_PENDING,
     REASON_CI_VERIFICATION_TIMEOUT,
+    REASON_SKIPPED_BY_HUMAN_TIMEOUT,
     IntegrationAttemptIdentity,
     SemanticCiObservation,
     SemanticOperationObservation,
@@ -102,6 +103,7 @@ from orchestune.review.semantic_gate import (
     SemanticTransitionDecision,
     SemanticTransitionObservation,
     evaluate_semantic_review_transition,
+    needs_ci_after_skip,
     semantic_fix_output_branch,
 )
 
@@ -116,19 +118,22 @@ def _should_observe_ci(
     ci_observed: bool,
     remote: bool,
 ) -> bool:
-    """このサイクルでCIを観測するか（副作用なし、#2436）。
+    """このサイクルでCIを観測するか（副作用なし、#2436/#2434）。
 
     通常の ci_pending に加え、remote で未観測のままフェーズ期限切れに
     なった最初の判定だけを暫定扱いにして1回照会する。観測後の再判定が
-    確定判断になる。local の期限後新規起動はしない。
+    確定判断になる。local の期限後新規起動はしない。対象は
+    CI_VERIFICATION と未検証の SKIPPED_BY_HUMAN。
     """
-    if state.phase != _P.CI_VERIFICATION:
+    if state.phase == _P.CI_VERIFICATION:
+        timeout_reason = REASON_CI_VERIFICATION_TIMEOUT
+    elif needs_ci_after_skip(state):
+        timeout_reason = REASON_SKIPPED_BY_HUMAN_TIMEOUT
+    else:
         return False
     if decision.reason == REASON_CI_PENDING:
         return True
-    return (
-        remote and not ci_observed and decision.reason == REASON_CI_VERIFICATION_TIMEOUT
-    )
+    return remote and not ci_observed and decision.reason == timeout_reason
 
 
 def _can_reuse_restored_read_report(
@@ -336,17 +341,11 @@ def _resolve_semantic_review_ports(
     return replace(ports, **overrides) if overrides else ports
 
 
-def _needs_ci_after_skip(state: SemanticReviewStateV1) -> bool:
-    return (
-        state.phase == _P.SKIPPED_BY_HUMAN and state.ci_verified_sha != state.head_sha
-    )
-
-
 def _is_target(attempt: OpenAttempt) -> bool:
     if attempt.state_error is not None:
         return True
     return attempt.state is not None and (
-        attempt.state.phase in _TARGET_PHASES or _needs_ci_after_skip(attempt.state)
+        attempt.state.phase in _TARGET_PHASES or needs_ci_after_skip(attempt.state)
     )
 
 
@@ -477,7 +476,7 @@ class SemanticReviewCycleRunner:
         ctx: _Attempt | None = None
         try:
             ctx = self._evidence.restore(pr)
-            if ctx.state.phase not in _TARGET_PHASES and not _needs_ci_after_skip(
+            if ctx.state.phase not in _TARGET_PHASES and not needs_ci_after_skip(
                 ctx.state
             ):
                 return self._report(ctx, "not_pending", ctx.state)
@@ -736,7 +735,7 @@ class SemanticReviewCycleRunner:
             remote=self._config.ci_evidence_source == "remote",
         ):
             return True
-        if _needs_ci_after_skip(decision.next_state):
+        if needs_ci_after_skip(decision.next_state):
             return True
         return (
             ctx.state.phase == _P.ESCALATED
@@ -754,14 +753,16 @@ class SemanticReviewCycleRunner:
             )
         if not self._config.apply:
             # 暫定の期限切れは確定済み停止ではなく観測予定として区別する。
-            if decision.reason == REASON_CI_VERIFICATION_TIMEOUT and (
-                _should_observe_ci(
-                    ctx.state,
-                    decision,
-                    ci_observed=ctx.obs is not None and ctx.obs.ci is not None,
-                    remote=self._config.ci_evidence_source == "remote",
-                )
-            ):
+            provisional = decision.reason in (
+                REASON_CI_VERIFICATION_TIMEOUT,
+                REASON_SKIPPED_BY_HUMAN_TIMEOUT,
+            ) and _should_observe_ci(
+                ctx.state,
+                decision,
+                ci_observed=ctx.obs is not None and ctx.obs.ci is not None,
+                remote=self._config.ci_evidence_source == "remote",
+            )
+            if provisional:
                 return self._report(
                     ctx, "planned", ctx.state, reason="ci_observation_planned"
                 )
@@ -813,7 +814,7 @@ class SemanticReviewCycleRunner:
         state = ctx.state
         if decision.requires_fix_promotion:
             return self._promote(ctx, decision)
-        needs_skip_ci = _needs_ci_after_skip(decision.next_state)
+        needs_skip_ci = needs_ci_after_skip(decision.next_state)
         if (
             not _should_observe_ci(
                 state,

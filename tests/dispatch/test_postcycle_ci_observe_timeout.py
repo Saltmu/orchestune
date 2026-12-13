@@ -162,3 +162,94 @@ class TestCiObserveBeforeTimeout:
         assert calls == []
         assert report["status"] != "advanced"
         assert world.state.phase is P.CI_VERIFICATION
+
+
+class TestSkipCiDeadline:
+    """#2434: SKIPPED_BY_HUMAN未検証の有限待機期限（runner経由）。"""
+
+    def _seed_skipped(self, world: World) -> None:
+        stamp = world.clock.isoformat().replace("+00:00", "Z")
+        world.seed(
+            phase=P.SKIPPED_BY_HUMAN,
+            ci_verified_sha=None,
+            attempt_started_at=stamp,
+            phase_started_at=stamp,
+        )
+
+    def _stub_ci(
+        self, world: World, conclusion: SemanticCiConclusion
+    ) -> list[tuple[str, str]]:
+        calls: list[tuple[str, str]] = []
+
+        def verify(branch: str, sha: str) -> SemanticCiObservation:
+            calls.append((branch, sha))
+            return SemanticCiObservation(sha, conclusion)
+
+        world.verify_ci = verify  # type: ignore[method-assign]
+        return calls
+
+    def test_pending_past_attempt_deadline_escalates_without_query(
+        self, tmp_path: Path
+    ) -> None:
+        world = World(tmp_path, ci_evidence_source="remote")
+        self._seed_skipped(world)
+        calls = self._stub_ci(world, SemanticCiConclusion.PENDING)
+        report = world.cycle(minutes=180)
+        assert calls == []
+        assert _phases(report)[1] == "escalated"
+        assert world.state.escalation_reason == "attempt_timeout"
+        assert world.state.escalated_from is P.SKIPPED_BY_HUMAN
+
+    def test_remote_final_query_at_phase_deadline_success_verifies(
+        self, tmp_path: Path
+    ) -> None:
+        world = World(tmp_path, ci_evidence_source="remote")
+        self._seed_skipped(world)
+        calls = self._stub_ci(world, SemanticCiConclusion.SUCCESS)
+        report = world.cycle(minutes=30)
+        assert len(calls) == 1
+        assert _phases(report)[1] == "skipped_by_human"
+        assert world.state.ci_verified_sha == world.state.head_sha
+        assert world.cycle(minutes=0)["status"] == "no_pending_attempt"
+
+    def test_remote_pending_at_phase_deadline_escalates_with_guidance(
+        self, tmp_path: Path
+    ) -> None:
+        world = World(tmp_path, ci_evidence_source="remote")
+        self._seed_skipped(world)
+        calls = self._stub_ci(world, SemanticCiConclusion.PENDING)
+        report = world.cycle(minutes=30)
+        assert len(calls) == 1
+        assert _phases(report)[1] == "escalated"
+        assert world.state.escalation_reason == "skipped_by_human_timeout"
+        bodies = [c["body"] for c in world.comments[1033]]
+        notice = "\n".join(bodies)
+        assert "Re-posting the same override does not resume" in notice
+        assert "semantic-review-retry" in notice
+        # 同じ停止通知を重複投稿しない: 次サイクルで通知が増えない。
+        count = len(world.comments[1033])
+        world.cycle(minutes=1)
+        assert len(world.comments[1033]) == count
+
+    def test_local_phase_deadline_escalates_without_starting_ci(
+        self, tmp_path: Path
+    ) -> None:
+        world = World(tmp_path)
+        self._seed_skipped(world)
+        calls = self._stub_ci(world, SemanticCiConclusion.SUCCESS)
+        report = world.cycle(minutes=30)
+        assert calls == []
+        assert _phases(report)[1] == "escalated"
+        assert world.state.escalation_reason == "skipped_by_human_timeout"
+
+    def test_pending_before_deadline_waits_without_state_change(
+        self, tmp_path: Path
+    ) -> None:
+        world = World(tmp_path, ci_evidence_source="remote")
+        self._seed_skipped(world)
+        before = world.state
+        calls = self._stub_ci(world, SemanticCiConclusion.PENDING)
+        report = world.cycle(minutes=29)
+        assert len(calls) == 1
+        assert report["details"]["reason"] == "ci_pending"
+        assert world.state == before
