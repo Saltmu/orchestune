@@ -553,7 +553,7 @@ class TestPlanServiceHelpers:
         assert rows == [(101, "sha_mismatch", "aaaa111")]
         sha, reason, _branch, _files = _extract_comment_facts([comment])
         assert reason == "sha_mismatch"
-        assert sha == "aaaa111"
+        assert sha is None
 
         state = RunState(
             completion_journal={
@@ -582,7 +582,7 @@ class TestPlanServiceHelpers:
                 target_issue_number=100,
                 claim_id=None,
                 handoff_completed=handoff,
-                recorded_review_sha=sha,
+                recorded_review_sha="aaaa1111bbbb2222",
                 pr_head_sha="cccc333",
                 gate_reason=reason,
             )
@@ -591,3 +591,38 @@ class TestPlanServiceHelpers:
         assert plan.steps[0].mode == "manual"
         assert plan.steps[0].action == "manual_review_after_handoff"
         assert "--child-review-gate off" not in plan.steps[0].reason
+
+    def test_resolved_conflict_notice_clears_prior_conflict_state(self) -> None:
+        from orchestune.integrator.parent_completion import (
+            render_final_pr_base_conflict_resolved_notice,
+        )
+        from orchestune.recovery.plan_service import _extract_comment_facts
+
+        bodies = [
+            "final-pr-base-conflict on parent/issue-500\n- `orchestune/conflict.py`",
+            f"<!-- orchestune:notice kind=final-pr-base-conflict -->\n"
+            f"{render_final_pr_base_conflict_resolved_notice(500)}",
+        ]
+        assert _extract_comment_facts(bodies) == (None, None, None, ())
+
+    def test_non_mismatch_gate_row_does_not_treat_target_sha_as_reviewed_sha(
+        self,
+    ) -> None:
+        from orchestune.integrator.review_gate import (
+            ChildReviewGateFailure,
+            format_child_review_gate_escalation_comment,
+        )
+        from orchestune.recovery.plan_service import _extract_comment_facts
+
+        comment = format_child_review_gate_escalation_comment(
+            [
+                ChildReviewGateFailure(
+                    issue_number=101,
+                    subtask_id="sub-1",
+                    reason="not_pass",
+                    expected_sha="abcdef0123456789",
+                )
+            ],
+            digest="e" * 64,
+        )
+        assert _extract_comment_facts([comment]) == (None, None, None, ())

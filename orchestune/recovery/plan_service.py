@@ -60,6 +60,13 @@ def _extract_gate_failure_rows(
     return rows
 
 
+def _is_conflict_resolved_notice(body: str) -> bool:
+    return (
+        "マージ競合が解消されたことを確認しました" in body
+        or "conflict_resolved" in body
+    )
+
+
 def _extract_comment_facts(
     bodies: Sequence[str],
 ) -> tuple[str | None, str | None, str | None, tuple[str, ...]]:
@@ -67,28 +74,31 @@ def _extract_comment_facts(
     gate_reason: str | None = None
     conflict_branch: str | None = None
     conflict_files: list[str] = []
-    for _child, reason, sha in _extract_gate_failure_rows(bodies):
+    for _child, reason, _target_sha in _extract_gate_failure_rows(bodies):
         if reason == "sha_mismatch":
             gate_reason = "sha_mismatch"
-        if sha and recorded_sha is None:
-            recorded_sha = sha
     for body in bodies:
+        if _is_conflict_resolved_notice(body):
+            if gate_reason == "final_pr_conflict":
+                gate_reason = None
+            conflict_branch = None
+            conflict_files.clear()
+            continue
         has_conflict = "final_pr_conflict" in body or "final-pr-base-conflict" in body
         if "sha_mismatch" in body:
             gate_reason = "sha_mismatch"
         if has_conflict:
             gate_reason = gate_reason or "final_pr_conflict"
-        sha_match = _REVIEWED_SHA_RE.search(body)
-        if sha_match and recorded_sha is None:
-            recorded_sha = sha_match.group(1)
-        branch_match = _CONFLICT_BRANCH_RE.search(body)
-        if branch_match and conflict_branch is None:
-            conflict_branch = branch_match.group(0)
-        if has_conflict:
+            conflict_files.clear()
             for line in body.splitlines():
                 file_match = _CONFLICT_FILE_LINE_RE.match(line)
                 if file_match and file_match.group(1) not in conflict_files:
                     conflict_files.append(file_match.group(1))
+            branch_match = _CONFLICT_BRANCH_RE.search(body)
+            conflict_branch = branch_match.group(0) if branch_match else None
+        sha_match = _REVIEWED_SHA_RE.search(body)
+        if sha_match and recorded_sha is None:
+            recorded_sha = sha_match.group(1)
     return recorded_sha, gate_reason, conflict_branch, tuple(conflict_files)
 
 
@@ -174,6 +184,19 @@ def _journal_entry_handed_off(entry: object, issue_num: int) -> bool:
     return bool(stage in _HANDOFF_STAGES or getattr(entry, "posting_evidence", None))
 
 
+def _child_outcome_head_sha(forge: Forge | None, issue_num: int) -> str | None:
+    if forge is None:
+        return None
+    try:
+        raw = forge.list_all_issue_comments(issue_num)
+    except Exception:  # noqa: BLE001 - ignore child comment lookup errors here
+        return None
+    if not isinstance(raw, list):
+        return None
+    record = find_child_outcome_record(raw, issue_num)
+    return (record.head_sha or None) if record is not None else None
+
+
 def _issue_has_handoff_evidence(
     issue_num: int,
     state: RunState,
@@ -186,14 +209,7 @@ def _issue_has_handoff_evidence(
         for entry in state.completion_journal.values()
     ):
         return True
-    if forge is not None:
-        try:
-            raw = forge.list_all_issue_comments(issue_num)
-        except Exception:  # noqa: BLE001 - ignore child comment lookup errors here
-            return False
-        if isinstance(raw, list) and find_child_outcome_record(raw, issue_num):
-            return True
-    return False
+    return _child_outcome_head_sha(forge, issue_num) is not None
 
 
 def _derive_review_and_ci(
@@ -204,7 +220,11 @@ def _derive_review_and_ci(
 ) -> tuple[str | None, str | None]:
     review_state: str | None = None
     if gate_reason == "sha_mismatch" or (
-        recorded_sha and pr and pr.head_sha and recorded_sha != pr.head_sha
+        recorded_sha
+        and pr
+        and pr.head_sha
+        and not pr.head_sha.startswith(recorded_sha)
+        and not recorded_sha.startswith(pr.head_sha)
     ):
         review_state = "sha_mismatch"
     elif "semantic-review" in categories and pr and pr.review_decision == "":
@@ -231,12 +251,14 @@ def _extract_pr_review_kwargs(
     bodies: Sequence[str],
     pr: PrRecord | None,
     handoff_completed: bool,
+    child_reviewed_sha: str | None = None,
 ) -> dict[str, object]:
     counts = classify_comments(bodies) if bodies else {}
     categories = tuple(sorted(k for k, v in counts.items() if v > 0))
-    recorded_sha, gate_reason, conflict_branch, conflict_files = _extract_comment_facts(
+    comment_sha, gate_reason, conflict_branch, conflict_files = _extract_comment_facts(
         bodies
     )
+    recorded_sha = child_reviewed_sha or comment_sha
     review_state, ci_state = _derive_review_and_ci(
         pr, recorded_sha, gate_reason, categories
     )
@@ -264,15 +286,18 @@ def _build_plan_input_from_diag(
     bodies: Sequence[str],
     pr: PrRecord | None,
     errors: Sequence[str],
-    handoff_completed: bool,
+    handoff_state: tuple[bool, str | None],
 ) -> RecoveryPlanInput:
     requested_issue, target_issue, parent_issue, candidates = target_scope
+    handoff_completed, child_reviewed_sha = handoff_state
     other_reservations = sum(
         1
         for active in state.active_worktrees.values()
         if active.core.issue_number != target_issue
     )
-    pr_kwargs = _extract_pr_review_kwargs(diag, bodies, pr, handoff_completed)
+    pr_kwargs = _extract_pr_review_kwargs(
+        diag, bodies, pr, handoff_completed, child_reviewed_sha
+    )
     return RecoveryPlanInput(
         repository_id=workspace.repository_identity,
         requested_issue_number=requested_issue,
@@ -329,6 +354,14 @@ def _observe_plan_input(
         _issue_has_handoff_evidence(num, state, forge)
         for num in dict.fromkeys([target_issue, *gate_children])
     )
+    child_reviewed_sha = next(
+        (
+            sha
+            for num in gate_children
+            if (sha := _child_outcome_head_sha(forge, num)) is not None
+        ),
+        None,
+    )
     errors = list(parent_errors) + list(comment_errors) + list(pr_errors)
     if diag.forge_error:
         errors.append(f"forge_error: {diag.forge_error}")
@@ -342,7 +375,7 @@ def _observe_plan_input(
         bodies=bodies,
         pr=pr,
         errors=errors,
-        handoff_completed=handoff_completed,
+        handoff_state=(handoff_completed, child_reviewed_sha),
     )
 
 
