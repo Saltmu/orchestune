@@ -233,6 +233,20 @@ def evaluate_semantic_judgments(
     )
 
 
+REASON_CI_PENDING = "ci_pending"
+# _phase_expired が f"{phase.value}_timeout" で生成する理由と一致する。
+REASON_CI_VERIFICATION_TIMEOUT = "ci_verification_timeout"
+REASON_SKIPPED_BY_HUMAN_TIMEOUT = "skipped_by_human_timeout"
+
+
+def needs_ci_after_skip(state: SemanticReviewStateV1) -> bool:
+    """承認済みだが対象HEADのCI証跡が未確定で、有限の待機期限が要る状態。"""
+    return (
+        state.phase == SemanticReviewPhase.SKIPPED_BY_HUMAN
+        and state.ci_verified_sha != state.head_sha
+    )
+
+
 @dataclass(frozen=True)
 class SemanticReviewLimits:
     max_rounds: int = 3
@@ -352,6 +366,8 @@ _PHASE_TIMEOUTS: Mapping[SemanticReviewPhase, str] = {
     _P.REVIEW_PENDING: "review_timeout_seconds",
     _P.FIX_IN_PROGRESS: "fix_timeout_seconds",
     _P.CI_VERIFICATION: "ci_timeout_seconds",
+    # 未検証の承認済み状態だけに適用する（_on_terminal_passed 参照、#2434）。
+    _P.SKIPPED_BY_HUMAN: "ci_timeout_seconds",
 }
 _RETRYABLE_PHASES = frozenset(
     {
@@ -409,7 +425,7 @@ class _Step:
             changes["round_started_at"] = now
         if phase == _P.ESCALATED:
             changes["escalation_reason"] = reason
-            changes["escalated_from"] = s.phase
+            changes.setdefault("escalated_from", s.phase)
         nxt = replace(
             s,
             phase=phase,
@@ -464,30 +480,57 @@ class _Step:
 
 
 def _skip_with_ci(step: _Step, reason: str) -> SemanticTransitionDecision:
-    """Move to SKIPPED_BY_HUMAN, recording ci_verified_sha when CI is already green."""
+    """Move to SKIPPED_BY_HUMAN, evaluating a same-cycle CI result (#2434).
+
+    The in-memory post-approval state is the basis: a FAILURE of the target
+    head escalates as ci_failed from SKIPPED_BY_HUMAN instead of being
+    overwritten by the approval. Only the final state is persisted, at
+    revision+1. attempt_started_at is initialized only from NOT_STARTED.
+    """
     s, ci = step.state, step.obs.ci
-    if (
-        ci is not None
-        and ci.sha == s.head_sha
-        and ci.conclusion == SemanticCiConclusion.SUCCESS
-    ):
-        return step.move(_P.SKIPPED_BY_HUMAN, reason, ci_verified_sha=s.head_sha)
-    return step.move(_P.SKIPPED_BY_HUMAN, reason)
+    changes: dict[str, Any] = {}
+    if s.phase == _P.NOT_STARTED and s.attempt_started_at is None:
+        changes["attempt_started_at"] = step.now
+    if ci is not None and ci.sha == s.head_sha:
+        if ci.conclusion == SemanticCiConclusion.SUCCESS:
+            changes["ci_verified_sha"] = s.head_sha
+        elif ci.conclusion == SemanticCiConclusion.FAILURE:
+            return step.move(
+                _P.ESCALATED,
+                "ci_failed",
+                escalated_from=_P.SKIPPED_BY_HUMAN,
+                **changes,
+            )
+    return step.move(_P.SKIPPED_BY_HUMAN, reason, **changes)
 
 
 def _on_terminal_passed(step: _Step) -> SemanticTransitionDecision:
-    """Verify pending CI on SKIPPED_BY_HUMAN before settling as terminal_passed."""
+    """Verify pending CI on SKIPPED_BY_HUMAN before settling as terminal_passed.
+
+    An unverified skip waits only within finite deadlines (#2434): the
+    attempt deadline wins over any CI result, the phase deadline yields to
+    a determined result (the runner's final remote query), and undetermined
+    CI past either deadline escalates instead of waiting forever.
+    """
     s, ci = step.state, step.obs.ci
-    if s.phase == _P.SKIPPED_BY_HUMAN and s.ci_verified_sha != s.head_sha:
-        ci_decision = _skip_with_ci(step, "ci_verified_after_skip")
-        if ci_decision.next_state.ci_verified_sha == s.head_sha:
-            return ci_decision
-        if ci is not None and ci.sha == s.head_sha:
-            if ci.conclusion == SemanticCiConclusion.FAILURE:
-                return step.escalate("ci_failed")
-            if ci.conclusion == SemanticCiConclusion.PENDING:
-                return step.hold("ci_pending")
-    return step.hold("terminal_passed")
+    if not needs_ci_after_skip(s):
+        return step.hold("terminal_passed")
+    expired = _structural_expired(step)
+    if expired is not None:
+        return step.escalate(expired)
+    if ci is not None and ci.sha == s.head_sha:
+        if ci.conclusion == SemanticCiConclusion.SUCCESS:
+            return step.move(
+                _P.SKIPPED_BY_HUMAN,
+                "ci_verified_after_skip",
+                ci_verified_sha=s.head_sha,
+            )
+        if ci.conclusion == SemanticCiConclusion.FAILURE:
+            return step.escalate("ci_failed")
+    phase_expired = _phase_expired(step)
+    if phase_expired is not None:
+        return step.escalate(phase_expired)
+    return step.hold(REASON_CI_PENDING)
 
 
 def evaluate_semantic_review_transition(
@@ -511,6 +554,9 @@ def evaluate_semantic_review_transition(
         return read_change
     if state.phase in TERMINAL_PASSED_PHASES:
         return _on_terminal_passed(step)
+    if state.phase == _P.ESCALATED and state.escalated_from == _P.SKIPPED_BY_HUMAN:
+        # 古いoverrideの再読込では再開しない。明示retryだけが再開する（#2434）。
+        return _on_escalated(step)
     override = observation.override
     if (
         override is not None
@@ -711,7 +757,34 @@ def _on_escalated(step: _Step) -> SemanticTransitionDecision:
         return step.reserve("retry_requested", retry=s.fix_retries, **resumed)
     if phase == _P.NOT_STARTED:
         resumed["attempt_started_at"] = s.attempt_started_at
+    if phase == _P.SKIPPED_BY_HUMAN:
+        return _retry_skip_ci(step, resumed)
     return step.move(phase, "retry_requested", **resumed)
+
+
+def _retry_skip_ci(step: _Step, resumed: dict[str, Any]) -> SemanticTransitionDecision:
+    """Resume an unverified skip on explicit retry only (#2434).
+
+    The attempt deadline is not extended by a plain retry. A same-cycle CI
+    result is evaluated against the in-memory resumed state; only the final
+    state persists, at the original revision+1.
+    """
+    s = step.state
+    expired = _structural_expired(step)
+    if expired is not None:
+        return step.move(
+            _P.ESCALATED,
+            expired,
+            **{**resumed, "escalated_from": _P.SKIPPED_BY_HUMAN},
+        )
+    resume = step.move(_P.SKIPPED_BY_HUMAN, "retry_requested", **resumed)
+    if step.obs.ci is None or not needs_ci_after_skip(resume.next_state):
+        return resume
+    decided = _on_terminal_passed(_Step(resume.next_state, step.obs))
+    if decided.next_state == resume.next_state:
+        return resume
+    final = replace(decided.next_state, state_revision=s.state_revision + 1)
+    return replace(decided, next_state=final)
 
 
 def _on_not_started(step: _Step) -> SemanticTransitionDecision:
@@ -814,7 +887,7 @@ def _on_ci_verification(step: _Step) -> SemanticTransitionDecision:
     s, obs = step.state, step.obs
     ci = obs.ci
     if ci is None or ci.sha != s.head_sha or ci.conclusion == "pending":
-        return step.hold("ci_pending")
+        return step.hold(REASON_CI_PENDING)
     if ci.conclusion == SemanticCiConclusion.FAILURE:
         return step.retry("ci_failed", "ci_retry_limit")
     if s.reviewed_sha is None:

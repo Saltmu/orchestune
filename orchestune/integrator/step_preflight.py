@@ -20,24 +20,36 @@ from orchestune.integrator.git_ops import IntegrationMerger
 from orchestune.integrator.proofs import TaskIntegrationProof
 from orchestune.integrator.review_gate import (
     REASON_INTEGRATION_EVIDENCE_MISSING,
+    REASON_LOOKUP_UNKNOWN,
     ChildReviewGateDecision,
     ChildReviewGateFailure,
     ChildReviewGateInput,
     decide_child_review_gate,
     fetch_child_review_gate_outcome,
 )
-from orchestune.integrator.task_branch_source import TaskBranchSource
+from orchestune.integrator.task_branch_source import (
+    MergedPrRecoveryLookupError,
+    TaskBranchSource,
+)
 from orchestune.integrator.types import (
     IntegrationContext,
     IntegrationReport,
     IntegrationStatus,
 )
+from orchestune.models import Task
 from orchestune.outcome_record import OutcomeLookupResult, OutcomeLookupState
 from orchestune.review.semantic_gate import (
     ACTIVE_PENDING_PHASES,
     TERMINAL_PASSED_PHASES,
 )
-from orchestune.task_branch_resolution import BranchCapability, is_commit_oid
+from orchestune.task_branch_resolution import (
+    BranchCapability,
+    CanonicalBranchState,
+    ResolutionSource,
+    TaskBranchResolution,
+    TaskBranchResolver,
+    is_commit_oid,
+)
 from orchestune.validation import validate_ref_name
 
 
@@ -159,6 +171,157 @@ def get_cached_child_review_gate_outcome(
     return result
 
 
+def _evidence_missing(task: Task, integration_oid: str) -> ChildReviewGateFailure:
+    return ChildReviewGateFailure(
+        issue_number=task.issue_number,
+        subtask_id=task.subtask_id,
+        reason=REASON_INTEGRATION_EVIDENCE_MISSING,
+        expected_sha=integration_oid or None,
+    )
+
+
+def build_child_review_gate_input(
+    task: Task,
+    integration_oid: str,
+    resolution: TaskBranchResolution | None,
+    lookup_result: OutcomeLookupResult,
+) -> ChildReviewGateInput | ChildReviewGateFailure:
+    """事前・最終ゲート共通の入力組み立て（#2435）。
+
+    削除済み・マージ確認済み子PRの復旧経路では、親への到達性は
+    マージコミットOID（integration_oid）で、Outcome/レビュー照合は
+    同じPRの検証済みHEAD（head_sha）で行う。通常経路は従来通り
+    fetchした先端OIDを使う。Outcome自身から期待SHAは作らない。
+    """
+    pr = resolution.pr if resolution is not None else None
+    is_recovery_candidate = (
+        resolution is not None
+        and resolution.source is ResolutionSource.PR_FALLBACK
+        and resolution.canonical_state is CanonicalBranchState.ABSENT
+        and pr is not None
+        and pr.state.upper() == "MERGED"
+    )
+    if not is_recovery_candidate:
+        return ChildReviewGateInput(
+            issue_number=task.issue_number,
+            subtask_id=task.subtask_id,
+            expected_commit_oid=integration_oid,
+            lookup_result=lookup_result,
+        )
+    assert pr is not None
+    if pr.merge_commit_oid != integration_oid or not is_commit_oid(pr.head_sha):
+        return _evidence_missing(task, integration_oid)
+    record = lookup_result.record
+    if record is not None and record.pr is not None and record.pr != pr.number:
+        return _evidence_missing(task, integration_oid)
+    return ChildReviewGateInput(
+        issue_number=task.issue_number,
+        subtask_id=task.subtask_id,
+        expected_commit_oid=pr.head_sha,
+        lookup_result=lookup_result,
+    )
+
+
+def _recover_resolution_after_restart(
+    ctx: IntegrationContext,
+    task: Task,
+    *,
+    branch_name: str,
+    integration_oid: str,
+    lookup_result: OutcomeLookupResult,
+) -> TaskBranchResolution | ChildReviewGateFailure | None:
+    """resolution欠落のPR_FALLBACK証明で、必要な時だけ元PRを再照会する。
+
+    Outcome HEADと統合OIDが一致する通常のfetch済みHEAD証明では再照会
+    しない。不一致のときだけマージOID証明の可能性を検証し、欠落・曖昧は
+    integration_evidence_missing、照会不能は lookup_unknown で止める。
+    """
+    record = lookup_result.record
+    if record is None or record.head_sha == integration_oid:
+        return None
+    branch_source = TaskBranchSource(
+        ctx.original_root,
+        ctx.forge,
+        ctx.task_branch_resolver or TaskBranchResolver(()),
+    )
+    try:
+        pr = branch_source.recover_merged_child_pr(
+            task,
+            ctx.base_branch,
+            branch_name=branch_name,
+            merge_commit_oid=integration_oid,
+        )
+    except MergedPrRecoveryLookupError:
+        return ChildReviewGateFailure(
+            issue_number=task.issue_number,
+            subtask_id=task.subtask_id,
+            reason=REASON_LOOKUP_UNKNOWN,
+            expected_sha=integration_oid,
+        )
+    if pr is None:
+        return _evidence_missing(task, integration_oid)
+    return TaskBranchResolution(
+        issue_number=task.issue_number,
+        canonical_branch=branch_name,
+        branch_name=pr.head_ref,
+        source=ResolutionSource.PR_FALLBACK,
+        canonical_state=CanonicalBranchState.ABSENT,
+        pr=pr,
+    )
+
+
+def _build_gate_entry(
+    ctx: IntegrationContext,
+    task: Task | None,
+    subtask_id: str,
+    *,
+    fetch_outcome=None,
+) -> ChildReviewGateInput | ChildReviewGateFailure:
+    proof = None if task is None else ctx.merged_task_proofs.get(task.issue_number)
+    receipt = (
+        None
+        if task is None
+        else ctx.task_merge_receipts.get(
+            task.issue_number, proof.merge_receipt if proof else None
+        )
+    )
+    integration_oid = (
+        receipt.fetched_commit_oid if receipt else (proof.source_sha if proof else "")
+    )
+    if task is None or not integration_oid:
+        return ChildReviewGateFailure(
+            issue_number=None if task is None else task.issue_number,
+            subtask_id=subtask_id,
+            reason=REASON_INTEGRATION_EVIDENCE_MISSING,
+        )
+    lookup_result = get_cached_child_review_gate_outcome(
+        ctx, task.issue_number, fetch_outcome=fetch_outcome
+    )
+    resolution = proof.resolution if proof else None
+    source = (
+        proof.source
+        if proof
+        else (receipt.source if receipt else ResolutionSource.CANONICAL)
+    )
+    if resolution is None and source is ResolutionSource.PR_FALLBACK:
+        branch_name = (
+            proof.branch_name if proof else (receipt.branch_name if receipt else "")
+        )
+        recovered = _recover_resolution_after_restart(
+            ctx,
+            task,
+            branch_name=branch_name,
+            integration_oid=integration_oid,
+            lookup_result=lookup_result,
+        )
+        if isinstance(recovered, ChildReviewGateFailure):
+            return recovered
+        resolution = recovered
+    return build_child_review_gate_input(
+        task, integration_oid, resolution, lookup_result
+    )
+
+
 def build_child_review_gate_inputs(
     ctx: IntegrationContext,
     *,
@@ -170,39 +333,16 @@ def build_child_review_gate_inputs(
     gate_inputs: list[ChildReviewGateInput] = []
     failures: list[ChildReviewGateFailure] = []
     for subtask_id in ctx.merged_tasks:
-        task = tasks_by_subtask.get(subtask_id)
-        proof = None if task is None else ctx.merged_task_proofs.get(task.issue_number)
-        receipt = (
-            None
-            if task is None
-            else ctx.task_merge_receipts.get(
-                task.issue_number, proof.merge_receipt if proof else None
-            )
+        built = _build_gate_entry(
+            ctx,
+            tasks_by_subtask.get(subtask_id),
+            subtask_id,
+            fetch_outcome=fetch_outcome,
         )
-        expected_sha = (
-            receipt.fetched_commit_oid
-            if receipt
-            else (proof.source_sha if proof else "")
-        )
-        if task is None or not expected_sha:
-            failures.append(
-                ChildReviewGateFailure(
-                    issue_number=None if task is None else task.issue_number,
-                    subtask_id=subtask_id,
-                    reason=REASON_INTEGRATION_EVIDENCE_MISSING,
-                )
-            )
-            continue
-        gate_inputs.append(
-            ChildReviewGateInput(
-                issue_number=task.issue_number,
-                subtask_id=subtask_id,
-                expected_commit_oid=expected_sha,
-                lookup_result=get_cached_child_review_gate_outcome(
-                    ctx, task.issue_number, fetch_outcome=fetch_outcome
-                ),
-            )
-        )
+        if isinstance(built, ChildReviewGateFailure):
+            failures.append(built)
+        else:
+            gate_inputs.append(built)
     return gate_inputs, failures
 
 

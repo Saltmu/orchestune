@@ -61,12 +61,16 @@ from orchestune.integrator.read_gate import (
 )
 from orchestune.integrator.review_gate import (
     ChildReviewGateDecision,
+    ChildReviewGateFailure,
     ChildReviewGateInput,
     decide_child_review_gate,
     fetch_child_review_gate_outcome,
 )
 from orchestune.integrator.step_preflight import (
     CyclePreparationState as _CyclePreparationState,
+)
+from orchestune.integrator.step_preflight import (
+    build_child_review_gate_input as _build_child_review_gate_input,
 )
 from orchestune.integrator.step_preflight import (
     check_open_attempts_early_exit as _check_open_attempts_early_exit,
@@ -377,7 +381,28 @@ class MergeAndTestStep(IntegrationComponent):
     ) -> IntegrationReport | None:
         if ctx.config.child_review_gate == "off" or not ctx.active_done_tasks:
             return None
+        gate_inputs, gate_failures = MergeAndTestStep._collect_preflight_gate_entries(
+            ctx, merger
+        )
+        if not gate_inputs and not gate_failures:
+            return None
+        decision = decide_child_review_gate(
+            gate_inputs, precomputed_failures=gate_failures
+        )
+        if decision.passed:
+            return None
+        AutoMergeChildIntegrationStep(cycle_state=cycle_state).handle_review_gate_block(
+            ctx, decision
+        )
+        return project_child_review_gate_report(ctx, decision)
+
+    @staticmethod
+    def _collect_preflight_gate_entries(
+        ctx: IntegrationContext,
+        merger: IntegrationMerger,
+    ) -> tuple[list[ChildReviewGateInput], list[ChildReviewGateFailure]]:
         gate_inputs: list[ChildReviewGateInput] = []
+        gate_failures: list[ChildReviewGateFailure] = []
         unavailable: set[str] = set()
         eligible_ids: set[str] = set()
         for task in ctx.active_done_tasks:
@@ -397,27 +422,21 @@ class MergeAndTestStep(IntegrationComponent):
                 unavailable.add(task.subtask_id)
                 continue
             eligible_ids.add(task.subtask_id)
-            gate_inputs.append(
-                ChildReviewGateInput(
-                    issue_number=task.issue_number,
-                    subtask_id=task.subtask_id,
-                    expected_commit_oid=source_sha,
-                    lookup_result=_get_cached_child_review_gate_outcome(
-                        ctx,
-                        task.issue_number,
-                        fetch_outcome=fetch_child_review_gate_outcome,
-                    ),
-                )
+            built = _build_child_review_gate_input(
+                task,
+                source_sha,
+                resolution,
+                _get_cached_child_review_gate_outcome(
+                    ctx,
+                    task.issue_number,
+                    fetch_outcome=fetch_child_review_gate_outcome,
+                ),
             )
-        if not gate_inputs:
-            return None
-        decision = decide_child_review_gate(gate_inputs)
-        if decision.passed:
-            return None
-        AutoMergeChildIntegrationStep(cycle_state=cycle_state).handle_review_gate_block(
-            ctx, decision
-        )
-        return project_child_review_gate_report(ctx, decision)
+            if isinstance(built, ChildReviewGateFailure):
+                gate_failures.append(built)
+            else:
+                gate_inputs.append(built)
+        return gate_inputs, gate_failures
 
     @staticmethod
     def _new_merger(
