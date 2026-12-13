@@ -233,6 +233,11 @@ def evaluate_semantic_judgments(
     )
 
 
+REASON_CI_PENDING = "ci_pending"
+# _phase_expired が f"{phase.value}_timeout" で生成する理由と一致する。
+REASON_CI_VERIFICATION_TIMEOUT = "ci_verification_timeout"
+
+
 @dataclass(frozen=True)
 class SemanticReviewLimits:
     max_rounds: int = 3
@@ -486,7 +491,7 @@ def _on_terminal_passed(step: _Step) -> SemanticTransitionDecision:
             if ci.conclusion == SemanticCiConclusion.FAILURE:
                 return step.escalate("ci_failed")
             if ci.conclusion == SemanticCiConclusion.PENDING:
-                return step.hold("ci_pending")
+                return step.hold(REASON_CI_PENDING)
     return step.hold("terminal_passed")
 
 
@@ -814,7 +819,7 @@ def _on_ci_verification(step: _Step) -> SemanticTransitionDecision:
     s, obs = step.state, step.obs
     ci = obs.ci
     if ci is None or ci.sha != s.head_sha or ci.conclusion == "pending":
-        return step.hold("ci_pending")
+        return step.hold(REASON_CI_PENDING)
     if ci.conclusion == SemanticCiConclusion.FAILURE:
         return step.retry("ci_failed", "ci_retry_limit")
     if s.reviewed_sha is None:
