@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from orchestune.bounded_limit import exceeds_limit
-from orchestune.dag.graph import recompute_dag_for_footprint_change
+from orchestune.dag.graph import FootprintConflictChecker
 from orchestune.dag.models import FootprintConflict, SubTask
 from orchestune.dependencies.policy import (
     DependencyPolicyView,
@@ -254,12 +254,14 @@ def _decide_footprint_deviation_outcome(
     merged_footprint = tuple(
         dict.fromkeys([*active.core.declared_footprint, *deviated])
     )
-    _, conflicts = recompute_dag_for_footprint_change(
+    checker = FootprintConflictChecker(
         _build_subtasks_for_recompute(derived_inputs),
-        active_task.subtask_id,
-        updated_footprint=merged_footprint,
         threshold=config.dag_similarity_threshold,
         ignore_patterns=config.dag_ignore_patterns,
+    )
+    conflicts = checker.check(
+        active_task.subtask_id,
+        updated_footprint=merged_footprint,
     )
     return FootprintDeviationDecision(
         action="recomputed",
