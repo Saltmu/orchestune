@@ -142,7 +142,8 @@ orchestune agent claim --next --any-parent --parent-label <label> --apply --ttl 
 
 - **`--any-parent`（`--next` 必須、`-p` 併用不可）**: リポジトリ内の open な `orchestune:epic` Issue を自動収集し、横断的に次の着手可能タスクを選定します。保留系ラベル（`status:blocked-human-review`、`status:external-lock`、`status:manual-merge-required`、`status:blocked`）が付いた EPIC や、未解決・取得不能な `blocked_by` 依存を持つ EPIC は **Fail-Closed で除外**されます。
 - **`--parent-label <LABEL>`（複数指定可、`--any-parent` 必須）**: 指定したすべてのラベルを持つ EPIC だけを対象に絞り込みます（AND 条件）。
-- **決定論的な横断ランキング**: 親 EPIC の優先度（`high` > `medium` > `low`）→ 親 Issue 番号 → 子タスクの優先度 → `risk: true` 優先 → `created_at` → 子 Issue 番号の順で 1 件を選定します。
+- **決定論的な横断ランキング**: 着手済みの親を優先 → 親 EPIC の優先度（`high` > `medium` > `low`）→ 親 Issue 番号 → 子タスクの優先度 → `risk: true` 優先 → `created_at` → 子 Issue 番号の順で 1 件を選定します。
+- **着手済みの判定**　対象のうち `origin` に `parent/issue-<N>` がある EPIC を未着手より先に選びます。`origin` 未登録時はローカルブランチを参照します。取得に失敗すると選出を中止します。着手済みなら `selection_reason` に `in_progress=true` が付きます。
 - **空振り時の軽量プリチェック**: 定期起動の先頭で `--apply` を付けずに `orchestune agent claim --next --any-parent --json` を実行し、終了コード `23`（`NO_ELIGIBLE_TASK`）が返った場合は worktree 作成や追加の調査を行わず即座に終了します。
 - **短め TTL と失効リース回収**: エフェメラル VM の定期セッションでは `--ttl 3600`（CLI 既定は `14400` 秒）を推奨します。セッション切断やタイムアウトでリースが失効した場合、制御側（`orchestune-dispatch --apply --integrate-only`）の GC が Fail-Closed で回収し、未マージの open PR がなければ `status:queued` へ自動復帰、open PR が残っていれば `--adopt-pr` 案内付きで `status:blocked-human-review` へ遷移します。
 

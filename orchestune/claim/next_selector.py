@@ -33,6 +33,7 @@ from orchestune.claim.distributed_footprint import (
     find_distributed_conflicts,
 )
 from orchestune.claim.epic_board import (
+    AnyParentRankingContext,
     EpicBoardQuery,
     rank_any_parent_candidates,
     resolve_workspace_candidates,
@@ -137,24 +138,24 @@ def select_next_claim_candidate(
     excluded_issue_numbers: frozenset[int] = frozenset(),
     dependency_assessments: Mapping[int, DependencyAssessment] | None = None,
     any_parent: bool = False,
-    epic_priority_by_parent: Mapping[int, str] | None = None,
-    extra_known_parents: frozenset[int] = frozenset(),
+    any_parent_context: AnyParentRankingContext | None = None,
 ) -> NextClaimSelection:
     """Select the next eligible queued task deterministically."""
     del run_state  # Reflected in `distributed` snapshot.
     if distributed.read_error is not None:
         err = SkipSummaryEntry(0, "remote_lease_read_error", distributed.read_error)
         return NextClaimSelection(selected=None, ranked_candidates=(), skips=(err,))
-    known_parents = (
-        frozenset(t.parent_number for t in tasks if t.parent_number is not None)
-        | extra_known_parents
+    ctx = any_parent_context
+    priorities = ctx.epic_priority_by_parent if ctx else None
+    known_parents = frozenset(
+        t.parent_number for t in tasks if t.parent_number is not None
     )
+    if ctx:
+        known_parents |= ctx.extra_known_parents
     eligible: list[TaskMetadata] = []
     skips: list[SkipSummaryEntry] = []
     for task in tasks:
-        if not _task_in_scope(
-            task, parent_issue_number, any_parent, epic_priority_by_parent
-        ):
+        if not _task_in_scope(task, parent_issue_number, any_parent, priorities):
             continue
         skip = skip_reason_for_task(
             task,
@@ -164,19 +165,31 @@ def select_next_claim_candidate(
             known_parents=known_parents,
         )
         (skips.append(skip) if skip is not None else eligible.append(task))
+    return _rank_selection(
+        eligible, tuple(skips), ctx, any_parent and parent_issue_number is None
+    )
+
+
+def _rank_selection(
+    eligible: Sequence[TaskMetadata],
+    skips: tuple[SkipSummaryEntry, ...],
+    ctx: AnyParentRankingContext | None,
+    across_parents: bool,
+) -> NextClaimSelection:
     if not eligible:
-        return NextClaimSelection(
-            selected=None, ranked_candidates=(), skips=tuple(skips)
+        return NextClaimSelection(selected=None, ranked_candidates=(), skips=skips)
+    if across_parents:
+        priorities = ctx.epic_priority_by_parent if ctx else None
+        ranked, reason = rank_any_parent_candidates(
+            eligible, priorities, ctx.in_progress_parents if ctx else ()
         )
-    if any_parent and parent_issue_number is None:
-        ranked, reason = rank_any_parent_candidates(eligible, epic_priority_by_parent)
     else:
         ranked = tuple(sorted(eligible, key=_rank_key))
         reason = f"priority={ranked[0].priority}"
     return NextClaimSelection(
         selected=ranked[0],
         ranked_candidates=ranked,
-        skips=tuple(skips),
+        skips=skips,
         selection_reason=reason,
     )
 
@@ -567,8 +580,7 @@ class _SelectionContext:
     parent_issue_number: int | None = None
     dependency_assessments: Mapping[int, DependencyAssessment] | None = None
     any_parent: bool = False
-    epic_priority_by_parent: Mapping[int, str] | None = None
-    extra_known_parents: frozenset[int] = frozenset()
+    any_parent_context: AnyParentRankingContext | None = None
 
 
 def _next_cas_selection(
@@ -587,8 +599,7 @@ def _next_cas_selection(
         excluded_issue_numbers=frozenset(excluded),
         dependency_assessments=ctx.dependency_assessments,
         any_parent=ctx.any_parent,
-        epic_priority_by_parent=ctx.epic_priority_by_parent,
-        extra_known_parents=ctx.extra_known_parents,
+        any_parent_context=ctx.any_parent_context,
     )
 
 
@@ -686,8 +697,7 @@ def _execute_with_context(
         parent_issue_number=ctx.parent_issue_number,
         dependency_assessments=ctx.dependency_assessments,
         any_parent=ctx.any_parent,
-        epic_priority_by_parent=ctx.epic_priority_by_parent,
-        extra_known_parents=ctx.extra_known_parents,
+        any_parent_context=ctx.any_parent_context,
     )
     if selection.selected is None:
         return ClaimOutcome(
@@ -855,8 +865,7 @@ def _preview_non_parent_outcome(
             excluded_issue_numbers=frozenset(excluded),
             dependency_assessments=ctx.dependency_assessments,
             any_parent=ctx.any_parent,
-            epic_priority_by_parent=ctx.epic_priority_by_parent,
-            extra_known_parents=ctx.extra_known_parents,
+            any_parent_context=ctx.any_parent_context,
         )
         if selection.selected is None:
             return ClaimOutcome(
@@ -954,8 +963,12 @@ def _prepare_workspace_context(
     tuple[SkipSummaryEntry, ...],
     ClaimOutcome | None,
 ]:
-    cands, sub_map, prio_map, epic_skips, err = resolve_workspace_candidates(
-        forge, parent_issue_number, any_parent, parent_labels
+    cands, sub_map, ranking, epic_skips, err = resolve_workspace_candidates(
+        forge,
+        parent_issue_number,
+        any_parent,
+        parent_labels,
+        repository_root=repository_root,
     )
     if err is not None:
         return None, [], epic_skips, err
@@ -981,8 +994,7 @@ def _prepare_workspace_context(
         parent_issue_number=parent_issue_number,
         dependency_assessments=assessments,
         any_parent=any_parent,
-        epic_priority_by_parent=prio_map,
-        extra_known_parents=frozenset(prio_map or ()),
+        any_parent_context=ranking,
     )
     return ctx, cands, epic_skips, None
 

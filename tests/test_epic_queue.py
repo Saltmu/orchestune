@@ -918,6 +918,7 @@ def _auto_rt(
     stderr: io.StringIO, qlock: Any = None, plock: Any = None, run_git: Any = None
 ) -> QueueRuntime:
     return QueueRuntime(
+        list_in_progress_parents=lambda _: (),
         stderr=stderr,
         open_queue_lock=lambda *_: qlock or _FakeLockSession(use_remote=True),  # type: ignore[arg-type,return-value]
         open_parent_lock=(lambda *_: plock) if plock is not None else None,  # type: ignore[arg-type]
@@ -1098,7 +1099,10 @@ def test_auto_queue_loop_rediscovers_and_single_shot_and_dry_run(
         raise AssertionError("no lock")
 
     rt_dry = QueueRuntime(
-        stderr=dry_err, open_queue_lock=no_lock, open_parent_lock=no_lock
+        list_in_progress_parents=lambda _: (),
+        stderr=dry_err,
+        open_queue_lock=no_lock,
+        open_parent_lock=no_lock,
     )
     c2 = run_auto_epic_queue(
         _auto_cfg(tmp_path, ss_forge, apply=False, lock="auto"),

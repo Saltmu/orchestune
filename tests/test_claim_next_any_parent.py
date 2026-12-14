@@ -153,6 +153,14 @@ class _FakeForge:
         return []
 
 
+@pytest.fixture(autouse=True)
+def empty_parent_branches(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "orchestune.infra.git_cli.list_remote_parent_branch_numbers",
+        lambda _: frozenset(),
+    )
+
+
 def _patch_no_remote_leases(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(next_selector_mod, "has_origin_remote", lambda _root: False)
 
@@ -224,6 +232,13 @@ def test_discover_eligible_epics_filters_and_ranks_deterministically() -> None:
     assert skip_by_issue[105] == "epic_blocked"
     assert skip_by_issue[106] == "epic_blocked"
     assert skip_by_issue[107] == "parent_label_mismatch"
+    started = discover_eligible_epics(
+        forge,
+        parent_labels=("board:open",),
+        in_progress_parents={300, 104, 105, 106, 107},
+    )
+    assert [e.number for e in started.epics] == [300, 101, 102]
+    assert started.skips == result.skips
 
 
 @pytest.mark.parametrize("hold_label", sorted(EPIC_HOLD_LABELS))
@@ -511,3 +526,91 @@ def test_discover_eligible_epics_excludes_blocker_called_process_error_without_a
     assert len(result.skips) == 1
     assert result.skips[0].issue_number == 201
     assert result.skips[0].reason == "epic_blocked"
+
+
+@pytest.mark.parametrize(
+    ("apply", "conflict"), [(False, False), (True, False), (True, True)]
+)
+def test_started_parent_selection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, apply: bool, conflict: bool
+) -> None:
+    from unittest.mock import Mock
+
+    from orchestune.infra import git_cli
+
+    probe = Mock(return_value=frozenset({200}))
+    monkeypatch.setattr(git_cli, "list_remote_parent_branch_numbers", probe)
+    monkeypatch.setattr(next_selector_mod, "has_origin_remote", lambda _: True)
+    monkeypatch.setattr(next_selector_mod, "list_remote_leases", lambda _: ())
+
+    def acquire(root: Path, rec: Any) -> LeaseOperationResult:
+        status = (
+            LeaseOpStatus.CONFLICT
+            if conflict and rec.issue_number == 201
+            else LeaseOpStatus.ACQUIRED
+        )
+        return LeaseOperationResult(
+            status=status,
+            ref=lease_ref_for_issue(rec.issue_number),
+            commit_sha="abc123",
+        )
+
+    monkeypatch.setattr(next_selector_mod, "acquire_remote_lease", acquire)
+    forge = _FakeForge(
+        epics=[_epic(100, priority="high"), _epic(200, priority="low")],
+        sub_issues={n: [_child(n + 1, n, priority="low")] for n in (100, 200)},
+    )
+    outcome = run_claim_next_for_workspace(
+        repository_root=tmp_path,
+        run_state=RunState(),
+        forge=forge,
+        parent_issue_number=None,
+        any_parent=True,
+        apply=apply,
+        ttl_seconds=3600,
+        claim_fn=_dummy_claim_fn,
+    )
+    assert outcome.issue_number == (101 if conflict else 201)
+    assert ("in_progress=true" in (outcome.selection_reason or "")) is (not conflict)
+    probe.assert_called_once_with(tmp_path)
+
+
+def test_parent_probe_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from unittest.mock import Mock
+
+    from orchestune.infra import git_cli
+
+    probe = Mock(side_effect=git_cli.RemoteRefReadError("secret"))
+    monkeypatch.setattr(git_cli, "list_remote_parent_branch_numbers", probe)
+    outcome = run_claim_next_for_workspace(
+        repository_root=tmp_path,
+        run_state=RunState(),
+        forge=_FakeForge(epics=[]),
+        parent_issue_number=None,
+        any_parent=True,
+        apply=False,
+        ttl_seconds=3600,
+        claim_fn=_dummy_claim_fn,
+    )
+    assert (
+        outcome.failure
+        and outcome.failure.reason == ClaimFailureReason.GIT_FETCH_FAILED
+    )
+    assert "secret" not in str(outcome.failure)
+
+
+@pytest.mark.parametrize("parent", [None, 100])
+def test_non_any_parent_skips_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parent: int | None
+) -> None:
+    from unittest.mock import Mock
+
+    from orchestune.claim.epic_board import resolve_workspace_candidates
+    from orchestune.infra import git_cli
+
+    probe = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(git_cli, "list_remote_parent_branch_numbers", probe)
+    resolve_workspace_candidates(
+        _FakeForge(), parent, False, (), repository_root=tmp_path
+    )
+    probe.assert_not_called()

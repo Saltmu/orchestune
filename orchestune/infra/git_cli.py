@@ -728,6 +728,44 @@ def list_remote_refs(
     return refs
 
 
+def list_remote_parent_branch_numbers(
+    repository_root: str | Path, *, remote: str = "origin"
+) -> frozenset[int]:
+    """Read canonical parent heads, using local refs only without the remote."""
+    prefix = "refs/heads/parent/issue-"
+    try:
+        remotes = run_git(
+            ["remote"],
+            cwd=repository_root,
+            check=False,
+            env=get_clean_git_env({"LC_ALL": "C"}),
+        )
+        if remotes.returncode:
+            if remotes.stderr.startswith("fatal: not a git repository ("):
+                return frozenset()
+            raise RemoteRefReadError("Failed to list Git remotes")
+        if remote in remotes.stdout.splitlines():
+            refs: Sequence[str] = list(
+                list_remote_refs(repository_root, prefix, remote=remote)
+            )
+        else:
+            local = run_git(
+                ["for-each-ref", "--format=%(refname)", prefix + "*"],
+                cwd=repository_root,
+                check=False,
+            )
+            if local.returncode:
+                raise RemoteRefReadError("Failed to list local parent branches")
+            refs = local.stdout.splitlines()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RemoteRefReadError("Failed to inspect parent branches") from exc
+    return frozenset(
+        int(m[1])
+        for ref in refs
+        if (m := re.fullmatch(r"refs/heads/parent/issue-([1-9][0-9]*)", ref))
+    )
+
+
 def find_missing_local_commits(
     repository_root: str | Path,
     commit_shas: Sequence[str],
