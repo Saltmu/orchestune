@@ -4,6 +4,7 @@ test_dag.py (1050行) から類似度関連(#479)を分割。フロントマタ�
 test_dag_parsing.py、グラフ構築は test_dag_graph.py を参照。
 """
 
+import math
 import re
 
 import pytest
@@ -160,3 +161,59 @@ class TestGlobalIgnorePatterns:
             subtasks, threshold=0.1, ignore_patterns=extra_patterns
         )
         assert len(edges) == 0
+
+
+def test_similarity_symbol_only_score_respects_strict_threshold():
+    subtasks = [_subtask("a", [], ["shared"]), _subtask("b", [], ["shared"])]
+
+    assert build_similarity_edges(subtasks, threshold=1.0) == []
+    edges = build_similarity_edges(subtasks, threshold=0.99)
+    assert len(edges) == 1
+    assert edges[0].score == pytest.approx(1.0)
+
+
+def test_similarity_score_reuses_file_weight_for_expected_formula():
+    subtasks = [
+        _subtask("a", ["shared.py"], ["a-only"]),
+        _subtask("b", ["shared.py"], ["b-only"]),
+    ]
+
+    edges = build_similarity_edges(subtasks, threshold=0.0)
+
+    expected = 2.25 / (2.25 + (1.0 + math.log(3 / 2)) ** 2)
+    assert len(edges) == 1
+    assert edges[0].score == pytest.approx(expected)
+    assert edges[0].resources == ("shared.py",)
+
+
+def test_similarity_prepares_touch_sets_and_norms_once_per_task(monkeypatch):
+    from orchestune.dag import similarity
+    from orchestune.dag.models import SubTask
+
+    subtasks = [
+        _subtask(f"task-{index}", ["shared.py", f"src/{index}.py"], [])
+        for index in range(8)
+    ]
+    touch_set_calls = 0
+    sqrt_calls = 0
+    original_touch_set = SubTask.touch_set
+    original_sqrt = math.sqrt
+
+    def counted_touch_set(self, *args, **kwargs):
+        nonlocal touch_set_calls
+        touch_set_calls += 1
+        return original_touch_set(self, *args, **kwargs)
+
+    def counted_sqrt(value):
+        nonlocal sqrt_calls
+        sqrt_calls += 1
+        return original_sqrt(value)
+
+    monkeypatch.setattr(SubTask, "touch_set", counted_touch_set)
+    monkeypatch.setattr(similarity.math, "sqrt", counted_sqrt)
+
+    edges = similarity.build_similarity_conflicts(subtasks, threshold=0.0)
+
+    assert len(edges) == 28
+    assert touch_set_calls == len(subtasks)
+    assert sqrt_calls <= len(subtasks)
