@@ -9,7 +9,8 @@ import math
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import lru_cache
 from typing import Any
 
 TOKENIZER_VERSION = "char-bigram-v1"
@@ -17,6 +18,8 @@ BM25_PARAMS_VERSION = "bm25-v1"
 BM25_K1 = 1.2
 BM25_B = 0.75
 _DEFAULT_LIMIT = 5
+_TOKEN_CACHE_MAXSIZE = 256
+_TOKEN_CACHE_MAX_CHARS = 4096
 _TEXT_FIELDS = ("title", "description", "summary", "task_kind")
 _IDENTIFIER_FIELDS = ("footprint", "symbols")
 _IDENTIFIER_SPLIT = re.compile(r"[/._\-:\s]+")
@@ -87,45 +90,85 @@ def _tie_key(item: tuple[Any, float]) -> tuple[float, int, str, str]:
     )
 
 
+def _make_token_counter() -> Callable[[str], tuple[Counter[str], int]]:
+    @lru_cache(maxsize=_TOKEN_CACHE_MAXSIZE)
+    def _cached(text: str) -> tuple[Counter[str], int]:
+        counts = _token_counts(text)
+        return counts, sum(counts.values())
+
+    def _lookup(text: str) -> tuple[Counter[str], int]:
+        if len(text) > _TOKEN_CACHE_MAX_CHARS:
+            counts = _token_counts(text)
+            return counts, sum(counts.values())
+        return _cached(text)
+
+    return _lookup
+
+
 def _scored(
     documents: tuple[Any, ...], query_counts: Counter[str]
 ) -> list[tuple[Any, float]]:
-    counts = tuple(_document_counts(document) for document in documents)
-    lengths = tuple(sum(count.values()) for count in counts)
-    if sum(lengths) == 0:
+    lookup = _make_token_counter()
+    doc_stats = tuple(
+        _document_counts(document, query_counts, lookup) for document in documents
+    )
+    counts = tuple(matched for matched, _length in doc_stats)
+    lengths = tuple(length for _matched, length in doc_stats)
+    total_length = sum(lengths)
+    if total_length == 0:
         return []
-    average = sum(lengths) / len(documents)
+    average = total_length / len(documents)
     frequencies = _document_frequencies(counts)
+    idfs = _idf_by_term(query_counts, len(documents), frequencies)
+    if not idfs:
+        return []
     scored: list[tuple[Any, float]] = []
     for document, count, length in zip(documents, counts, lengths, strict=True):
-        score = _bm25(query_counts, count, length, average, len(documents), frequencies)
+        score = _bm25(query_counts, count, length, average, idfs)
         if score > 0:
             scored.append((document, score))
     return scored
 
 
-def _bm25(
+def _idf_by_term(
     query_counts: Counter[str],
-    document_counts: Counter[str],
-    length: int,
-    average: float,
     total_documents: int,
     frequencies: dict[str, int],
+) -> dict[str, float]:
+    idfs: dict[str, float] = {}
+    for term in query_counts:
+        contained = frequencies.get(term, 0)
+        if contained == 0:
+            continue
+        idfs[term] = math.log(
+            1 + (total_documents - contained + 0.5) / (contained + 0.5)
+        )
+    return idfs
+
+
+def _bm25(
+    query_counts: Counter[str],
+    document_counts: dict[str, int],
+    length: int,
+    average: float,
+    idfs: dict[str, float],
 ) -> float:
+    if not document_counts:
+        return 0.0
     score = 0.0
+    normal = 1 - BM25_B + BM25_B * length / average
+    k1_normal = BM25_K1 * normal
     for term in query_counts:
         frequency = document_counts.get(term, 0)
         if frequency == 0:
             continue
-        contained = frequencies.get(term, 0)
-        idf = math.log(1 + (total_documents - contained + 0.5) / (contained + 0.5))
-        normal = 1 - BM25_B + BM25_B * length / average
-        denominator = frequency + BM25_K1 * normal
+        idf = idfs[term]
+        denominator = frequency + k1_normal
         score += idf * (frequency * (BM25_K1 + 1)) / denominator
     return score
 
 
-def _document_frequencies(counts: tuple[Counter[str], ...]) -> dict[str, int]:
+def _document_frequencies(counts: tuple[dict[str, int], ...]) -> dict[str, int]:
     frequencies: dict[str, int] = {}
     for count in counts:
         for term in count:
@@ -133,18 +176,36 @@ def _document_frequencies(counts: tuple[Counter[str], ...]) -> dict[str, int]:
     return frequencies
 
 
-def _document_counts(document: Any) -> Counter[str]:
-    counts: Counter[str] = Counter()
+def _document_counts(
+    document: Any,
+    query_counts: Counter[str],
+    lookup: Callable[[str], tuple[Counter[str], int]],
+) -> tuple[dict[str, int], int]:
+    matched: dict[str, int] = {}
+    length = 0
     for name in (*_TEXT_FIELDS, *_IDENTIFIER_FIELDS):
         for text in _texts(getattr(document, name, None)):
-            counts.update(_token_counts(text))
-    return counts
+            if not text:
+                continue
+            token_counts, token_total = lookup(text)
+            length += token_total
+            if len(query_counts) <= len(token_counts):
+                for term in query_counts:
+                    frequency = token_counts.get(term, 0)
+                    if frequency:
+                        matched[term] = matched.get(term, 0) + frequency
+            else:
+                for term, frequency in token_counts.items():
+                    if term in query_counts:
+                        matched[term] = matched.get(term, 0) + frequency
+    return matched, length
 
 
 def _token_counts(text: str) -> Counter[str]:
+    normalized = unicodedata.normalize("NFKC", text).lower()
     counts: Counter[str] = Counter()
-    counts.update(_char_tokens(text))
-    counts.update(_identifier_tokens(text))
+    counts.update(_char_tokens_normalized(normalized))
+    counts.update(_identifier_tokens_normalized(normalized))
     return counts
 
 
@@ -156,13 +217,11 @@ def _texts(value: object) -> tuple[str, ...]:
     return ()
 
 
-def _char_tokens(text: str) -> tuple[str, ...]:
-    normalized = unicodedata.normalize("NFKC", text).lower()
+def _char_tokens_normalized(normalized: str) -> tuple[str, ...]:
     if len(normalized) == 1:
         return (normalized,)
     return tuple(normalized[index : index + 2] for index in range(len(normalized) - 1))
 
 
-def _identifier_tokens(text: str) -> tuple[str, ...]:
-    normalized = unicodedata.normalize("NFKC", text).lower()
+def _identifier_tokens_normalized(normalized: str) -> tuple[str, ...]:
     return tuple(part for part in _IDENTIFIER_SPLIT.split(normalized) if part)
