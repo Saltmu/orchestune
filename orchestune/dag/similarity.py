@@ -78,8 +78,10 @@ def _idf_weights(
     }
 
 
-def _weighted_value(item: str, subtask: SubTask, weights: dict[str, float]) -> float:
-    multiplier = 1.5 if item in subtask.footprint else 1.0
+def _weighted_value(
+    item: str, footprint: frozenset[str], weights: dict[str, float]
+) -> float:
+    multiplier = 1.5 if item in footprint else 1.0
     return weights.get(item, 1.0) * multiplier
 
 
@@ -97,6 +99,27 @@ def _weighted_otsuka_ochiai(
 
     weighted_intersection = sum(values_a[item] * values_b[item] for item in shared)
     return weighted_intersection / (norm_a * norm_b)
+
+
+def _prepare_weighted_vectors(
+    subtasks: list[SubTask],
+    touch_sets: dict[str, frozenset[str]],
+    weights: dict[str, float],
+    candidate_ids: set[str],
+) -> tuple[dict[str, dict[str, float]], dict[str, float]]:
+    weighted_values: dict[str, dict[str, float]] = {}
+    norms: dict[str, float] = {}
+    for subtask in subtasks:
+        if subtask.id not in candidate_ids:
+            continue
+        footprint = frozenset(subtask.footprint)
+        values = {
+            item: _weighted_value(item, footprint, weights)
+            for item in touch_sets[subtask.id]
+        }
+        weighted_values[subtask.id] = values
+        norms[subtask.id] = math.sqrt(sum(value**2 for value in values.values()))
+    return weighted_values, norms
 
 
 def find_candidate_pairs(
@@ -123,17 +146,13 @@ def build_similarity_conflicts(
         item: math.log((len(subtasks) + 1) / (len(ids) + 1)) + 1.0
         for item, ids in inverted_index.items()
     }
-    weighted_values: dict[str, dict[str, float]] = {}
-    norms: dict[str, float] = {}
-    for subtask in subtasks:
-        values = {
-            item: _weighted_value(item, subtask, weights)
-            for item in touch_sets[subtask.id]
-        }
-        weighted_values[subtask.id] = values
-        norms[subtask.id] = math.sqrt(sum(value**2 for value in values.values()))
+    candidates = sorted(_candidate_pairs(inverted_index))
+    candidate_ids = {task_id for pair in candidates for task_id in pair}
+    weighted_values, norms = _prepare_weighted_vectors(
+        subtasks, touch_sets, weights, candidate_ids
+    )
     conflicts: list[ConflictEdge] = []
-    for first_id, second_id in sorted(_candidate_pairs(inverted_index)):
+    for first_id, second_id in candidates:
         first = by_id[first_id]
         second = by_id[second_id]
         shared = touch_sets[first_id] & touch_sets[second_id]

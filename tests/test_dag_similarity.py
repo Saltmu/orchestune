@@ -217,3 +217,23 @@ def test_similarity_prepares_touch_sets_and_norms_once_per_task(monkeypatch):
     assert len(edges) == 28
     assert touch_set_calls == len(subtasks)
     assert sqrt_calls <= len(subtasks)
+
+
+def test_similarity_skips_vector_and_norm_work_for_sparse_tasks(monkeypatch):
+    from orchestune.dag import similarity
+
+    subtasks = [
+        _subtask(
+            f"task-{index}",
+            [f"src/{index}-{item}.py" for item in range(100)],
+            [],
+        )
+        for index in range(8)
+    ]
+
+    def unexpected_vector_build(*args, **kwargs):
+        raise AssertionError("a task without candidate pairs should not be weighted")
+
+    monkeypatch.setattr(similarity, "_weighted_value", unexpected_vector_build)
+
+    assert similarity.build_similarity_conflicts(subtasks) == []
