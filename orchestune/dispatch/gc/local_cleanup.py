@@ -131,10 +131,15 @@ class _ForgeIndex:
         list_prs = getattr(forge, "list_prs", None)
         list_open = getattr(forge, "list_open_prs", None)
         try:
-            open_prs = list_open() if callable(list_open) else []
-            all_prs = list_prs(state="all") if callable(list_prs) else []
-            if not callable(list_open) and not callable(list_prs):
-                return
+            cleanup_prs = getattr(forge, "list_cleanup_prs", None)
+            if callable(cleanup_prs):
+                all_prs = cleanup_prs()
+                open_prs: list[PrRecord] = []
+            else:
+                open_prs = list_open() if callable(list_open) else []
+                all_prs = list_prs(state="all") if callable(list_prs) else []
+                if not callable(list_open) and not callable(list_prs):
+                    return
             seen_open: set[int] = set()
             for pr in (*open_prs, *all_prs):
                 if pr.is_cross_repository:

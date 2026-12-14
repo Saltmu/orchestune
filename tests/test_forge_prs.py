@@ -841,3 +841,64 @@ class TestClosePullRequest:
 
         with pytest.raises(subprocess.CalledProcessError):
             forge.close_pull_request(77)
+
+
+@pytest.mark.parametrize(("count", "calls"), [(0, 1), (999, 1), (1000, 2)])
+def test_list_cleanup_prs_uses_minimal_fields_and_bounded_fallback(
+    forge: GitHubForge, gh_run, count: int, calls: int
+) -> None:
+    row = {
+        "number": 1,
+        "headRefName": "task/issue-1",
+        "headRefOid": "a" * 40,
+        "isCrossRepository": False,
+        "state": "MERGED",
+    }
+    gh_run.stdout_sequence(
+        json.dumps([{**row, "number": i + 1} for i in range(count)]), "[]"
+    )
+
+    prs = forge.list_cleanup_prs()
+
+    assert len(prs) == count
+    assert gh_run.call_count == calls
+    for call in gh_run.call_args_list:
+        args = call.args[0]
+        assert args[args.index("--limit") + 1] in {"1000", "1001"}
+        assert args[args.index("--json") + 1] == (
+            "number,headRefName,headRefOid,isCrossRepository,state"
+        )
+
+
+@pytest.mark.parametrize("payload", ["{}", '[{"number":1}]', "[null]"])
+def test_list_cleanup_prs_rejects_incomplete_response(
+    forge: GitHubForge, gh_run, payload: str
+) -> None:
+    gh_run.stdout(payload)
+    with pytest.raises(ValueError):
+        forge.list_cleanup_prs()
+
+
+def test_list_cleanup_prs_rejects_open_list_overflow(
+    forge: GitHubForge, gh_run
+) -> None:
+    all_rows = [
+        {
+            "number": i + 1,
+            "headRefName": f"branch-{i}",
+            "headRefOid": "a" * 40,
+            "isCrossRepository": False,
+            "state": "MERGED",
+        }
+        for i in range(1000)
+    ]
+    open_row = {
+        "number": 2000,
+        "headRefName": "open",
+        "headRefOid": "b" * 40,
+        "isCrossRepository": False,
+        "state": "OPEN",
+    }
+    gh_run.stdout_sequence(json.dumps(all_rows), json.dumps([open_row] * 1001))
+    with pytest.raises(ValueError, match="safety limit"):
+        forge.list_cleanup_prs()
