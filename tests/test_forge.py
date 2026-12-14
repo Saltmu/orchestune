@@ -410,6 +410,7 @@ class TestForgeProtocols:
             "get_pull_request",
             "_get_pull_request_graphql",
             "list_prs",
+            "list_cleanup_prs",
             "list_merged_prs_for_base",
             "list_open_prs",
             "_fetch_all_pr_files",
