@@ -622,3 +622,108 @@ class TestConfigurableHotspotConfigAndPropagation:
         assert recomputed.conflict_graph.has_conflict("a", "b")
         assert len(conflicts) == 1
         assert conflicts[0].reason == "shared-contract-hotspot"
+
+
+class TestTopologySinglePass:
+    """#2466: 正常DAGでの _detect_cycle 省略と反復DFSによる閉路診断。"""
+
+    def test_valid_dag_skips_detect_cycle_and_preserves_order(self, monkeypatch):
+        from orchestune.dag import graph
+
+        calls: list[list[str]] = []
+        original = graph._detect_cycle
+
+        def spy_detect(node_ids, edges, **kwargs):
+            calls.append(list(node_ids))
+            return original(node_ids, edges, **kwargs)
+
+        monkeypatch.setattr(graph, "_detect_cycle", spy_detect)
+
+        subtasks = [
+            _subtask("a", [], []),
+            _subtask("z", [], []),
+            _subtask("b", [], [], depends_on=["a"]),
+        ]
+        dag = build_dag(subtasks)
+        assert dag.topological_order == ["a", "z", "b"]
+        assert dag.parallel_leaves == ["a", "z"]
+        assert calls == []
+
+    def test_cycle_diagnostics_self_loop_downstream_and_disconnected(self):
+        # 自己辺: a -> a
+        with pytest.raises(DagCycleError, match=r"循環参照を検出しました: a -> a"):
+            build_dag([_subtask("a", [], [], depends_on=["a"])])
+
+        # a -> b -> a と下流 b -> c (c を診断に混ぜない)
+        with pytest.raises(DagCycleError) as exc_info:
+            build_dag(
+                [
+                    _subtask("a", [], [], depends_on=["b"]),
+                    _subtask("b", [], [], depends_on=["a"]),
+                    _subtask("c", [], [], depends_on=["b"]),
+                ]
+            )
+        msg = str(exc_info.value)
+        assert "a -> b -> a" in msg
+        assert "c" not in msg
+
+        # 非連結成分: x -> y と p -> q -> p
+        with pytest.raises(DagCycleError) as exc_disconnected:
+            build_dag(
+                [
+                    _subtask("x", [], []),
+                    _subtask("y", [], [], depends_on=["x"]),
+                    _subtask("p", [], [], depends_on=["q"]),
+                    _subtask("q", [], [], depends_on=["p"]),
+                ]
+            )
+        msg_disc = str(exc_disconnected.value)
+        assert "p -> q -> p" in msg_disc
+        assert "x" not in msg_disc and "y" not in msg_disc
+
+    def test_deep_chain_and_deep_cycle_exceeding_recursion_limit(self):
+        import sys
+
+        from orchestune.dag.graph import _topological_sort
+        from orchestune.dag.models import DagEdge
+
+        limit_before = sys.getrecursionlimit()
+        n = limit_before + 50
+        node_ids = [f"n{i:04d}" for i in range(n)]
+        chain_edges = [
+            DagEdge(source=node_ids[i], target=node_ids[i + 1], reason="explicit")
+            for i in range(n - 1)
+        ]
+
+        order = _topological_sort(node_ids, chain_edges)
+        assert order == node_ids
+        assert sys.getrecursionlimit() == limit_before
+
+        # 末尾から直前への戻り辺を追加
+        cyclic_edges = [
+            *chain_edges,
+            DagEdge(source=node_ids[-1], target=node_ids[-2], reason="explicit"),
+        ]
+        with pytest.raises(DagCycleError) as exc_info:
+            _topological_sort(node_ids, cyclic_edges)
+        assert f"{node_ids[-2]} -> {node_ids[-1]} -> {node_ids[-2]}" in str(
+            exc_info.value
+        )
+        assert sys.getrecursionlimit() == limit_before
+
+    def test_topological_sort_fallback_error_when_cycle_not_found(self, monkeypatch):
+        from orchestune.dag import graph
+        from orchestune.dag.models import DagEdge
+
+        monkeypatch.setattr(graph, "_detect_cycle", lambda *args, **kwargs: None)
+        with pytest.raises(
+            DagCycleError,
+            match="トポロジカルソートに失敗しました（循環参照が疑われます）",
+        ):
+            graph._topological_sort(
+                ["a", "b"],
+                [
+                    DagEdge(source="a", target="b", reason="explicit"),
+                    DagEdge(source="b", target="a", reason="explicit"),
+                ],
+            )

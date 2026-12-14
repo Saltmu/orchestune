@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -49,32 +49,43 @@ def _adjacency(node_ids: list[str], edges: list[DagEdge]) -> dict[str, list[str]
     return graph
 
 
-def _detect_cycle(node_ids: list[str], edges: list[DagEdge]) -> list[str] | None:
-    graph = _adjacency(node_ids, edges)
+def _detect_cycle(
+    node_ids: list[str],
+    edges: list[DagEdge],
+    *,
+    graph: dict[str, list[str]] | None = None,
+) -> list[str] | None:
+    adjacency = graph if graph is not None else _adjacency(node_ids, edges)
     white, gray, black = 0, 1, 2
     color = dict.fromkeys(node_ids, white)
     path: list[str] = []
+    pos: dict[str, int] = {}
 
-    def visit(node: str) -> list[str] | None:
-        color[node] = gray
-        path.append(node)
-        for neighbor in graph[node]:
-            if color[neighbor] == gray:
-                cycle_start = path.index(neighbor)
-                return [*path[cycle_start:], neighbor]
-            if color[neighbor] == white:
-                cycle = visit(neighbor)
-                if cycle:
-                    return cycle
-        path.pop()
-        color[node] = black
-        return None
-
-    for node_id in node_ids:
-        if color[node_id] == white:
-            cycle = visit(node_id)
-            if cycle:
-                return cycle
+    for root in node_ids:
+        if color[root] != white:
+            continue
+        color[root] = gray
+        pos[root] = len(path)
+        path.append(root)
+        stack: list[tuple[str, Iterator[str]]] = [(root, iter(adjacency[root]))]
+        while stack:
+            node, neighbors = stack[-1]
+            try:
+                neighbor = next(neighbors)
+            except StopIteration:
+                stack.pop()
+                path.pop()
+                pos.pop(node, None)
+                color[node] = black
+                continue
+            neighbor_color = color[neighbor]
+            if neighbor_color == gray:
+                return [*path[pos[neighbor] :], neighbor]
+            if neighbor_color == white:
+                color[neighbor] = gray
+                pos[neighbor] = len(path)
+                path.append(neighbor)
+                stack.append((neighbor, iter(adjacency[neighbor])))
     return None
 
 
@@ -95,6 +106,8 @@ def _topological_sort(node_ids: list[str], edges: list[DagEdge]) -> list[str]:
                 queue.append(neighbor)
 
     if len(order) != len(node_ids):
+        if cycle := _detect_cycle(node_ids, edges, graph=graph):
+            raise DagCycleError(f"循環参照を検出しました: {' -> '.join(cycle)}")
         raise DagCycleError("トポロジカルソートに失敗しました（循環参照が疑われます）")
     return order
 
@@ -138,8 +151,6 @@ def _assemble_dag(
     hotspot_ignore_patterns: Iterable[re.Pattern[str]] = (),
 ) -> DagResult:
     node_ids = [subtask.id for subtask in subtasks]
-    if cycle := _detect_cycle(node_ids, edges):
-        raise DagCycleError(f"循環参照を検出しました: {' -> '.join(cycle)}")
     topological_order = _topological_sort(node_ids, edges)
     targets = {edge.target for edge in edges}
 
