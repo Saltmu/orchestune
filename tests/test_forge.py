@@ -384,6 +384,7 @@ class TestForgeProtocols:
             "add_comment",
             "list_comments",
             "list_all_issue_comments",
+            "list_issue_comments_batch",
             "create_issue_comment",
             "list_notice_trusted_authors",
             "get_authenticated_user",

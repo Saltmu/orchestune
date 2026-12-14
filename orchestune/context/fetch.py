@@ -26,6 +26,7 @@ from orchestune.models import IssueRecord
 
 _YAML_FENCE = re.compile(r"```yaml\n(.*?)```", re.DOTALL)
 _READ_FAILURES = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
+_COMMENT_BATCH_SIZE = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,11 +149,28 @@ def _collect(
     records: list[IndexedRecord] = []
     completed = 0
     ordered = [selected[number] for number in sorted(selected)]
+    batch_fn = getattr(forge, "list_issue_comments_batch", None)
     try:
-        for issue in ordered:
-            comments = tuple(forge.list_all_issue_comments(issue.number))
-            records.extend(_issue_records(repository, issue, comments))
-            completed += 1
+        for start in range(0, len(ordered), _COMMENT_BATCH_SIZE):
+            chunk = ordered[start : start + _COMMENT_BATCH_SIZE]
+            batched: dict[int, list[dict[str, Any]]] = {}
+            if (
+                callable(batch_fn)
+                and len(chunk) > 1
+                and not getattr(forge, "_graphql_unavailable", False)
+            ):
+                raw_batch = batch_fn([issue.number for issue in chunk])
+                if isinstance(raw_batch, dict):
+                    batched = raw_batch
+            for issue in chunk:
+                raw_comments = (
+                    batched[issue.number]
+                    if issue.number in batched
+                    else forge.list_all_issue_comments(issue.number)
+                )
+                comments = tuple(raw_comments)
+                records.extend(_issue_records(repository, issue, comments))
+                completed += 1
     except _READ_FAILURES as exc:
         coverage = "partial" if completed else "unavailable"
         return _failed(coverage, str(exc), tuple(records))
