@@ -37,65 +37,26 @@ def otsuka_ochiai(set_a: frozenset[str], set_b: frozenset[str]) -> float:
 def _document_frequencies(
     subtasks: list[SubTask], ignore_patterns: Iterable[re.Pattern[str]] = ()
 ) -> dict[str, int]:
-    frequencies: dict[str, int] = {}
-    for subtask in subtasks:
-        for item in subtask.touch_set(ignore_patterns):
-            frequencies[item] = frequencies.get(item, 0) + 1
-    return frequencies
+    _, inverted_index = _prepare_touch_sets(subtasks, ignore_patterns)
+    return {item: len(ids) for item, ids in inverted_index.items()}
 
 
-def _idf_weights(
-    subtasks: list[SubTask], ignore_patterns: Iterable[re.Pattern[str]] = ()
-) -> dict[str, float]:
-    count = len(subtasks)
-    return {
-        item: math.log((count + 1) / (frequency + 1)) + 1.0
-        for item, frequency in _document_frequencies(subtasks, ignore_patterns).items()
-    }
-
-
-def _weighted_value(item: str, subtask: SubTask, weights: dict[str, float]) -> float:
-    multiplier = 1.5 if item in subtask.footprint else 1.0
-    return weights.get(item, 1.0) * multiplier
-
-
-def _weighted_otsuka_ochiai(
-    subtask_a: SubTask,
-    subtask_b: SubTask,
-    weights: dict[str, float],
-    ignore_patterns: Iterable[re.Pattern[str]] = (),
-) -> float:
-    set_a = subtask_a.touch_set(ignore_patterns)
-    set_b = subtask_b.touch_set(ignore_patterns)
-    shared = set_a & set_b
-    if not shared:
-        return 0.0
-
-    weighted_intersection = sum(
-        _weighted_value(item, subtask_a, weights)
-        * _weighted_value(item, subtask_b, weights)
-        for item in shared
-    )
-    norm_a = math.sqrt(
-        sum(_weighted_value(item, subtask_a, weights) ** 2 for item in set_a)
-    )
-    norm_b = math.sqrt(
-        sum(_weighted_value(item, subtask_b, weights) ** 2 for item in set_b)
-    )
-    if norm_a == 0.0 or norm_b == 0.0:
-        return 0.0
-    return weighted_intersection / (norm_a * norm_b)
-
-
-def find_candidate_pairs(
-    subtasks: list[SubTask], ignore_patterns: Iterable[re.Pattern[str]] = ()
-) -> set[tuple[str, str]]:
-    """Find only subtask pairs that share at least one touch-set item."""
+def _prepare_touch_sets(
+    subtasks: list[SubTask], ignore_patterns: Iterable[re.Pattern[str]]
+) -> tuple[dict[str, frozenset[str]], dict[str, list[str]]]:
+    """Build each filtered touch set once and index items by task id."""
+    ignore_patterns = tuple(ignore_patterns)
+    touch_sets: dict[str, frozenset[str]] = {}
     inverted_index: dict[str, list[str]] = {}
     for subtask in subtasks:
-        for item in subtask.touch_set(ignore_patterns):
+        items = subtask.touch_set(ignore_patterns)
+        touch_sets[subtask.id] = items
+        for item in items:
             inverted_index.setdefault(item, []).append(subtask.id)
+    return touch_sets, inverted_index
 
+
+def _candidate_pairs(inverted_index: dict[str, list[str]]) -> set[tuple[str, str]]:
     candidates: set[tuple[str, str]] = set()
     for ids_sharing_item in inverted_index.values():
         for index, first in enumerate(ids_sharing_item):
@@ -104,6 +65,70 @@ def find_candidate_pairs(
                     low, high = sorted((first, second))
                     candidates.add((low, high))
     return candidates
+
+
+def _idf_weights(
+    subtasks: list[SubTask], ignore_patterns: Iterable[re.Pattern[str]] = ()
+) -> dict[str, float]:
+    count = len(subtasks)
+    _, inverted_index = _prepare_touch_sets(subtasks, ignore_patterns)
+    return {
+        item: math.log((count + 1) / (len(ids) + 1)) + 1.0
+        for item, ids in inverted_index.items()
+    }
+
+
+def _weighted_value(
+    item: str, footprint: frozenset[str], weights: dict[str, float]
+) -> float:
+    multiplier = 1.5 if item in footprint else 1.0
+    return weights.get(item, 1.0) * multiplier
+
+
+def _weighted_otsuka_ochiai(
+    set_a: frozenset[str],
+    set_b: frozenset[str],
+    values_a: dict[str, float],
+    values_b: dict[str, float],
+    norm_a: float,
+    norm_b: float,
+) -> float:
+    shared = set_a & set_b
+    if not shared or norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+
+    weighted_intersection = sum(values_a[item] * values_b[item] for item in shared)
+    return weighted_intersection / (norm_a * norm_b)
+
+
+def _prepare_weighted_vectors(
+    subtasks: list[SubTask],
+    touch_sets: dict[str, frozenset[str]],
+    weights: dict[str, float],
+    candidate_ids: set[str],
+) -> tuple[dict[str, dict[str, float]], dict[str, float]]:
+    weighted_values: dict[str, dict[str, float]] = {}
+    norms: dict[str, float] = {}
+    for subtask in subtasks:
+        if subtask.id not in candidate_ids:
+            continue
+        footprint = frozenset(subtask.footprint)
+        values = {
+            item: _weighted_value(item, footprint, weights)
+            for item in touch_sets[subtask.id]
+        }
+        weighted_values[subtask.id] = values
+        norms[subtask.id] = math.sqrt(sum(value**2 for value in values.values()))
+    return weighted_values, norms
+
+
+def find_candidate_pairs(
+    subtasks: list[SubTask], ignore_patterns: Iterable[re.Pattern[str]] = ()
+) -> set[tuple[str, str]]:
+    """Find only subtask pairs that share at least one touch-set item."""
+    ignore_patterns = tuple(ignore_patterns)
+    _, inverted_index = _prepare_touch_sets(subtasks, ignore_patterns)
+    return _candidate_pairs(inverted_index)
 
 
 def build_similarity_conflicts(
@@ -116,18 +141,31 @@ def build_similarity_conflicts(
     # 渡された場合に2回目以降の反復が空になる問題を避けてtupleへ実体化する。
     ignore_patterns = tuple(ignore_patterns)
     by_id = {subtask.id: subtask for subtask in subtasks}
-    weights = _idf_weights(subtasks, ignore_patterns)
+    touch_sets, inverted_index = _prepare_touch_sets(subtasks, ignore_patterns)
+    weights = {
+        item: math.log((len(subtasks) + 1) / (len(ids) + 1)) + 1.0
+        for item, ids in inverted_index.items()
+    }
+    candidates = sorted(_candidate_pairs(inverted_index))
+    candidate_ids = {task_id for pair in candidates for task_id in pair}
+    weighted_values, norms = _prepare_weighted_vectors(
+        subtasks, touch_sets, weights, candidate_ids
+    )
     conflicts: list[ConflictEdge] = []
-    for first_id, second_id in sorted(find_candidate_pairs(subtasks, ignore_patterns)):
+    for first_id, second_id in candidates:
         first = by_id[first_id]
         second = by_id[second_id]
-        score = _weighted_otsuka_ochiai(first, second, weights, ignore_patterns)
+        shared = touch_sets[first_id] & touch_sets[second_id]
+        score = _weighted_otsuka_ochiai(
+            touch_sets[first_id],
+            touch_sets[second_id],
+            weighted_values[first_id],
+            weighted_values[second_id],
+            norms[first_id],
+            norms[second_id],
+        )
         if score > threshold:
-            resources = tuple(
-                sorted(
-                    first.touch_set(ignore_patterns) & second.touch_set(ignore_patterns)
-                )
-            )
+            resources = tuple(sorted(shared))
             conflicts.append(
                 ConflictEdge(
                     left=first.id,
