@@ -239,10 +239,10 @@ def _fetch_comment_batch_chunk(
         stdout = run(_comment_batch_args(chunk))
     except subprocess.CalledProcessError as exc:
         detail = _error_detail(exc)
-        if is_graphql_unavailable(detail):
-            return {}, True
         if _is_auth_or_rate_limit(detail):
             raise
+        if is_graphql_unavailable(detail):
+            return {}, True
         return {}, False
     return _parse_comment_batch_response(stdout, chunk), False
 

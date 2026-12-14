@@ -197,6 +197,7 @@ def test_batch_marks_graphql_unavailable_and_skips_later_calls(
     [
         "HTTP 401: Bad credentials",
         "API rate limit exceeded for user",
+        "gh: HTTP 403 Forbidden: API rate limit exceeded (https://api.github.com/graphql)",
     ],
 )
 def test_batch_reraises_auth_and_rate_limit_failures(
@@ -208,6 +209,7 @@ def test_batch_reraises_auth_and_rate_limit_failures(
 
     with pytest.raises(subprocess.CalledProcessError):
         forge.list_issue_comments_batch([1, 2])
+    assert forge._graphql_unavailable is False
 
 
 def test_batch_returns_empty_on_transient_cli_failure_without_locking_graphql_off(
