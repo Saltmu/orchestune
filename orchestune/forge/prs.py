@@ -30,6 +30,45 @@ _PR_LIGHT_JSON_FIELDS = (
 
 _PR_CLEANUP_JSON_FIELDS = "number,headRefName,headRefOid,isCrossRepository,state"
 
+
+def _load_cleanup_pr_rows(
+    run: GhRunner, state: str, limit: int
+) -> list[dict[str, Any]]:
+    stdout = run(
+        [
+            "gh",
+            "pr",
+            "list",
+            "--state",
+            state,
+            "--limit",
+            str(limit),
+            "--json",
+            _PR_CLEANUP_JSON_FIELDS,
+        ]
+    )
+    raw = json.loads(stdout)
+    if not isinstance(raw, list):
+        raise ValueError("GitHub cleanup PR response must be a list")
+    required = {"number", "headRefName", "headRefOid", "isCrossRepository", "state"}
+    for item in raw:
+        if not isinstance(item, dict) or not required.issubset(item):
+            raise ValueError("GitHub cleanup PR response is incomplete")
+        if (
+            not isinstance(item["number"], int)
+            or isinstance(item["number"], bool)
+            or not isinstance(item["headRefName"], str)
+            or not item["headRefName"]
+            or not isinstance(item["headRefOid"], str)
+            or not isinstance(item["isCrossRepository"], bool)
+            or item["state"] not in {"OPEN", "CLOSED", "MERGED"}
+        ):
+            raise ValueError("GitHub cleanup PR response has invalid fields")
+        if state == "open" and item["state"] != "OPEN":
+            raise ValueError("GitHub open PR response contains a non-open PR")
+    return raw
+
+
 _PR_FILES_QUERY = """
 query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
@@ -53,50 +92,12 @@ class GitHubPullRequestMixin(
 
     def list_cleanup_prs(self) -> list[PrRecord]:
         """Read the minimal PR evidence needed by local cleanup, failing closed."""
-
-        def load(state: str, limit: int) -> list[dict[str, Any]]:
-            stdout = self._run(
-                [
-                    "gh",
-                    "pr",
-                    "list",
-                    "--state",
-                    state,
-                    "--limit",
-                    str(limit),
-                    "--json",
-                    _PR_CLEANUP_JSON_FIELDS,
-                ]
-            )
-            raw = json.loads(stdout)
-            if not isinstance(raw, list):
-                raise ValueError("GitHub cleanup PR response must be a list")
-            required = {
-                "number",
-                "headRefName",
-                "headRefOid",
-                "isCrossRepository",
-                "state",
-            }
-            for item in raw:
-                if not isinstance(item, dict) or not required.issubset(item):
-                    raise ValueError("GitHub cleanup PR response is incomplete")
-                if (
-                    not isinstance(item["number"], int)
-                    or isinstance(item["number"], bool)
-                    or not isinstance(item["headRefName"], str)
-                    or not item["headRefName"]
-                    or not isinstance(item["headRefOid"], str)
-                    or not isinstance(item["isCrossRepository"], bool)
-                    or item["state"] not in {"OPEN", "CLOSED", "MERGED"}
-                ):
-                    raise ValueError("GitHub cleanup PR response has invalid fields")
-                if state == "open" and item["state"] != "OPEN":
-                    raise ValueError("GitHub open PR response contains a non-open PR")
-            return raw
-
-        all_prs = load("all", 1000)
-        open_prs = load("open", 1001) if len(all_prs) == 1000 else []
+        all_prs = _load_cleanup_pr_rows(self._run, "all", 1000)
+        open_prs = (
+            _load_cleanup_pr_rows(self._run, "open", 1001)
+            if len(all_prs) == 1000
+            else []
+        )
         if len(open_prs) >= 1001:
             raise ValueError("GitHub open PR list exceeds cleanup safety limit")
         by_number: dict[int, dict[str, Any]] = {
