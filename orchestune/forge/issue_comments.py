@@ -232,6 +232,13 @@ def _extract_trusted_collaborator(item: Any) -> str | None:
     return None
 
 
+def _exc_stdout(exc: subprocess.CalledProcessError) -> str:
+    raw = exc.stdout if exc.stdout is not None else exc.output
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", errors="replace")
+    return raw if isinstance(raw, str) else ""
+
+
 def _fetch_comment_batch_chunk(
     run: GhRunner, chunk: Sequence[int]
 ) -> tuple[dict[int, list[dict[str, Any]]], bool]:
@@ -243,6 +250,9 @@ def _fetch_comment_batch_chunk(
             raise
         if is_graphql_unavailable(detail):
             return {}, True
+        partial = _exc_stdout(exc)
+        if partial:
+            return _parse_comment_batch_response(partial, chunk), False
         return {}, False
     return _parse_comment_batch_response(stdout, chunk), False
 

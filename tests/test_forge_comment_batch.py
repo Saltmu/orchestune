@@ -221,3 +221,29 @@ def test_batch_returns_empty_on_transient_cli_failure_without_locking_graphql_of
 
     assert forge.list_issue_comments_batch([1, 2]) == {}
     assert forge._graphql_unavailable is False
+
+
+def test_batch_parses_partial_stdout_when_gh_exits_nonzero(
+    forge: GitHubForge, gh_run
+) -> None:
+    partial_payload = {
+        "data": {
+            "repository": {
+                "i0": _gql_issue(1, [_gql_comment(101, "ok")]),
+                "i1": None,
+            }
+        },
+        "errors": [{"message": "timed out", "path": ["repository", "i1"]}],
+    }
+    gh_run.side_effect = subprocess.CalledProcessError(
+        1,
+        ["gh", "api", "graphql"],
+        output=json.dumps(partial_payload),
+        stderr="gh: timed out (exit status 1)",
+    )
+
+    result = forge.list_issue_comments_batch([1, 2])
+
+    assert list(result) == [1]
+    assert result[1][0]["id"] == 101
+    assert forge._graphql_unavailable is False
