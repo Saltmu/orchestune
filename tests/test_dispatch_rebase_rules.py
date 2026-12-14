@@ -18,6 +18,7 @@ from orchestune.dependencies.resolution import (
     UnresolvedDependency,
     build_legacy_dag_inputs,
 )
+from orchestune.dispatch import rebase as rebase_module
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.rebase import (
     FootprintDeviationDecision,
@@ -167,9 +168,15 @@ class TestDecideFootprintDeviationOutcome:
             max_recompute_retries=2,
             forge=fake_forge,
         )
-        decision = _decide_footprint_deviation_outcome(
-            active, ["src/foo.py"], {1: task}, config
-        )
+        with patch.object(
+            rebase_module,
+            "FootprintConflictChecker",
+            autospec=True,
+        ) as mock_checker:
+            decision = _decide_footprint_deviation_outcome(
+                active, ["src/foo.py"], {1: task}, config
+            )
+        mock_checker.assert_not_called()
         assert decision.action == "forced_serial"
         assert decision.recompute_count == 2
         # decide層はactive.forced_serialを書き換えない
@@ -250,15 +257,15 @@ class TestDecideFootprintDeviationOutcome:
         )
 
         with patch(
-            "orchestune.dispatch.rebase.recompute_dag_for_footprint_change",
+            "orchestune.dispatch.rebase.FootprintConflictChecker",
             autospec=True,
-            return_value=(MagicMock(), []),
-        ) as mock_recompute:
+        ) as mock_checker:
+            mock_checker.return_value.check.return_value = []
             _decide_footprint_deviation_outcome(
                 active, ["package.json"], {1: task_a}, config
             )
 
-        assert mock_recompute.call_args.kwargs.get("threshold") == 0.1
+        assert mock_checker.call_args.kwargs.get("threshold") == 0.1
 
 
 class TestDecideRebaseTarget:

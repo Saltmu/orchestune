@@ -11,6 +11,7 @@ import textwrap
 import pytest
 
 from orchestune.dag.graph import (
+    FootprintConflictChecker,
     build_dag,
     build_dag_from_plan,
     recompute_dag_for_footprint_change,
@@ -727,3 +728,170 @@ class TestTopologySinglePass:
                     DagEdge(source="b", target="a", reason="explicit"),
                 ],
             )
+
+
+class TestFootprintConflictChecker:
+    def _subtasks(self):
+        return {
+            "a": _subtask("a", ["src/a.py"], ["symbol.a"]),
+            "b": _subtask("b", ["src/b.py"], ["symbol.b"]),
+            "c": _subtask("c", ["src/c.py"], ["symbol.c"]),
+        }
+
+    def test_matches_full_recompute_for_each_change_without_accumulating(self):
+        from orchestune.dag import graph
+
+        subtasks = self._subtasks()
+        calls = 0
+        original_build = graph._build_conflicts
+        changed_to_b = ("src/a.py", "src/b.py")
+        expected_b = recompute_dag_for_footprint_change(
+            subtasks, "a", updated_footprint=changed_to_b, threshold=0.2
+        )[1]
+        changed_to_c = ("src/a.py", "src/c.py")
+        expected_c = recompute_dag_for_footprint_change(
+            subtasks, "a", updated_footprint=changed_to_c, threshold=0.2
+        )[1]
+
+        def count_build(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original_build(*args, **kwargs)
+
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(graph, "_build_conflicts", count_build)
+            checker = FootprintConflictChecker(subtasks, threshold=0.2)
+            assert calls == 1
+            assert checker.check("a", updated_footprint=("src/a.py",)) == []
+            assert calls == 1
+
+            assert checker.check("a", updated_footprint=changed_to_b) == expected_b
+            assert calls == 2
+
+            assert checker.check("a", updated_footprint=changed_to_c) == expected_c
+            assert calls == 3
+
+        assert subtasks == self._subtasks()
+
+    def test_unknown_subtask_raises_key_error(self):
+        checker = FootprintConflictChecker(self._subtasks())
+
+        with pytest.raises(KeyError, match="unknown"):
+            checker.check("unknown", updated_footprint=("src/new.py",))
+
+    def test_invalid_baseline_cycle_is_not_skipped(self):
+        subtasks = {
+            "a": _subtask("a", [], [], depends_on=("b",)),
+            "b": _subtask("b", [], [], depends_on=("a",)),
+        }
+
+        with pytest.raises(DagCycleError):
+            FootprintConflictChecker(subtasks)
+
+    def test_rebuilds_all_idf_weights_after_a_change(self, monkeypatch):
+        from orchestune.dag import graph
+
+        subtasks = {
+            "a": _subtask("a", ["src/shared.py", "src/a.py"], []),
+            "b": _subtask("b", ["src/shared.py", "src/b.py"], []),
+            "c": _subtask("c", ["src/c.py"], []),
+        }
+        checker = FootprintConflictChecker(subtasks, threshold=0.1)
+        expected_dag, expected_conflicts = recompute_dag_for_footprint_change(
+            subtasks,
+            "c",
+            updated_footprint=("src/c.py", "src/shared.py"),
+            threshold=0.1,
+        )
+        baseline_graph = graph.build_conflict_graph(
+            list(subtasks.values()), threshold=0.1
+        )
+        baseline_ab = next(
+            edge for edge in baseline_graph.edges if edge.pair == frozenset({"a", "b"})
+        )
+        original_build = graph._build_conflicts
+        built_graphs = []
+
+        def capture_build(*args, **kwargs):
+            result = original_build(*args, **kwargs)
+            built_graphs.append(result)
+            return result
+
+        monkeypatch.setattr(graph, "_build_conflicts", capture_build)
+        conflicts = checker.check("c", updated_footprint=("src/c.py", "src/shared.py"))
+
+        changed_ab = next(
+            edge
+            for edge in built_graphs[-1].edges
+            if edge.pair == frozenset({"a", "b"})
+        )
+        assert built_graphs[-1].edges == expected_dag.conflict_graph.edges
+        assert conflicts == expected_conflicts
+        assert changed_ab.score != baseline_ab.score
+
+    def test_shared_document_conflict_matches_full_recompute(self):
+        subtasks = {
+            "writer": SubTask(
+                "writer",
+                "",
+                ("docs/writer.md",),
+                (),
+                (),
+                False,
+                (),
+                shared_contract="registry",
+                writes_shared_contract=True,
+            ),
+            "other-writer": SubTask(
+                "other-writer",
+                "",
+                ("src/other.py",),
+                (),
+                (),
+                False,
+                (),
+                shared_contract="registry",
+                writes_shared_contract=True,
+            ),
+            "consumer": SubTask(
+                "consumer",
+                "",
+                ("src/consumer.py",),
+                (),
+                (),
+                False,
+                (),
+                shared_contract="registry",
+            ),
+        }
+        checker = FootprintConflictChecker(subtasks)
+        changed_footprint = ("src/consumer.py", "docs/writer.md")
+        expected = recompute_dag_for_footprint_change(
+            subtasks, "consumer", updated_footprint=changed_footprint
+        )[1]
+
+        conflicts = checker.check("consumer", updated_footprint=changed_footprint)
+
+        assert conflicts == expected
+        assert {item.other_subtask_id for item in conflicts} == {
+            "writer",
+            "other-writer",
+        }
+
+    def test_explicit_dependency_still_suppresses_new_conflict(self):
+        subtasks = {
+            "a": _subtask("a", ["src/a.py"], []),
+            "b": _subtask("b", ["src/b.py"], [], depends_on=("a",)),
+        }
+        checker = FootprintConflictChecker(subtasks, threshold=0.1)
+
+        assert (
+            checker.check("a", updated_footprint=("src/a.py", "src/b.py"))
+            == recompute_dag_for_footprint_change(
+                subtasks,
+                "a",
+                updated_footprint=("src/a.py", "src/b.py"),
+                threshold=0.1,
+            )[1]
+            == []
+        )

@@ -477,11 +477,11 @@ class TestDispatchCycleRecomputeExclusionAndRecovery:
                 return_value=["src/unexpected.py"],
             ),  # 逸脱ありとする
             patch(
-                "orchestune.dispatch.reconciliation.recompute_dag_for_footprint_change",
+                "orchestune.dispatch.reconciliation.FootprintConflictChecker",
                 autospec=True,
-                side_effect=ValueError("DAG error"),
-            ),  # DAG計算エラー
+            ) as mock_checker,
         ):
+            mock_checker.return_value.check.side_effect = ValueError("DAG error")
             run_dispatch_cycle(config)
 
         # remove_label が呼ばれない（fail-closed）ことを検証
