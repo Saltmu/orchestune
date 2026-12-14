@@ -4,8 +4,16 @@ import json
 import subprocess
 import sys
 
-from orchestune.dag.graph import build_dag
+from orchestune.dag.graph import (
+    FootprintConflictChecker,
+    build_dag,
+    recompute_dag_for_footprint_change,
+)
+from orchestune.dag.models import SubTask
+from orchestune.dispatch.scoring import select_tasks_with_decisions
+from orchestune.ledger.run_state import RunState
 from tests.dag_test_support import _subtask
+from tests.dispatch_test_support import make_test_task
 
 
 def test_diamond_dag_has_fixed_edges_order_and_start_candidates():
@@ -94,9 +102,6 @@ def test_benchmark_cli_emits_json_lines():
 
 def test_equal_conflicting_candidates_choose_smaller_issue_number():
     from orchestune.dag.models import ConflictEdge, ConflictGraph
-    from orchestune.dispatch.scoring import select_tasks_with_decisions
-    from orchestune.ledger.run_state import RunState
-    from tests.dispatch_test_support import make_test_task
 
     first = make_test_task(
         issue_number=11,
@@ -129,3 +134,96 @@ def test_equal_conflicting_candidates_choose_smaller_issue_number():
     )
 
     assert [task.issue_number for task in result.selected] == [10]
+
+
+def test_integrated_mixed_graph_and_footprint_results_are_repeatable():
+    tasks = [
+        _subtask("root", ["src/root.py"], []),
+        SubTask(
+            "left",
+            "",
+            ("src/shared.py", "src/left.py"),
+            (),
+            ("root",),
+            False,
+            (),
+            shared_contract="registry",
+            writes_shared_contract=True,
+        ),
+        SubTask(
+            "right",
+            "",
+            ("src/shared.py", "src/right.py"),
+            (),
+            ("root",),
+            False,
+            (),
+            shared_contract="registry",
+            writes_shared_contract=True,
+        ),
+        _subtask("merge", ["src/merge.py"], [], depends_on=("left", "right")),
+        _subtask("observer", ["docs/guide.md"], []),
+    ]
+    first = build_dag(tasks, threshold=0.1)
+    second = build_dag(tasks, threshold=0.1)
+
+    assert first.to_dict() == second.to_dict()
+    assert {(edge.source, edge.target) for edge in first.edges} == {
+        ("root", "left"),
+        ("root", "right"),
+        ("left", "merge"),
+        ("right", "merge"),
+    }
+    assert {
+        (edge.left, edge.right, edge.reason) for edge in first.conflict_graph.edges
+    } >= {
+        ("left", "right", "similarity"),
+        ("left", "right", "shared-contract"),
+    }
+
+    subtasks = {task.id: task for task in tasks}
+    checker = FootprintConflictChecker(subtasks, threshold=0.1)
+    updated_footprint = ("src/merge.py", "src/shared.py", "docs/guide.md")
+    expected = recompute_dag_for_footprint_change(
+        subtasks,
+        "merge",
+        updated_footprint=updated_footprint,
+        threshold=0.1,
+    )[1]
+    actual = checker.check("merge", updated_footprint=updated_footprint)
+
+    assert actual == expected
+    assert checker.check("merge", updated_footprint=updated_footprint) == expected
+    assert {conflict.other_subtask_id for conflict in actual} == {"observer"}
+
+    candidates = [
+        make_test_task(
+            issue_number=index + 1,
+            subtask_id=task.id,
+            footprint=task.footprint,
+            depends_on=task.depends_on,
+        )
+        for index, task in enumerate(tasks)
+    ]
+    selected_first = select_tasks_with_decisions(
+        candidates,
+        RunState(),
+        now=1_700_000_000.0,
+        max_concurrent=4,
+        max_launches_per_window=4,
+        window_seconds=3600,
+        conflict_graph=first.conflict_graph,
+    )
+    selected_second = select_tasks_with_decisions(
+        candidates,
+        RunState(),
+        now=1_700_000_000.0,
+        max_concurrent=4,
+        max_launches_per_window=4,
+        window_seconds=3600,
+        conflict_graph=second.conflict_graph,
+    )
+    assert [task.issue_number for task in selected_first.selected] == [
+        task.issue_number for task in selected_second.selected
+    ]
+    assert selected_first.decisions == selected_second.decisions
