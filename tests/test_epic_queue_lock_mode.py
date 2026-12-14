@@ -89,7 +89,7 @@ def test_create_queue_lock_and_queue_runners_use_valid_dispatch_lock_mode(
         loop_options=DispatchLoopOptions(max_cycles=1),
         run_cycle=lambda _c: CycleExecutionOutcome(0),
         cwd=tmp_path,
-        runtime=QueueRuntime(stderr=err_loop),
+        runtime=QueueRuntime(stderr=err_loop, list_in_progress_parents=lambda _: ()),
     )
     assert code_loop == 0
 
@@ -99,7 +99,7 @@ def test_create_queue_lock_and_queue_runners_use_valid_dispatch_lock_mode(
         loop_options=None,
         run_cycle=lambda _c: CycleExecutionOutcome(0),
         cwd=tmp_path,
-        runtime=QueueRuntime(stderr=err_single),
+        runtime=QueueRuntime(stderr=err_single, list_in_progress_parents=lambda _: ()),
     )
     assert code_single == 0
 

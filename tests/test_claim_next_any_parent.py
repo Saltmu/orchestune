@@ -155,8 +155,11 @@ class _FakeForge:
 
 @pytest.fixture(autouse=True)
 def empty_parent_branches(monkeypatch: pytest.MonkeyPatch) -> None:
+    from orchestune.infra import git_cli
+
     monkeypatch.setattr(
-        "orchestune.infra.git_cli.list_remote_parent_branch_numbers",
+        git_cli,
+        "list_remote_parent_branch_numbers",
         lambda _: frozenset(),
     )
 
