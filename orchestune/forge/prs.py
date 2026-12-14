@@ -28,6 +28,47 @@ _PR_LIGHT_JSON_FIELDS = (
     "closingIssuesReferences,title,body"
 )
 
+_PR_CLEANUP_JSON_FIELDS = "number,headRefName,headRefOid,isCrossRepository,state"
+
+
+def _load_cleanup_pr_rows(
+    run: GhRunner, state: str, limit: int
+) -> list[dict[str, Any]]:
+    stdout = run(
+        [
+            "gh",
+            "pr",
+            "list",
+            "--state",
+            state,
+            "--limit",
+            str(limit),
+            "--json",
+            _PR_CLEANUP_JSON_FIELDS,
+        ]
+    )
+    raw = json.loads(stdout)
+    if not isinstance(raw, list):
+        raise ValueError("GitHub cleanup PR response must be a list")
+    required = {"number", "headRefName", "headRefOid", "isCrossRepository", "state"}
+    for item in raw:
+        if not isinstance(item, dict) or not required.issubset(item):
+            raise ValueError("GitHub cleanup PR response is incomplete")
+        if (
+            not isinstance(item["number"], int)
+            or isinstance(item["number"], bool)
+            or not isinstance(item["headRefName"], str)
+            or not item["headRefName"]
+            or not isinstance(item["headRefOid"], str)
+            or not isinstance(item["isCrossRepository"], bool)
+            or item["state"] not in {"OPEN", "CLOSED", "MERGED"}
+        ):
+            raise ValueError("GitHub cleanup PR response has invalid fields")
+        if state == "open" and item["state"] != "OPEN":
+            raise ValueError("GitHub open PR response contains a non-open PR")
+    return raw
+
+
 _PR_FILES_QUERY = """
 query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
@@ -48,6 +89,26 @@ class GitHubPullRequestMixin(
     """Pull-request-specific implementation mixed into :class:`GitHubForge`."""
 
     _run: GhRunner
+
+    def list_cleanup_prs(self) -> list[PrRecord]:
+        """Read the minimal PR evidence needed by local cleanup, failing closed."""
+        all_prs = _load_cleanup_pr_rows(self._run, "all", 1000)
+        open_prs = (
+            _load_cleanup_pr_rows(self._run, "open", 1001)
+            if len(all_prs) == 1000
+            else []
+        )
+        if len(open_prs) >= 1001:
+            raise ValueError("GitHub open PR list exceeds cleanup safety limit")
+        by_number: dict[int, dict[str, Any]] = {
+            item["number"]: item for item in all_prs
+        }
+        for item in open_prs:
+            by_number[item["number"]] = item
+        return [
+            self._parse_pr_record(item, str(item["state"]).lower(), False)
+            for item in by_number.values()
+        ]
 
     def delete_branch(self, branch: str) -> None:
         validate_ref_name(branch)

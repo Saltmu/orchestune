@@ -896,3 +896,59 @@ def test_queries_open_prs_separately_from_bounded_all_prs_history(
     assert _branch_exists(repo, "task/issue-350-openpr")
     assert res.local_cleanups[0].action == "held"
     assert res.local_cleanups[0].reason == "open_pr"
+
+
+def test_forge_index_uses_cleanup_pr_cache_and_defers_issue_reads() -> None:
+    from orchestune.dispatch.gc.local_cleanup import _ForgeIndex, _ManagedTarget
+
+    class CleanupForge(_FakeGcForge):
+        def __init__(self) -> None:
+            super().__init__(
+                issues={351: IssueRecord(351, "t351", "", (), "", state="CLOSED")}
+            )
+            self.cleanup_calls = 0
+            self.legacy_calls = 0
+
+        def list_cleanup_prs(self) -> list[PrRecord]:
+            self.cleanup_calls += 1
+            return [PrRecord(351, "task/issue-351", (), state="OPEN")]
+
+        def list_prs(
+            self, *, state: str = "all", include_files: bool = False
+        ) -> list[PrRecord]:
+            self.legacy_calls += 1
+            return super().list_prs(state=state, include_files=include_files)
+
+        def list_open_prs(self, *, include_files: bool = False) -> list[PrRecord]:
+            self.legacy_calls += 1
+            return super().list_open_prs(include_files=include_files)
+
+    forge = CleanupForge()
+    index = _ForgeIndex(forge)
+    target = _ManagedTarget("task", 351, "task/issue-351")
+
+    assert index.is_target_closed_or_merged(target) == (False, "open_pr")
+    assert index.is_target_closed_or_merged(target) == (False, "open_pr")
+    assert forge.cleanup_calls == 1
+    assert forge.legacy_calls == 0
+    assert forge.issue_calls == []
+
+
+def test_forge_index_fails_closed_on_cleanup_pr_error_without_issue_read() -> None:
+    from orchestune.dispatch.gc.local_cleanup import _ForgeIndex, _ManagedTarget
+
+    class BrokenCleanupForge(_FakeGcForge):
+        def list_cleanup_prs(self) -> list[PrRecord]:
+            raise ValueError("partial response")
+
+    forge = BrokenCleanupForge(
+        issues={352: IssueRecord(352, "t352", "", (), "", state="CLOSED")}
+    )
+    index = _ForgeIndex(forge)
+    target = _ManagedTarget("task", 352, "task/issue-352")
+
+    deletable, reason = index.is_target_closed_or_merged(target)
+
+    assert not deletable
+    assert reason.startswith("forge_error:")
+    assert forge.issue_calls == []
