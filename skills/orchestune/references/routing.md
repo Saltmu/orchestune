@@ -14,7 +14,7 @@ language (e.g., English or Japanese equivalents):
 | `Refine design of #123` | `refine` | `--issue 123` | `refine_issue` (updates design/AC only; no claim/CI/PR) |
 | `Keep #123 design-only, do not implement yet` | `implement` | `--issue 123 --design-only` | `refine_issue` (stays in design refinement) |
 | `Implement #123` / `impl #123` | `implement` | `--issue 123` | `delegate_custom_workflow` / `delegate_workflow_template` (or `delegate_worker_pull` if parent EPIC) |
-| `Decompose and parallelize this feature` | `plan` | `--parallel` | `decompose_plan` (loads `references/decomposition.md`; asks approval before provision/dispatch) |
+| `Decompose and parallelize this feature` | `plan` | `--parallel` | `decompose_plan` (loads `references/decomposition.md`; defaults to `orchestune-provision` after approval; continues to `orchestune-dispatch` when explicitly requested, as with `--parallel`) |
 | `Plan and stop after filing issues` | `plan` | `--provision-only` | `decompose_plan` (stops after `orchestune-provision`) |
 | `Resume stopped #123` | `resume` | `--issue 123` | `workflow_next` (own active claim) or `recovery_plan_preview` / `recovery_preview` (stopped; requires confirmation) |
 | `Try locally without GitHub` | `trial` | *(optional `--parallel`)* | `local_trial` (`orchestune trial start`, or `--parallel` if supported) |

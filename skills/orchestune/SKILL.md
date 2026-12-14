@@ -81,7 +81,9 @@ Then execute according to `route`:
   Hand off to the `orchestune-worker` skill to dry-run and claim one eligible child via
   `orchestune agent claim --next -p <N> --json`.
 - `decompose_plan`: Load [references/decomposition.md](references/decomposition.md) and
-  follow Stages 1–4. Do not run provision or dispatch before user approval.
+  follow Stages 1–4. Provisioning (`orchestune-provision`) is the default endpoint;
+  hand off to `orchestune-dispatch` only on explicit request (`--parallel`), and never
+  run provision or dispatch before user approval.
 - `workflow_next`: Resume the verified active claim inside its worktree using
   `next_action.argv` (`orchestune agent workflow next ...`).
 - `recovery_plan_preview` / `recovery_preview`: Preview recovery read-only first, explain

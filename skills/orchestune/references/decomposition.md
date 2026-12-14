@@ -51,9 +51,11 @@ Never use a fixed repository-root `decomposition_plan.md` or OS-global `/tmp`.
      `shared_contract: <id>` slug.
    - Prefer designing dependents as pure consumers whose `footprint` stays limited to
      their own adapter and tests; set `writes_shared_contract: true` only when a
-     subtask writes to the shared file under a name not auto-detected by `orchestune-dag`.
+     subtask writes to the shared file under a name not auto-detected by `orchestune-dag`'s
+     category patterns.
    - If two or more subtasks must both write to the shared file, add an explicit
-     `depends_on` edge between them so they do not race.
+     `depends_on` edge between them so they do not race (sharing a parent alone still
+     allows parallel races).
 6. Create `<plan-path>` in the session scratch directory using YAML frontmatter:
 
    ```markdown
@@ -126,8 +128,10 @@ uv run orchestune-dag --plan <plan-path>
     `shared_contract` tag, or confirm paths are unrelated.
   - **Existence-verification warning**: Missing `footprint` paths or `symbols`.
     Distinguish newly created paths/symbols from typos or missing footprint declarations.
-    Note that symbol verification runs only when all existing supported source files in
-    a subtask's footprint parse cleanly.
+    Brand-new `footprint` paths always warn, whereas `symbols` verification runs only
+    when the footprint includes at least one existing, parseable supported source file
+    (`.py`, `.ts`/`.tsx`/`.js`, `.rs`, `.go`) and zero unparseable existing files;
+    silence when skipped does not confirm symbol existence.
   - **Cycle-resolution warning**: Informational notice that a similarity cycle was
     automatically resolved; does not block Stage 3.
 
@@ -138,13 +142,18 @@ uv run orchestune-dag --plan <plan-path>
 2. Wait for explicit user approval before any provisioning or dispatch. If the user
    gives feedback, revise `<plan-path>` and return to Stage 2.
 
-## Stage 4: Hand Off to Provision and Dispatch
+## Stage 4: Provision Issues (Default) & Optional Dispatch
 
-1. Once approved, load and follow the `orchestune-provision` skill with `<plan-path>`.
-2. **Next step after provisioning**:
-   - **Provision-only (`--provision-only` / "stop after filing issues")**: Report created Issues
-     and stop without dispatching.
-   - **Default / execution request**: Hand off to the `orchestune-dispatch` skill with
-     `--parent-issue <N>`. If integration stops at the child review-evidence gate
-     (`status:blocked-human-review`), report per-child reasons and resume steps instead
-     of disabling `--child-review-gate` without explicit user approval.
+1. **Default — Provision**: Once approved, load and follow the `orchestune-provision` skill
+   with `<plan-path>` to create/adopt the parent and child Issues, apply Footprint metadata
+   and labels, and sync the parent manifest.
+2. **Conclude by default**: Report the provisioned parent and child Issues to the user
+   and finish the task (also honored when `--provision-only` / "stop after filing issues"
+   is specified).
+3. **Optional — Dispatch (explicit request only)**: Only if the user explicitly asks to
+   dispatch/execute the provisioned tasks now (e.g., `--parallel`), hand off to the
+   `orchestune-dispatch` skill with `--parent-issue <N>` (`orchestune-dispatch` reconstructs
+   its graph from child Footprint YAML). If integration stops at the child review-evidence
+   gate (`status:blocked-human-review`), report per-child reasons and resume steps from
+   `docs/en/usage/dispatch-and-integration.md` §2.5; never pass `--child-review-gate off`
+   without explicit user approval.
