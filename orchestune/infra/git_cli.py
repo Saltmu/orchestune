@@ -862,6 +862,7 @@ def _is_cas_conflict_detail(lower_detail: str) -> bool:
         marker in lower_detail
         for marker in (
             "stale info",
+            "[remote rejected] (incorrect old value provided)",
             "[rejected]",
             "cannot lock ref",
             "reference already exists",
