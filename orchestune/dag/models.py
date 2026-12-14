@@ -292,6 +292,9 @@ class ConflictGraph:
     """Deterministically ordered collection of symmetric conflict edges."""
 
     edges: tuple[ConflictEdge, ...] = ()
+    _neighbors: dict[str, frozenset[str]] = field(
+        init=False, repr=False, compare=False, hash=False
+    )
 
     def __post_init__(self) -> None:
         unique = set(self.edges)
@@ -309,17 +312,24 @@ class ConflictGraph:
             )
         )
         object.__setattr__(self, "edges", ordered)
+        neighbors: dict[str, set[str]] = {}
+        for edge in ordered:
+            neighbors.setdefault(edge.left, set()).add(edge.right)
+            neighbors.setdefault(edge.right, set()).add(edge.left)
+        object.__setattr__(
+            self,
+            "_neighbors",
+            {
+                subtask_id: frozenset(adjacent)
+                for subtask_id, adjacent in neighbors.items()
+            },
+        )
 
     def has_conflict(self, first: str, second: str) -> bool:
-        pair = frozenset((first, second))
-        return first != second and any(edge.pair == pair for edge in self.edges)
+        return first != second and second in self._neighbors.get(first, frozenset())
 
     def neighbors(self, subtask_id: str) -> frozenset[str]:
-        return frozenset(
-            edge.right if edge.left == subtask_id else edge.left
-            for edge in self.edges
-            if subtask_id in (edge.left, edge.right)
-        )
+        return self._neighbors.get(subtask_id, frozenset())
 
 
 @dataclass(frozen=True)
