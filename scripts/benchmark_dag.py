@@ -50,8 +50,10 @@ def _task(index: int, *, shape: str) -> SubTask:
         footprint = (f"src/{task_id}.py",)
         if index % 4 == 0:
             depends_on = ()
-        elif index % 4 in (1, 2):
+        elif index % 4 == 1:
             depends_on = (f"t{index - 1:04d}",)
+        elif index % 4 == 2:
+            depends_on = (f"t{index - 2:04d}",)
         else:
             depends_on = (f"t{index - 1:04d}", f"t{index - 2:04d}")
     elif shape == "worktree":

@@ -57,6 +57,17 @@ def test_benchmark_cases_and_measure_emit_stable_rows():
         for tasks in cases.values()
         for index, task in enumerate(tasks)
     )
+    diamond_edges = {
+        (dependency, task.id)
+        for task in make_cases(4)["diamond"]
+        for dependency in task.depends_on
+    }
+    assert diamond_edges == {
+        ("t0000", "t0001"),
+        ("t0000", "t0002"),
+        ("t0001", "t0003"),
+        ("t0002", "t0003"),
+    }
     row = measure("sparse", "build_dag", cases["sparse"], repeat=2)
     assert row["case"] == "sparse"
     assert row["operation"] == "build_dag"
