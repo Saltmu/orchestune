@@ -229,7 +229,14 @@ def test_batch_parses_partial_stdout_when_gh_exits_nonzero(
     partial_payload = {
         "data": {
             "repository": {
-                "i0": _gql_issue(1, [_gql_comment(101, "ok")]),
+                "i0": _gql_issue(
+                    1,
+                    [
+                        _gql_comment(
+                            101, "Implement authentication support and rate limit docs"
+                        )
+                    ],
+                ),
                 "i1": None,
             }
         },

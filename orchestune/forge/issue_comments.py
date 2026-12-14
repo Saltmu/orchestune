@@ -15,7 +15,6 @@ from orchestune.validation import (
 )
 
 from .graphql_fallback import GhRunner
-from .graphql_fallback import error_detail as _error_detail
 from .issues_rest import is_graphql_unavailable
 
 _COMMENT_BATCH_CHUNK = 10
@@ -239,13 +238,42 @@ def _exc_stdout(exc: subprocess.CalledProcessError) -> str:
     return raw if isinstance(raw, str) else ""
 
 
+def _failure_classification_text(exc: subprocess.CalledProcessError) -> str:
+    stderr = (
+        exc.stderr.decode("utf-8", errors="replace")
+        if isinstance(exc.stderr, bytes)
+        else str(exc.stderr or "")
+    )
+    parts = [stderr]
+    stdout = _exc_stdout(exc)
+    if stdout:
+        try:
+            parsed = json.loads(stdout)
+        except json.JSONDecodeError:
+            parts.append(stdout)
+        else:
+            if isinstance(parsed, dict) and "data" in parsed:
+                if isinstance(parsed.get("message"), str):
+                    parts.append(parsed["message"])
+                errors = parsed.get("errors")
+                if isinstance(errors, list):
+                    parts.extend(
+                        err["message"]
+                        for err in errors
+                        if isinstance(err, dict) and isinstance(err.get("message"), str)
+                    )
+            else:
+                parts.append(stdout)
+    return " ".join(parts).lower()
+
+
 def _fetch_comment_batch_chunk(
     run: GhRunner, chunk: Sequence[int]
 ) -> tuple[dict[int, list[dict[str, Any]]], bool]:
     try:
         stdout = run(_comment_batch_args(chunk))
     except subprocess.CalledProcessError as exc:
-        detail = _error_detail(exc)
+        detail = _failure_classification_text(exc)
         if _is_auth_or_rate_limit(detail):
             raise
         if is_graphql_unavailable(detail):
