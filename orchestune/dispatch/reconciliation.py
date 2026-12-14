@@ -10,7 +10,7 @@ from orchestune.consistency.invariants.status import (
     PROMOTION_HOLD_LABELS,
     primary_status_labels,
 )
-from orchestune.dag.graph import recompute_dag_for_footprint_change
+from orchestune.dag.graph import FootprintConflictChecker
 from orchestune.dependencies.policy import (
     DependencyPolicyView,
     decide_stack_target,
@@ -61,6 +61,7 @@ def _collect_active_conflict_subtask_ids(
 ) -> set[str]:
     """アクティブなワークツリーが持つフットプリントと競合するサブタスクIDの集合を収集する。"""
     active_conflict_subtask_ids = set()
+    checker: FootprintConflictChecker | None = None
     for active in run_state.active_worktrees.values():
         active_task = ctx.task(active.core.issue_number)
         if not active_task or not active_task.subtask_id:
@@ -81,12 +82,15 @@ def _collect_active_conflict_subtask_ids(
             dict.fromkeys([*active.core.declared_footprint, *deviated])
         )
         try:
-            _, conflicts = recompute_dag_for_footprint_change(
-                subtasks_for_recompute,
+            if checker is None:
+                checker = FootprintConflictChecker(
+                    subtasks_for_recompute,
+                    threshold=config.dag_similarity_threshold,
+                    ignore_patterns=config.dag_ignore_patterns,
+                )
+            conflicts = checker.check(
                 active_task.subtask_id,
                 updated_footprint=merged_footprint,
-                threshold=config.dag_similarity_threshold,
-                ignore_patterns=config.dag_ignore_patterns,
             )
             for conflict in conflicts:
                 if conflict.blocked_subtask_id:

@@ -11,6 +11,7 @@ import textwrap
 import pytest
 
 from orchestune.dag.graph import (
+    FootprintConflictChecker,
     build_dag,
     build_dag_from_plan,
     recompute_dag_for_footprint_change,
@@ -622,3 +623,275 @@ class TestConfigurableHotspotConfigAndPropagation:
         assert recomputed.conflict_graph.has_conflict("a", "b")
         assert len(conflicts) == 1
         assert conflicts[0].reason == "shared-contract-hotspot"
+
+
+class TestTopologySinglePass:
+    """#2466: 正常DAGでの _detect_cycle 省略と反復DFSによる閉路診断。"""
+
+    def test_valid_dag_skips_detect_cycle_and_preserves_order(self, monkeypatch):
+        from orchestune.dag import graph
+
+        calls: list[list[str]] = []
+        original = graph._detect_cycle
+
+        def spy_detect(node_ids, edges, **kwargs):
+            calls.append(list(node_ids))
+            return original(node_ids, edges, **kwargs)
+
+        monkeypatch.setattr(graph, "_detect_cycle", spy_detect)
+
+        subtasks = [
+            _subtask("a", [], []),
+            _subtask("z", [], []),
+            _subtask("b", [], [], depends_on=["a"]),
+        ]
+        dag = build_dag(subtasks)
+        assert dag.topological_order == ["a", "z", "b"]
+        assert dag.parallel_leaves == ["a", "z"]
+        assert calls == []
+
+    def test_cycle_diagnostics_self_loop_downstream_and_disconnected(self):
+        # 自己辺: a -> a
+        with pytest.raises(DagCycleError, match=r"循環参照を検出しました: a -> a"):
+            build_dag([_subtask("a", [], [], depends_on=["a"])])
+
+        # a -> b -> a と下流 b -> c (c を診断に混ぜない)
+        with pytest.raises(DagCycleError) as exc_info:
+            build_dag(
+                [
+                    _subtask("a", [], [], depends_on=["b"]),
+                    _subtask("b", [], [], depends_on=["a"]),
+                    _subtask("c", [], [], depends_on=["b"]),
+                ]
+            )
+        msg = str(exc_info.value)
+        assert "a -> b -> a" in msg
+        assert "c" not in msg
+
+        # 非連結成分: x -> y と p -> q -> p
+        with pytest.raises(DagCycleError) as exc_disconnected:
+            build_dag(
+                [
+                    _subtask("x", [], []),
+                    _subtask("y", [], [], depends_on=["x"]),
+                    _subtask("p", [], [], depends_on=["q"]),
+                    _subtask("q", [], [], depends_on=["p"]),
+                ]
+            )
+        msg_disc = str(exc_disconnected.value)
+        assert "p -> q -> p" in msg_disc
+        assert "x" not in msg_disc and "y" not in msg_disc
+
+    def test_deep_chain_and_deep_cycle_exceeding_recursion_limit(self):
+        import sys
+
+        from orchestune.dag.graph import _topological_sort
+        from orchestune.dag.models import DagEdge
+
+        limit_before = sys.getrecursionlimit()
+        n = limit_before + 50
+        node_ids = [f"n{i:04d}" for i in range(n)]
+        chain_edges = [
+            DagEdge(source=node_ids[i], target=node_ids[i + 1], reason="explicit")
+            for i in range(n - 1)
+        ]
+
+        order = _topological_sort(node_ids, chain_edges)
+        assert order == node_ids
+        assert sys.getrecursionlimit() == limit_before
+
+        # 末尾から直前への戻り辺を追加
+        cyclic_edges = [
+            *chain_edges,
+            DagEdge(source=node_ids[-1], target=node_ids[-2], reason="explicit"),
+        ]
+        with pytest.raises(DagCycleError) as exc_info:
+            _topological_sort(node_ids, cyclic_edges)
+        assert f"{node_ids[-2]} -> {node_ids[-1]} -> {node_ids[-2]}" in str(
+            exc_info.value
+        )
+        assert sys.getrecursionlimit() == limit_before
+
+    def test_topological_sort_fallback_error_when_cycle_not_found(self, monkeypatch):
+        from orchestune.dag import graph
+        from orchestune.dag.models import DagEdge
+
+        monkeypatch.setattr(graph, "_detect_cycle", lambda *args, **kwargs: None)
+        with pytest.raises(
+            DagCycleError,
+            match="トポロジカルソートに失敗しました（循環参照が疑われます）",
+        ):
+            graph._topological_sort(
+                ["a", "b"],
+                [
+                    DagEdge(source="a", target="b", reason="explicit"),
+                    DagEdge(source="b", target="a", reason="explicit"),
+                ],
+            )
+
+
+class TestFootprintConflictChecker:
+    def _subtasks(self):
+        return {
+            "a": _subtask("a", ["src/a.py"], ["symbol.a"]),
+            "b": _subtask("b", ["src/b.py"], ["symbol.b"]),
+            "c": _subtask("c", ["src/c.py"], ["symbol.c"]),
+        }
+
+    def test_matches_full_recompute_for_each_change_without_accumulating(self):
+        from orchestune.dag import graph
+
+        subtasks = self._subtasks()
+        calls = 0
+        original_build = graph._build_conflicts
+        changed_to_b = ("src/a.py", "src/b.py")
+        expected_b = recompute_dag_for_footprint_change(
+            subtasks, "a", updated_footprint=changed_to_b, threshold=0.2
+        )[1]
+        changed_to_c = ("src/a.py", "src/c.py")
+        expected_c = recompute_dag_for_footprint_change(
+            subtasks, "a", updated_footprint=changed_to_c, threshold=0.2
+        )[1]
+
+        def count_build(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original_build(*args, **kwargs)
+
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(graph, "_build_conflicts", count_build)
+            checker = FootprintConflictChecker(subtasks, threshold=0.2)
+            assert calls == 1
+            assert checker.check("a", updated_footprint=("src/a.py",)) == []
+            assert calls == 1
+
+            assert checker.check("a", updated_footprint=changed_to_b) == expected_b
+            assert calls == 2
+
+            assert checker.check("a", updated_footprint=changed_to_c) == expected_c
+            assert calls == 3
+
+        assert subtasks == self._subtasks()
+
+    def test_unknown_subtask_raises_key_error(self):
+        checker = FootprintConflictChecker(self._subtasks())
+
+        with pytest.raises(KeyError, match="unknown"):
+            checker.check("unknown", updated_footprint=("src/new.py",))
+
+    def test_invalid_baseline_cycle_is_not_skipped(self):
+        subtasks = {
+            "a": _subtask("a", [], [], depends_on=("b",)),
+            "b": _subtask("b", [], [], depends_on=("a",)),
+        }
+
+        with pytest.raises(DagCycleError):
+            FootprintConflictChecker(subtasks)
+
+    def test_rebuilds_all_idf_weights_after_a_change(self, monkeypatch):
+        from orchestune.dag import graph
+
+        subtasks = {
+            "a": _subtask("a", ["src/shared.py", "src/a.py"], []),
+            "b": _subtask("b", ["src/shared.py", "src/b.py"], []),
+            "c": _subtask("c", ["src/c.py"], []),
+        }
+        checker = FootprintConflictChecker(subtasks, threshold=0.1)
+        expected_dag, expected_conflicts = recompute_dag_for_footprint_change(
+            subtasks,
+            "c",
+            updated_footprint=("src/c.py", "src/shared.py"),
+            threshold=0.1,
+        )
+        baseline_graph = graph.build_conflict_graph(
+            list(subtasks.values()), threshold=0.1
+        )
+        baseline_ab = next(
+            edge for edge in baseline_graph.edges if edge.pair == frozenset({"a", "b"})
+        )
+        original_build = graph._build_conflicts
+        built_graphs = []
+
+        def capture_build(*args, **kwargs):
+            result = original_build(*args, **kwargs)
+            built_graphs.append(result)
+            return result
+
+        monkeypatch.setattr(graph, "_build_conflicts", capture_build)
+        conflicts = checker.check("c", updated_footprint=("src/c.py", "src/shared.py"))
+
+        changed_ab = next(
+            edge
+            for edge in built_graphs[-1].edges
+            if edge.pair == frozenset({"a", "b"})
+        )
+        assert built_graphs[-1].edges == expected_dag.conflict_graph.edges
+        assert conflicts == expected_conflicts
+        assert changed_ab.score != baseline_ab.score
+
+    def test_shared_document_conflict_matches_full_recompute(self):
+        subtasks = {
+            "writer": SubTask(
+                "writer",
+                "",
+                ("docs/writer.md",),
+                (),
+                (),
+                False,
+                (),
+                shared_contract="registry",
+                writes_shared_contract=True,
+            ),
+            "other-writer": SubTask(
+                "other-writer",
+                "",
+                ("src/other.py",),
+                (),
+                (),
+                False,
+                (),
+                shared_contract="registry",
+                writes_shared_contract=True,
+            ),
+            "consumer": SubTask(
+                "consumer",
+                "",
+                ("src/consumer.py",),
+                (),
+                (),
+                False,
+                (),
+                shared_contract="registry",
+            ),
+        }
+        checker = FootprintConflictChecker(subtasks)
+        changed_footprint = ("src/consumer.py", "docs/writer.md")
+        expected = recompute_dag_for_footprint_change(
+            subtasks, "consumer", updated_footprint=changed_footprint
+        )[1]
+
+        conflicts = checker.check("consumer", updated_footprint=changed_footprint)
+
+        assert conflicts == expected
+        assert {item.other_subtask_id for item in conflicts} == {
+            "writer",
+            "other-writer",
+        }
+
+    def test_explicit_dependency_still_suppresses_new_conflict(self):
+        subtasks = {
+            "a": _subtask("a", ["src/a.py"], []),
+            "b": _subtask("b", ["src/b.py"], [], depends_on=("a",)),
+        }
+        checker = FootprintConflictChecker(subtasks, threshold=0.1)
+
+        assert (
+            checker.check("a", updated_footprint=("src/a.py", "src/b.py"))
+            == recompute_dag_for_footprint_change(
+                subtasks,
+                "a",
+                updated_footprint=("src/a.py", "src/b.py"),
+                threshold=0.1,
+            )[1]
+            == []
+        )

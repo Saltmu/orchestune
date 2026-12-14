@@ -221,3 +221,49 @@ def test_document_edges_do_not_change_precedence_or_cycle_detection():
 
 def to_dict_reasons(dag):
     return {edge["reason"] for edge in dag.to_dict()["conflict_edges"]}
+
+
+def test_conflict_graph_indexes_symmetric_neighbors_without_changing_edges(monkeypatch):
+    edge_ab = ConflictEdge("a", "b", "similarity")
+    duplicate_ab = ConflictEdge("b", "a", "similarity")
+    reason_ab = ConflictEdge("a", "b", "shared-document")
+    edge_bc = ConflictEdge("b", "c", "similarity")
+    graph = ConflictGraph((edge_ab, reason_ab, edge_bc, duplicate_ab))
+    reversed_graph = ConflictGraph((edge_bc, edge_ab, reason_ab, duplicate_ab))
+
+    assert len(graph.edges) == 3
+    assert graph.edges == reversed_graph.edges
+    assert graph == reversed_graph
+    assert hash(graph) == hash(reversed_graph)
+    assert repr(graph) == repr(reversed_graph)
+    assert graph.neighbors("a") == frozenset({"b"})
+    assert graph.neighbors("b") == frozenset({"a", "c"})
+    assert graph.neighbors("c") == frozenset({"b"})
+    index_size = len(graph._neighbors)
+    assert graph.neighbors("unknown") == frozenset()
+    assert graph.has_conflict("unknown", "a") is False
+    assert len(graph._neighbors) == index_size
+    assert graph.has_conflict("a", "b")
+    assert graph.has_conflict("b", "a")
+    assert not graph.has_conflict("a", "c")
+    assert not graph.has_conflict("a", "a")
+    assert not graph.has_conflict("unknown", "a")
+
+    def unexpected_pair_access(_edge):
+        raise AssertionError("ConflictEdge.pair accessed after graph construction")
+
+    monkeypatch.setattr(ConflictEdge, "pair", property(unexpected_pair_access))
+    assert graph.has_conflict("c", "b")
+    assert graph.neighbors("b") == frozenset({"a", "c"})
+
+
+def test_conflict_graph_neighbor_index_is_not_serialized():
+    graph = ConflictGraph((ConflictEdge("a", "b", "similarity"),))
+    serialized = build_dag(
+        [_subtask("a", ["src/shared.py"], []), _subtask("b", ["src/shared.py"], [])],
+        threshold=0.1,
+    ).to_dict()
+
+    assert "_neighbors" not in repr(graph)
+    assert set(serialized) >= {"conflict_edges"}
+    assert all("neighbors" not in edge for edge in serialized["conflict_edges"])

@@ -6,7 +6,7 @@
 """
 
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -205,9 +205,9 @@ class TestRunDispatchCycleFootprintRecompute:
                 return_value=["src/unexpected.py"],
             ) as mock_check_deviation,
             patch(
-                "orchestune.dispatch.rebase.recompute_dag_for_footprint_change",
+                "orchestune.dispatch.rebase.FootprintConflictChecker",
                 autospec=True,
-            ) as mock_recompute,
+            ) as mock_checker,
             patch(
                 "orchestune.dispatch.rebase.notify_recompute",
                 autospec=True,
@@ -215,14 +215,15 @@ class TestRunDispatchCycleFootprintRecompute:
             ) as mock_notify,
         ):
             mock_list.return_value = [in_progress_issue]
-            mock_recompute.return_value = (MagicMock(), [conflict])
+            mock_checker.return_value.check.return_value = [conflict]
 
             report = run_dispatch_cycle(config)
 
         mock_add_label.assert_not_called()
         mock_check_deviation.assert_called_once()
-        mock_recompute.assert_called_once()
-        assert mock_recompute.call_args.args[1] == "task-a"
+        mock_checker.assert_called_once()
+        mock_checker.return_value.check.assert_called_once()
+        assert mock_checker.return_value.check.call_args.args[0] == "task-a"
         mock_notify.assert_called_once()
         assert mock_notify.call_args.kwargs["apply"] is True
         assert len(report.deviation_events) == 1
@@ -291,9 +292,9 @@ class TestRunDispatchCycleFootprintRecompute:
                 return_value=["src/unexpected.py"],
             ),
             patch(
-                "orchestune.dispatch.rebase.recompute_dag_for_footprint_change",
+                "orchestune.dispatch.rebase.FootprintConflictChecker",
                 autospec=True,
-            ) as mock_recompute,
+            ) as mock_checker,
             patch(
                 "orchestune.dispatch.rebase.notify_recompute",
                 autospec=True,
@@ -301,7 +302,7 @@ class TestRunDispatchCycleFootprintRecompute:
             ) as mock_notify,
         ):
             mock_list.return_value = [in_progress_issue]
-            mock_recompute.return_value = (MagicMock(), [conflict])
+            mock_checker.return_value.check.return_value = [conflict]
 
             run_dispatch_cycle(config)
 
@@ -395,15 +396,15 @@ class TestRunDispatchCycleFootprintRecompute:
                 return_value=["src/unexpected.py"],
             ),
             patch(
-                "orchestune.dispatch.rebase.recompute_dag_for_footprint_change",
+                "orchestune.dispatch.rebase.FootprintConflictChecker",
                 autospec=True,
-            ) as mock_recompute,
+            ) as mock_checker,
         ):
             mock_list.return_value = [other_queued_issue, in_progress_issue]
 
             report = run_dispatch_cycle(config)
 
-        mock_recompute.assert_not_called()
+        mock_checker.assert_not_called()
         mock_add_label.assert_any_call(1, "status:force-serial")
         mock_add_comment.assert_called_once()
         assert [task.issue_number for task in report.selected] == [2]
@@ -566,14 +567,14 @@ class TestRunDispatchCycleFootprintRecompute:
                 return_value=["src/unexpected.py"],
             ),
             patch(
-                "orchestune.dispatch.rebase.recompute_dag_for_footprint_change",
+                "orchestune.dispatch.rebase.FootprintConflictChecker",
                 autospec=True,
-            ) as mock_recompute,
+            ) as mock_checker,
         ):
             mock_list.return_value = [in_progress_issue]
             report = run_dispatch_cycle(config)
 
-        mock_recompute.assert_not_called()
+        mock_checker.assert_not_called()
         mock_add_comment.assert_not_called()
         mock_add_label.assert_not_called()
         assert report.selected == []

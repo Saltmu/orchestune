@@ -20,6 +20,7 @@ from orchestune.dag.models import (
     compile_extra_ignore_patterns,
 )
 from orchestune.dependencies.resolution import TaskDependencies
+from orchestune.dispatch import reconciliation as reconciliation_module
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.run import _DispatchConsistencyAdapter
 from orchestune.dispatch.reconciliation import (
@@ -184,28 +185,31 @@ class TestCollectActiveConflictSubtaskIds:
         ]
 
         with (
-            patch(
-                "orchestune.dispatch.reconciliation.check_footprint_deviation",
+            patch.object(
+                reconciliation_module,
+                "check_footprint_deviation",
                 autospec=True,
                 return_value=["b.py"],
             ),
-            patch(
-                "orchestune.dispatch.reconciliation.recompute_dag_for_footprint_change",
+            patch.object(
+                reconciliation_module,
+                "FootprintConflictChecker",
                 autospec=True,
-                return_value=(MagicMock(), conflicts),
-            ) as mock_recompute,
+            ) as mock_checker,
         ):
+            mock_checker.return_value.check.return_value = conflicts
             result = _collect_active_conflict_subtask_ids(
                 run_state, ctx, subtasks_for_recompute, config
             )
 
         assert result == {"task-b"}
-        mock_recompute.assert_called_once_with(
+        mock_checker.assert_called_once_with(
             subtasks_for_recompute,
-            "task-a",
-            updated_footprint=("a.py", "b.py"),
             threshold=config.dag_similarity_threshold,
             ignore_patterns=config.dag_ignore_patterns,
+        )
+        mock_checker.return_value.check.assert_called_once_with(
+            "task-a", updated_footprint=("a.py", "b.py")
         )
 
     def test_conflict_without_blocked_subtask_id_is_ignored(self, tmp_path, fake_forge):
@@ -235,11 +239,11 @@ class TestCollectActiveConflictSubtaskIds:
                 return_value=["c.py"],
             ),
             patch(
-                "orchestune.dispatch.reconciliation.recompute_dag_for_footprint_change",
+                "orchestune.dispatch.reconciliation.FootprintConflictChecker",
                 autospec=True,
-                return_value=(MagicMock(), conflicts),
-            ),
+            ) as mock_checker,
         ):
+            mock_checker.return_value.check.return_value = conflicts
             result = _collect_active_conflict_subtask_ids(run_state, ctx, {}, config)
 
         assert result == set()
@@ -264,16 +268,61 @@ class TestCollectActiveConflictSubtaskIds:
                 return_value=["b.py"],
             ),
             patch(
-                "orchestune.dispatch.reconciliation.recompute_dag_for_footprint_change",
+                "orchestune.dispatch.reconciliation.FootprintConflictChecker",
                 autospec=True,
-                side_effect=RuntimeError("DAG再計算エラー"),
-            ),
+            ) as mock_checker,
         ):
+            mock_checker.return_value.check.side_effect = RuntimeError(
+                "DAG再計算エラー"
+            )
             result = _collect_active_conflict_subtask_ids(
                 run_state, ctx, subtasks_for_recompute, config
             )
 
         assert result == {"task-a", "task-b"}
+
+    def test_reuses_checker_across_active_worktrees(self, tmp_path, fake_forge):
+        tasks = {
+            1: _task(issue_number=1, subtask_id="task-a"),
+            2: _task(issue_number=2, subtask_id="task-b"),
+        }
+        run_state = RunState(
+            active_worktrees={
+                "w1": _active(issue_number=1, declared_footprint=("a.py",)),
+                "w2": _active(issue_number=2, declared_footprint=("b.py",)),
+            }
+        )
+        ctx = _ctx(tasks_by_issue=tasks)
+        subtasks = {"task-a": object(), "task-b": object()}
+        config = DispatcherConfig(
+            parent_issue_number=100,
+            events_log_path=tmp_path / "events.jsonl",
+            run_state_path=tmp_path / "run_state.json",
+            worktree_root=tmp_path / "worktrees",
+        )
+        with (
+            patch(
+                "orchestune.dispatch.reconciliation.check_footprint_deviation",
+                autospec=True,
+                side_effect=[["a-new.py"], ["b-new.py"]],
+            ),
+            patch(
+                "orchestune.dispatch.reconciliation.FootprintConflictChecker",
+                autospec=True,
+            ) as mock_checker,
+        ):
+            mock_checker.return_value.check.return_value = []
+            result = _collect_active_conflict_subtask_ids(
+                run_state, ctx, subtasks, config
+            )
+
+        assert result == set()
+        mock_checker.assert_called_once_with(
+            subtasks,
+            threshold=config.dag_similarity_threshold,
+            ignore_patterns=config.dag_ignore_patterns,
+        )
+        assert mock_checker.return_value.check.call_count == 2
 
     def _subtask(self, id_, footprint):
         return SubTask(
@@ -359,16 +408,16 @@ class TestCollectActiveConflictSubtaskIds:
                 return_value=["package.json"],
             ),
             patch(
-                "orchestune.dispatch.reconciliation.recompute_dag_for_footprint_change",
+                "orchestune.dispatch.reconciliation.FootprintConflictChecker",
                 autospec=True,
-                return_value=(MagicMock(), []),
-            ) as mock_recompute,
+            ) as mock_checker,
         ):
+            mock_checker.return_value.check.return_value = []
             _collect_active_conflict_subtask_ids(
                 run_state, ctx, subtasks_for_recompute, config
             )
 
-        assert mock_recompute.call_args.kwargs.get("threshold") == 0.1
+        assert mock_checker.call_args.kwargs.get("threshold") == 0.1
 
 
 class TestHandleBlockedRecomputeRecovery:
