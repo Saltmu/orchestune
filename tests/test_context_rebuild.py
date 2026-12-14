@@ -290,3 +290,355 @@ def test_range_listing_rejects_bad_arguments_before_gh(
     with pytest.raises(ValueError):
         forge.list_issues_in_range(max_pages=0)
     gh_run.assert_not_called()
+
+
+def _gql_outcome_comment(
+    number: int,
+    comment_id: int,
+    *,
+    body: str | None = None,
+    updated_at: str = "2026-01-02T00:00:00Z",
+) -> dict[str, object]:
+    text = (
+        body
+        if body is not None
+        else OutcomeRecord(
+            result="done",
+            issue=number,
+            completion_id=f"completion-{number}",
+            ci="pass",
+        ).render()
+    )
+    return {
+        "fullDatabaseId": comment_id,
+        "url": f"https://github.com/Saltmu/orchestune/issues/{number}#issuecomment-{comment_id}",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": updated_at,
+        "body": text,
+    }
+
+
+def _rest_outcome_comment(
+    number: int,
+    comment_id: int,
+    *,
+    body: str | None = None,
+    updated_at: str = "2026-01-02T00:00:00Z",
+) -> dict[str, object]:
+    text = (
+        body
+        if body is not None
+        else OutcomeRecord(
+            result="done",
+            issue=number,
+            completion_id=f"completion-{number}",
+            ci="pass",
+        ).render()
+    )
+    return {
+        "id": comment_id,
+        "html_url": f"https://github.com/Saltmu/orchestune/issues/{number}#issuecomment-{comment_id}",
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": updated_at,
+        "body": text,
+    }
+
+
+class _BatchTestForge(GitHubForge):
+    def __init__(self, issues: dict[int, IssueRecord]) -> None:
+        super().__init__()
+        self._issues = issues
+
+    def get_repository_slug(self) -> str:
+        return "Saltmu/orchestune"
+
+    def get_issue(self, issue_number: int | str) -> IssueRecord | None:
+        return self._issues.get(int(issue_number))
+
+    def list_issues_in_range(
+        self,
+        *,
+        since: str | None = None,
+        state: str = "open",
+        max_pages: int | None = None,
+    ) -> tuple[list[IssueRecord], bool]:
+        ordered = [self._issues[n] for n in sorted(self._issues)]
+        if max_pages == 1 and len(ordered) > 1:
+            return ordered[:1], False
+        return ordered, True
+
+
+@pytest.mark.parametrize(
+    ("count", "expected_comment_calls"),
+    [(0, 0), (1, 1), (10, 1), (11, 2), (21, 3)],
+)
+def test_fetch_context_comment_gh_invocation_counts(
+    gh_run, count: int, expected_comment_calls: int
+) -> None:
+    issues = {n: _issue(n, f"issue-{n}") for n in range(1, count + 1)}
+    batch_forge = _BatchTestForge(issues)
+    responses: list[str] = []
+    for start in range(1, count + 1, 10):
+        chunk = list(range(start, min(start + 10, count + 1)))
+        if len(chunk) == 1:
+            n = chunk[0]
+            responses.append(json.dumps([[_rest_outcome_comment(n, 1000 + n)]]))
+        else:
+            responses.append(
+                json.dumps(
+                    {
+                        "data": {
+                            "repository": {
+                                f"i{idx}": {
+                                    "number": n,
+                                    "comments": {
+                                        "pageInfo": {"hasNextPage": False},
+                                        "nodes": [_gql_outcome_comment(n, 1000 + n)],
+                                    },
+                                }
+                                for idx, n in enumerate(chunk)
+                            }
+                        }
+                    }
+                )
+            )
+    if responses:
+        gh_run.stdout_sequence(*responses)
+
+    snapshot = fetch_context(
+        batch_forge,
+        FetchRequest(repository="Saltmu/orchestune", issue_numbers=tuple(issues)),
+    )
+
+    assert snapshot.publish is True
+    assert snapshot.coverage_status == "complete"
+    assert len(snapshot.records) == count
+    assert gh_run.call_count == expected_comment_calls
+
+
+def test_fetch_context_batch_matches_sequential_snapshot_for_101_comments(
+    gh_run,
+) -> None:
+    issues = {
+        1: _issue(1, "zero"),
+        2: _issue(2, "hundred"),
+        3: _issue(3, "hundred-one"),
+    }
+    big_id = 9_007_199_254_740_995
+    c2 = [
+        _gql_outcome_comment(
+            2,
+            big_id + i,
+            body=f"note {i}"
+            if i < 99
+            else OutcomeRecord(
+                result="done",
+                issue=2,
+                completion_id="completion-2-edited",
+                ci="pass",
+            ).render(),
+            updated_at="2026-01-03T00:00:00Z",
+        )
+        for i in range(100)
+    ]
+    c3_rest = [
+        _rest_outcome_comment(
+            3,
+            2000 + i,
+            body=f"note {i}"
+            if i < 100
+            else OutcomeRecord(
+                result="done",
+                issue=3,
+                completion_id="completion-3",
+                ci="pass",
+            ).render(),
+        )
+        for i in range(101)
+    ]
+
+    gql_payload = {
+        "data": {
+            "repository": {
+                "i2": {
+                    "number": 3,
+                    "comments": {
+                        "pageInfo": {"hasNextPage": True},
+                        "nodes": [_gql_outcome_comment(3, 2000)],
+                    },
+                },
+                "i0": {
+                    "number": 1,
+                    "comments": {
+                        "pageInfo": {"hasNextPage": False},
+                        "nodes": [],
+                    },
+                },
+                "i1": {
+                    "number": 2,
+                    "comments": {
+                        "pageInfo": {"hasNextPage": False},
+                        "nodes": c2,
+                    },
+                },
+            }
+        }
+    }
+    gh_run.stdout_sequence(
+        json.dumps(gql_payload),
+        json.dumps([c3_rest[:100], c3_rest[100:]]),
+    )
+
+    batch_forge = _BatchTestForge(issues)
+    batched = fetch_context(
+        batch_forge,
+        FetchRequest(repository="Saltmu/orchestune", issue_numbers=(3, 1, 2, 2)),
+    )
+
+    seq_forge = FakeForge()
+    seq_forge.issues = dict(issues)
+    for item in c2:
+        seq_forge.event_comments.append(
+            {
+                "issue_number": 2,
+                "id": item["fullDatabaseId"],
+                "html_url": item["url"],
+                "created_at": item["createdAt"],
+                "updated_at": item["updatedAt"],
+                "body": item["body"],
+            }
+        )
+    for item in c3_rest:
+        seq_forge.event_comments.append({"issue_number": 3, **item})
+
+    sequential = fetch_context(
+        seq_forge,
+        FetchRequest(repository="Saltmu/orchestune", issue_numbers=(1, 2, 3)),
+    )
+
+    assert batched == sequential
+    assert gh_run.call_count == 2
+
+
+def test_fetch_context_discards_prefetched_tail_on_rest_failure(
+    tmp_path: Path, gh_run
+) -> None:
+    issues = {1: _issue(1, "one"), 2: _issue(2, "two"), 3: _issue(3, "three")}
+    prior_forge = _forge(issues[1])
+    db_path = _publish(tmp_path, prior_forge, issue_numbers=(1,))
+    before = _keys(db_path)
+
+    gql_payload = {
+        "data": {
+            "repository": {
+                "i0": {
+                    "number": 1,
+                    "comments": {
+                        "pageInfo": {"hasNextPage": False},
+                        "nodes": [_gql_outcome_comment(1, 101)],
+                    },
+                },
+                "i1": {
+                    "number": 2,
+                    "comments": {
+                        "pageInfo": {"hasNextPage": True},
+                        "nodes": [_gql_outcome_comment(2, 102)],
+                    },
+                },
+                "i2": {
+                    "number": 3,
+                    "comments": {
+                        "pageInfo": {"hasNextPage": False},
+                        "nodes": [_gql_outcome_comment(3, 103)],
+                    },
+                },
+            }
+        }
+    }
+    gh_run.side_effect = [
+        subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(gql_payload)),
+        subprocess.CalledProcessError(1, ["gh", "api"], stderr="HTTP 500"),
+    ]
+
+    snapshot = fetch_context(
+        _BatchTestForge(issues),
+        FetchRequest(repository="Saltmu/orchestune", issue_numbers=(1, 2, 3)),
+    )
+    result = rebuild_context_index(db_path, snapshot, indexed_at="2026-01-06T00:00:00Z")
+
+    assert snapshot.publish is False
+    assert snapshot.coverage_status == "partial"
+    assert snapshot.manifest["issue_numbers"] == []
+    assert [r.artifact.issue_number for r in snapshot.records] == [1]
+    assert result.preserved_existing is True
+    assert _keys(db_path) == before
+
+
+def test_fetch_context_switches_to_rest_after_graphql_unavailable(gh_run) -> None:
+    issues = {n: _issue(n, f"issue-{n}") for n in range(1, 13)}
+    gh_run.side_effect = [
+        subprocess.CalledProcessError(
+            1,
+            ["gh", "api", "graphql"],
+            stderr="gh: HTTP 403 Forbidden (https://api.github.com/graphql)",
+        ),
+        *[
+            subprocess.CompletedProcess(
+                ["gh"],
+                0,
+                stdout=json.dumps([[_rest_outcome_comment(n, 1000 + n)]]),
+            )
+            for n in range(1, 13)
+        ],
+    ]
+
+    batch_forge = _BatchTestForge(issues)
+    snapshot = fetch_context(
+        batch_forge,
+        FetchRequest(repository="Saltmu/orchestune", issue_numbers=tuple(issues)),
+    )
+
+    assert snapshot.publish is True
+    assert snapshot.coverage_status == "complete"
+    assert len(snapshot.records) == 12
+    assert batch_forge._graphql_unavailable is True
+    assert gh_run.call_count == 13
+    assert gh_run.call_args_list[0].args[0][:3] == ["gh", "api", "graphql"]
+    for call in gh_run.call_args_list[1:]:
+        assert call.args[0][2] != "graphql"
+
+
+def test_fetch_context_does_not_retry_on_rate_limit(gh_run) -> None:
+    issues = {n: _issue(n, f"issue-{n}") for n in range(1, 4)}
+    gh_run.side_effect = subprocess.CalledProcessError(
+        1, ["gh", "api", "graphql"], stderr="API rate limit exceeded"
+    )
+
+    snapshot = fetch_context(
+        _BatchTestForge(issues),
+        FetchRequest(repository="Saltmu/orchestune", issue_numbers=(1, 2, 3)),
+    )
+
+    assert snapshot.publish is False
+    assert snapshot.coverage_status == "unavailable"
+    assert snapshot.manifest["issue_numbers"] == []
+    gh_run.assert_called_once()
+
+
+def test_fetch_context_max_pages_truncation_still_publishes_with_batch(gh_run) -> None:
+    issues = {1: _issue(1, "one"), 2: _issue(2, "two")}
+    gh_run.stdout(json.dumps([[_rest_outcome_comment(1, 101)]]))
+
+    snapshot = fetch_context(
+        _BatchTestForge(issues),
+        FetchRequest(
+            repository="Saltmu/orchestune",
+            since="2026-01-01T00:00:00Z",
+            max_pages=1,
+        ),
+    )
+
+    assert snapshot.publish is True
+    assert snapshot.coverage_status == "partial"
+    assert snapshot.reason == "stopped at max_pages"
+    assert snapshot.manifest["issue_numbers"] == [1]
