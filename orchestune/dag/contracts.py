@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Protocol
 
 from orchestune.dag.documents import declares_shared_document, is_shared_document_path
@@ -296,44 +296,59 @@ def build_shared_contract_conflicts(
     return list(conflicts.values())
 
 
-def _forward_reachable(
+ReachableLookup = Callable[[str], set[str]]
+
+
+def _dfs_reachable(graph: dict[str, list[str]], node_id: str) -> set[str]:
+    """指定ノードから有向エッジを辿って到達できるノード集合を反復DFSで求める。"""
+    seen: set[str] = set()
+    stack = list(graph.get(node_id, ()))
+    while stack:
+        current = stack.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        stack.extend(graph.get(current, ()))
+    return seen
+
+
+def _build_reachability_lookup(
     node_ids: Iterable[str], edges: list[DagEdge]
-) -> dict[str, set[str]]:
-    """各ノードから有向エッジ(source -> target、sourceが先行)を辿って到達できる
-    ノード集合(=そのノードより後に実行されるノード)を返す。"""
-    node_ids = list(node_ids)
+) -> ReachableLookup:
+    """呼出し内限定の遅延到達集合取得関数を返す。
+
+    全頂点の隣接表を1度だけ構築し、始点IDごとの到達集合は最初の参照時まで
+    計算を遅延して呼出しスコープ内の辞書に保存する。
+    """
     graph: dict[str, list[str]] = {node_id: [] for node_id in node_ids}
     for edge in edges:
-        graph[edge.source].append(edge.target)
+        graph.setdefault(edge.source, []).append(edge.target)
 
-    reachable: dict[str, set[str]] = {}
-    for node_id in node_ids:
-        seen: set[str] = set()
-        stack = list(graph[node_id])
-        while stack:
-            current = stack.pop()
-            if current in seen:
-                continue
-            seen.add(current)
-            stack.extend(graph.get(current, []))
-        reachable[node_id] = seen
-    return reachable
+    cache: dict[str, set[str]] = {}
+
+    def reachable_from(node_id: str) -> set[str]:
+        cached = cache.get(node_id)
+        if cached is not None:
+            return cached
+        seen = _dfs_reachable(graph, node_id)
+        cache[node_id] = seen
+        return seen
+
+    return reachable_from
 
 
-def _is_ordered(a: str, b: str, reachable: dict[str, set[str]]) -> bool:
+def _is_ordered(a: str, b: str, reach: ReachableLookup) -> bool:
     """aとbのどちらかが他方の祖先であれば(=DAG上で順序付けられ、並列実行され
     得なければ)Trueを返す。"""
-    return b in reachable[a] or a in reachable[b]
+    return b in reach(a) or a in reach(b)
 
 
-def _unordered_pairs(
-    ids: list[str], reachable: dict[str, set[str]]
-) -> list[tuple[str, str]]:
+def _unordered_pairs(ids: list[str], reach: ReachableLookup) -> list[tuple[str, str]]:
     return [
         (a, b)
         for index, a in enumerate(ids)
         for b in ids[index + 1 :]
-        if not _is_ordered(a, b, reachable)
+        if not _is_ordered(a, b, reach)
     ]
 
 
@@ -390,7 +405,7 @@ def _entries_for_pairs(
 
 def _check_explicit_contract_warnings(
     subtasks: list[SubTask],
-    reachable: dict[str, set[str]],
+    reach: ReachableLookup,
     protected: dict[frozenset[str], set[str]],
     warned_pairs: set[frozenset[str]],
     warnings: list[str],
@@ -419,12 +434,14 @@ def _check_explicit_contract_warnings(
 
     for contract_id, entries in sorted(explicit_groups.items()):
         ids = sorted({subtask_id for subtask_id, _ in entries})
+        if len(ids) < 2:
+            continue
         pairs = [
             pair
-            for pair in _unordered_pairs(ids, reachable)
+            for pair in _unordered_pairs(ids, reach)
             if not _is_protected(pair, contract_id, protected)
         ]
-        if len(ids) < 2 or not pairs:
+        if not pairs:
             continue
         warned_pairs.update(frozenset(pair) for pair in pairs)
         warnings.append(
@@ -462,7 +479,7 @@ def _collect_heuristic_touches(
 
 def _check_heuristic_contract_warnings(
     subtasks: list[SubTask],
-    reachable: dict[str, set[str]],
+    reach: ReachableLookup,
     protected: dict[frozenset[str], set[str]],
     warned_pairs: set[frozenset[str]],
     warnings: list[str],
@@ -485,13 +502,15 @@ def _check_heuristic_contract_warnings(
 
     for (category, scope), entries in sorted(heuristic_touches.items()):
         ids = sorted({subtask_id for subtask_id, _ in entries})
+        if len(ids) < 2:
+            continue
         pairs = [
             pair
-            for pair in _unordered_pairs(ids, reachable)
+            for pair in _unordered_pairs(ids, reach)
             if frozenset(pair) not in warned_pairs
             and not _is_same_protected_contract(pair, contracts, protected)
         ]
-        if len(ids) < 2 or not pairs:
+        if not pairs:
             continue
         warnings.append(
             _format_warning(
@@ -543,14 +562,14 @@ def find_unowned_shared_contract_hotspots(
     """
     added_hotspots = tuple(hotspot_patterns)
     ignored_hotspots = tuple(hotspot_ignore_patterns)
-    reachable = _forward_reachable((subtask.id for subtask in subtasks), edges)
+    reach = _build_reachability_lookup((subtask.id for subtask in subtasks), edges)
     protected = _protected_contracts(conflict_graph)
     warnings: list[str] = []
     warned_pairs: set[frozenset[str]] = set()
 
     _check_explicit_contract_warnings(
         subtasks,
-        reachable,
+        reach,
         protected,
         warned_pairs,
         warnings,
@@ -559,7 +578,7 @@ def find_unowned_shared_contract_hotspots(
     )
     _check_heuristic_contract_warnings(
         subtasks,
-        reachable,
+        reach,
         protected,
         warned_pairs,
         warnings,

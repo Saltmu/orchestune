@@ -989,3 +989,167 @@ class TestConfigurableHotspotPatterns:
             subtasks, edges=[], hotspot_ignore_patterns=ignore
         )
         assert warnings == []
+
+
+class TestLazyReachability:
+    """#2465: 共有契約の警告判定に必要な到達可能性の遅延計算とキャッシュ境界。"""
+
+    def test_zero_and_single_writer_perform_zero_explorations(self, monkeypatch):
+        from orchestune.dag import contracts
+
+        explored: list[str] = []
+        original_builder = contracts._build_reachability_lookup
+
+        def spy_builder(node_ids, edges):
+            lookup = original_builder(node_ids, edges)
+
+            def wrapped(node_id):
+                explored.append(node_id)
+                return lookup(node_id)
+
+            return wrapped
+
+        monkeypatch.setattr(contracts, "_build_reachability_lookup", spy_builder)
+
+        # 候補0件
+        no_writers = [_subtask("a", ["src/a.py"]), _subtask("b", ["src/b.py"])]
+        assert find_unowned_shared_contract_hotspots(no_writers, edges=[]) == []
+        assert explored == []
+
+        # 単独writer（明示契約・ヒューリスティック各1件、別グループ）
+        single_writers = [
+            _subtask(
+                "a", ["src/a.py"], shared_contract="c1", writes_shared_contract=True
+            ),
+            _subtask("b", ["src/formats/registry.py"]),
+            _subtask("c", ["src/c.py"]),
+        ]
+        assert find_unowned_shared_contract_hotspots(single_writers, edges=[]) == []
+        assert explored == []
+
+    def test_indirect_dependency_through_non_writer_and_confluence(self):
+        # a -> x -> b (xはwriterではない)
+        subtasks = [
+            _subtask("a", ["src/formats/registry.py"]),
+            _subtask("x", ["src/middle.py"]),
+            _subtask("b", ["src/formats/registration.py"]),
+        ]
+        edges = [
+            DagEdge(source="a", target="x", reason="explicit"),
+            DagEdge(source="x", target="b", reason="explicit"),
+        ]
+        assert find_unowned_shared_contract_hotspots(subtasks, edges) == []
+
+        # 合流: a -> b, a -> c, b -> d, c -> d (bとcは未順序、aとdは順序あり)
+        diamond_tasks = [
+            _subtask("a", ["src/formats/registry.py"]),
+            _subtask("b", ["src/formats/registration.py"]),
+            _subtask("c", ["src/formats/registrar.py"]),
+            _subtask("d", ["src/formats/registry_v2.py"]),
+        ]
+        diamond_edges = [
+            DagEdge(source="a", target="b", reason="explicit"),
+            DagEdge(source="a", target="c", reason="explicit"),
+            DagEdge(source="b", target="d", reason="explicit"),
+            DagEdge(source="c", target="d", reason="explicit"),
+        ]
+        warnings = find_unowned_shared_contract_hotspots(diamond_tasks, diamond_edges)
+        assert len(warnings) == 1
+        assert "b×c" in warnings[0]
+        assert "a×d" not in warnings[0]
+
+    def test_same_start_node_explored_at_most_once_across_classifications(
+        self, monkeypatch
+    ):
+        from orchestune.dag import contracts
+
+        seen_starts: list[str] = []
+        original_dfs = contracts._dfs_reachable
+
+        def spy_dfs(graph, node_id):
+            seen_starts.append(node_id)
+            return original_dfs(graph, node_id)
+
+        monkeypatch.setattr(contracts, "_dfs_reachable", spy_dfs)
+
+        # 明示契約とヒューリスティックの両方に属するwriter
+        subtasks = [
+            _subtask(
+                "a",
+                ["src/formats/registry.py"],
+                shared_contract="fmt",
+                writes_shared_contract=True,
+            ),
+            _subtask(
+                "b",
+                ["src/formats/registration.py"],
+                shared_contract="fmt",
+                writes_shared_contract=True,
+            ),
+        ]
+        warnings = find_unowned_shared_contract_hotspots(subtasks, edges=[])
+        assert len(warnings) == 1
+        assert len(seen_starts) == len(set(seen_starts))
+
+    def test_cycle_terminates_and_cache_does_not_leak_across_calls(self):
+        subtasks = [
+            _subtask("a", ["src/formats/registry.py"]),
+            _subtask("b", ["src/formats/registration.py"]),
+        ]
+        cycle_edges = [
+            DagEdge(source="a", target="b", reason="explicit"),
+            DagEdge(source="b", target="a", reason="explicit"),
+        ]
+        assert find_unowned_shared_contract_hotspots(subtasks, cycle_edges) == []
+
+        # 同じIDで辺を外した次回呼出しにキャッシュが残らない
+        warnings = find_unowned_shared_contract_hotspots(subtasks, edges=[])
+        assert len(warnings) == 1
+        assert "a×b" in warnings[0]
+
+    def test_long_chain_head_and_tail_writers_vs_all_writers(self, monkeypatch):
+        from orchestune.dag import contracts
+
+        dfs_calls: list[str] = []
+        original_dfs = contracts._dfs_reachable
+
+        def spy_dfs(graph, node_id):
+            dfs_calls.append(node_id)
+            return original_dfs(graph, node_id)
+
+        monkeypatch.setattr(contracts, "_dfs_reachable", spy_dfs)
+
+        size = 64
+        edges = [
+            DagEdge(source=f"t{i:04d}", target=f"t{i + 1:04d}", reason="explicit")
+            for i in range(size - 1)
+        ]
+
+        # 先頭と末尾だけが同一契約writer
+        head_tail_tasks = [
+            _subtask(
+                f"t{i:04d}",
+                [f"src/t{i:04d}.py"],
+                shared_contract="c" if i in (0, size - 1) else None,
+                writes_shared_contract=True if i in (0, size - 1) else None,
+            )
+            for i in range(size)
+        ]
+        assert find_unowned_shared_contract_hotspots(head_tail_tasks, edges) == []
+        head_tail_explorations = len(dfs_calls)
+        assert head_tail_explorations == 1
+
+        # 全員が同一契約writer
+        dfs_calls.clear()
+        all_writer_tasks = [
+            _subtask(
+                f"t{i:04d}",
+                [f"src/t{i:04d}.py"],
+                shared_contract="c",
+                writes_shared_contract=True,
+            )
+            for i in range(size)
+        ]
+        assert find_unowned_shared_contract_hotspots(all_writer_tasks, edges) == []
+        all_writer_explorations = len(dfs_calls)
+        assert head_tail_explorations < all_writer_explorations
