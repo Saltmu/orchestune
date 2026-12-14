@@ -88,7 +88,8 @@ else { Write-Warning 'report not created' }
 
 #### 自動キュー探索・ログ・`--stop-at-final-pr` 連携
 
-- **探索順序**: まず `orchestune:epic` ラベル付きの OPEN Issue を 1 リクエストで取得し、0 件のときのみ本文マーカー検索へフォールバックします。候補は `priority:high` > `priority:medium` > `priority:low`（未設定時は `medium`）、同順位は Issue 番号昇順で並び替え、OPEN な `blocked_by` 依存先や保留ラベル（`status:blocked-human-review`、`status:external-lock`、`status:manual-merge-required`）を持つ EPIC はスキップします。
+- **探索順序**: まず `orchestune:epic` ラベル付きの OPEN Issue を 1 リクエストで取得し、0 件のときのみ本文マーカー検索へフォールバックします。各グループ内の候補は `priority:high` > `priority:medium` > `priority:low`（未設定時は `medium`）、同順位は Issue 番号昇順で並び替え、OPEN な `blocked_by` 依存先や保留ラベル（`status:blocked-human-review`、`status:external-lock`、`status:manual-merge-required`）を持つ EPIC はスキップします。
+- **着手済みの判定**　対象のうち `origin` に `parent/issue-<N>` がある EPIC を未着手より先に選びます。`origin` 未登録時はローカルブランチを参照します。取得に失敗すると選出を中止します。着手済みなら `auto_selected=#<N>` に `in_progress=true` が付きます。
 - **ドライラン（`--apply` なし）**: 自動発見された先頭 EPIC 1 件について `[orchestune:queue] auto_selected=#<N>` を表示してドライランを実行します（OPEN な EPIC が 0 件のときは `[orchestune:queue] auto_queue_empty exit_code=0` を出力して終了コード `0` で終了します）。
 - **単発実行と `--loop`**: `--loop` なしでは先頭 1 件に対して 1 サイクルのみ実行して終了します。`--loop` 指定時は、実行中の EPIC が `parent_closed` / `already_closed` で完了するたびに `git fetch origin main` を実行したうえで再度 `discover_next_open_epic` を呼び出し、ループ中に新規起票・優先度変更・`blocked_by` 解消された EPIC を動的に反映します。
 - **`--stop-at-final-pr` との組み合わせ**: 統合 PR が作成済み（`final_pr_ready`）になった時点で停止します。後続の実行可能 EPIC がなければ終了コード `0`、後続 EPIC が残っている場合は最終 PR のマージを促すため終了コード `3`（`HUMAN_INTERVENTION_REQUIRED`）で終了します。

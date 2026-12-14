@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from orchestune.claim.contracts import (
@@ -28,6 +30,7 @@ from orchestune.dependencies.policy import has_pending_dependencies
 from orchestune.dependencies.resolution import resolve_task_dependencies
 from orchestune.footprint_paths import canonicalize_footprint
 from orchestune.forge import ForgeError
+from orchestune.infra import git_cli
 from orchestune.issue_parsing import (
     BASE_PRIORITY,
     is_epic_issue,
@@ -112,10 +115,21 @@ def _has_open_or_unresolvable_blocker(
     return None
 
 
+@dataclass(frozen=True)
+class AnyParentRankingContext:
+    epic_priority_by_parent: Mapping[int, str]
+    in_progress_parents: frozenset[int]
+
+    @property
+    def extra_known_parents(self) -> frozenset[int]:
+        return frozenset(self.epic_priority_by_parent)
+
+
 def discover_eligible_epics(
     forge: Any,
     *,
     parent_labels: Sequence[str] = (),
+    in_progress_parents: Collection[int] = (),
 ) -> EpicDiscoveryResult:
     """Discover open, unblocked, unheld EPIC issues and rank them deterministically."""
     raw_epics = forge.list_issues_by_label(EPIC_LABEL, state="open")
@@ -157,23 +171,28 @@ def discover_eligible_epics(
             )
         )
 
-    ranked = tuple(
-        sorted(eligible, key=lambda e: (epic_priority_order(e.priority), e.number))
-    )
-    return EpicDiscoveryResult(epics=ranked, skips=tuple(skips))
+    eligible.sort(key=lambda e: _parent_rank(e.number, e.priority, in_progress_parents))
+    return EpicDiscoveryResult(epics=tuple(eligible), skips=tuple(skips))
+
+
+def _parent_rank(
+    number: int, priority: str, started: Collection[int]
+) -> tuple[int, int, int]:
+    return int(number not in started), epic_priority_order(priority), number
 
 
 def any_parent_rank_key(
-    task: TaskMetadata, epic_priority_by_parent: dict[int, str] | Any
-) -> tuple[int, int, int, int, str, int]:
-    """Deterministic cross-EPIC rank key: parent prio -> parent # -> child prio -> risk -> created_at -> #."""
+    task: TaskMetadata,
+    epic_priority_by_parent: Mapping[int, str] | None,
+    in_progress_parents: Collection[int] = (),
+) -> tuple[int, int, int, int, int, str, int]:
+    """Deterministic cross-EPIC rank key: started -> parent prio -> parent # -> child prio -> risk -> created_at -> #."""
     parent_num = task.parent_number or 0
-    parent_prio = epic_priority_order(epic_priority_by_parent.get(parent_num, "medium"))
+    parent_priority = (epic_priority_by_parent or {}).get(parent_num, "medium")
     prio = _PRIORITY_ORDER.get(task.priority.lower(), 1)
     risk_order = 0 if task.risk else 1
     return (
-        parent_prio,
-        parent_num,
+        *_parent_rank(parent_num, parent_priority, in_progress_parents),
         prio,
         risk_order,
         task.created_at,
@@ -218,22 +237,45 @@ def _gather_epic_sub_issues(
     return candidate_issues, sub_issue_parent_map, None
 
 
+def _started_parents(repository_root: Path | None) -> frozenset[int] | ClaimOutcome:
+    if repository_root is None:
+        return frozenset()
+    try:
+        return git_cli.list_remote_parent_branch_numbers(repository_root)
+    except (git_cli.RemoteRefReadError, OSError):
+        return ClaimOutcome(
+            success=False,
+            issue_number=0,
+            failure=ClaimFailure(
+                ClaimFailureReason.GIT_FETCH_FAILED,
+                "Failed to read remote parent branches",
+            ),
+        )
+
+
 def collect_any_parent_candidates(
     forge: Any,
     parent_labels: Sequence[str],
+    *,
+    repository_root: Path | None = None,
 ) -> tuple[
     list[Any],
     dict[int, int],
-    dict[int, str],
+    AnyParentRankingContext | None,
     tuple[SkipSummaryEntry, ...],
     ClaimOutcome | None,
 ]:
     """Discover eligible EPICs and gather their sub-issues Fail-Closed."""
+    started = _started_parents(repository_root)
+    if isinstance(started, ClaimOutcome):
+        return [], {}, None, (), started
     try:
-        discovery = discover_eligible_epics(forge, parent_labels=parent_labels)
+        discovery = discover_eligible_epics(
+            forge, parent_labels=parent_labels, in_progress_parents=started
+        )
     except (ForgeError, subprocess.SubprocessError, OSError) as exc:
         err = _forge_unavailable(f"Failed to discover eligible EPICs: {exc}")
-        return [], {}, {}, (), err
+        return [], {}, None, (), err
     if not discovery.epics:
         no_epic = ClaimOutcome(
             success=False,
@@ -243,17 +285,17 @@ def collect_any_parent_candidates(
                 ClaimFailureReason.NO_ELIGIBLE_TASK, "No eligible EPICs found."
             ),
         )
-        return [], {}, {}, discovery.skips, no_epic
+        return [], {}, None, discovery.skips, no_epic
     epic_priority_by_parent = {epic.number: epic.priority for epic in discovery.epics}
     candidate_issues, sub_issue_parent_map, gather_err = _gather_epic_sub_issues(
         forge, discovery.epics, discovery.skips
     )
     if gather_err is not None:
-        return [], {}, {}, discovery.skips, gather_err
+        return [], {}, None, discovery.skips, gather_err
     return (
         candidate_issues,
         sub_issue_parent_map,
-        epic_priority_by_parent,
+        AnyParentRankingContext(MappingProxyType(epic_priority_by_parent), started),
         discovery.skips,
         None,
     )
@@ -261,11 +303,17 @@ def collect_any_parent_candidates(
 
 def rank_any_parent_candidates(
     eligible: Sequence[TaskMetadata],
-    epic_priority_by_parent: dict[int, str] | Any,
+    epic_priority_by_parent: Mapping[int, str] | None,
+    in_progress_parents: Collection[int] = (),
 ) -> tuple[tuple[TaskMetadata, ...], str]:
     """Sort eligible tasks across EPICs and format the selection reason."""
     prio_map = epic_priority_by_parent or {}
-    ranked = tuple(sorted(eligible, key=lambda t: any_parent_rank_key(t, prio_map)))
+    ranked = tuple(
+        sorted(
+            eligible,
+            key=lambda t: any_parent_rank_key(t, prio_map, in_progress_parents),
+        )
+    )
     selected = ranked[0]
     parent_prio = prio_map.get(selected.parent_number or 0)
     parent_tag = (
@@ -273,6 +321,8 @@ def rank_any_parent_candidates(
         if parent_prio is not None
         else f"parent=#{selected.parent_number}"
     )
+    if selected.parent_number in in_progress_parents:
+        parent_tag += ", in_progress=true"
     return ranked, f"{parent_tag}, priority={selected.priority}"
 
 
@@ -377,16 +427,20 @@ def resolve_workspace_candidates(
     parent_issue_number: int | None,
     any_parent: bool,
     parent_labels: Sequence[str],
+    *,
+    repository_root: Path | None = None,
 ) -> tuple[
     list[Any],
     dict[int, int],
-    dict[int, str] | None,
+    AnyParentRankingContext | None,
     tuple[SkipSummaryEntry, ...],
     ClaimOutcome | None,
 ]:
     """Resolve candidate issues for single-parent, any-parent, or flat queued mode."""
     if any_parent:
-        return collect_any_parent_candidates(forge, parent_labels)
+        return collect_any_parent_candidates(
+            forge, parent_labels, repository_root=repository_root
+        )
     candidates = (
         forge.list_sub_issues(parent_issue_number)
         if parent_issue_number is not None

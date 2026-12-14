@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -34,6 +34,7 @@ from orchestune.dispatch.remote_lock import (
 )
 from orchestune.dispatch.result import PhaseStatus
 from orchestune.forge import Forge, ForgeAuthError
+from orchestune.infra import git_cli
 from orchestune.infra.cli_output import CliOutput, make_output
 from orchestune.infra.git_cli import run_git
 from orchestune.infra.process_utils import FileLock, FileLockContentionError
@@ -55,6 +56,7 @@ class QueueRuntime:
         Callable[[DispatcherConfig, int, Path | None], DispatchLockSession] | None
     ) = None
     loop_runtime: _LoopRuntime | None = None
+    list_in_progress_parents: Callable[[Path], Collection[int]] | None = None
 
 
 @dataclass
@@ -528,7 +530,12 @@ def _acquire_queue_locks(
     return local_lock, None
 
 
-def discover_next_open_epic(forge: Forge) -> EpicQueueSelection:
+def discover_next_open_epic(
+    forge: Forge,
+    *,
+    repo_root: Path | None = None,
+    in_progress_parents: Collection[int] | None = None,
+) -> EpicQueueSelection:
     """Discover OPEN EPICs via label query with body-search fallback and select next."""
     candidates = forge.list_issues_by_label(EPIC_LABEL, state="open")
     if not candidates:
@@ -550,26 +557,51 @@ def discover_next_open_epic(forge: Forge) -> EpicQueueSelection:
         blocker_cache[issue_number] = resolved
         return resolved
 
-    return select_next_epic(candidates, resolve_blocker_state=_resolve_blocker_state)
+    if in_progress_parents is None:
+        in_progress_parents = (
+            git_cli.list_remote_parent_branch_numbers(repo_root)
+            if repo_root is not None
+            else ()
+        )
+    return select_next_epic(
+        candidates,
+        in_progress_parents=in_progress_parents,
+        resolve_blocker_state=_resolve_blocker_state,
+    )
 
 
 def _discover_for_queue(
     ctx: _QueueContext, state: _QueueState
 ) -> tuple[EpicQueueSelection | None, int | None]:
     try:
-        selection = discover_next_open_epic(ctx.config.resolved_forge)
-    except ForgeAuthError as exc:
+        root = ctx.cwd or Path.cwd()
+        probe = ctx.rt.list_in_progress_parents
+        selection = discover_next_open_epic(
+            ctx.config.resolved_forge,
+            repo_root=root,
+            in_progress_parents=probe(root) if probe is not None else None,
+        )
+    except (ForgeAuthError, git_cli.RemoteRefReadError) as exc:
+        auth = isinstance(exc, ForgeAuthError)
         _emit_summary(
             ctx.output,
-            reason=LoopStopReason.AUTH_ERROR,
+            reason=LoopStopReason.AUTH_ERROR
+            if auth
+            else LoopStopReason.CONSECUTIVE_ERRORS,
             exit_code=int(DispatchLoopExitCode.ERROR),
             completed=state.completed,
             active=None,
             cycles=state.total_cycles,
             elapsed=ctx.rt.monotonic() - ctx.started,
-            action=str(exc),
+            action=str(exc) if auth else "Failed to read parent branches",
         )
         return None, int(DispatchLoopExitCode.ERROR)
+    return _check_queue_selection(ctx, state, selection)
+
+
+def _check_queue_selection(
+    ctx: _QueueContext, state: _QueueState, selection: EpicQueueSelection
+) -> tuple[EpicQueueSelection | None, int | None]:
     if selection.status == EpicSelectionStatus.EMPTY:
         _emit_line(ctx.output, "[orchestune:queue] auto_queue_empty exit_code=0")
         if state.completed:
@@ -609,7 +641,7 @@ def _prepare_auto_loop_selection(
     loop_options: DispatchLoopOptions,
     state: _QueueState,
     iteration: int,
-) -> tuple[list[int] | None, int, int | None]:
+) -> tuple[EpicQueueSelection | None, int, int | None]:
     if iteration > 0:
         _sync_origin_main(ctx)
     if ctx.queue_lock is not None:
@@ -632,7 +664,14 @@ def _prepare_auto_loop_selection(
             action="Queue limit reached",
         )
         return None, rem_dur, int(DispatchLoopExitCode.LIMIT_REACHED)
-    return [ep.number for ep in selection.eligible], rem_dur, None
+    return selection, rem_dur, None
+
+
+def _announce_selection(ctx: _QueueContext, selection: EpicQueueSelection) -> list[int]:
+    numbers = [ep.number for ep in selection.eligible]
+    suffix = " in_progress=true" if numbers[0] in selection.in_progress_parents else ""
+    _emit_line(ctx.output, f"[orchestune:queue] auto_selected=#{numbers[0]}{suffix}")
+    return numbers
 
 
 def _run_auto_loop_step(
@@ -641,13 +680,13 @@ def _run_auto_loop_step(
     state: _QueueState,
     iteration: int,
 ) -> int | None:
-    eligible, rem_dur, err_code = _prepare_auto_loop_selection(
+    selection, rem_dur, err_code = _prepare_auto_loop_selection(
         ctx, loop_options, state, iteration
     )
-    if err_code is not None or eligible is None:
+    if err_code is not None or selection is None:
         return err_code
+    eligible = _announce_selection(ctx, selection)
     active_parent = eligible[0]
-    _emit_line(ctx.output, f"[orchestune:queue] auto_selected=#{active_parent}")
     if ctx.queue_lock is not None:
         ctx.queue_lock.renew_if_needed()
         ctx.queue_lock.update_active_parent(active_parent)
@@ -694,8 +733,7 @@ def _execute_auto_queue_under_lock(
         selection, err_code = _discover_for_queue(ctx, _QueueState())
         if err_code is not None or selection is None:
             return err_code or int(DispatchLoopExitCode.COMPLETED)
-        eligible = [ep.number for ep in selection.eligible]
-        _emit_line(ctx.output, f"[orchestune:queue] auto_selected=#{eligible[0]}")
+        eligible = _announce_selection(ctx, selection)
         return _run_single_shot_queue(ctx, eligible)
     state = _QueueState(remaining_cycles=loop_options.max_cycles)
     iteration = 0

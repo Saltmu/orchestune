@@ -535,3 +535,21 @@ class TestSelectNextEpic:
                 resolve_blocker_state=lambda _: "CLOSED",
                 policy="unknown_policy",  # type: ignore[arg-type]
             )
+
+
+def test_started_epic_order_and_filters() -> None:
+    from orchestune.dispatch.queue_contracts import select_next_epic
+
+    candidates = [
+        _epic(n, labels=("priority:" + p,))
+        for n, p in enumerate(["high", "low", "medium", "medium", "high"], 1)
+    ]
+    candidates.extend(
+        [_epic(6, blocked_by=(99,)), _epic(7, labels=(StatusLabel.EXTERNAL_LOCK,))]
+    )
+    result = select_next_epic(
+        candidates,
+        resolve_blocker_state=lambda _: None,
+        in_progress_parents=range(2, 8),
+    )
+    assert [e.number for e in result.eligible] == [5, 3, 4, 2, 1]

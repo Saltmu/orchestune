@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -59,6 +59,7 @@ class EpicQueueSelection:
     selected: IssueRecord | None
     eligible: tuple[IssueRecord, ...]
     skipped: tuple[EpicSkippedCandidate, ...]
+    in_progress_parents: frozenset[int] = frozenset()
 
 
 def _is_epic_issue(issue: IssueRecord) -> bool:
@@ -122,6 +123,7 @@ def select_next_epic(
     candidates: Sequence[IssueRecord],
     *,
     resolve_blocker_state: Callable[[int], str | None],
+    in_progress_parents: Collection[int] = (),
     policy: EpicQueuePolicy = EpicQueuePolicy.STRICT_SERIAL,
 ) -> EpicQueueSelection:
     """Select the highest-priority unblocked OPEN EPIC candidate without I/O."""
@@ -149,22 +151,26 @@ def select_next_epic(
             continue
         eligible_list.append(issue)
 
-    eligible_sorted = tuple(
-        sorted(eligible_list, key=lambda i: (-_priority_score(i.labels), i.number))
-    )
+    started = frozenset(in_progress_parents)
+
+    def rank(i: IssueRecord) -> tuple[bool, float, int]:
+        return i.number not in started, -_priority_score(i.labels), i.number
+
+    eligible_sorted = tuple(sorted(eligible_list, key=rank))
     if eligible_sorted:
         return EpicQueueSelection(
             EpicSelectionStatus.SELECTED,
             eligible_sorted[0],
             eligible_sorted,
             tuple(skipped),
+            started,
         )
     status = (
         EpicSelectionStatus.EMPTY
         if valid_epic_count == 0
         else EpicSelectionStatus.ALL_BLOCKED
     )
-    return EpicQueueSelection(status, None, (), tuple(skipped))
+    return EpicQueueSelection(status, None, (), tuple(skipped), started)
 
 
 __all__ = [
