@@ -1,4 +1,4 @@
-"""Read-only guidance shared by status, workflow next, and local trial.
+"""Read-only guidance shared by status, workflow next, and local execution.
 
 The types depend only on the standard library. They do not decide state,
 start a process, or record completion.

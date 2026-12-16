@@ -438,7 +438,7 @@ def observe_route_state(
         cwd=cwd, issue_ref=request.issue_ref, issue=request.issue, repo=request.repo
     )
     caps = _resolve_capabilities(recovery_plan_supported, trial_parallel_supported)
-    if request.intent == "trial":
+    if request.intent in {"local", "local_status", "local_resume", "local_result"}:
         return _partial_observation(resolution.target, caps)
     if resolution.error is not None:
         return _partial_observation(
