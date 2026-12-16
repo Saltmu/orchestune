@@ -507,4 +507,4 @@ git merge --ff-only "orchestune/local/$job_id"
 orchestune local result "$job_id" --repo . --decision adopted
 ```
 
-採用記録後はアクティブポインターがクリアされるため、終了済みのジョブを再表示する場合は `$job_id` を明示指定してください。
+`--decision` で判断を記録して終了したジョブも、`orchestune local status` の一覧に表示され、対話 TTY では `orchestune local result` で選択できます。

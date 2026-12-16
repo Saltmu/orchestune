@@ -507,4 +507,4 @@ git merge --ff-only "orchestune/local/$job_id"
 orchestune local result "$job_id" --repo . --decision adopted
 ```
 
-Recording a decision clears the active pointer; pass `$job_id` explicitly to re-display a closed job.
+After you record a decision with `--decision`, the closed job still appears in `orchestune local status` and remains selectable in `orchestune local result` on an interactive TTY.
