@@ -11,6 +11,7 @@ from orchestune.infra.managed_process import ManagedProcessResult, ManagedProces
 from orchestune.local.contracts import (
     TrialError,
     format_dirty_workspace,
+    state_plan_digest,
 )
 from orchestune.local.guidance import guidance_from_trial
 from orchestune.local.models import (
@@ -26,7 +27,6 @@ from orchestune.local.models import (
     TrialPhase,
     WorktreeKind,
 )
-from orchestune.local.planning import validate_plan
 from orchestune.local.policy import verify_clean_review
 from orchestune.local.service import (
     ResumeRequest,
@@ -297,9 +297,7 @@ def test_execute_review_rejects_dirty_review_worktree(tmp_path: Path) -> None:
     view1 = start_trial(req, deps)
     assert view1.state is not None and view1.state.plan is not None
     trial_id = view1.state.trial_id
-    plan_dig = validate_plan(
-        view1.state.plan, tmp_path, "implement something", ws.base_sha
-    )
+    plan_dig = state_plan_digest(view1.state)
 
     # Simulate dirty review worktree during review
     def on_run(req_arg: Any) -> None:
@@ -330,9 +328,7 @@ def test_ci_and_review_head_drift_do_not_invent_paths(tmp_path: Path) -> None:
         deps,
     )
     assert view.state is not None and view.state.plan is not None
-    plan_dig = validate_plan(
-        view.state.plan, str(tmp_path), "implement something", ws.base_sha
-    )
+    plan_dig = state_plan_digest(view.state)
 
     def run(spec: ManagedProcessSpec) -> ManagedProcessResult:
         ws.head_sha = "b" * 40

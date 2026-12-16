@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from pathlib import Path
+
 import pytest
 
-from orchestune.local.contracts import TrialError
+from orchestune.local.contracts import TrialError, state_plan_digest
 from orchestune.local.models import (
     AgentInfo,
     AgentPayload,
@@ -34,6 +37,14 @@ from orchestune.local.models import (
     WorkspaceSnapshot,
 )
 from orchestune.local.policy import assess_ready, validate_attempt
+from orchestune.local.service import (
+    ResumeRequest,
+    StartRequest,
+    record_decision,
+    resume_trial,
+    start_trial,
+)
+from tests.test_local_service import _make_fake_deps
 
 
 def _dummy_state(
@@ -372,3 +383,87 @@ def test_assess_ready_matrix() -> None:
     ready, reason = assess_ready(state, snap_base_changed, True)
     assert ready is False
     assert reason == "base_changed"
+
+
+def test_plan_digest_invariant_on_revision_and_bound_to_identity(
+    tmp_path: Path,
+) -> None:
+    deps, store, ws, agents, proc_runner = _make_fake_deps(tmp_path)
+    req = StartRequest(
+        repo=str(tmp_path), request_text="implement something", agent_name="codex"
+    )
+    view = start_trial(req, deps)
+    assert view.state is not None
+    d0 = state_plan_digest(view.state)
+
+    # Normal state.revision bump does not change plan_digest
+    bumped = replace(view.state, revision=view.state.revision + 5)
+    assert state_plan_digest(bumped) == d0
+
+    # Changing trial_id, agent, or plan_revision changes plan_digest
+    assert state_plan_digest(replace(view.state, trial_id="f" * 32)) != d0
+    assert (
+        state_plan_digest(
+            replace(view.state, agent=replace(view.state.agent, name="claude"))
+        )
+        != d0
+    )
+    assert (
+        state_plan_digest(
+            replace(
+                view.state,
+                budget=replace(view.state.budget, plan_revision=1),
+            )
+        )
+        != d0
+    )
+
+
+def test_record_decision_idempotent_and_rejects_switch(tmp_path: Path) -> None:
+    deps, store, ws, agents, proc_runner = _make_fake_deps(tmp_path)
+    req = StartRequest(
+        repo=str(tmp_path), request_text="implement something", agent_name="codex"
+    )
+    view = start_trial(req, deps)
+    assert view.state is not None
+    tid = view.state.trial_id
+    resume_trial(
+        ResumeRequest(trial_id=tid, approve_plan=state_plan_digest(view.state)), deps
+    )
+
+    closed_view = record_decision(tid, "keep", deps)
+    assert closed_view.state is not None
+    rev_after_keep = closed_view.state.revision
+
+    # Re-sending same decision is idempotent and does not bump revision
+    again = record_decision(tid, "keep", deps)
+    assert again.state is not None
+    assert again.state.revision == rev_after_keep
+
+    # Switching decision is rejected
+    with pytest.raises(TrialError) as exc:
+        record_decision(tid, "adopted", deps)
+    assert exc.value.code == "state_invalid"
+
+
+def test_out_of_scope_stops_with_needs_attention_and_preserves_diff(
+    tmp_path: Path,
+) -> None:
+    deps, store, ws, agents, proc_runner = _make_fake_deps(tmp_path)
+    req = StartRequest(
+        repo=str(tmp_path), request_text="implement something", agent_name="codex"
+    )
+    view = start_trial(req, deps)
+    assert view.state is not None
+    tid = view.state.trial_id
+
+    def fail_scope(_state):
+        raise TrialError("out_of_scope", "Path outside.py not in approved write_paths")
+
+    ws.stage_commit = fail_scope  # type: ignore[method-assign]
+    res = resume_trial(
+        ResumeRequest(trial_id=tid, approve_plan=state_plan_digest(view.state)), deps
+    )
+    assert res.effective_phase == TrialPhase.NEEDS_ATTENTION
+    assert res.reason == "out_of_scope"
+    assert res.state is not None and res.state.pending_attempt is None

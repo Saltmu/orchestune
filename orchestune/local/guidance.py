@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from orchestune.local.contracts import format_dirty_workspace, plan_digest
+from orchestune.local.contracts import format_dirty_workspace, state_plan_digest
 from orchestune.local.models import (
     TrialPhase,
     TrialState,
@@ -220,7 +220,7 @@ def _approval(view: TrialView, repo: str) -> OperatorGuidance | None:
 def _approval_argv(state: TrialState, repo: str) -> tuple[str, ...] | None:
     if state.plan is None or not repo:
         return None
-    digest = plan_digest(state.plan, state.request.digest, state.repository.base_sha)
+    digest = state_plan_digest(state)
     return (
         "orchestune",
         "local",

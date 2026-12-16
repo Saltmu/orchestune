@@ -22,6 +22,7 @@ from orchestune.local.contracts import (
     TrialError,
     TrialPhase,
     TrialPlan,
+    state_plan_digest,
 )
 from orchestune.local.models import Change, GitIntent
 from orchestune.local.planning import validate_plan
@@ -767,7 +768,7 @@ def test_multiple_jobs_start_and_independent_resume(tmp_path: Path) -> None:
 
     # Complete B to CLOSED
     assert view_b.state.plan is not None
-    dig_b = validate_plan(view_b.state.plan, tmp_path, "job B", ws.base_sha)
+    dig_b = state_plan_digest(view_b.state)
     res_b = resume_trial(ResumeRequest(trial_id=id_b, approve_plan=dig_b), deps)
     assert res_b.effective_phase == TrialPhase.READY
     record_decision(id_b, "keep", deps)
@@ -777,7 +778,7 @@ def test_multiple_jobs_start_and_independent_resume(tmp_path: Path) -> None:
     # Resume A independently (reset shared FakeWorkspace head_sha to A's head)
     ws.head_sha = view_a.state.head_sha
     assert view_a.state.plan is not None
-    dig_a = validate_plan(view_a.state.plan, tmp_path, "job A", ws.base_sha)
+    dig_a = state_plan_digest(view_a.state)
     res_a = resume_trial(ResumeRequest(trial_id=id_a, approve_plan=dig_a), deps)
     assert res_a.effective_phase == TrialPhase.READY
 
@@ -789,7 +790,7 @@ def test_resume_closed_rejected_and_ready_no_rerun(tmp_path: Path) -> None:
     )
     assert view.state is not None and view.state.plan is not None
     tid = view.state.trial_id
-    dig = validate_plan(view.state.plan, tmp_path, "req", ws.base_sha)
+    dig = state_plan_digest(view.state)
     ready_view = resume_trial(ResumeRequest(trial_id=tid, approve_plan=dig), deps)
     assert ready_view.effective_phase == TrialPhase.READY
 
@@ -819,7 +820,7 @@ def test_resolve_job_id_omitted_cases(tmp_path: Path) -> None:
     )
     assert view1.state is not None and view1.state.plan is not None
     tid1 = view1.state.trial_id
-    dig1 = validate_plan(view1.state.plan, tmp_path, "job 1", ws.base_sha)
+    dig1 = state_plan_digest(view1.state)
     resume_trial(ResumeRequest(trial_id=tid1, approve_plan=dig1), deps)
     record_decision(tid1, "keep", deps)
 
@@ -874,9 +875,7 @@ def test_resume_trial_ci_override_preserves_budget(tmp_path: Path) -> None:
     view = start_trial(req, deps)
     assert view.state is not None and view.state.plan is not None
     tid = view.state.trial_id
-    plan_dig = validate_plan(
-        view.state.plan, tmp_path, "implement something", ws.base_sha
-    )
+    plan_dig = state_plan_digest(view.state)
     res_ready = resume_trial(ResumeRequest(trial_id=tid, approve_plan=plan_dig), deps)
     assert res_ready.state is not None
     assert res_ready.effective_phase == TrialPhase.READY
@@ -893,9 +892,7 @@ def test_resume_trial_ci_override_preserves_budget(tmp_path: Path) -> None:
     )
     assert res_override.state is not None and res_override.state.plan is not None
     assert res_override.state.budget.reviews_started == 3
-    dig = validate_plan(
-        res_override.state.plan, tmp_path, "implement something", ws.base_sha
-    )
+    dig = state_plan_digest(res_override.state)
 
     # Approving halts with budget_exhausted instead of bypassing limits
     res_blocked = resume_trial(ResumeRequest(trial_id=tid, approve_plan=dig), deps)

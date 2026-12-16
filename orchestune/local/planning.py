@@ -10,7 +10,7 @@ from typing import Any
 from orchestune.config_contracts import ConfigError
 from orchestune.infra.repository_config import find_and_load_config_file
 from orchestune.local.contracts import TrialError, plan_digest, request_digest
-from orchestune.local.models import TrialPlan
+from orchestune.local.models import TrialPlan, TrialState
 
 
 def _validate_toml_config(raw_config: dict[str, Any]) -> dict[str, Any]:
@@ -133,6 +133,10 @@ def validate_plan(
     request_text: str,
     base_sha: str,
     preferred_ci: tuple[str, ...] | None = None,
+    *,
+    trial_id: str = "",
+    agent_name: str = "",
+    plan_revision: int = 0,
 ) -> str:
     """Validate plan constraints and compute plan digest."""
     if not plan.goal or not plan.goal.strip():
@@ -154,4 +158,33 @@ def validate_plan(
                 f"Plan ci_argv {plan.ci_argv} does not match preferred CI command {preferred_ci}",
             )
 
-    return plan_digest(plan, request_digest(request_text), base_sha)
+    return plan_digest(
+        plan,
+        request_digest(request_text),
+        base_sha,
+        trial_id=trial_id,
+        agent_name=agent_name,
+        plan_revision=plan_revision,
+    )
+
+
+def validate_state_plan(
+    state: TrialState,
+    plan: TrialPlan,
+    preferred_ci: tuple[str, ...] | None = None,
+    *,
+    plan_revision: int | None = None,
+) -> str:
+    """Validate plan against a TrialState and compute its bound digest."""
+    return validate_plan(
+        plan,
+        state.repository.primary_root,
+        state.request.text,
+        state.repository.base_sha,
+        preferred_ci=preferred_ci,
+        trial_id=state.trial_id,
+        agent_name=state.agent.name,
+        plan_revision=state.budget.plan_revision
+        if plan_revision is None
+        else plan_revision,
+    )

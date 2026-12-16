@@ -130,14 +130,39 @@ def request_digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def plan_digest(plan: TrialPlan, request_digest_val: str, base_sha: str) -> str:
-    """Compute plan digest over plan content, request digest, and base sha."""
+def plan_digest(
+    plan: TrialPlan,
+    request_digest_val: str,
+    base_sha: str,
+    *,
+    trial_id: str = "",
+    agent_name: str = "",
+    plan_revision: int = 0,
+) -> str:
+    """Compute plan digest bound to trial_id, base_sha, request, agent, plan, and plan_revision."""
     obj: dict[str, JsonValue] = {
+        "agent": agent_name,
         "base_sha": base_sha.lower(),
         "plan": _encode_plan(plan),
+        "plan_revision": plan_revision,
         "request_digest": request_digest_val,
+        "trial_id": trial_id,
     }
     return canonical_digest(obj)
+
+
+def state_plan_digest(state: TrialState) -> str:
+    """Compute bound plan digest for a TrialState."""
+    if state.plan is None:
+        raise TrialError("state_invalid", "Cannot compute plan digest without plan")
+    return plan_digest(
+        state.plan,
+        state.request.digest,
+        state.repository.base_sha,
+        trial_id=state.trial_id,
+        agent_name=state.agent.name,
+        plan_revision=state.budget.plan_revision,
+    )
 
 
 def workspace_digest(snapshot: WorkspaceSnapshot) -> str:
