@@ -25,6 +25,7 @@ from orchestune.local.models import (
     Decision,
     DecisionValue,
     DisciplineStatus,
+    JobSummary,
     Observation,
     RepositoryIdentity,
     RequestSnapshot,
@@ -123,13 +124,24 @@ def _dummy_view(
     )
 
 
+def _summary_for(state: TrialState) -> JobSummary:
+    return JobSummary(
+        trial_id=state.trial_id,
+        request_summary=" ".join(state.request.text.split()),
+        phase=state.phase,
+        reason=state.reason,
+        updated_at=state.observation.updated_at,
+        revision=state.revision,
+    )
+
+
 def _make_fake_deps(state: TrialState | None = None) -> TrialDependencies:
     store = MagicMock(spec=TrialStore)
     if state is not None:
-        store.active_trial_id.return_value = state.trial_id
+        store.list_jobs.return_value = (_summary_for(state),)
         store.load.return_value = state
     else:
-        store.active_trial_id.return_value = None
+        store.list_jobs.return_value = ()
         store.load.side_effect = TrialError("not_found", "Trial not found")
 
     ws = MagicMock(spec=TrialWorkspace)
@@ -410,7 +422,7 @@ class TestRequestInputAndActiveId:
         ):
             assert main(["resume"]) == 0
         assert mock_resume.call_args[0][0].trial_id == trial_id
-        assert fake_deps.store.active_trial_id.call_count == 1
+        assert fake_deps.store.list_jobs.call_count == 1
 
     def test_resume_explicit_id_does_not_call_active(self):
         trial_id = "5" * 32
@@ -423,7 +435,7 @@ class TestRequestInputAndActiveId:
             patch("sys.stdin.isatty", return_value=False),
         ):
             assert main(["resume", trial_id]) == 0
-        assert fake_deps.store.active_trial_id.call_count == 0
+        assert fake_deps.store.list_jobs.call_count == 0
 
     def test_resume_explicit_uppercase_id_lowercased(self):
         state = _dummy_state("a" * 32)
@@ -442,13 +454,22 @@ class TestRequestInputAndActiveId:
         fake_deps = _make_fake_deps(None)
         with patch.object(trial_cli, "make_dependencies", return_value=fake_deps):
             assert main(command) == 2
-        assert fake_deps.store.active_trial_id.call_count == 1
+        assert fake_deps.store.list_jobs.call_count == 1
 
     @pytest.mark.parametrize("err_code", ["state_invalid", "schema_unsupported"])
     def test_omitted_id_corrupt_pointer_returns_store_error(self, err_code):
         fake_deps = _make_fake_deps(None)
-        fake_deps.store.active_trial_id.side_effect = TrialError(
-            err_code, "corrupt pointer"
+        fake_deps.store.list_jobs.return_value = (
+            JobSummary(
+                trial_id="1" * 32,
+                request_summary="",
+                phase=None,
+                reason=err_code,
+                updated_at=None,
+                revision=None,
+                error_code=err_code,
+                error_message="corrupt state",
+            ),
         )
         with (
             patch.object(trial_cli, "make_dependencies", return_value=fake_deps),
@@ -456,6 +477,22 @@ class TestRequestInputAndActiveId:
         ):
             assert main(["resume"]) == 2
         mock_resume.assert_not_called()
+
+    def test_omitted_id_multiple_jobs_returns_two(self):
+        s1 = _dummy_state("1" * 32, TrialPhase.PLANNED)
+        s2 = _dummy_state("2" * 32, TrialPhase.READY)
+        fake_deps = _make_fake_deps(s1)
+        fake_deps.store.list_jobs.return_value = (_summary_for(s1), _summary_for(s2))
+        with patch.object(trial_cli, "make_dependencies", return_value=fake_deps):
+            assert main(["status"]) == 2
+            assert main(["resume"]) == 2
+            assert main(["result"]) == 2
+
+    def test_resume_omitted_id_ignores_closed_jobs(self):
+        s_closed = _dummy_state("1" * 32, TrialPhase.CLOSED)
+        fake_deps = _make_fake_deps(s_closed)
+        with patch.object(trial_cli, "make_dependencies", return_value=fake_deps):
+            assert main(["resume"]) == 2
 
     def test_omitted_id_uses_repo_store(self, tmp_path):
         trial_id = "7" * 32
@@ -471,7 +508,7 @@ class TestRequestInputAndActiveId:
         ):
             assert main(["resume", "--repo", str(tmp_path)]) == 0
         mock_deps.assert_called_once_with(str(tmp_path))
-        assert fake_deps.store.active_trial_id.call_count == 1
+        assert fake_deps.store.list_jobs.call_count == 1
 
     def test_status_omitted_id_uses_active_once(self):
         trial_id = "2" * 32
@@ -488,7 +525,7 @@ class TestRequestInputAndActiveId:
         ):
             assert main(["status"]) == 0
         mock_inspect.assert_called_once_with(trial_id, fake_deps)
-        assert fake_deps.store.active_trial_id.call_count == 1
+        assert fake_deps.store.list_jobs.call_count == 1
 
     def test_result_omitted_id_inspect_uses_active_once(self, capsys):
         trial_id = "6" * 32
@@ -501,7 +538,7 @@ class TestRequestInputAndActiveId:
         ):
             assert main(["result", "--json"]) == 0
         mock_inspect.assert_called_once_with(trial_id, fake_deps)
-        assert fake_deps.store.active_trial_id.call_count == 1
+        assert fake_deps.store.list_jobs.call_count == 1
         data = json.loads(capsys.readouterr().out)
         assert data["trial_id"] == trial_id
 
@@ -516,7 +553,7 @@ class TestRequestInputAndActiveId:
         ):
             assert main(["result", "--decision", "keep"]) == 0
         mock_dec.assert_called_once_with(trial_id, "keep", fake_deps)
-        assert fake_deps.store.active_trial_id.call_count == 1
+        assert fake_deps.store.list_jobs.call_count == 1
 
     def test_result_explicit_id_redisplays_closed_trial(self, capsys):
         trial_id = "8" * 32

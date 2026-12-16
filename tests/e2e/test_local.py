@@ -389,8 +389,8 @@ def test_e2e_inline_request_and_omitted_id(e2e_setup):
     assert res.returncode == 0, res.stderr
     assert "decision: keep" in res.stdout
 
-    # 5. Re-display the closed trial with the explicit id: closing the
-    # trial clears the active pointer, so the omitted id no longer resolves.
+    # 5. Re-display the closed trial with explicit and omitted id:
+    # result includes closed trials when uniquely resolved, while resume rejects omitted closed trials.
     res = _run_cli(["result", trial_id, "--repo", str(repo), "--json"], env, repo)
     assert res.returncode == 0, res.stderr
     result_data = json.loads(res.stdout)
@@ -398,6 +398,10 @@ def test_e2e_inline_request_and_omitted_id(e2e_setup):
     assert result_data["state"]["decision"]["value"] == "keep"
 
     res = _run_cli(["result", "--repo", str(repo), "--json"], env, repo)
+    assert res.returncode == 0, res.stderr
+    assert json.loads(res.stdout)["trial_id"] == trial_id
+
+    res = _run_cli(["resume", "--repo", str(repo)], env, repo)
     assert res.returncode == 2, res.stderr
 
 
@@ -531,7 +535,7 @@ def test_e2e_review_findings_and_fix(e2e_setup):
     assert "effective_phase: ready" in res.stdout
 
 
-def test_e2e_concurrent_start_rejection(e2e_setup):
+def test_e2e_multiple_trials_and_omitted_id_ambiguity(e2e_setup):
     repo = e2e_setup["repo_dir"]
     req = e2e_setup["req_file"]
     env = e2e_setup["env"]
@@ -542,15 +546,16 @@ def test_e2e_concurrent_start_rejection(e2e_setup):
     )
     assert res.returncode == 0
 
-    # Second trial on same repo rejected
+    # Second trial on same repo also succeeds
     res2 = _run_cli(
         ["start", "--request-file", str(req), "--repo", str(repo)], env, repo
     )
-    assert res2.returncode == 2
-    assert (
-        "already active" in res2.stderr.lower()
-        or "already_active" in res2.stderr.lower()
-    )
+    assert res2.returncode == 0
+
+    # Omitted ID with multiple trials returns exit code 2 (invalid_input)
+    res_status = _run_cli(["status", "--repo", str(repo)], env, repo)
+    assert res_status.returncode == 2
+    assert "invalid_input" in res_status.stderr.lower()
 
 
 def test_e2e_base_changed_invalidates_ready(e2e_setup):
