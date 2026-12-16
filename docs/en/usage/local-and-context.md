@@ -1,104 +1,118 @@
-# Local Trial & Launch Context
+# Local Execution & Launch Context
 
-[English](trial-and-context.md) | [日本語](../../ja/usage/trial-and-context.md)
+[English](local-and-context.md) | [日本語](../../ja/usage/local-and-context.md)
 
-Detailed reference for `orchestune trial` and `orchestune agent context`. Back to [Usage & Command Reference](../usage.md).
+Detailed reference for `orchestune local` and `orchestune agent context`. Back to [Usage & Command Reference](../usage.md). For GitHub Issue/PR integration, see [Setup Guide](../setup.md).
 
 ---
 
-## 1. Local autonomous trial (`orchestune trial`)
+## 1. Local autonomous execution (`orchestune local`)
 
-The `trial` subcommands provide a self-contained local experience for running an autonomous coding cycle on a single task without GitHub configuration or remote repositories.
+The `local` subcommands provide a self-contained local experience for running an autonomous coding cycle on a single task without GitHub configuration or remote repositories.
 
 Text from `status`, `result`, `start`, and `resume` uses the same guidance block as `workflow next`. An action without the current approval digest, worktree digest, or attempt id is not shown as a command. An unconfirmed stop says to check the process and artifacts first and does not offer `--confirm-stopped` as an executable command. `--json` does not include the block.
 
 ### CLI Grammar
 
 ```text
-orchestune trial start [--request TEXT | --request-file FILE] [--repo PATH] [--agent claude|codex] [--ci-command TEXT]
-orchestune trial status [ID] [--repo PATH] [--json]
-orchestune trial resume [ID] [--repo PATH] [--approve-plan DIGEST] [--confirm-stopped ATTEMPT_ID] [--confirm-worktree DIGEST] [--request-file FILE] [--ci-command TEXT]
-orchestune trial result [ID] [--repo PATH] [--json]
-orchestune trial result [ID] --decision keep|adopted [--repo PATH] [--json]
+orchestune local start [--request TEXT | --request-file FILE] [--repo PATH] [--agent claude|codex] [--ci-command TEXT] [--json]
+orchestune local status [ID] [--repo PATH] [--verbose] [--json]
+orchestune local resume [ID] [--repo PATH] [--approve-plan DIGEST] [--confirm-stopped ATTEMPT_ID] [--confirm-worktree DIGEST] [--request-file FILE] [--ci-command TEXT] [--json]
+orchestune local result [ID] [--repo PATH] [--json]
+orchestune local result [ID] --decision keep|adopted [--repo PATH] [--json]
 ```
 
 - `--repo`: Target repository root path (defaults to current working directory `cwd`).
 - `--request`: Request text given inline. Cannot be combined with `--request-file`. Blank, non-UTF-8, or over 1 MiB of UTF-8 text is rejected before any agent is launched.
-- `--request-file`: Path to task description text file. Must be strict UTF-8, non-empty, and up to 1 MiB. Cannot be combined with `--request`. Note: Keep the request file outside the repository worktree (e.g. `../trial-request.txt`) so that the working directory remains clean for `trial start`.
-- When both `--request` and `--request-file` are omitted: an interactive TTY prompts for the request as one line (`依頼を入力してください (1行): `); a non-interactive run fails with exit code 2 without reading standard input. EOF at the prompt exits 2; `Ctrl+C` exits 130.
-- `ID`: 32-character hexadecimal string representing the unique trial ID (or attempt ID for `--confirm-stopped`). When omitted, `status`, `resume`, and `result` use the active trial for `--repo` (the store's `active_trial_id()` is read exactly once). No active trial reports `not_found`; a corrupt pointer or unsupported schema reports the store error. Recording a decision clears the active pointer, so a closed trial must be re-displayed with its explicit id.
-- `DIGEST`: 64-character hexadecimal SHA-256 string for plan digest or worktree digest.
-- `--ci-command`: CI verification command parsed without shell syntax evaluation. When specifying paths on Windows, use forward slashes and quotes (e.g. `"./scripts/local-ci.ps1"`).
+- `--request-file`: Path to task description text file. Must be strict UTF-8, non-empty, and up to 1 MiB. Cannot be combined with `--request`. Note: Keep the request file outside the repository worktree (e.g. `../local-request.txt`) so that the working directory remains clean for `local start`.
+- When both `--request` and `--request-file` are omitted: an interactive TTY prompts for the request as one line (`依頼を入力してください (1行): `); a non-interactive run fails with exit code 1 without reading standard input. EOF at the prompt exits 1; `Ctrl+C` exits 130.
+- `ID`: 32-character hexadecimal string representing the local job ID (or 32-character attempt ID for `--confirm-stopped`). Obtain the full 32-character ID from `start` output, `orchestune local status --verbose`, or `orchestune local status --json` (the 8-character prefix in `status` summary output is display-only).
+  - **Multi-job selection**: When `ID` is omitted on `status`, it lists all unclosed jobs in summary format (`<8char> | phase=<p> | reason=<r> | next=<cmd> | <summary>`); pass `--verbose` to print full state for each job. When `ID` is omitted on `resume` or `result`: an interactive TTY selects the single unclosed job or prompts `番号を選択してください [1-N]: ` when multiple exist, whereas non-interactive mode fails with exit code 1 requiring an explicit 32-character `ID`.
+  - Recording a decision clears the job from the unclosed list, so a closed job must be re-displayed with its explicit `ID`.
+- `DIGEST`: 64-character hexadecimal SHA-256 string for plan digest or worktree digest. A digest from a different job ID is rejected.
+- `--ci-command`: Verification command parsed without shell syntax evaluation. When specifying paths on Windows, use forward slashes and quotes (e.g. `"./scripts/local-ci.ps1"`).
 - `--confirm-stopped`: Confirm a stopped background attempt ID; cannot be combined with other modification flags.
 - `--approve-plan`: Cannot be combined with `--request-file` or `--ci-command`. May be combined with `--confirm-worktree` when digests match.
+- `--json`: Outputs machine-readable JSON (`{"schema_version": 1, ...}`).
 
 ### Exit Code Table
 
 | Operation / Outcome | Exit Code |
 | :--- | :--- |
-| `start` / `resume` reaching `ready`, or `planned` with `approval_required` | `0` |
-| `start` / `resume` with `ci_missing`, discipline incompatible/unverified, `needs_attention`, budget exhausted, execution failure | `1` |
+| `start` / `resume` reaching `ready`, or `planned` with `reason=approval_required` (or `None`) | `0` |
+| `start` / `resume` with `ci_missing`, `discipline_incompatible`, `needs_attention` (verification failure, budget exhausted, etc.) | `1` |
+| `TrialError` (unknown ID, ambiguous/missing job, invalid input or digest, already active, agent unavailable, corrupt state, base changed, rejected `--decision`) or `internal_error` | `1` |
+| CLI argument/flag syntax error (`argparse`) | `2` |
 | Interrupted execution saved as `reason=interrupted`, or `Ctrl+C` while awaiting interactive prompt | `130` |
-| Argument/input error, unknown ID, corrupt schema, precondition/lock failure, agent selection failure (`TrialError`) | `2` |
-| `status` / `result` normal inspection display (even if trial is in `needs_attention`) | `0` |
-| `status` / `result` unknown ID, corrupt state, or argument error | `2` |
+| `status` / `result` normal inspection display (even if job is in `needs_attention`) | `0` |
 | `result --decision` successful recording | `0` |
-| `result --decision` rejected due to unconfirmed execution or head not included in base | `2` |
 
 ### Interactive vs Non-Interactive Flow
 - **Interactive TTY** (`stdin.isatty() and stdout.isatty()`):
-  If neither `--request` nor `--request-file` is given, the request is read as one line from the prompt `依頼を入力してください (1行): `. EOF at the prompt exits 2; `Ctrl+C` exits 130.
+  If neither `--request` nor `--request-file` is given, the request is read as one line from the prompt `依頼を入力してください (1行): `. EOF at the prompt exits 1; `Ctrl+C` exits 130.
   When a plan is generated with `phase=planned` and `reason=approval_required`, the user is prompted:
-  `この計画で開始しますか? (yes/no) [no]: `
-  Entering `yes` immediately resumes execution with the plan digest. Entering `no` or sending EOF preserves the planned state and exits with code 0.
+  `この計画で実装しますか？ [y/N]: `
+  Entering `y` (or `yes`) immediately resumes execution with the plan digest. Entering `N`, pressing Enter, or sending EOF preserves the `planned` state and exits with code 0.
 - **Non-Interactive**:
-  Omitting both `--request` and `--request-file` fails with exit code 2 and does not read standard input.
-  Outputs the plan and guidance, saves the planned state, and exits with code 0 with the exact command to resume:
-  `orchestune trial resume <ID> --repo <PATH> --approve-plan <DIGEST>`
+  Omitting both `--request` and `--request-file` on `start` fails with exit code 1 and does not read standard input.
+  After generating the plan, `start` saves the `planned` state, prints the plan and `plan_digest`, and exits with code 0 with the exact command to resume:
+  ```bash
+  orchestune local start --request "Add a small change" --repo .
+  orchestune local resume <ID> --repo . --approve-plan <DIGEST>
+  orchestune local result <ID> --repo .
+  ```
 
-### Resuming After Interruption or Dirty Worktree
-Acknowledgment and execution resumption are separated into two distinct steps to ensure safe state transitions without unintended side-effects:
+### Resuming After Verification Failure, Interruption, or Dirty Worktree
+When verification fails or review requests changes, the job transitions to `needs_attention` (or retries within budget) and is **not** marked as an adoptable candidate (`ready_is_current` is `false` and `effective_phase` is not `ready`).
 
-1. **Acknowledge Stop / Dirty Worktree**:
+1. **Inspect the failure or status**:
+   ```bash
+   orchestune local status <ID> --verbose
+   ```
+2. **Acknowledge Stop / Dirty Worktree (when required)**:
    - **Stopped process**: If a previous run stopped unexpectedly or the controller terminated, first acknowledge the stop receipt:
      ```bash
-     orchestune trial resume <TRIAL_ID> --confirm-stopped <ATTEMPT_ID> [--repo <PATH>]
+     orchestune local resume <ID> --confirm-stopped <ATTEMPT_ID> [--repo <PATH>]
      ```
-     This records the stop confirmation, clears the pending attempt, and leaves the trial safely in `needs_attention` without executing any agent or CI processes.
+     This records the stop confirmation, clears the pending attempt, and leaves the job safely in `needs_attention` without executing any agent or verification processes.
    - **Dirty worktree**: If uncommitted changes exist in the worktree, acknowledge and approve the working state:
      ```bash
-     orchestune trial resume <TRIAL_ID> --confirm-worktree <WORKTREE_DIGEST> [--repo <PATH>]
+     orchestune local resume <ID> --confirm-worktree <WORKTREE_DIGEST> [--repo <PATH>]
      ```
      This persists `approved_worktree_digest` and `approved_index_digest` without launching any processes.
-
-2. **Resume Execution in a Separate Call**:
-   After confirmation, invoke normal `resume` (or `resume --approve-plan <DIGEST>` if awaiting approval) to resume execution from the safe checkpoint:
+3. **Resume Execution**:
+   After resolving the cause (or passing `--ci-command` / `--request-file` if needed), invoke `resume` to re-run implementation, verification, and review from the checkpoint:
    ```bash
-   orchestune trial resume <TRIAL_ID> [--repo <PATH>]
+   orchestune local resume <ID> [--repo <PATH>]
    ```
-   The trial safely advances through implementation, CI, and review to reach `ready`.
 
 ### Budget Constraints
-A trial is bounded by finite budgets:
+A local job is bounded by finite budgets:
 - Maximum 3 implementation/fix cycles.
 - Maximum 3 review rounds.
 Exhausting the budget transitions the phase to `needs_attention` with `reason=budget_exhausted`.
 
-### Manual Adoption Flow
-When a trial reaches `ready` and `ready_is_current` is true, the user can manually adopt the changes into their base branch:
+### Meaning of `keep` vs `adopted` and Manual Adoption Flow
+Changes produced by `orchestune local` live on the isolated branch `orchestune/local/<ID>` (with worktrees under `.orchestune/local/worktrees/<ID>/{impl,review}` and state under `.orchestune/local/jobs/<ID>/state.json`). Your base branch is never modified automatically.
+
+- **`adopted`**: Records that you have manually merged `orchestune/local/<ID>` into your base branch (requires `HEAD` to include the local branch tip).
+- **`keep`**: Closes the job as kept without merging into your base branch, preserving the `orchestune/local/<ID>` branch and artifacts so you can inspect or cherry-pick them later.
+
 ```bash
 # 1. Verify working tree is clean and on the base branch
 git -C "<source_root>" status
 
-# 2. Fast-forward merge the trial branch
-git -C "<source_root>" merge --ff-only "<trial_branch>"
+# 2. Fast-forward merge the local branch into your base branch
+git -C "<source_root>" merge --ff-only "orchestune/local/<ID>"
 
-# 3. Record adoption decision in trial state
-orchestune trial result <TRIAL_ID> --decision adopted --repo "<source_root>"
+# 3. Record adoption decision
+orchestune local result <ID> --decision adopted --repo "<source_root>"
 
-# Alternatively, to keep artifacts without adopting:
-orchestune trial result <TRIAL_ID> --decision keep --repo "<source_root>"
+# Alternatively, to keep artifacts without merging into your base branch:
+orchestune local result <ID> --decision keep --repo "<source_root>"
 ```
+
+When you are ready to use Orchestune with GitHub Issues, PRs, and multi-task DAGs, see the [Setup Guide](../setup.md).
 
 ---
 
