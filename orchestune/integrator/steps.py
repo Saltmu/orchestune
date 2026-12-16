@@ -10,13 +10,15 @@ from __future__ import annotations
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from typing import TypeVar
 
-from orchestune.forge import ForgeAuthError
+from orchestune.forge import ForgeAuthError, ForgeError
 from orchestune.infra.execution_deadline import (
     ExecutionCommandTimeout,
     ExecutionDeadlineExceeded,
+    ExecutionInterrupt,
 )
 from orchestune.infra.git_cli import (
     run_git,
@@ -42,6 +44,11 @@ from orchestune.integrator.automerge_step import (
     clear_parent_branch_stale_marker,
 )
 from orchestune.integrator.child_issue_close import RetryChildIssueCloseStep
+from orchestune.integrator.execution import IntegrationExecutionAbort
+from orchestune.integrator.failure_diagnostics import (
+    extract_failure_diagnostics,
+    format_failure_summary,
+)
 from orchestune.integrator.git_ops import IntegrationMerger
 from orchestune.integrator.merge_policy import (
     CAS_REJECTION_MARKERS as _CAS_REJECTION_MARKERS,  # noqa: F401 - compatibility re-export
@@ -126,18 +133,57 @@ def _retry_file_lock(lock_path, attempts: int = 3) -> Iterator[None]:
         lock.__exit__(None, None, None)
 
 
+_T = TypeVar("_T")
+
+
 class PrepareTasksStep(IntegrationComponent):
+    @staticmethod
+    def _run_prepare_call(
+        ctx: IntegrationContext, fn: Callable[[], _T]
+    ) -> tuple[_T | None, IntegrationReport | None]:
+        try:
+            return fn(), None
+        except ForgeAuthError:
+            raise
+        except (
+            IntegrationExecutionAbort,
+            ExecutionDeadlineExceeded,
+            ExecutionCommandTimeout,
+            ExecutionInterrupt,
+        ):
+            raise
+        except (subprocess.CalledProcessError, OSError, ForgeError) as error:
+            diag = extract_failure_diagnostics(error, step="PrepareTasksStep")
+            failure: IntegrationReport = {
+                "status": IntegrationStatus.FAILURE,
+                "error": format_failure_summary(diag),
+                "failure_diagnostics": diag,
+            }
+            return None, failure
+        except Exception as error:
+            ctx.failure_diagnostics = extract_failure_diagnostics(
+                error, step="PrepareTasksStep"
+            )
+            raise
+
     def execute(self, ctx: IntegrationContext) -> IntegrationReport:
+        loaded, failure = self._run_prepare_call(
+            ctx,
+            lambda: load_integration_tasks(
+                ctx.config.parent_issue_number,
+                forge=ctx.config.forge,
+                ignore_patterns=ctx.config.dag_ignore_patterns,
+                threshold=ctx.config.dag_similarity_threshold,
+            ),
+        )
+        if failure is not None:
+            return failure
+        assert loaded is not None
         (
             sorted_done_tasks,
             ctx.unparsable_done_tasks,
             ctx.dependency_states,
-        ) = load_integration_tasks(
-            ctx.config.parent_issue_number,
-            forge=ctx.config.forge,
-            ignore_patterns=ctx.config.dag_ignore_patterns,
-            threshold=ctx.config.dag_similarity_threshold,
-        )
+        ) = loaded
         self._warn_and_flag_unparsable_done_tasks(ctx)
 
         # Dependency states for escalated and other non-done children are kept
@@ -154,9 +200,13 @@ class PrepareTasksStep(IntegrationComponent):
             return {"status": IntegrationStatus.NO_DONE_TASKS}
 
         if ctx.config.apply:
-            ctx.task_branch_resolver = TaskBranchResolver(
-                ctx.forge.list_open_prs(include_files=False)
+            open_prs, failure = self._run_prepare_call(
+                ctx, lambda: ctx.forge.list_open_prs(include_files=False)
             )
+            if failure is not None:
+                return failure
+            assert open_prs is not None
+            ctx.task_branch_resolver = TaskBranchResolver(open_prs)
 
         return {"status": IntegrationStatus.SUCCESS}
 

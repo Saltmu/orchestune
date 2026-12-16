@@ -12,8 +12,14 @@ from pathlib import Path
 from uuid import uuid4
 
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.reporting.progress import safe_stderr
+from orchestune.forge import ForgeAuthError
 from orchestune.infra.json_state import write_json_atomic
 from orchestune.infra.process_utils import file_lock
+from orchestune.integrator.failure_diagnostics import (
+    extract_failure_diagnostics,
+    format_failure_summary,
+)
 
 
 def _business_paths(config: DispatcherConfig) -> set[Path]:
@@ -64,10 +70,21 @@ def new_run_id() -> str:
 class ReportOutput:
     path: Path
 
+    @property
+    def failure_path(self) -> Path:
+        return self.path.with_name(f"{self.path.stem}.failure{self.path.suffix}")
+
     def save(self, data: dict) -> None:
         if self.path.exists() or self.path.is_symlink():
             raise ValueError(f"report target already exists: {self.path}")
         write_json_atomic(self.path, data)
+
+    def save_failure_evidence(self, data: dict) -> Path:
+        target = self.failure_path
+        if target.exists() or target.is_symlink():
+            raise ValueError(f"failure report target already exists: {target}")
+        write_json_atomic(target, data)
+        return target
 
 
 @contextmanager
@@ -87,3 +104,40 @@ def reserve_report(config: DispatcherConfig, run_id: str) -> Iterator[ReportOutp
         os.close(fd)
         Path(probe).unlink()
         yield ReportOutput(path)
+
+
+def record_failed_cycle_evidence(
+    config: DispatcherConfig,
+    output: ReportOutput,
+    exc: Exception,
+    *,
+    lock_contended: bool = False,
+) -> str:
+    if lock_contended:
+        summary = str(exc)
+        suffix = ""
+    else:
+        diag = extract_failure_diagnostics(exc)
+        summary = format_failure_summary(diag)
+        try:
+            saved = output.save_failure_evidence(
+                {
+                    "status": "failed",
+                    "parent_issue": config.parent_issue_number,
+                    "apply": config.apply,
+                    "auth_error": isinstance(exc, ForgeAuthError),
+                    "error": summary,
+                    "failure_diagnostics": diag,
+                }
+            )
+            suffix = f"; failure evidence saved: {saved}"
+        except Exception as save_exc:  # noqa: BLE001 - boundary: never mask the original cycle exception if failure evidence cannot be written
+            safe_stderr(
+                f"failure evidence save failed: {output.failure_path}: {save_exc}"
+            )
+            suffix = ""
+    config.progress.emit(
+        "report", "skipped", reason=f"report not created: {output.path}"
+    )
+    safe_stderr(f"Error: {summary}; report not created: {output.path}{suffix}")
+    return summary

@@ -125,6 +125,7 @@ class IntegrationReport(TypedDict, total=False):
     # #820: structured causes (stage, limits, attempt, stop/rollback/write state,
     # output tail) instead of a generic "CI verification failed".
     execution_failures: list[dict[str, Any]]
+    failure_diagnostics: dict[str, Any]
     # #1849: known child-review failures only. Stale-read blocks stay off this key.
     child_review_gate_failures: list[dict[str, Any]]
     details: dict[str, IntegrationReport]
@@ -296,6 +297,7 @@ class IntegrationContext:
     # #820: set by ``SingleIssueIntegrator`` for an applying cycle.
     execution: ExecutionState | None = None
     execution_failures: list[dict[str, Any]] = field(default_factory=list)
+    failure_diagnostics: dict[str, Any] | None = None
     # #2114: cycle-scoped memoization for fetch_child_review_gate_outcome.
     child_review_gate_cache: dict[int, OutcomeLookupResult] = field(
         default_factory=dict

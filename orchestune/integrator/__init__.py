@@ -21,6 +21,10 @@ from orchestune.integrator.execution import (
     provisional_status,
     require_bounded_forge,
 )
+from orchestune.integrator.failure_diagnostics import (
+    extract_failure_diagnostics,
+    format_failure_summary,
+)
 from orchestune.integrator.remote_ci_gate import RemoteCiGateStep
 from orchestune.integrator.review_gate import (
     ChildReviewGateDecision,
@@ -156,19 +160,43 @@ class IntegrationPipeline(IntegrationComponent):
                 )
                 break
             except Exception as error:
-                self._emit_step_progress(
-                    ctx, step_name, "failed", reason=type(error).__name__
-                )
+                self._record_step_exception(ctx, step_name, error)
                 raise
-            report.update(result)
-            if "status" in result:
-                ctx.status = result["status"]
-            if "error" in result:
-                ctx.error = result["error"]
-            event, reason = self._step_terminal_event(ctx.status)
-            self._emit_step_progress(ctx, step_name, event, reason=reason)
+            self._apply_step_result(ctx, report, step_name, result)
             if ctx.status != IntegrationStatus.SUCCESS:
                 break
+
+    def _record_step_exception(
+        self, ctx: IntegrationContext, step_name: str, error: Exception
+    ) -> None:
+        diag = ctx.failure_diagnostics or extract_failure_diagnostics(
+            error, step=step_name
+        )
+        ctx.failure_diagnostics = diag
+        summary = format_failure_summary(diag)
+        print(f"[Integrator] {step_name} failed: {summary}", file=sys.stderr)
+        self._emit_step_progress(ctx, step_name, "failed", reason=type(error).__name__)
+
+    def _apply_step_result(
+        self,
+        ctx: IntegrationContext,
+        report: IntegrationReport,
+        step_name: str,
+        result: IntegrationReport,
+    ) -> None:
+        report.update(result)
+        if "status" in result:
+            ctx.status = result["status"]
+        if "error" in result:
+            ctx.error = result["error"]
+        if "failure_diagnostics" in result:
+            ctx.failure_diagnostics = result["failure_diagnostics"]
+        event, reason = self._step_terminal_event(ctx.status)
+        if event == "failed" and ctx.failure_diagnostics is not None:
+            summary = format_failure_summary(ctx.failure_diagnostics)
+            print(f"[Integrator] {step_name} failed: {summary}", file=sys.stderr)
+            reason = summary
+        self._emit_step_progress(ctx, step_name, event, reason=reason)
 
     @staticmethod
     def _emit_step_progress(
@@ -300,6 +328,8 @@ class IntegrationPipeline(IntegrationComponent):
             ]
         if ctx.execution_failures:
             final_report["execution_failures"] = list(ctx.execution_failures)
+        if ctx.failure_diagnostics is not None:
+            final_report["failure_diagnostics"] = dict(ctx.failure_diagnostics)
         return final_report
 
 

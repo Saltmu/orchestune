@@ -32,6 +32,10 @@ from orchestune.integrator.coordinator import (
     IntegrationCoordinator,
     process_pending_not_needed_reviews,
 )
+from orchestune.integrator.failure_diagnostics import (
+    extract_failure_diagnostics,
+    format_failure_summary,
+)
 from orchestune.operator_guidance import (
     format_integrator_warning_guidance,
     format_layer2_review_gate_guidance,
@@ -117,11 +121,14 @@ def _run_best_effort_phase(
             stage="integration_boundary",
         )
     except Exception as e:  # noqa: BLE001 - boundary: normalize integration failures into the existing retryable/fatal phase result
-        print(f"Warning: {failure_message}: {e}", file=sys.stderr)
+        diag = extract_failure_diagnostics(e, step=phase_name)
+        summary = format_failure_summary(diag)
+        print(f"Warning: {failure_message}: {summary}", file=sys.stderr)
         return PhaseResult(
             phase_name=phase_name,
             status=PhaseStatus.RETRYABLE_FAILURE,
-            error_message=str(e),
+            report={"error": summary, "failure_diagnostics": diag},
+            error_message=summary,
             retryable=True,
             stage="integration_boundary",
         )

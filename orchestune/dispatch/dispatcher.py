@@ -67,6 +67,7 @@ from orchestune.dispatch.reporting.report import (
 from orchestune.dispatch.reporting.report_output import (
     ReportOutput,
     new_run_id,
+    record_failed_cycle_evidence,
     reserve_report,
 )
 from orchestune.dispatch.reporting.summary import (
@@ -1042,14 +1043,13 @@ def _failed_cycle(
 ) -> CycleExecutionOutcome:
     remote_lock_error = str(exc) if isinstance(exc, DispatchLockError) else None
     lock_contended = _is_state_lock_contention(exc) or remote_lock_error is not None
-    config.progress.emit(
-        "report", "skipped", reason=f"report not created: {output.path}"
+    summary = record_failed_cycle_evidence(
+        config, output, exc, lock_contended=lock_contended
     )
-    safe_stderr(f"Error: {exc}; report not created: {output.path}")
     return CycleExecutionOutcome(
         2 if lock_contended else 1,
         auth_error=isinstance(exc, ForgeAuthError),
-        error_message=str(exc),
+        error_message=summary,
         lock_contended=lock_contended,
         remote_lock_error=remote_lock_error,
     )
