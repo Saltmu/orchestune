@@ -10,47 +10,52 @@ This guide is a concise entry point to get Orchestune running as quickly as poss
 
 | Route | Best for | GitHub setup |
 | :--- | :--- | :--- |
-| **Route A: `orchestune trial`** | Experiencing plan approval -> implementation -> CI -> separate-session review in 5 minutes | Not required |
+| **Route A: `orchestune local`** | Experiencing plan approval -> implementation -> verification -> separate-session review in 5 minutes | Not required |
 | **Route B: Run your first task in an existing repo** | Starting Issue-driven worktree development in your own GitHub repository | Required (`gh` auth) |
 
 ---
 
-## Route A: Try in 5 Minutes Without GitHub (`orchestune trial`)
+## Route A: Try in 5 Minutes Without GitHub (`orchestune local`)
 
-Run a single task end to end locally — planning, approval, implementation, CI, separate-session review, and adoption decision — without GitHub authentication or a remote repository.
+Run a single task end to end locally — planning, approval, implementation, verification, separate-session review, and adoption decision — without GitHub authentication or a remote repository.
 
 ### 1. Prerequisites
 
 - Python 3.12+ (available as `python`), `uv`, and Git
+- A Git repository with at least one initial commit, a clean working tree (`git status --porcelain` is empty), and a runnable verification command (e.g., `pytest`, `python -m unittest`, `make ci`)
 - Authenticated Codex CLI (`codex`) or Claude Code (`claude`) on `PATH`
   - Note: model calls run online (offline model execution is not supported).
-- A clean Git working tree (`git status --porcelain` is empty) with a passing baseline CI
 
-### 2. Minimal Commands
+### 2. Minimal Interactive Flow
+
+In interactive mode, you do not need to enter a job ID, plan digest, or DAG file manually:
 
 ```bash
 # 1. Install the Orchestune CLI (or run `uv sync` inside the repository)
 uv tool install "git+https://github.com/Saltmu/orchestune.git"
 
-# 2. Start a trial (creates a plan and prompts for approval in interactive mode)
-orchestune trial start --request "Add negative-number tests for add(a, b)"
-
-# 3. Inspect trial status and the plan approval digest
-orchestune trial status
-
-# 4. Approve the plan non-interactively to run implementation, CI, and review
-orchestune trial resume <TRIAL_ID> --approve-plan <DIGEST>
-
-# 5. Inspect the diff and review result, then record your decision to close
-orchestune trial result <TRIAL_ID>
-# To adopt: fast-forward merge the trial branch into your starting branch first
-git merge --ff-only "trial/<TRIAL_ID>"
-orchestune trial result <TRIAL_ID> --decision adopted
-# Or close without merging while keeping artifacts:
-# orchestune trial result <TRIAL_ID> --decision keep
+# 2. Start a local job in your repository (creates a plan and prompts for approval)
+orchestune local start --request "Add a small change and unit test"
 ```
 
-For sample repository creation steps, see [Setup Guide: Local Trial Setup](setup.md#local-trial-setup). For exit codes and interruption recovery, see [Local Trial & Launch Context §1 Local autonomous trial](usage/trial-and-context.md#1-local-autonomous-trial-orchestune-trial).
+1. **Read the generated plan**: Review `goal`, `write_paths`, and `ci_argv` printed in the terminal.
+2. **Approve or defer**: At `この計画で実装しますか？ [y/N]: `, enter `y` to start implementation, verification, and review. Press `N` (or Enter) to defer approval without modifying code — you can check pending jobs anytime with `orchestune local status`.
+3. **Inspect the diff and review result**:
+   ```bash
+   orchestune local result
+   ```
+   Changes are committed on an isolated branch (`orchestune/local/<ID>`) and are **not yet reflected in your base branch**.
+4. **Keep or adopt**:
+   ```bash
+   # Adopt into your base branch:
+   git merge --ff-only "orchestune/local/<ID>"
+   orchestune local result --decision adopted
+
+   # Or keep the isolated branch and artifacts without merging into your base branch:
+   # orchestune local result --decision keep
+   ```
+
+For sample repository creation steps, see [Setup Guide: Local Execution Setup](setup.md#local-execution-setup). For multi-job selection, `status --verbose`, non-interactive `resume --approve-plan`, verification failure recovery, and exit codes, see [Local Execution & Launch Context §1 Local autonomous execution](usage/local-and-context.md#1-local-autonomous-execution-orchestune-local).
 
 ---
 
