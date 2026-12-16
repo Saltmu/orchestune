@@ -357,3 +357,59 @@ class TestDependencyFailureBlocking:
         assert "task-2" in res["blocked_reasons"]
         assert "task-1" not in res["blocked_reasons"]
         assert "task-1" in res["blocked_reasons"]["task-2"]
+
+
+class TestPrepareTasksFailureDiagnostics:
+    """#2523: PrepareTasksStep 失敗時にコマンド・exit code・stderr をレポートへ残す。"""
+
+    def test_called_process_error_during_load_returns_failure_with_diagnostics(
+        self, integrator_env: IntegratorEnv
+    ):
+        import subprocess
+
+        integrator_env.list_issues_by_label.side_effect = subprocess.CalledProcessError(
+            returncode=1,
+            cmd=["gh", "issue", "list", "--label", "status:done"],
+            stderr=b"gh: API rate limit exceeded (token=ghp_secret123)",
+        )
+
+        res = Integrator(IntegratorConfig(parent_issue_number=100, apply=True)).run()
+
+        assert res["status"] == "failure"
+        diag = res["failure_diagnostics"]
+        assert diag["step"] == "PrepareTasksStep"
+        assert diag["exit_code"] == 1
+        assert "gh issue list" in diag["command"]
+        assert "API rate limit exceeded" in diag["stderr"]
+        assert "ghp_secret123" not in diag["stderr"]
+        assert "ghp_secret123" not in res["error"]
+
+    def test_forge_error_during_list_open_prs_returns_failure_with_diagnostics(
+        self, integrator_env: IntegratorEnv
+    ):
+        from orchestune.forge import ForgeError
+
+        integrator_env.set_done_issues(make_done_issue(1, subtask_id="task-1"))
+        integrator_env.list_open_prs.side_effect = ForgeError(
+            "gh pr list failed with exit code 4"
+        )
+
+        res = Integrator(IntegratorConfig(parent_issue_number=100, apply=True)).run()
+
+        assert res["status"] == "failure"
+        diag = res["failure_diagnostics"]
+        assert diag["step"] == "PrepareTasksStep"
+        assert diag["error_type"] == "ForgeError"
+        assert "gh pr list failed" in diag["message"]
+
+    def test_forge_auth_error_is_reraised_immediately(
+        self, integrator_env: IntegratorEnv
+    ):
+        from orchestune.forge import ForgeAuthError
+
+        integrator_env.list_issues_by_label.side_effect = ForgeAuthError(
+            "gh auth status failed"
+        )
+
+        with pytest.raises(ForgeAuthError, match="gh auth status failed"):
+            Integrator(IntegratorConfig(parent_issue_number=100, apply=True)).run()

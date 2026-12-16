@@ -463,6 +463,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "infra.execution_deadline",
             "infra.json_state",
             "infra.process_utils",
+            "integrator.failure_diagnostics",
             "integrator.timeout_policy",
             "labels",
             "lock_contracts",
