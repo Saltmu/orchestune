@@ -33,6 +33,7 @@ from orchestune.local.models import (
     AttemptResult,
     Budget,
     Checkpoint,
+    CommitInfo,
     ControllerInfo,
     Decision,
     GitIntent,
@@ -52,7 +53,7 @@ from orchestune.local.models import (
     TrialView,
     WorkspaceSnapshot,
 )
-from orchestune.local.planning import resolve_ci_selection, validate_plan
+from orchestune.local.planning import resolve_ci_selection, validate_state_plan
 from orchestune.local.policy import (
     assess_ready,
     build_initial_trial_state,
@@ -62,6 +63,7 @@ from orchestune.local.policy import (
     make_evidence,
     make_interrupted_process_record,
     process_record_from_managed,
+    resolve_agent,
     resolve_job_id_from_summaries,
     resolve_plan_approval,
     resolve_resume_needs_attention,
@@ -110,11 +112,17 @@ def list_jobs(deps: TrialDependencies) -> tuple[JobSummary, ...]:
 
 
 def resolve_job_id(
-    raw_id: str | None, deps: TrialDependencies, *, include_closed: bool
+    raw_id: str | None,
+    deps: TrialDependencies,
+    *,
+    include_closed: bool,
+    allow_auto_select: bool = True,
 ) -> str:
     """Resolve an explicit or omitted trial ID without acquiring lock."""
     jobs = () if raw_id is not None else deps.store.list_jobs()
-    return resolve_job_id_from_summaries(raw_id, jobs, include_closed=include_closed)
+    return resolve_job_id_from_summaries(
+        raw_id, jobs, include_closed=include_closed, allow_auto_select=allow_auto_select
+    )
 
 
 def make_dependencies(repo: str) -> TrialDependencies:
@@ -131,24 +139,6 @@ def make_dependencies(repo: str) -> TrialDependencies:
         new_id=lambda: uuid.uuid4().hex,
         controller_alive=is_process_alive,
     )
-
-
-def _resolve_agent(agents: AgentRunner, agent_name: str | None) -> AgentInfo:
-    detected = agents.detect()
-    if agent_name is not None:
-        matches = [a for a in detected if a.name == agent_name]
-        if not matches:
-            raise TrialError(
-                "agent_unavailable", f"Specified agent {agent_name} is unavailable"
-            )
-        return matches[0]
-    if not detected:
-        raise TrialError("agent_unavailable", "No trial agent available")
-    if len(detected) > 1:
-        raise TrialError(
-            "invalid_input", "Multiple agents available; please specify agent_name"
-        )
-    return detected[0]
 
 
 def _save_state(state: TrialState, deps: TrialDependencies, **kw: Any) -> TrialState:
@@ -221,6 +211,13 @@ def _make_view(
         if reason is not None
         else (ar if state.phase == TrialPhase.READY and not ready else state.reason)
     )
+    commits_fn = getattr(deps.workspace, "commits", None)
+    raw_commits = commits_fn(state) if callable(commits_fn) else ()
+    commits = (
+        tuple(c for c in raw_commits if isinstance(c, CommitInfo))
+        if isinstance(raw_commits, tuple | list)
+        else ()
+    )
     return TrialView(
         state=state,
         effective_phase=effective_phase or state.phase,
@@ -232,6 +229,7 @@ def _make_view(
         ci_candidates=ci_candidates,
         ready_is_current=ready,
         dirty_workspace=impl_dirty_view(state, snapshot, vr),
+        commits=commits,
     )
 
 
@@ -273,13 +271,7 @@ def _handle_plan_success(
     ):
         raise TrialError("artifact_invalid", "Expected PlanPayload")
     plan = res.agent_payload.payload.plan
-    validate_plan(
-        plan,
-        state.repository.primary_root,
-        state.request.text,
-        state.repository.base_sha,
-        preferred_ci=preferred_ci,
-    )
+    validate_state_plan(state, plan, preferred_ci=preferred_ci)
     return _save_state(
         state,
         deps,
@@ -352,7 +344,7 @@ def start_trial(request: StartRequest, deps: TrialDependencies) -> TrialView:
     """Initialize workspace and state, run initial plan, and pause at await_approval."""
     if not request.request_text or not request.request_text.strip():
         raise TrialError("invalid_input", "request_text cannot be empty")
-    agent = _resolve_agent(deps.agents, request.agent_name)
+    agent = resolve_agent(deps.agents.detect(), request.agent_name)
     preferred_ci, candidates = resolve_ci_selection(
         request.repo, request.ci_argv_override
     )
@@ -553,9 +545,22 @@ def _finish_implement_attempt(
             *(r for r in responses if r.finding_id not in new_fids),
             *payload.responses,
         )
-    return _commit_implementation(
-        state, deps, pending_attempt=None, attempt_ids=aids, responses=responses
-    )
+    try:
+        return _commit_implementation(
+            state, deps, pending_attempt=None, attempt_ids=aids, responses=responses
+        )
+    except TrialError as err:
+        if err.code == "out_of_scope":
+            return _save_state(
+                state,
+                deps,
+                pending_attempt=None,
+                attempt_ids=aids,
+                responses=responses,
+                phase=TrialPhase.NEEDS_ATTENTION,
+                reason="out_of_scope",
+            )
+        raise
 
 
 def _execute_implement(state: TrialState, deps: TrialDependencies) -> TrialState:
@@ -911,12 +916,8 @@ def _handle_ci_override_update(
 
     if state.plan and state.plan.ci_argv:
         new_p = replace(state.plan, ci_argv=override)
-        validate_plan(
-            new_p,
-            state.repository.primary_root,
-            state.request.text,
-            state.repository.base_sha,
-            preferred_ci=override,
+        validate_state_plan(
+            state, new_p, preferred_ci=override, plan_revision=budget.plan_revision
         )
         reason = determine_plan_reason(new_p)
         state = _invalidate_approval_state(
@@ -1071,6 +1072,9 @@ def record_decision(
     with deps.store.lock():
         state = deps.store.load(trial_id)
         if state.phase == TrialPhase.CLOSED:
+            if state.decision is not None and str(state.decision.value) == value:
+                snap = deps.workspace.inspect(state.repository, state.workspace)
+                return _make_view(state, deps, snap)
             raise TrialError(
                 "state_invalid", f"Trial {state.trial_id} is already closed"
             )

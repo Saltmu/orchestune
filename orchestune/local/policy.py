@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from orchestune.local.contracts import (
     TrialError,
     canonical_digest,
-    plan_digest,
+    state_plan_digest,
     trial_error_with_dirty,
 )
 from orchestune.local.models import (
@@ -218,7 +219,7 @@ def validate_plan_approval(state: TrialState, approved_digest: str | None) -> st
         raise TrialError("state_invalid", "Cannot approve trial without plan")
     if approved_digest is None:
         raise TrialError("approval_stale", "Missing approved plan digest")
-    curr_dig = plan_digest(state.plan, state.request.digest, state.repository.base_sha)
+    curr_dig = state_plan_digest(state)
     if approved_digest != curr_dig:
         raise TrialError(
             "approval_stale", "Approved plan digest does not match current plan"
@@ -399,6 +400,7 @@ def resolve_job_id_from_summaries(
     jobs: tuple[JobSummary, ...],
     *,
     include_closed: bool,
+    allow_auto_select: bool = True,
 ) -> str:
     """Resolve an explicit or omitted trial ID from job summaries."""
     if raw_id is not None:
@@ -419,6 +421,15 @@ def resolve_job_id_from_summaries(
     )
     if not candidates:
         raise TrialError("not_found", "No matching local trial found")
+    if not allow_auto_select:
+        listed = ", ".join(c.trial_id for c in candidates[:5])
+        example_id = candidates[0].trial_id
+        cmd = "result" if include_closed else "resume"
+        raise TrialError(
+            "invalid_input",
+            f"Full 32-char trial_id is required in non-interactive mode. "
+            f"Candidates: {listed}. Example: orchestune local {cmd} {example_id}",
+        )
     if len(candidates) > 1:
         raise TrialError(
             "invalid_input",
@@ -490,3 +501,21 @@ def build_initial_trial_state(
         controller=ctrl,
         observation=Observation(started_at=now, updated_at=now, elapsed_seconds=0.0),
     )
+
+
+def resolve_agent(detected: Sequence[AgentInfo], agent_name: str | None) -> AgentInfo:
+    """Select an available agent matching agent_name or auto-select when unique."""
+    if agent_name is not None:
+        matches = [a for a in detected if a.name == agent_name]
+        if not matches:
+            raise TrialError(
+                "agent_unavailable", f"Specified agent {agent_name} is unavailable"
+            )
+        return matches[0]
+    if not detected:
+        raise TrialError("agent_unavailable", "No trial agent available")
+    if len(detected) > 1:
+        raise TrialError(
+            "invalid_input", "Multiple agents available; please specify agent_name"
+        )
+    return detected[0]

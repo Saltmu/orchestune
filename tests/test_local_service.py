@@ -15,7 +15,7 @@ from orchestune.infra.managed_process import (
     ManagedProcessSpec,
     ProcessOutcome,
 )
-from orchestune.local.contracts import TrialError, plan_digest
+from orchestune.local.contracts import TrialError, state_plan_digest
 from orchestune.local.guidance import guidance_from_trial
 from orchestune.local.models import (
     AgentInfo,
@@ -516,9 +516,7 @@ def test_resume_trial_happy_path_to_ready(tmp_path: Path) -> None:
     assert view1.state is not None and view1.state.plan is not None
     trial_id = view1.state.trial_id
 
-    plan_dig = validate_plan(
-        view1.state.plan, tmp_path, "implement something", ws.base_sha
-    )
+    plan_dig = state_plan_digest(view1.state)
 
     res_req = ResumeRequest(trial_id=trial_id, approve_plan=plan_dig)
     view2 = resume_trial(res_req, deps)
@@ -647,9 +645,7 @@ def test_resume_trial_confirm_worktree_with_approve_plan(tmp_path: Path) -> None
     view = start_trial(req, deps)
     assert view.state is not None and view.state.plan is not None
     tid = view.state.trial_id
-    pdig = plan_digest(
-        view.state.plan, view.state.request.digest, view.state.repository.base_sha
-    )
+    pdig = state_plan_digest(view.state)
     ws.changes = (Change(status="M", path="foo.py"),)
     snap = ws.inspect(view.state.repository, view.state.workspace)
     wdig = workspace_digest(snap)
@@ -675,9 +671,7 @@ def test_resume_trial_ci_recovery_cycle_three(tmp_path: Path) -> None:
     assert view1.state is not None and view1.state.plan is not None
     trial_id = view1.state.trial_id
 
-    pdig = plan_digest(
-        view1.state.plan, view1.state.request.digest, view1.state.repository.base_sha
-    )
+    pdig = state_plan_digest(view1.state)
     resume_trial(ResumeRequest(trial_id=trial_id, approve_plan=pdig), deps)
 
     state = store.load(trial_id)
@@ -706,9 +700,7 @@ def test_resume_trial_ready_with_approved_changes_revalidates_to_ready(
     v1 = start_trial(req, deps)
     assert v1.state is not None and v1.state.plan is not None
     tid = v1.state.trial_id
-    pdig = plan_digest(
-        v1.state.plan, v1.state.request.digest, v1.state.repository.base_sha
-    )
+    pdig = state_plan_digest(v1.state)
     v_ready = resume_trial(ResumeRequest(trial_id=tid, approve_plan=pdig), deps)
     assert v_ready.effective_phase == TrialPhase.READY
 
@@ -742,9 +734,7 @@ def test_resume_trial_budget_exhaustion(tmp_path: Path) -> None:
     assert view1.state is not None and view1.state.plan is not None
     trial_id = view1.state.trial_id
 
-    plan_dig = validate_plan(
-        view1.state.plan, tmp_path, "implement something", ws.base_sha
-    )
+    plan_dig = state_plan_digest(view1.state)
     res_req = ResumeRequest(trial_id=trial_id, approve_plan=plan_dig)
     view = resume_trial(res_req, deps)
     assert view.state is not None
@@ -768,9 +758,7 @@ def test_record_decision_keep_and_adopted(tmp_path: Path) -> None:
     assert view1.state is not None and view1.state.plan is not None
     trial_id = view1.state.trial_id
 
-    plan_dig = validate_plan(
-        view1.state.plan, tmp_path, "implement something", ws.base_sha
-    )
+    plan_dig = state_plan_digest(view1.state)
     resume_trial(ResumeRequest(trial_id=trial_id, approve_plan=plan_dig), deps)
 
     ws.is_included = True
@@ -806,9 +794,7 @@ def test_record_decision_keep(tmp_path: Path) -> None:
     assert view1.state is not None and view1.state.plan is not None
     trial_id = view1.state.trial_id
 
-    plan_dig = validate_plan(
-        view1.state.plan, tmp_path, "implement something", ws.base_sha
-    )
+    plan_dig = state_plan_digest(view1.state)
     resume_trial(ResumeRequest(trial_id=trial_id, approve_plan=plan_dig), deps)
 
     view_keep = record_decision(trial_id, "keep", deps)
@@ -910,9 +896,7 @@ def test_resume_trial_review_rejection_then_pass(tmp_path: Path) -> None:
     view1 = start_trial(req, deps)
     assert view1.state is not None and view1.state.plan is not None
     trial_id = view1.state.trial_id
-    plan_dig = validate_plan(
-        view1.state.plan, tmp_path, "implement something", ws.base_sha
-    )
+    plan_dig = state_plan_digest(view1.state)
 
     # Make the 2nd review pass
     review_count = 0
@@ -1059,9 +1043,7 @@ def test_record_decision_adopted_requires_includes_head(tmp_path: Path) -> None:
     view1 = start_trial(req, deps)
     assert view1.state is not None and view1.state.plan is not None
     trial_id = view1.state.trial_id
-    plan_dig = validate_plan(
-        view1.state.plan, tmp_path, "implement something", ws.base_sha
-    )
+    plan_dig = state_plan_digest(view1.state)
     resume_trial(ResumeRequest(trial_id=trial_id, approve_plan=plan_dig), deps)
 
     # When head is not included in base branch:
@@ -1078,9 +1060,7 @@ def test_resume_trial_ci_override_planned_and_ready(tmp_path: Path) -> None:
     view = start_trial(req, deps)
     assert view.state is not None and view.state.plan is not None
     tid = view.state.trial_id
-    old_dig = validate_plan(
-        view.state.plan, tmp_path, "implement something", ws.base_sha
-    )
+    old_dig = state_plan_digest(view.state)
 
     # 1. Override CI argv while in PLANNED
     res1 = resume_trial(
@@ -1093,9 +1073,7 @@ def test_resume_trial_ci_override_planned_and_ready(tmp_path: Path) -> None:
         res1.state.budget.cycles_started,
         len(proc_runner.call_history),
     ) == (1, 0, 0)
-    new_dig = validate_plan(
-        res1.state.plan, tmp_path, "implement something", ws.base_sha
-    )
+    new_dig = state_plan_digest(res1.state)
     assert new_dig != old_dig
 
     # Old digest rejected
@@ -1125,9 +1103,7 @@ def test_resume_trial_ci_override_planned_and_ready(tmp_path: Path) -> None:
         res3.state.ci_evidence,
         res3.state.review_evidence,
     ) == (2, 1, None, None, None)
-    ready_dig = validate_plan(
-        res3.state.plan, tmp_path, "implement something", ws.base_sha
-    )
+    ready_dig = state_plan_digest(res3.state)
 
     # Approve ready CI update -> directly runs CI and review on existing clean head
     res4 = resume_trial(ResumeRequest(trial_id=tid, approve_plan=ready_dig), deps)

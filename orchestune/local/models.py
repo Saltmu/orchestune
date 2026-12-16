@@ -358,6 +358,12 @@ class AgentRequest:
 
 
 @dataclass(frozen=True, kw_only=True)
+class CommitInfo:
+    sha: str
+    subject: str
+
+
+@dataclass(frozen=True, kw_only=True)
 class TrialView:
     state: TrialState | None
     effective_phase: TrialPhase
@@ -369,6 +375,7 @@ class TrialView:
     ci_candidates: tuple[tuple[str, ...], ...]
     ready_is_current: bool
     dirty_workspace: DirtyWorkspace | None = None
+    commits: tuple[CommitInfo, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)

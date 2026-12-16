@@ -20,6 +20,7 @@ from orchestune.local.contracts import (
 )
 from orchestune.local.models import (
     Change,
+    CommitInfo,
     DirtyWorkspace,
     GitIntent,
     GitOperation,
@@ -673,6 +674,30 @@ class LocalTrialWorkspace(TrialWorkspace):
             cwd=state.workspace.implementation_path,
         )
         return res.stdout
+
+    def commits(self, state: TrialState) -> tuple[CommitInfo, ...]:
+        if state.repository.base_sha.lower() == state.head_sha.lower():
+            return ()
+        res = self._run(
+            [
+                "log",
+                "--reverse",
+                "--format=%H%x00%s",
+                f"{state.repository.base_sha}..{state.head_sha}",
+                "--",
+            ],
+            cwd=state.workspace.implementation_path,
+            check=False,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return ()
+        items: list[CommitInfo] = []
+        for line in res.stdout.splitlines():
+            if "\x00" not in line:
+                continue
+            sha, subj = line.split("\x00", 1)
+            items.append(CommitInfo(sha=sha.strip(), subject=subj.strip()))
+        return tuple(items)
 
     def working_diff(self, state: TrialState) -> str:
         impl = state.workspace.implementation_path
