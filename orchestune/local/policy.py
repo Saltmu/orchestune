@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from orchestune.local_trial.contracts import (
+from orchestune.local.contracts import (
     TrialError,
     canonical_digest,
     plan_digest,
     trial_error_with_dirty,
 )
-from orchestune.local_trial.models import (
+from orchestune.local.models import (
     AttemptKind,
     AttemptResult,
     Checkpoint,
@@ -26,7 +26,7 @@ from orchestune.local_trial.models import (
     WorkspaceSnapshot,
     WorktreeKind,
 )
-from orchestune.local_trial.workspace import workspace_digest
+from orchestune.local.workspace import workspace_digest
 
 
 def _validate_process_record(result: AttemptResult, expected_kind: AttemptKind) -> None:

@@ -59,10 +59,10 @@ _GROUP_ORDER = (
 
 _COMMAND_SPECS: tuple[_Command, ...] = (
     _Command(
-        "trial",
-        "Local autonomous trial without GitHub setup",
+        "local",
+        "Local autonomous execution without GitHub setup",
         "Getting started",
-        "orchestune.local_trial.cli",
+        "orchestune.local.cli",
         exit_with_return=True,
     ),
     _Command(

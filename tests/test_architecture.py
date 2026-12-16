@@ -90,7 +90,7 @@ ALLOWED_L4_DEPENDENTS = {
     "scratch.cli": frozenset({"cli"}),
     "workflow.cli": frozenset({"cli"}),
     "routing.cli": frozenset({"cli"}),
-    "local_trial.cli": frozenset({"cli"}),
+    "local.cli": frozenset({"cli"}),
 }
 EXPECTED_SUBPROCESS_COMMAND_MODULES = {
     "gh": {"forge.admin"},
@@ -908,11 +908,11 @@ def test_execution_profiles_boundary_documented_in_architecture_docs() -> None:
 
 
 KNOWN_PACKAGE_CYCLE_EDGES: dict[tuple[str, str], str] = {
-    ("infra", "local_trial"): (
-        "#1743: infra.local_trial_agent adapter imports L0 local_trial.contracts/models DTOs"
+    ("infra", "local"): (
+        "#1743: infra.local_agent adapter imports L0 local.contracts/models DTOs"
     ),
-    ("local_trial", "infra"): (
-        "#1743: local_trial.state and workspace import infra utilities (process_utils, json_state, git_cli)"
+    ("local", "infra"): (
+        "#1743: local.state and workspace import infra utilities (process_utils, json_state, git_cli)"
     ),
 }
 

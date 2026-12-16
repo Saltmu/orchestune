@@ -22,7 +22,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from tests.suite_collection_support import _AST_SCAN_TEST_MODULES  # noqa: E402
 
 HEAVY_TEST_MODULES: tuple[str, ...] = (
-    "tests/e2e/test_local_trial.py",
+    "tests/e2e/test_local.py",
     "tests/e2e/test_stale_read_gate.py",
     "tests/e2e/test_layer2_semantic_review_gate.py",
     "tests/test_closed_loop.py",
@@ -45,7 +45,7 @@ ESTIMATED_DURATION_WEIGHTS: dict[str, int] = {
     "tests/e2e/test_stale_read_gate.py": 950_000,
     "tests/test_local_ci_env_isolation.py": 850_000,
     "tests/test_dependency_liveness_stateful.py": 450_000,
-    "tests/e2e/test_local_trial.py": 350_000,
+    "tests/e2e/test_local.py": 350_000,
     "tests/test_read_snapshot_publish.py": 250_000,
     "tests/test_read_snapshot_storage.py": 200_000,
     "tests/test_claim_concurrency.py": 200_000,

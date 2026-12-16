@@ -1,8 +1,8 @@
-"""Tests for orchestune.local_trial models, contracts, codecs, and digests."""
+"""Tests for orchestune.local models, contracts, codecs, and digests."""
 
 import pytest
 
-from orchestune.local_trial.contracts import (
+from orchestune.local.contracts import (
     KNOWN_TRIAL_ERROR_CODES,
     AgentRunner,
     TrialError,
@@ -17,7 +17,7 @@ from orchestune.local_trial.contracts import (
     request_digest,
     workspace_digest,
 )
-from orchestune.local_trial.models import (
+from orchestune.local.models import (
     MAX_ARTIFACT_BYTES,
     MAX_CONTEXT_BYTES,
     MAX_CYCLES,

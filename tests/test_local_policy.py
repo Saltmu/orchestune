@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from orchestune.local_trial.contracts import TrialError
-from orchestune.local_trial.models import (
+from orchestune.local.contracts import TrialError
+from orchestune.local.models import (
     AgentInfo,
     AgentPayload,
     AttemptInput,
@@ -33,7 +33,7 @@ from orchestune.local_trial.models import (
     WorkspaceIdentity,
     WorkspaceSnapshot,
 )
-from orchestune.local_trial.policy import assess_ready, validate_attempt
+from orchestune.local.policy import assess_ready, validate_attempt
 
 
 def _dummy_state(
@@ -57,7 +57,7 @@ def _dummy_state(
         workspace=WorkspaceIdentity(
             implementation_path=f"/repo/.orchestune/worktrees/{trial_id}/impl",
             review_path=f"/repo/.orchestune/worktrees/{trial_id}/rev",
-            branch=f"trial/{trial_id}",
+            branch=f"orchestune/local/{trial_id}",
         ),
         request=RequestSnapshot(text="test request", digest="r" * 64),
         agent=AgentInfo(name="codex", executable="/bin/codex", version="1.0.0"),
@@ -360,7 +360,7 @@ def test_assess_ready_matrix() -> None:
     assert reason is None
 
     # Dirty workspace
-    from orchestune.local_trial.models import Change
+    from orchestune.local.models import Change
 
     snap_dirty = replace(snap, changes=(Change(status="M", path="foo.py"),))
     ready, reason = assess_ready(state, snap_dirty, True)

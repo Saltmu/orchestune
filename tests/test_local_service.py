@@ -15,9 +15,9 @@ from orchestune.infra.managed_process import (
     ManagedProcessSpec,
     ProcessOutcome,
 )
-from orchestune.local_trial.contracts import TrialError, plan_digest
-from orchestune.local_trial.guidance import guidance_from_trial
-from orchestune.local_trial.models import (
+from orchestune.local.contracts import TrialError, plan_digest
+from orchestune.local.guidance import guidance_from_trial
+from orchestune.local.models import (
     AgentInfo,
     AgentPayload,
     AttemptInput,
@@ -42,8 +42,8 @@ from orchestune.local_trial.models import (
     WorkspaceIdentity,
     WorkspaceSnapshot,
 )
-from orchestune.local_trial.planning import resolve_ci_selection, validate_plan
-from orchestune.local_trial.service import (
+from orchestune.local.planning import resolve_ci_selection, validate_plan
+from orchestune.local.service import (
     ResumeRequest,
     StartRequest,
     TrialDependencies,
@@ -52,7 +52,7 @@ from orchestune.local_trial.service import (
     resume_trial,
     start_trial,
 )
-from orchestune.local_trial.workspace import workspace_digest
+from orchestune.local.workspace import workspace_digest
 
 
 def test_resolve_ci_selection_override(tmp_path: Path) -> None:
@@ -215,7 +215,7 @@ class FakeWorkspace:
         return WorkspaceIdentity(
             implementation_path=str(self.root / "worktrees" / trial_id / "impl"),
             review_path=str(self.root / "worktrees" / trial_id / "rev"),
-            branch=f"trial/{trial_id}",
+            branch=f"orchestune/local/{trial_id}",
         )
 
     def ensure_storage_ignored(self, repo: RepositoryIdentity) -> None:
@@ -237,7 +237,7 @@ class FakeWorkspace:
         )
 
     def stage_commit(self, state: TrialState):
-        from orchestune.local_trial.models import GitIntent
+        from orchestune.local.models import GitIntent
 
         return GitIntent(
             operation="commit",
@@ -925,7 +925,7 @@ def test_resume_trial_unconfirmed_pending_attempt_rejected(tmp_path: Path) -> No
 
 
 def test_resume_trial_reconciles_pending_git(tmp_path: Path) -> None:
-    from orchestune.local_trial.models import GitIntent
+    from orchestune.local.models import GitIntent
 
     deps, store, ws, agents, proc_runner = _make_fake_deps(tmp_path)
     req = StartRequest(

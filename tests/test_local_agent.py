@@ -8,14 +8,14 @@ from typing import Any
 
 import pytest
 
-from orchestune.infra.local_trial_agent import LocalAgentRunner, build_command
+from orchestune.infra.local_agent import LocalAgentRunner, build_command
 from orchestune.infra.managed_process import (
     ManagedProcessResult,
     ManagedProcessSpec,
     ProcessOutcome,
 )
-from orchestune.local_trial.contracts import TrialError
-from orchestune.local_trial.models import (
+from orchestune.local.contracts import TrialError
+from orchestune.local.models import (
     MAX_ARTIFACT_BYTES,
     MAX_CONTEXT_BYTES,
     SCHEMA_VERSION,
@@ -39,7 +39,7 @@ from orchestune.local_trial.models import (
     TrialState,
     WorkspaceIdentity,
 )
-from orchestune.local_trial.prompts import build_agent_request
+from orchestune.local.prompts import build_agent_request
 
 
 class FakeRunner:

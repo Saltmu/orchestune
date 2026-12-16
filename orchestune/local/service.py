@@ -9,14 +9,14 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from orchestune.infra.local_trial_agent import LocalAgentRunner
+from orchestune.infra.local_agent import LocalAgentRunner
 from orchestune.infra.managed_process import (
     ManagedProcessSpec,
     ProcessRunner,
     get_default_runner,
 )
 from orchestune.infra.process_utils import is_process_alive
-from orchestune.local_trial.contracts import (
+from orchestune.local.contracts import (
     AgentRunner,
     TrialError,
     TrialStore,
@@ -25,7 +25,7 @@ from orchestune.local_trial.contracts import (
     impl_dirty_view,
     request_digest,
 )
-from orchestune.local_trial.models import (
+from orchestune.local.models import (
     SCHEMA_VERSION,
     AgentInfo,
     AttemptInput,
@@ -52,8 +52,8 @@ from orchestune.local_trial.models import (
     TrialView,
     WorkspaceSnapshot,
 )
-from orchestune.local_trial.planning import resolve_ci_selection, validate_plan
-from orchestune.local_trial.policy import (
+from orchestune.local.planning import resolve_ci_selection, validate_plan
+from orchestune.local.policy import (
     assess_ready,
     classify_ci_failure,
     determine_plan_reason,
@@ -66,9 +66,9 @@ from orchestune.local_trial.policy import (
     verify_clean_plan,
     verify_clean_review,
 )
-from orchestune.local_trial.prompts import build_agent_request
-from orchestune.local_trial.state import LocalTrialStore
-from orchestune.local_trial.workspace import LocalTrialWorkspace, workspace_digest
+from orchestune.local.prompts import build_agent_request
+from orchestune.local.state import LocalTrialStore
+from orchestune.local.workspace import LocalTrialWorkspace, workspace_digest
 
 
 @dataclass(frozen=True, kw_only=True)

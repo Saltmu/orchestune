@@ -9,8 +9,8 @@ from typing import Any
 
 from orchestune.config_contracts import ConfigError
 from orchestune.infra.repository_config import find_and_load_config_file
-from orchestune.local_trial.contracts import TrialError, plan_digest, request_digest
-from orchestune.local_trial.models import TrialPlan
+from orchestune.local.contracts import TrialError, plan_digest, request_digest
+from orchestune.local.models import TrialPlan
 
 
 def _validate_toml_config(raw_config: dict[str, Any]) -> dict[str, Any]:

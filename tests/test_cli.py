@@ -314,7 +314,7 @@ def test_cli_no_args_renders_command_table_on_tty():
     )
     positions = [rendered.index(heading) for heading in headings]
     assert positions == sorted(positions)
-    assert rendered.index("trial") < rendered.index("dag")
+    assert rendered.index("local") < rendered.index("dag")
     assert "Deprecated" not in rendered
 
 
@@ -432,7 +432,7 @@ _PLAIN_COMMAND_LIST = """\
 Usage: orchestune <command> [<args>]
 Available commands:
 Getting started
-  trial        Local autonomous trial without GitHub setup
+  local        Local autonomous execution without GitHub setup
   config       Create or edit orchestune.toml interactively
   skills       Install and manage Orchestune skills for AI assistants
   doctor       Diagnose dispatch single-executor setup (offline, read-only)
@@ -456,7 +456,7 @@ def test_commands_list_each_registered_name_once_in_group_order():
     from orchestune.cli import _COMMAND_SPECS, COMMANDS
 
     names = [name for name, _description in COMMANDS]
-    assert names[0] == "trial"
+    assert names[0] == "local"
     assert names[-1] == "maintenance"
     assert "agent" in names
     assert not {"claim", "complete", "scratch", "workflow", "context"} & set(names)
@@ -517,7 +517,7 @@ def test_translated_help_uses_english_phrases(capsys: pytest.CaptureFixture[str]
     assert "Create or edit orchestune.toml interactively." in config
 
 
-@pytest.mark.parametrize("removed", ["setup", "bootstrap"])
+@pytest.mark.parametrize("removed", ["setup", "bootstrap", "trial"])
 def test_removed_onboarding_commands_are_unknown(
     removed: str, capsys: pytest.CaptureFixture[str]
 ):

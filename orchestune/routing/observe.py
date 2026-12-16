@@ -32,7 +32,7 @@ from orchestune.installer.workflow_detection import detect_project_workflow
 from orchestune.issue_parsing import find_children_by_parent, is_epic_issue
 from orchestune.labels import StatusLabel
 from orchestune.ledger.run_state import ActiveWorktree, load_run_state_readonly
-from orchestune.local_trial import contracts as local_trial_contracts
+from orchestune.local import contracts as local_trial_contracts
 from orchestune.models import IssueRecord
 from orchestune.recovery import contracts as recovery_contracts
 from orchestune.routing.contracts import (
