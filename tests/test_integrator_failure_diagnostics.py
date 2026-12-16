@@ -42,6 +42,16 @@ class TestMaskAndTruncate:
         assert "supersecretflag" not in masked
         assert "[REDACTED]" in masked
 
+    def test_mask_secrets_redacts_quoted_values_with_whitespace(self):
+        raw = (
+            "stderr: password=\"dummy sensitive value\" api_key: 'another secret token'"
+        )
+        masked = mask_secrets(raw)
+        assert "dummy sensitive value" not in masked
+        assert "another secret token" not in masked
+        assert 'password="[REDACTED]"' in masked
+        assert "api_key:'[REDACTED]'" in masked
+
     def test_truncate_text_bounds_long_output(self):
         long_text = "x" * 2000
         truncated = truncate_text(long_text, max_chars=200)

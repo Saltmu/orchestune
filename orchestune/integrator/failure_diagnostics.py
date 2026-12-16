@@ -59,12 +59,18 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         rf"\1\2{_REDACTED}\2",
     ),
-    # Key=value or key: value pairs
+    # Key=value or key: value pairs (quoted values may contain whitespace)
     (
         re.compile(
-            r"(?i)\b(token|api[_-]?key|secret|password|passwd|auth[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key)\s*([=:])\s*(['\"]?)([^\s'\"]+)\3"
+            r"(?i)\b(token|api[_-]?key|secret|password|passwd|auth[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key)\s*([=:])\s*(['\"])([^\r\n]*?)\3"
         ),
         rf"\1\2\3{_REDACTED}\3",
+    ),
+    (
+        re.compile(
+            r"(?i)\b(token|api[_-]?key|secret|password|passwd|auth[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key)\s*([=:])\s*([^\s'\"]+)"
+        ),
+        rf"\1\2{_REDACTED}",
     ),
 )
 
