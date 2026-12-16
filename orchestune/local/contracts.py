@@ -10,7 +10,7 @@ from contextlib import AbstractContextManager as ContextManager
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
-from orchestune.local_trial.models import (
+from orchestune.local.models import (
     SCHEMA_VERSION,
     AgentInfo,
     AgentPayload,

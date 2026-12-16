@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from orchestune.local_trial.contracts import format_dirty_workspace, plan_digest
-from orchestune.local_trial.models import (
+from orchestune.local.contracts import format_dirty_workspace, plan_digest
+from orchestune.local.models import (
     TrialPhase,
     TrialState,
     TrialView,
@@ -157,7 +157,7 @@ def _dirty_argv(
         return None
     return (
         "orchestune",
-        "trial",
+        "local",
         "resume",
         state.trial_id,
         "--repo",
@@ -223,7 +223,7 @@ def _approval_argv(state: TrialState, repo: str) -> tuple[str, ...] | None:
     digest = plan_digest(state.plan, state.request.digest, state.repository.base_sha)
     return (
         "orchestune",
-        "trial",
+        "local",
         "resume",
         state.trial_id,
         "--repo",
@@ -275,7 +275,7 @@ def _adoption_actions(state: TrialState) -> tuple[GuidanceAction, ...]:
             description="採用を記録する",
             argv=(
                 "orchestune",
-                "trial",
+                "local",
                 "result",
                 tid,
                 "--decision",
@@ -288,7 +288,7 @@ def _adoption_actions(state: TrialState) -> tuple[GuidanceAction, ...]:
             description="採用せず保持する",
             argv=(
                 "orchestune",
-                "trial",
+                "local",
                 "result",
                 tid,
                 "--decision",

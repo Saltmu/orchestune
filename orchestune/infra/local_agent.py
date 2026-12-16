@@ -17,12 +17,12 @@ from orchestune.infra.managed_process import (
     ProcessRunner,
     get_default_runner,
 )
-from orchestune.local_trial.contracts import (
+from orchestune.local.contracts import (
     TrialError,
     decode_agent_payload,
     encode_attempt,
 )
-from orchestune.local_trial.models import (
+from orchestune.local.models import (
     AGENT_TIMEOUT_SECONDS,
     MAX_ARTIFACT_BYTES,
     MAX_CONTEXT_BYTES,

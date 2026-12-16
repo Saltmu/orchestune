@@ -1,4 +1,4 @@
-"""Tests for LocalTrialStore in orchestune.local_trial.state."""
+"""Tests for LocalTrialStore in orchestune.local.state."""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from orchestune.local_trial.contracts import (
+from orchestune.local.contracts import (
     TrialError,
     TrialStore,
 )
-from orchestune.local_trial.models import (
+from orchestune.local.models import (
     AttemptInput,
     AttemptKind,
     AttemptResult,
@@ -31,7 +31,7 @@ from orchestune.local_trial.models import (
     TrialState,
     WorkspaceIdentity,
 )
-from orchestune.local_trial.state import LocalTrialStore
+from orchestune.local.state import LocalTrialStore
 
 
 def _sample_repo() -> RepositoryIdentity:
@@ -46,9 +46,9 @@ def _sample_repo() -> RepositoryIdentity:
 
 def _sample_workspace(trial_id: str) -> WorkspaceIdentity:
     return WorkspaceIdentity(
-        implementation_path=f"/repo/.orchestune/worktrees/trial-{trial_id}",
-        review_path=f"/repo/.orchestune/worktrees/trial-review-{trial_id}",
-        branch=f"trial/{trial_id}",
+        implementation_path=f"/repo/.orchestune/local/worktrees/{trial_id}/impl",
+        review_path=f"/repo/.orchestune/local/worktrees/{trial_id}/review",
+        branch=f"orchestune/local/{trial_id}",
     )
 
 
@@ -61,7 +61,7 @@ def _sample_state(
     pending_attempt: AttemptInput | None = None,
     decision: Decision | None = None,
 ) -> TrialState:
-    from orchestune.local_trial.models import AgentInfo
+    from orchestune.local.models import AgentInfo
 
     return TrialState(
         schema_version=1,
@@ -359,7 +359,9 @@ def test_corrupted_pointer_raises_state_invalid(tmp_path: Path) -> None:
     primary = tmp_path / "primary"
     store = LocalTrialStore(common_dir=common, primary_root=primary)
 
-    active_file = common / "orchestune" / "trial-active.json"
+    assert store.lock_path == common / "orchestune" / "local.lock"
+    assert store.pointer_file == common / "orchestune" / "local-active.json"
+    active_file = common / "orchestune" / "local-active.json"
     active_file.parent.mkdir(parents=True, exist_ok=True)
     active_file.write_text("corrupted json", encoding="utf-8")
 
@@ -385,7 +387,7 @@ def test_schema_unsupported_and_corrupted_files(tmp_path: Path) -> None:
     trial_id = "7" * 32
 
     # Pointer with unsupported schema_version 2
-    pointer_file = common / "orchestune" / "trial-active.json"
+    pointer_file = common / "orchestune" / "local-active.json"
     pointer_file.parent.mkdir(parents=True, exist_ok=True)
     pointer_file.write_text(
         json.dumps({"schema_version": 2, "trial_id": trial_id, "seed": {}}),
@@ -396,7 +398,7 @@ def test_schema_unsupported_and_corrupted_files(tmp_path: Path) -> None:
     assert exc.value.code == "schema_unsupported"
 
     # Corrupted state.json
-    state_file = primary / ".orchestune" / "trials" / trial_id / "state.json"
+    state_file = primary / ".orchestune" / "local" / "jobs" / trial_id / "state.json"
     state_file.parent.mkdir(parents=True, exist_ok=True)
     state_file.write_text("invalid json", encoding="utf-8")
     with pytest.raises(TrialError) as exc:

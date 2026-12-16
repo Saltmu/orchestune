@@ -15,8 +15,8 @@ import pytest
 
 from orchestune.config_schema import parse_ci_command
 from orchestune.infra.git_cli import get_clean_git_env
-from orchestune.local_trial.contracts import plan_digest
-from orchestune.local_trial.models import TrialPlan
+from orchestune.local.contracts import plan_digest
+from orchestune.local.models import TrialPlan
 
 pytestmark = pytest.mark.integration
 
@@ -255,7 +255,7 @@ def _run_cli(
 ) -> subprocess.CompletedProcess[str]:
     cli_env = dict(env)
     cli_env["PYTHONIOENCODING"] = "utf-8"
-    cmd = [sys.executable, "-m", "orchestune.cli", "trial", *args]
+    cmd = [sys.executable, "-m", "orchestune.cli", "local", *args]
     return subprocess.run(
         cmd,
         env=cli_env,
@@ -670,7 +670,7 @@ def test_e2e_stopped_confirmation(e2e_setup):
     initial_runs = len(list(marker_dir.glob("run_*.json")))
 
     # Inject real interrupted needs_attention state with pending_attempt
-    state_file = repo / ".orchestune" / "trials" / trial_id / "state.json"
+    state_file = repo / ".orchestune" / "local" / "jobs" / trial_id / "state.json"
     state_data = json.loads(state_file.read_text(encoding="utf-8"))
     plan_dict = state_data["plan"]
     p_obj = TrialPlan(
@@ -893,13 +893,19 @@ def test_e2e_persisted_attempt_reconciliation(e2e_setup):
         "artifact_dir": f"{impl_path}/.orchestune/artifacts/{attempt_id}",
         "started_at": "2026-01-01T00:00:00Z",
     }
-    state_file = repo / ".orchestune" / "trials" / trial_id / "state.json"
+    state_file = repo / ".orchestune" / "local" / "jobs" / trial_id / "state.json"
     state_data = json.loads(state_file.read_text(encoding="utf-8"))
     state_data["pending_attempt"] = attempt_input
     state_file.write_text(json.dumps(state_data))
 
     attempt_file = (
-        repo / ".orchestune" / "trials" / trial_id / "attempts" / f"{attempt_id}.json"
+        repo
+        / ".orchestune"
+        / "local"
+        / "jobs"
+        / trial_id
+        / "attempts"
+        / f"{attempt_id}.json"
     )
     attempt_file.parent.mkdir(parents=True, exist_ok=True)
     attempt_payload = {
@@ -950,3 +956,51 @@ def test_e2e_persisted_attempt_reconciliation(e2e_setup):
     assert data_st["state"]["pending_attempt"] is None
     assert attempt_id in data_st["state"]["attempt_ids"]
     assert data_st["state"]["plan"]["goal"] == "persisted plan goal"
+
+
+def test_local_ignores_legacy_trial_artifacts_and_rejects_trial_command(
+    e2e_setup,
+) -> None:
+    """#2509: legacy trial storage/pointers are untouched and `orchestune trial` fails."""
+    repo = e2e_setup["repo_dir"]
+    req = e2e_setup["req_file"]
+    env = e2e_setup["env"]
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text("/.orchestune/\n", encoding="utf-8")
+    legacy_id = "d" * 32
+    legacy_state = repo / ".orchestune" / "trials" / legacy_id / "state.json"
+    legacy_state.parent.mkdir(parents=True, exist_ok=True)
+    legacy_state.write_text('{"legacy": true}', encoding="utf-8")
+    legacy_ptr = repo / ".git" / "orchestune" / "trial-active.json"
+    legacy_ptr.parent.mkdir(parents=True, exist_ok=True)
+    legacy_ptr.write_text('{"trial_id": "' + legacy_id + '"}', encoding="utf-8")
+    legacy_wt_diff = (
+        repo / ".orchestune" / "worktrees" / f"trial-{legacy_id}" / "dirty.txt"
+    )
+    legacy_wt_diff.parent.mkdir(parents=True, exist_ok=True)
+    legacy_wt_diff.write_text("keep me", encoding="utf-8")
+
+    old_cmd = subprocess.run(
+        [sys.executable, "-m", "orchestune.cli", "trial", "start", "--repo", str(repo)],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert old_cmd.returncode == 1
+    assert "Unknown command: trial" in old_cmd.stdout
+
+    res = _run_cli(
+        ["start", "--request-file", str(req), "--repo", str(repo)], env, repo
+    )
+    assert res.returncode == 0, res.stderr
+    data = json.loads(
+        _run_cli(["status", "--repo", str(repo), "--json"], env, repo).stdout
+    )
+    job_id = data["trial_id"]
+    assert (repo / ".orchestune" / "local" / "jobs" / job_id / "state.json").is_file()
+    assert legacy_state.read_text(encoding="utf-8") == '{"legacy": true}'
+    assert legacy_ptr.read_text(encoding="utf-8") == '{"trial_id": "' + legacy_id + '"}'
+    assert legacy_wt_diff.read_text(encoding="utf-8") == "keep me"

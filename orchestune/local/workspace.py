@@ -11,14 +11,14 @@ from pathlib import Path
 
 from orchestune.infra.git_cli import GitResult, get_git_repository_paths
 from orchestune.infra.git_cli import run_git as default_git_runner
-from orchestune.local_trial.contracts import (
+from orchestune.local.contracts import (
     TrialError,
     TrialWorkspace,
     canonical_digest,
     trial_error_with_dirty,
     workspace_digest,
 )
-from orchestune.local_trial.models import (
+from orchestune.local.models import (
     Change,
     DirtyWorkspace,
     GitIntent,
@@ -136,9 +136,10 @@ class LocalTrialWorkspace(TrialWorkspace):
                 "invalid_input", f"trial_id must be 32 hex digits, got {trial_id!r}"
             )
         primary = Path(repo.primary_root).resolve()
-        worktrees_dir = (primary / ".orchestune" / "worktrees").resolve()
-        impl_path = (worktrees_dir / f"trial-{trial_id}").resolve()
-        review_path = (worktrees_dir / f"trial-review-{trial_id}").resolve()
+        worktrees_dir = (primary / ".orchestune" / "local" / "worktrees").resolve()
+        job_wt_dir = (worktrees_dir / trial_id).resolve()
+        impl_path = (job_wt_dir / "impl").resolve()
+        review_path = (job_wt_dir / "review").resolve()
         try:
             impl_path.relative_to(primary)
             review_path.relative_to(primary)
@@ -149,7 +150,7 @@ class LocalTrialWorkspace(TrialWorkspace):
         return WorkspaceIdentity(
             implementation_path=str(impl_path),
             review_path=str(review_path),
-            branch=f"trial/{trial_id}",
+            branch=f"orchestune/local/{trial_id}",
         )
 
     def ensure_storage_ignored(self, repo: RepositoryIdentity) -> None:
@@ -180,7 +181,7 @@ class LocalTrialWorkspace(TrialWorkspace):
                 ) from exc
 
         check_s = self._run(
-            ["check-ignore", "-q", "--", ".orchestune/trials/probe"],
+            ["check-ignore", "-q", "--", ".orchestune/local/jobs/probe"],
             cwd=repo.source_root,
             check=False,
         )
@@ -191,7 +192,7 @@ class LocalTrialWorkspace(TrialWorkspace):
             )
         if repo.primary_root != repo.source_root:
             check_p = self._run(
-                ["check-ignore", "-q", "--", ".orchestune/trials/probe"],
+                ["check-ignore", "-q", "--", ".orchestune/local/jobs/probe"],
                 cwd=repo.primary_root,
                 check=False,
             )

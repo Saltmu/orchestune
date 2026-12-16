@@ -15,20 +15,20 @@ from pathlib import Path
 from typing import Any
 
 from orchestune.infra.cli_guidance import render_guidance
-from orchestune.local_trial.contracts import (
+from orchestune.local.contracts import (
     TrialError,
     encode_attempt,
     encode_state,
     plan_digest,
 )
-from orchestune.local_trial.guidance import guidance_from_trial
-from orchestune.local_trial.models import (
+from orchestune.local.guidance import guidance_from_trial
+from orchestune.local.models import (
     DisciplineStatus,
     TrialPhase,
     TrialState,
     TrialView,
 )
-from orchestune.local_trial.service import (
+from orchestune.local.service import (
     ResumeRequest,
     StartRequest,
     TrialDependencies,
@@ -139,8 +139,8 @@ def _parse_ci_override(ci_str: str | None) -> tuple[str, ...] | None:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="orchestune trial",
-        description="Local autonomous trial without GitHub setup",
+        prog="orchestune local",
+        description="Local autonomous execution without GitHub setup",
     )
     sub = parser.add_subparsers(dest="subcommand", required=True)
 

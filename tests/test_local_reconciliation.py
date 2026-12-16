@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from orchestune.local_trial.contracts import (
+from orchestune.local.contracts import (
     AgentInfo,
     AgentPayload,
     AttemptInput,
@@ -23,9 +23,9 @@ from orchestune.local_trial.contracts import (
     TrialPhase,
     TrialPlan,
 )
-from orchestune.local_trial.models import Change, GitIntent
-from orchestune.local_trial.planning import validate_plan
-from orchestune.local_trial.service import (
+from orchestune.local.models import Change, GitIntent
+from orchestune.local.planning import validate_plan
+from orchestune.local.service import (
     ResumeRequest,
     StartRequest,
     TrialDependencies,
@@ -33,8 +33,8 @@ from orchestune.local_trial.service import (
     resume_trial,
     start_trial,
 )
-from orchestune.local_trial.state import LocalTrialStore
-from tests.test_local_trial_service import (
+from orchestune.local.state import LocalTrialStore
+from tests.test_local_service import (
     FakeAgentRunner,
     FakeProcessRunner,
     FakeWorkspace,

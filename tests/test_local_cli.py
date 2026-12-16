@@ -8,9 +8,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from orchestune.local_trial import cli as trial_cli
-from orchestune.local_trial.cli import main
-from orchestune.local_trial.contracts import (
+from orchestune.local import cli as trial_cli
+from orchestune.local.cli import main
+from orchestune.local.contracts import (
     AgentRunner,
     TrialError,
     TrialStore,
@@ -18,7 +18,7 @@ from orchestune.local_trial.contracts import (
     plan_digest,
     request_digest,
 )
-from orchestune.local_trial.models import (
+from orchestune.local.models import (
     AgentInfo,
     Budget,
     Checkpoint,
@@ -34,7 +34,7 @@ from orchestune.local_trial.models import (
     TrialView,
     WorkspaceIdentity,
 )
-from orchestune.local_trial.service import TrialDependencies
+from orchestune.local.service import TrialDependencies
 
 pytestmark = pytest.mark.integration
 
@@ -853,7 +853,7 @@ class TestRootCliDelegation:
     def test_orchestune_trial_root_delegation(self, monkeypatch):
         from orchestune.cli import main as root_main
 
-        monkeypatch.setattr("sys.argv", ["orchestune", "trial", "status", "--help"])
+        monkeypatch.setattr("sys.argv", ["orchestune", "local", "status", "--help"])
         with pytest.raises(SystemExit) as exc_info:
             root_main()
         assert exc_info.value.code == 0

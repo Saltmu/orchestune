@@ -11,7 +11,7 @@ from pathlib import Path
 
 from orchestune.infra.json_state import write_json_atomic
 from orchestune.infra.process_utils import FileLock, FileLockContentionError
-from orchestune.local_trial.contracts import (
+from orchestune.local.contracts import (
     TrialError,
     TrialStore,
     canonical_digest,
@@ -20,7 +20,7 @@ from orchestune.local_trial.contracts import (
     encode_attempt,
     encode_state,
 )
-from orchestune.local_trial.models import (
+from orchestune.local.models import (
     AttemptResult,
     Checkpoint,
     TrialPhase,
@@ -40,8 +40,8 @@ class LocalTrialStore(TrialStore):
     ) -> None:
         self.common_dir = Path(common_dir).resolve()
         self.primary_root = Path(primary_root).resolve()
-        self.lock_path = self.common_dir / "orchestune" / "trial.lock"
-        self.pointer_file = self.common_dir / "orchestune" / "trial-active.json"
+        self.lock_path = self.common_dir / "orchestune" / "local.lock"
+        self.pointer_file = self.common_dir / "orchestune" / "local-active.json"
         self._is_locked = False
         self._owner_thread: int | None = None
         self._thread_lock = threading.Lock()
@@ -55,7 +55,7 @@ class LocalTrialStore(TrialStore):
 
     def _state_path(self, trial_id: str) -> Path:
         self._validate_id("trial_id", trial_id)
-        trials_dir = (self.primary_root / ".orchestune" / "trials").resolve()
+        trials_dir = (self.primary_root / ".orchestune" / "local" / "jobs").resolve()
         trial_dir = (trials_dir / trial_id).resolve()
         try:
             trial_dir.relative_to(trials_dir)

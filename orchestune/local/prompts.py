@@ -5,8 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from orchestune.local_trial.contracts import agent_payload_schema
-from orchestune.local_trial.models import (
+from orchestune.local.contracts import agent_payload_schema
+from orchestune.local.models import (
     AgentRequest,
     AttemptInput,
     AttemptKind,
