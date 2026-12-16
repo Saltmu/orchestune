@@ -30,6 +30,10 @@ from orchestune.local.service import (
     StartRequest,
     TrialDependencies,
     _reconcile_pending_git,
+    inspect_trial,
+    list_jobs,
+    record_decision,
+    resolve_job_id,
     resume_trial,
     start_trial,
 )
@@ -601,3 +605,299 @@ def test_reconcile_persisted_implement_and_review_failure(tmp_path: Path) -> Non
     assert v2.state.pending_attempt is None
     assert rev_id in v2.state.attempt_ids
     assert v2.state.reason == "agent_failed"
+
+
+def test_fault_injection_after_git_commit_and_ci_attempt(tmp_path: Path) -> None:
+    deps, store, ws, agents, proc_runner = _make_fake_deps(tmp_path)
+    req = StartRequest(repo=str(tmp_path), request_text="req", agent_name="codex")
+    view = start_trial(req, deps)
+    state = view.state
+    assert state is not None and state.plan is not None
+    plan_dig = validate_plan(state.plan, tmp_path, "req", ws.base_sha)
+    s_app = replace(
+        state,
+        approved_plan_digest=plan_dig,
+        phase=TrialPhase.IMPLEMENTING,
+        checkpoint=Checkpoint.COMMIT,
+        pending_git=GitIntent(
+            operation="commit",
+            pre_head_sha=ws.head_sha,
+            expected_tree_sha=None,
+            target_sha="c" * 40,
+            allowed_paths=("foo.py",),
+        ),
+    )
+    store.save(s_app, expected_revision=None)
+    # Simulate git commit landed on disk before crash
+    ws.head_sha = "c" * 40
+
+    # FakeProcessRunner succeeds by default (returncode=0, stop_confirmed=True)
+    res_view = resume_trial(ResumeRequest(trial_id=state.trial_id), deps)
+    assert res_view.effective_phase == TrialPhase.READY
+    assert res_view.state is not None
+    assert res_view.state.pending_git is None
+    assert res_view.state.head_sha == "c" * 40
+
+    # Now simulate crash right after CI record_attempt before state advance
+    ci_id = "c1" * 16
+    ci_inp = AttemptInput(
+        trial_id=state.trial_id,
+        attempt_id=ci_id,
+        kind=AttemptKind.CI,
+        input_head_sha="c" * 40,
+        base_sha=ws.base_sha,
+        plan_digest=plan_dig,
+        plan_revision=0,
+        cwd=state.workspace.implementation_path,
+        artifact_dir="/art",
+        started_at="2026-01-01T00:00:00Z",
+    )
+    ci_res = AttemptResult(
+        schema_version=1,
+        input=ci_inp,
+        process=_proc_rec(
+            outcome=ProcessStatus.SUCCESS, returncode=0, stop_confirmed=True
+        ),
+        agent_payload=None,
+        ended_at="2026-01-01T00:00:01Z",
+    )
+    store.record_attempt(ci_res)
+    s_ci = replace(
+        res_view.state,
+        phase=TrialPhase.IMPLEMENTING,
+        checkpoint=Checkpoint.CI,
+        pending_attempt=ci_inp,
+        ci_evidence=None,
+        review_evidence=None,
+    )
+    store.save(s_ci, expected_revision=None)
+    ci_calls_before = len(proc_runner.call_history)
+    res_ci = resume_trial(ResumeRequest(trial_id=state.trial_id), deps)
+    assert res_ci.effective_phase == TrialPhase.READY
+    assert len(proc_runner.call_history) == ci_calls_before  # Did not re-run CI
+
+
+def test_confirm_worktree_and_confirm_stopped_do_not_clear_each_other(
+    tmp_path: Path,
+) -> None:
+    deps, store, ws, agents, proc_runner = _make_fake_deps(tmp_path)
+    req = StartRequest(repo=str(tmp_path), request_text="req", agent_name="codex")
+    view = start_trial(req, deps)
+    state = view.state
+    assert state is not None and state.plan is not None
+    plan_dig = validate_plan(state.plan, tmp_path, "req", ws.base_sha)
+
+    att_id = "e" * 32
+    pending_att = AttemptInput(
+        trial_id=state.trial_id,
+        attempt_id=att_id,
+        kind=AttemptKind.IMPLEMENT,
+        input_head_sha=state.head_sha,
+        base_sha=ws.base_sha,
+        plan_digest=plan_dig,
+        plan_revision=0,
+        cwd=state.workspace.implementation_path,
+        artifact_dir="/art",
+        started_at="2026-01-01T00:00:00Z",
+    )
+    ws.changes = (Change(status=" M", path="foo.py"),)
+    snap = ws.inspect(state.repository, state.workspace)
+    from orchestune.local.workspace import workspace_digest
+
+    wt_dig = workspace_digest(snap)
+    s_both = replace(
+        state,
+        approved_plan_digest=plan_dig,
+        phase=TrialPhase.NEEDS_ATTENTION,
+        checkpoint=Checkpoint.IMPLEMENT,
+        reason="execution_unknown",
+        pending_attempt=pending_att,
+    )
+    store.save(s_both, expected_revision=None)
+
+    # --confirm-worktree must NOT clear pending_attempt or advance past execution_unknown
+    with pytest.raises(TrialError) as exc:
+        resume_trial(
+            ResumeRequest(trial_id=state.trial_id, confirm_worktree=wt_dig), deps
+        )
+    assert exc.value.code == "execution_unknown"
+    after_wt = store.load(state.trial_id)
+    assert after_wt.pending_attempt == pending_att
+    assert after_wt.approved_worktree_digest == wt_dig
+
+    # --confirm-stopped clears pending_attempt without clearing approved_worktree_digest
+    res_stop = resume_trial(
+        ResumeRequest(trial_id=state.trial_id, confirm_stopped=att_id), deps
+    )
+    assert res_stop.state is not None
+    assert res_stop.state.pending_attempt is None
+    assert res_stop.state.approved_worktree_digest == wt_dig
+
+
+def test_multiple_jobs_start_and_independent_resume(tmp_path: Path) -> None:
+    deps, store, ws, agents, proc_runner = _make_fake_deps(tmp_path)
+    ids = iter(
+        [
+            "a" * 32,
+            "1" * 32,
+            "b" * 32,
+            "2" * 32,
+            "3" * 32,
+            "4" * 32,
+            "5" * 32,
+            "6" * 32,
+            "7" * 32,
+            "8" * 32,
+            "9" * 32,
+            "0" * 32,
+        ]
+    )
+    deps = replace(deps, new_id=lambda: next(ids))
+
+    view_a = start_trial(
+        StartRequest(repo=str(tmp_path), request_text="job A", agent_name="codex"), deps
+    )
+    view_b = start_trial(
+        StartRequest(repo=str(tmp_path), request_text="job B", agent_name="codex"), deps
+    )
+    assert view_a.state is not None and view_b.state is not None
+    id_a = view_a.state.trial_id
+    id_b = view_b.state.trial_id
+    assert id_a != id_b
+
+    # Complete B to CLOSED
+    assert view_b.state.plan is not None
+    dig_b = validate_plan(view_b.state.plan, tmp_path, "job B", ws.base_sha)
+    res_b = resume_trial(ResumeRequest(trial_id=id_b, approve_plan=dig_b), deps)
+    assert res_b.effective_phase == TrialPhase.READY
+    record_decision(id_b, "keep", deps)
+    assert store.load(id_b).phase == TrialPhase.CLOSED
+    assert store.load(id_a).phase == TrialPhase.PLANNED
+
+    # Resume A independently (reset shared FakeWorkspace head_sha to A's head)
+    ws.head_sha = view_a.state.head_sha
+    assert view_a.state.plan is not None
+    dig_a = validate_plan(view_a.state.plan, tmp_path, "job A", ws.base_sha)
+    res_a = resume_trial(ResumeRequest(trial_id=id_a, approve_plan=dig_a), deps)
+    assert res_a.effective_phase == TrialPhase.READY
+
+
+def test_resume_closed_rejected_and_ready_no_rerun(tmp_path: Path) -> None:
+    deps, store, ws, agents, proc_runner = _make_fake_deps(tmp_path)
+    view = start_trial(
+        StartRequest(repo=str(tmp_path), request_text="req", agent_name="codex"), deps
+    )
+    assert view.state is not None and view.state.plan is not None
+    tid = view.state.trial_id
+    dig = validate_plan(view.state.plan, tmp_path, "req", ws.base_sha)
+    ready_view = resume_trial(ResumeRequest(trial_id=tid, approve_plan=dig), deps)
+    assert ready_view.effective_phase == TrialPhase.READY
+
+    runs_before = len(agents.call_history)
+    ci_before = len(proc_runner.call_history)
+    ready_again = resume_trial(ResumeRequest(trial_id=tid), deps)
+    assert ready_again.effective_phase == TrialPhase.READY
+    assert len(agents.call_history) == runs_before
+    assert len(proc_runner.call_history) == ci_before
+
+    record_decision(tid, "keep", deps)
+    with pytest.raises(TrialError) as exc:
+        resume_trial(ResumeRequest(trial_id=tid), deps)
+    assert exc.value.code == "state_invalid"
+
+
+def test_resolve_job_id_omitted_cases(tmp_path: Path) -> None:
+    deps, store, ws, agents, proc_runner = _make_fake_deps(tmp_path)
+    # 0 jobs -> not_found
+    with pytest.raises(TrialError) as exc:
+        resolve_job_id(None, deps, include_closed=True)
+    assert exc.value.code == "not_found"
+
+    # 1 job (closed)
+    view1 = start_trial(
+        StartRequest(repo=str(tmp_path), request_text="job 1", agent_name="codex"), deps
+    )
+    assert view1.state is not None and view1.state.plan is not None
+    tid1 = view1.state.trial_id
+    dig1 = validate_plan(view1.state.plan, tmp_path, "job 1", ws.base_sha)
+    resume_trial(ResumeRequest(trial_id=tid1, approve_plan=dig1), deps)
+    record_decision(tid1, "keep", deps)
+
+    assert resolve_job_id(None, deps, include_closed=True) == tid1
+    with pytest.raises(TrialError) as exc2:
+        resolve_job_id(None, deps, include_closed=False)
+    assert exc2.value.code == "not_found"
+
+    # 1 valid + 1 corrupt -> state_invalid (never auto-select valid job)
+    store.corrupt_ids.append("f" * 32)
+    with pytest.raises(TrialError) as exc3:
+        resolve_job_id(None, deps, include_closed=True)
+    assert exc3.value.code == "state_invalid"
+    store.corrupt_ids.clear()
+
+    # 2 jobs -> invalid_input
+    deps2 = replace(deps, new_id=lambda: "e" * 32)
+    start_trial(
+        StartRequest(repo=str(tmp_path), request_text="job 2", agent_name="codex"),
+        deps2,
+    )
+    with pytest.raises(TrialError) as exc4:
+        resolve_job_id(None, deps, include_closed=True)
+    assert exc4.value.code == "invalid_input"
+
+
+def test_concurrent_resume_lock_contention_and_readonly_inspect(tmp_path: Path) -> None:
+    deps, store, ws, agents, proc_runner = _make_fake_deps(tmp_path)
+    view = start_trial(
+        StartRequest(repo=str(tmp_path), request_text="req", agent_name="codex"), deps
+    )
+    assert view.state is not None
+    tid = view.state.trial_id
+
+    with store.lock():
+        # Read-only operations succeed without acquiring lock
+        assert len(list_jobs(deps)) == 1
+        inspected = inspect_trial(tid, deps)
+        assert inspected.state is not None
+
+        # Write operation fails immediately with already_active
+        with pytest.raises(TrialError) as exc:
+            resume_trial(ResumeRequest(trial_id=tid), deps)
+        assert exc.value.code == "already_active"
+
+
+def test_resume_trial_ci_override_preserves_budget(tmp_path: Path) -> None:
+    deps, store, ws, agents, proc_runner = _make_fake_deps(tmp_path)
+    req = StartRequest(
+        repo=str(tmp_path), request_text="implement something", agent_name="codex"
+    )
+    view = start_trial(req, deps)
+    assert view.state is not None and view.state.plan is not None
+    tid = view.state.trial_id
+    plan_dig = validate_plan(
+        view.state.plan, tmp_path, "implement something", ws.base_sha
+    )
+    res_ready = resume_trial(ResumeRequest(trial_id=tid, approve_plan=plan_dig), deps)
+    assert res_ready.state is not None
+    assert res_ready.effective_phase == TrialPhase.READY
+
+    # Simulate exhausted reviews budget
+    store.state = replace(
+        res_ready.state,
+        budget=replace(res_ready.state.budget, reviews_started=3),
+    )
+
+    # Change CI command
+    res_override = resume_trial(
+        ResumeRequest(trial_id=tid, ci_argv_override=("pytest", "-v")), deps
+    )
+    assert res_override.state is not None and res_override.state.plan is not None
+    assert res_override.state.budget.reviews_started == 3
+    dig = validate_plan(
+        res_override.state.plan, tmp_path, "implement something", ws.base_sha
+    )
+
+    # Approving halts with budget_exhausted instead of bypassing limits
+    res_blocked = resume_trial(ResumeRequest(trial_id=tid, approve_plan=dig), deps)
+    assert res_blocked.effective_phase == TrialPhase.NEEDS_ATTENTION
+    assert res_blocked.reason == "budget_exhausted"

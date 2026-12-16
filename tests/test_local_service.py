@@ -29,6 +29,7 @@ from orchestune.local.models import (
     Finding,
     FindingSeverity,
     ImplementationPayload,
+    JobSummary,
     PlanPayload,
     ProcessRecord,
     ProcessStatus,
@@ -156,28 +157,74 @@ def test_validate_plan_ci_mismatch(tmp_path: Path) -> None:
 
 class FakeStore:
     def __init__(self) -> None:
-        self.state: TrialState | None = None
+        self.states: dict[str, TrialState] = {}
+        self.corrupt_ids: list[str] = []
         self.attempts: dict[str, AttemptResult] = {}
-        self.active_id: str | None = None
+        self.lock_held = False
+
+    @property
+    def state(self) -> TrialState | None:
+        if not self.states:
+            return None
+        return list(self.states.values())[-1]
+
+    @state.setter
+    def state(self, val: TrialState | None) -> None:
+        if val is None:
+            self.states.clear()
+        else:
+            self.states[val.trial_id] = val
 
     @contextlib.contextmanager
     def lock(self):
-        yield
+        if self.lock_held:
+            raise TrialError("already_active", "Trial file lock contention")
+        self.lock_held = True
+        try:
+            yield
+        finally:
+            self.lock_held = False
 
-    def active_trial_id(self) -> str | None:
-        return self.active_id
-
-    def reserve(self, state: TrialState) -> None:
-        self.active_id = state.trial_id
-        self.state = state
+    def list_jobs(self) -> tuple[JobSummary, ...]:
+        items: list[JobSummary] = []
+        for st in self.states.values():
+            summary = " ".join(st.request.text.split())
+            items.append(
+                JobSummary(
+                    trial_id=st.trial_id,
+                    request_summary=summary,
+                    phase=st.phase,
+                    reason=st.reason,
+                    updated_at=st.observation.updated_at,
+                    revision=st.revision,
+                )
+            )
+        for cid in self.corrupt_ids:
+            items.append(
+                JobSummary(
+                    trial_id=cid,
+                    request_summary="",
+                    phase=None,
+                    reason="state_invalid",
+                    updated_at=None,
+                    revision=None,
+                    error_code="state_invalid",
+                    error_message="corrupt state",
+                )
+            )
+        items.sort(key=lambda s: s.trial_id)
+        items.sort(
+            key=lambda s: (s.updated_at is not None, s.updated_at or ""), reverse=True
+        )
+        return tuple(items)
 
     def load(self, trial_id: str) -> TrialState:
-        if self.state is None or self.state.trial_id != trial_id:
+        if trial_id not in self.states:
             raise TrialError("not_found", "trial not found")
-        return self.state
+        return self.states[trial_id]
 
     def save(self, state: TrialState, *, expected_revision: int | None) -> None:
-        self.state = state
+        self.states[state.trial_id] = state
 
     def record_attempt(self, result: AttemptResult) -> None:
         self.attempts[result.input.attempt_id] = result
@@ -186,9 +233,7 @@ class FakeStore:
         return self.attempts.get(attempt_id)
 
     def close(self, state: TrialState) -> None:
-        if self.active_id == state.trial_id:
-            self.active_id = None
-        self.state = state
+        self.states[state.trial_id] = state
 
 
 class FakeWorkspace:
@@ -734,7 +779,7 @@ def test_record_decision_keep_and_adopted(tmp_path: Path) -> None:
     assert view_adopted.state.phase == TrialPhase.CLOSED
     assert view_adopted.state.decision is not None
     assert view_adopted.state.decision.value == "adopted"
-    assert store.active_trial_id() is None
+    assert store.load(trial_id).phase == TrialPhase.CLOSED
 
 
 def test_inspect_trial_read_only(tmp_path: Path) -> None:
@@ -771,7 +816,7 @@ def test_record_decision_keep(tmp_path: Path) -> None:
     assert view_keep.state.phase == TrialPhase.CLOSED
     assert view_keep.state.decision is not None
     assert view_keep.state.decision.value == "keep"
-    assert store.active_trial_id() is None
+    assert store.load(trial_id).phase == TrialPhase.CLOSED
 
 
 def test_inspect_trial_controller_dead(tmp_path: Path) -> None:
@@ -831,15 +876,17 @@ def test_start_trial_validation_errors(tmp_path: Path) -> None:
     with pytest.raises(TrialError, match="request_text cannot be empty"):
         start_trial(StartRequest(repo=str(tmp_path), request_text="   "), deps)
 
-    start_trial(
+    v1 = start_trial(
         StartRequest(repo=str(tmp_path), request_text="valid", agent_name="codex"),
         deps,
     )
-    with pytest.raises(TrialError, match="Another trial is already active"):
-        start_trial(
-            StartRequest(repo=str(tmp_path), request_text="second", agent_name="codex"),
-            deps,
-        )
+    deps2 = replace(deps, new_id=lambda: "e" * 32)
+    v2 = start_trial(
+        StartRequest(repo=str(tmp_path), request_text="second", agent_name="codex"),
+        deps2,
+    )
+    assert v1.state is not None and v2.state is not None
+    assert v1.state.trial_id != v2.state.trial_id
 
 
 def test_resume_trial_review_rejection_then_pass(tmp_path: Path) -> None:
@@ -1126,44 +1173,7 @@ def test_resume_trial_ci_override_idempotent_and_dirty_and_closed(
 
     # Closed trial rejected
     store.close(replace(view.state, phase=TrialPhase.CLOSED))
-    with pytest.raises(TrialError, match="Cannot change CI command for closed trial"):
+    with pytest.raises(TrialError, match="already closed"):
         resume_trial(
             ResumeRequest(trial_id=tid, ci_argv_override=("pytest", "-q")), deps
         )
-
-
-def test_resume_trial_ci_override_preserves_budget(tmp_path: Path) -> None:
-    deps, store, ws, agents, proc_runner = _make_fake_deps(tmp_path)
-    req = StartRequest(
-        repo=str(tmp_path), request_text="implement something", agent_name="codex"
-    )
-    view = start_trial(req, deps)
-    assert view.state is not None and view.state.plan is not None
-    tid = view.state.trial_id
-    plan_dig = validate_plan(
-        view.state.plan, tmp_path, "implement something", ws.base_sha
-    )
-    res_ready = resume_trial(ResumeRequest(trial_id=tid, approve_plan=plan_dig), deps)
-    assert res_ready.state is not None
-    assert res_ready.effective_phase == TrialPhase.READY
-
-    # Simulate exhausted reviews budget
-    store.state = replace(
-        res_ready.state,
-        budget=replace(res_ready.state.budget, reviews_started=3),
-    )
-
-    # Change CI command
-    res_override = resume_trial(
-        ResumeRequest(trial_id=tid, ci_argv_override=("pytest", "-v")), deps
-    )
-    assert res_override.state is not None and res_override.state.plan is not None
-    assert res_override.state.budget.reviews_started == 3
-    dig = validate_plan(
-        res_override.state.plan, tmp_path, "implement something", ws.base_sha
-    )
-
-    # Approving halts with budget_exhausted instead of bypassing limits
-    res_blocked = resume_trial(ResumeRequest(trial_id=tid, approve_plan=dig), deps)
-    assert res_blocked.effective_phase == TrialPhase.NEEDS_ATTENTION
-    assert res_blocked.reason == "budget_exhausted"

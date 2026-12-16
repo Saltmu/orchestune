@@ -34,42 +34,52 @@ from orchestune.local.models import (
 from orchestune.local.state import LocalTrialStore
 
 
-def _sample_repo() -> RepositoryIdentity:
+def _sample_repo(
+    common_dir: str | Path = "/repo/.git",
+    primary_root: str | Path = "/repo",
+) -> RepositoryIdentity:
     return RepositoryIdentity(
-        source_root="/repo",
-        primary_root="/repo",
-        common_dir="/repo/.git",
+        source_root=str(primary_root),
+        primary_root=str(primary_root),
+        common_dir=str(common_dir),
         base_ref="refs/heads/main",
         base_sha="0" * 40,
     )
 
 
-def _sample_workspace(trial_id: str) -> WorkspaceIdentity:
+def _sample_workspace(
+    trial_id: str, primary_root: str | Path = "/repo"
+) -> WorkspaceIdentity:
     return WorkspaceIdentity(
-        implementation_path=f"/repo/.orchestune/local/worktrees/{trial_id}/impl",
-        review_path=f"/repo/.orchestune/local/worktrees/{trial_id}/review",
+        implementation_path=f"{primary_root}/.orchestune/local/worktrees/{trial_id}/impl",
+        review_path=f"{primary_root}/.orchestune/local/worktrees/{trial_id}/review",
         branch=f"orchestune/local/{trial_id}",
     )
 
 
-def _sample_state(
+def _sample_state(  # noqa: PLR0913
     trial_id: str = "a" * 32,
     *,
     phase: TrialPhase = TrialPhase.PREPARING,
     checkpoint: Checkpoint = Checkpoint.PREPARE,
     revision: int = 0,
+    reason: str | None = None,
+    updated_at: str = "2026-11-07T12:00:00Z",
+    request_text: str = "Implement feature",
     pending_attempt: AttemptInput | None = None,
     decision: Decision | None = None,
+    common_dir: str | Path = "/repo/.git",
+    primary_root: str | Path = "/repo",
 ) -> TrialState:
     from orchestune.local.models import AgentInfo
 
     return TrialState(
         schema_version=1,
         trial_id=trial_id,
-        repository=_sample_repo(),
-        workspace=_sample_workspace(trial_id),
+        repository=_sample_repo(common_dir=common_dir, primary_root=primary_root),
+        workspace=_sample_workspace(trial_id, primary_root=primary_root),
         request=RequestSnapshot(
-            text="Implement feature",
+            text=request_text,
             digest="d" * 64,
             ci_argv_override=None,
         ),
@@ -88,7 +98,7 @@ def _sample_state(
         approved_index_digest=None,
         phase=phase,
         checkpoint=checkpoint,
-        reason=None,
+        reason=reason,
         revision=revision,
         budget=Budget(plan_revision=0, cycles_started=0, reviews_started=0),
         head_sha="0" * 40,
@@ -103,7 +113,7 @@ def _sample_state(
         controller=None,
         observation=Observation(
             started_at="2026-11-07T12:00:00Z",
-            updated_at="2026-11-07T12:00:00Z",
+            updated_at=updated_at,
             elapsed_seconds=0.0,
         ),
         decision=decision,
@@ -165,10 +175,6 @@ def test_writer_methods_require_lock(tmp_path: Path) -> None:
     state = _sample_state()
 
     with pytest.raises(TrialError) as exc:
-        store.reserve(state)
-    assert exc.value.code == "already_active"
-
-    with pytest.raises(TrialError) as exc:
         store.save(state, expected_revision=None)
     assert exc.value.code == "already_active"
 
@@ -212,43 +218,6 @@ def test_multiprocess_lock_contention(tmp_path: Path) -> None:
         assert res == "already_active"
 
 
-def test_reserve_and_load_seed_when_state_unwritten(tmp_path: Path) -> None:
-    store = LocalTrialStore(
-        common_dir=tmp_path / "common", primary_root=tmp_path / "primary"
-    )
-    state = _sample_state("1" * 32)
-
-    assert store.active_trial_id() is None
-
-    with store.lock():
-        store.reserve(state)
-
-    assert store.active_trial_id() == "1" * 32
-
-    # If already active, second reserve fails with already_active
-    with store.lock():
-        with pytest.raises(TrialError) as exc:
-            store.reserve(state)
-        assert exc.value.code == "already_active"
-
-    # Loading before state.json exists returns seed state without side-effects
-    loaded = store.load("1" * 32)
-    assert loaded.trial_id == "1" * 32
-    assert loaded.phase == TrialPhase.PREPARING
-    assert loaded.checkpoint == Checkpoint.PREPARE
-
-
-def test_reserve_rejects_non_preparing_seed(tmp_path: Path) -> None:
-    store = LocalTrialStore(
-        common_dir=tmp_path / "common", primary_root=tmp_path / "primary"
-    )
-    state = _sample_state("1" * 32, phase=TrialPhase.PLANNING)
-    with store.lock():
-        with pytest.raises(TrialError) as exc:
-            store.reserve(state)
-        assert exc.value.code == "invalid_input"
-
-
 def test_save_initial_and_revisions(tmp_path: Path) -> None:
     store = LocalTrialStore(
         common_dir=tmp_path / "common", primary_root=tmp_path / "primary"
@@ -256,7 +225,6 @@ def test_save_initial_and_revisions(tmp_path: Path) -> None:
     s0 = _sample_state("2" * 32, revision=0)
 
     with store.lock():
-        store.reserve(s0)
         store.save(s0, expected_revision=None)
         # Idempotent re-save of same canonical content
         store.save(s0, expected_revision=None)
@@ -303,7 +271,6 @@ def test_record_and_load_attempt(tmp_path: Path) -> None:
     s0 = _sample_state(trial_id, revision=0, pending_attempt=None)
 
     with store.lock():
-        store.reserve(s0)
         store.save(s0, expected_revision=None)
         s1 = _sample_state(trial_id, revision=1, pending_attempt=pending)
         store.save(s1, expected_revision=0)
@@ -330,7 +297,6 @@ def test_close_flow_and_idempotence(tmp_path: Path) -> None:
     s0 = _sample_state(trial_id, revision=0)
 
     with store.lock():
-        store.reserve(s0)
         store.save(s0, expected_revision=None)
 
     closed_state = _sample_state(
@@ -345,7 +311,6 @@ def test_close_flow_and_idempotence(tmp_path: Path) -> None:
 
     with store.lock():
         store.close(closed_state)
-        assert store.active_trial_id() is None
         # Idempotent re-close
         store.close(closed_state)
 
@@ -354,20 +319,205 @@ def test_close_flow_and_idempotence(tmp_path: Path) -> None:
     assert loaded.phase == TrialPhase.CLOSED
 
 
-def test_corrupted_pointer_raises_state_invalid(tmp_path: Path) -> None:
+def test_multiple_jobs_isolated_and_collision_rejected(tmp_path: Path) -> None:
+    common = tmp_path / "common"
+    primary = tmp_path / "primary"
+    store = LocalTrialStore(common_dir=common, primary_root=primary)
+    id_a = "a" * 32
+    id_b = "b" * 32
+    s_a = _sample_state(
+        id_a,
+        phase=TrialPhase.PLANNED,
+        checkpoint=Checkpoint.AWAIT_APPROVAL,
+        revision=0,
+        common_dir=common,
+        primary_root=primary,
+    )
+    s_b = _sample_state(
+        id_b,
+        phase=TrialPhase.PREPARING,
+        checkpoint=Checkpoint.PREPARE,
+        revision=0,
+        common_dir=common,
+        primary_root=primary,
+    )
+
+    with store.lock():
+        store.save(s_a, expected_revision=None)
+        store.save(s_b, expected_revision=None)
+
+        # Colliding initial save with different content must not overwrite
+        s_a_collide = _sample_state(
+            id_a,
+            request_text="Different request",
+            revision=0,
+            common_dir=common,
+            primary_root=primary,
+        )
+        with pytest.raises(TrialError) as exc:
+            store.save(s_a_collide, expected_revision=None)
+        assert exc.value.code == "stale_revision"
+
+        # Close B without affecting A
+        s_b_closed = _sample_state(
+            id_b,
+            phase=TrialPhase.CLOSED,
+            checkpoint=Checkpoint.CLOSED,
+            revision=1,
+            decision=Decision(
+                value=DecisionValue.KEEP, recorded_at="2026-11-07T12:05:00Z"
+            ),
+            common_dir=common,
+            primary_root=primary,
+        )
+        store.close(s_b_closed)
+
+    assert store.load(id_a).phase == TrialPhase.PLANNED
+    assert store.load(id_a).request.text == "Implement feature"
+    assert store.load(id_b).phase == TrialPhase.CLOSED
+
+
+def test_list_jobs_empty_ordering_and_summaries(tmp_path: Path) -> None:
     common = tmp_path / "common"
     primary = tmp_path / "primary"
     store = LocalTrialStore(common_dir=common, primary_root=primary)
 
-    assert store.lock_path == common / "orchestune" / "local.lock"
-    assert store.pointer_file == common / "orchestune" / "local-active.json"
-    active_file = common / "orchestune" / "local-active.json"
-    active_file.parent.mkdir(parents=True, exist_ok=True)
-    active_file.write_text("corrupted json", encoding="utf-8")
+    assert store.list_jobs() == ()
 
-    with pytest.raises(TrialError) as exc:
-        store.active_trial_id()
-    assert exc.value.code == "state_invalid"
+    # Legacy pointer file in common_dir is ignored
+    legacy_pointer = common / "orchestune" / "local-active.json"
+    legacy_pointer.parent.mkdir(parents=True, exist_ok=True)
+    legacy_pointer.write_text("corrupted", encoding="utf-8")
+    assert store.list_jobs() == ()
+
+    id_1 = "1" * 32
+    id_2 = "2" * 32
+    id_3 = "3" * 32
+    with store.lock():
+        store.save(
+            _sample_state(
+                id_3,
+                phase=TrialPhase.PLANNED,
+                reason="approval_required",
+                updated_at="2026-11-07T10:00:00Z",
+                request_text="First   job\nwith   newlines",
+                common_dir=common,
+                primary_root=primary,
+            ),
+            expected_revision=None,
+        )
+        store.save(
+            _sample_state(
+                id_2,
+                phase=TrialPhase.READY,
+                updated_at="2026-11-07T12:00:00Z",
+                request_text="Second job",
+                common_dir=common,
+                primary_root=primary,
+            ),
+            expected_revision=None,
+        )
+        store.save(
+            _sample_state(
+                id_1,
+                phase=TrialPhase.CLOSED,
+                updated_at="2026-11-07T12:00:00Z",
+                request_text="Third job same timestamp",
+                common_dir=common,
+                primary_root=primary,
+            ),
+            expected_revision=None,
+        )
+
+    jobs = store.list_jobs()
+    assert [j.trial_id for j in jobs] == [id_1, id_2, id_3]
+    assert jobs[0].phase == TrialPhase.CLOSED
+    assert jobs[0].revision == 0
+    assert jobs[0].error_code is None
+    assert jobs[2].request_summary == "First job with newlines"
+    assert jobs[2].reason == "approval_required"
+
+
+def test_list_jobs_validates_corruption_id_repo_and_symlinks(tmp_path: Path) -> None:
+    common = tmp_path / "common"
+    primary = tmp_path / "primary"
+    store = LocalTrialStore(common_dir=common, primary_root=primary)
+
+    valid_id = "1" * 32
+    corrupt_id = "2" * 32
+    id_mismatch = "3" * 32
+    repo_mismatch = "4" * 32
+    symlink_id = "5" * 32
+
+    with store.lock():
+        store.save(
+            _sample_state(
+                valid_id,
+                phase=TrialPhase.PLANNED,
+                common_dir=common,
+                primary_root=primary,
+            ),
+            expected_revision=None,
+        )
+        # Mismatched repository identity
+        store.save(
+            _sample_state(
+                repo_mismatch,
+                phase=TrialPhase.PLANNED,
+                common_dir=tmp_path / "other_common",
+                primary_root=tmp_path / "other_primary",
+            ),
+            expected_revision=None,
+        )
+
+    jobs_dir = primary / ".orchestune" / "local" / "jobs"
+    # Non-32-hex directory ignored
+    (jobs_dir / "not-a-hex-id").mkdir(parents=True, exist_ok=True)
+    # Corrupt JSON
+    (jobs_dir / corrupt_id).mkdir(parents=True, exist_ok=True)
+    (jobs_dir / corrupt_id / "state.json").write_text("{bad json", encoding="utf-8")
+    # Saved trial_id != directory name
+    (jobs_dir / id_mismatch).mkdir(parents=True, exist_ok=True)
+    from orchestune.local.contracts import encode_state
+
+    (jobs_dir / id_mismatch / "state.json").write_text(
+        json.dumps(
+            encode_state(
+                _sample_state(
+                    "f" * 32,
+                    common_dir=common,
+                    primary_root=primary,
+                )
+            )
+        ),
+        encoding="utf-8",
+    )
+    # Symlinked state.json
+    outside = tmp_path / "outside.json"
+    outside.write_text(
+        json.dumps(
+            encode_state(
+                _sample_state(symlink_id, common_dir=common, primary_root=primary)
+            )
+        ),
+        encoding="utf-8",
+    )
+    (jobs_dir / symlink_id).mkdir(parents=True, exist_ok=True)
+    (jobs_dir / symlink_id / "state.json").symlink_to(outside)
+
+    jobs = store.list_jobs()
+    by_id = {j.trial_id: j for j in jobs}
+    assert set(by_id.keys()) == {
+        valid_id,
+        corrupt_id,
+        id_mismatch,
+        repo_mismatch,
+        symlink_id,
+    }
+    assert by_id[valid_id].error_code is None
+    for bad_id in (corrupt_id, id_mismatch, repo_mismatch, symlink_id):
+        assert by_id[bad_id].error_code == "state_invalid"
+        assert by_id[bad_id].reason == "state_invalid"
 
 
 def test_path_traversal_rejection(tmp_path: Path) -> None:
@@ -385,17 +535,6 @@ def test_schema_unsupported_and_corrupted_files(tmp_path: Path) -> None:
     primary = tmp_path / "primary"
     store = LocalTrialStore(common_dir=common, primary_root=primary)
     trial_id = "7" * 32
-
-    # Pointer with unsupported schema_version 2
-    pointer_file = common / "orchestune" / "local-active.json"
-    pointer_file.parent.mkdir(parents=True, exist_ok=True)
-    pointer_file.write_text(
-        json.dumps({"schema_version": 2, "trial_id": trial_id, "seed": {}}),
-        encoding="utf-8",
-    )
-    with pytest.raises(TrialError) as exc:
-        store.active_trial_id()
-    assert exc.value.code == "schema_unsupported"
 
     # Corrupted state.json
     state_file = primary / ".orchestune" / "local" / "jobs" / trial_id / "state.json"
@@ -436,7 +575,6 @@ def test_attempt_mismatch_and_differing_content(tmp_path: Path) -> None:
     )
     s0 = _sample_state(trial_id, revision=0)
     with store.lock():
-        store.reserve(s0)
         store.save(s0, expected_revision=None)
         s1 = _sample_state(trial_id, revision=1, pending_attempt=pending)
         store.save(s1, expected_revision=0)
@@ -453,7 +591,6 @@ def test_attempt_mismatch_and_differing_content(tmp_path: Path) -> None:
 
         # Overwrite attempt with different content raises state_invalid
         diff_res = _sample_attempt(trial_id, att_1)
-        # Modify ended_at to change content
         object.__setattr__(diff_res, "ended_at", "2026-11-07T12:30:00Z")
         with pytest.raises(TrialError) as exc:
             store.record_attempt(diff_res)
@@ -479,17 +616,8 @@ def test_save_error_branches(tmp_path: Path) -> None:
         common_dir=tmp_path / "common", primary_root=tmp_path / "primary"
     )
     t1 = "1" * 32
-    t2 = "2" * 32
     s0 = _sample_state(t1, revision=0)
     with store.lock():
-        store.reserve(s0)
-
-        # Save with trial_id mismatching active pointer
-        s_mismatch = _sample_state(t2, revision=0)
-        with pytest.raises(TrialError) as exc:
-            store.save(s_mismatch, expected_revision=None)
-        assert exc.value.code == "state_invalid"
-
         # Save initial with revision != 0
         s_bad_rev = _sample_state(t1, revision=1)
         with pytest.raises(TrialError) as exc:
@@ -519,7 +647,20 @@ def test_close_error_branches(tmp_path: Path) -> None:
     t1 = "3" * 32
     s0 = _sample_state(t1, revision=0)
     with store.lock():
-        store.reserve(s0)
+        # Closing non-existent job raises not_found
+        missing_close = _sample_state(
+            t1,
+            phase=TrialPhase.CLOSED,
+            checkpoint=Checkpoint.CLOSED,
+            revision=1,
+            decision=Decision(
+                value=DecisionValue.ADOPTED, recorded_at="2026-11-07T12:00:00Z"
+            ),
+        )
+        with pytest.raises(TrialError) as exc:
+            store.close(missing_close)
+        assert exc.value.code == "not_found"
+
         store.save(s0, expected_revision=None)
 
         # Close with missing decision raises invalid_input
@@ -547,28 +688,3 @@ def test_close_error_branches(tmp_path: Path) -> None:
         with pytest.raises(TrialError) as exc:
             store.close(bad_rev_close)
         assert exc.value.code == "stale_revision"
-
-
-def test_close_pointer_mismatch(tmp_path: Path) -> None:
-    common = tmp_path / "common"
-    primary = tmp_path / "primary"
-    store = LocalTrialStore(common_dir=common, primary_root=primary)
-    t1 = "4" * 32
-    t2 = "5" * 32
-    s0 = _sample_state(t1, revision=0)
-    with store.lock():
-        store.reserve(s0)
-
-        # Try to close t2 while t1 is active
-        close_t2 = _sample_state(
-            t2,
-            phase=TrialPhase.CLOSED,
-            checkpoint=Checkpoint.CLOSED,
-            revision=1,
-            decision=Decision(
-                value=DecisionValue.ADOPTED, recorded_at="2026-11-07T12:00:00Z"
-            ),
-        )
-        with pytest.raises(TrialError) as exc:
-            store.close(close_t2)
-        assert exc.value.code == "identity_mismatch"

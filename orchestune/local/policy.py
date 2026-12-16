@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from typing import Any
+
 from orchestune.local.contracts import (
     TrialError,
     canonical_digest,
@@ -9,20 +12,29 @@ from orchestune.local.contracts import (
     trial_error_with_dirty,
 )
 from orchestune.local.models import (
+    SCHEMA_VERSION,
+    AgentInfo,
     AttemptKind,
     AttemptResult,
+    Budget,
     Checkpoint,
+    ControllerInfo,
     DirtyWorkspace,
     DisciplineStatus,
     Evidence,
     ImplementationPayload,
+    JobSummary,
+    Observation,
     ProcessRecord,
     ProcessStatus,
+    RepositoryIdentity,
+    RequestSnapshot,
     ReviewPayload,
     ReviewVerdict,
     TrialPhase,
     TrialPlan,
     TrialState,
+    WorkspaceIdentity,
     WorkspaceSnapshot,
     WorktreeKind,
 )
@@ -366,3 +378,115 @@ def resolve_resume_needs_attention(
             else (TrialPhase.REVIEWING, chk)
         )
     return None
+
+
+_HEX_ID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+_EMPTY_STATE_FIELDS: dict[str, Any] = {
+    **{
+        k: None
+        for k in (
+            "plan approved_plan_digest approved_worktree_digest "
+            "approved_index_digest reason pending_attempt pending_git "
+            "ci_evidence review_evidence decision"
+        ).split()
+    },
+    **{k: () for k in ("attempt_ids", "findings", "responses", "stop_confirmations")},
+}
+
+
+def resolve_job_id_from_summaries(
+    raw_id: str | None,
+    jobs: tuple[JobSummary, ...],
+    *,
+    include_closed: bool,
+) -> str:
+    """Resolve an explicit or omitted trial ID from job summaries."""
+    if raw_id is not None:
+        if not _HEX_ID_RE.fullmatch(raw_id):
+            raise TrialError(
+                "invalid_input", "trial_id must be a 32-character hex string"
+            )
+        return raw_id.lower()
+    corrupt = [j for j in jobs if j.error_code is not None]
+    if corrupt:
+        err = corrupt[0]
+        raise TrialError(
+            err.error_code or "state_invalid",
+            err.error_message or f"Corrupt state for trial {err.trial_id}",
+        )
+    candidates = (
+        jobs if include_closed else [j for j in jobs if j.phase != TrialPhase.CLOSED]
+    )
+    if not candidates:
+        raise TrialError("not_found", "No matching local trial found")
+    if len(candidates) > 1:
+        raise TrialError(
+            "invalid_input",
+            f"Multiple local trials found ({len(candidates)}); specify trial_id",
+        )
+    return candidates[0].trial_id
+
+
+def make_interrupted_process_record(
+    *, timeout_seconds: float = 0.0, detail: str = "stopped confirmed via confirmation"
+) -> ProcessRecord:
+    """Create a ProcessRecord representing an interrupted or stop-confirmed run."""
+    return ProcessRecord(
+        outcome=ProcessStatus.INTERRUPTED,
+        returncode=None,
+        stop_confirmed=False,
+        elapsed_seconds=0.0,
+        timeout_seconds=timeout_seconds,
+        stdout_tail="",
+        stderr_tail="",
+        detail=detail,
+    )
+
+
+def process_record_from_managed(result: Any) -> ProcessRecord:
+    """Convert a ManagedProcessResult into a ProcessRecord."""
+    val = result.outcome.value
+    out = (
+        ProcessStatus(val)
+        if val in ProcessStatus._value2member_map_
+        else ProcessStatus.NONZERO_EXIT
+    )
+    return ProcessRecord(
+        outcome=out,
+        returncode=result.returncode,
+        stop_confirmed=result.stop_confirmed,
+        elapsed_seconds=result.elapsed_seconds,
+        timeout_seconds=result.timeout_seconds,
+        stdout_tail=result.stdout_tail,
+        stderr_tail=result.stderr_tail,
+        detail="",
+    )
+
+
+def build_initial_trial_state(
+    *,
+    trial_id: str,
+    repo_ident: RepositoryIdentity,
+    ws_ident: WorkspaceIdentity,
+    req_snap: RequestSnapshot,
+    agent: AgentInfo,
+    ctrl: ControllerInfo,
+    now: str,
+) -> TrialState:
+    """Construct initial TrialState for a newly started trial."""
+    return TrialState(
+        **_EMPTY_STATE_FIELDS,
+        schema_version=SCHEMA_VERSION,
+        trial_id=trial_id,
+        repository=repo_ident,
+        workspace=ws_ident,
+        request=req_snap,
+        agent=agent,
+        phase=TrialPhase.PREPARING,
+        checkpoint=Checkpoint.PREPARE,
+        revision=0,
+        budget=Budget(plan_revision=0, cycles_started=0, reviews_started=0),
+        head_sha=repo_ident.base_sha,
+        controller=ctrl,
+        observation=Observation(started_at=now, updated_at=now, elapsed_seconds=0.0),
+    )

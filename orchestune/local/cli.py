@@ -35,6 +35,7 @@ from orchestune.local.service import (
     inspect_trial,
     make_dependencies,
     record_decision,
+    resolve_job_id,
     resume_trial,
     start_trial,
 )
@@ -116,13 +117,10 @@ def _resolve_request_text(args: argparse.Namespace, is_interactive: bool) -> str
     return _read_request_interactive()
 
 
-def _resolve_trial_id(raw_id: str | None, deps: TrialDependencies) -> str:
-    if raw_id is not None:
-        return _validate_hex_id("trial_id", raw_id)
-    active = deps.store.active_trial_id()
-    if active is None:
-        raise TrialError("not_found", "No active trial found")
-    return _validate_hex_id("trial_id", active)
+def _resolve_trial_id(
+    raw_id: str | None, deps: TrialDependencies, *, include_closed: bool
+) -> str:
+    return resolve_job_id(raw_id, deps, include_closed=include_closed)
 
 
 def _parse_ci_override(ci_str: str | None) -> tuple[str, ...] | None:
@@ -482,7 +480,7 @@ def _cmd_resume(args: argparse.Namespace, is_interactive: bool) -> int:
 
     repo = os.path.abspath(args.repo) if args.repo else os.getcwd()
     deps = make_dependencies(repo)
-    trial_id = _resolve_trial_id(args.id, deps)
+    trial_id = _resolve_trial_id(args.id, deps, include_closed=False)
     res_req = ResumeRequest(
         trial_id=trial_id,
         approve_plan=approve_dig,
@@ -502,7 +500,7 @@ def _cmd_resume(args: argparse.Namespace, is_interactive: bool) -> int:
 def _cmd_status(args: argparse.Namespace) -> int:
     repo = os.path.abspath(args.repo) if args.repo else os.getcwd()
     deps = make_dependencies(repo)
-    trial_id = _resolve_trial_id(args.id, deps)
+    trial_id = _resolve_trial_id(args.id, deps, include_closed=True)
 
     view = inspect_trial(trial_id, deps)
     if view.state is None:
@@ -517,7 +515,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
 def _cmd_result(args: argparse.Namespace) -> int:
     repo = os.path.abspath(args.repo) if args.repo else os.getcwd()
     deps = make_dependencies(repo)
-    trial_id = _resolve_trial_id(args.id, deps)
+    trial_id = _resolve_trial_id(args.id, deps, include_closed=True)
 
     if args.decision is not None:
         view = record_decision(trial_id, args.decision, deps)
