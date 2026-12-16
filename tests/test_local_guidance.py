@@ -493,3 +493,29 @@ def test_agent_failed_guidance_without_attempt_still_guides() -> None:
     assert "agent_failed（不明）" not in text
     assert "次の担当: user" in text
     assert "次の操作: なし" not in text
+
+
+@pytest.mark.parametrize(
+    "stderr_tail",
+    [
+        'api_key="quoted-secret-value"',
+        "token: 'quoted-secret-value'",
+        "--api-key flag-secret-value",
+        "'--api-key=quoted-flag-secret'",
+        "'--api-key', 'pair-secret-value'",
+    ],
+)
+def test_agent_failed_guidance_masks_quoted_and_flag_secrets(
+    stderr_tail: str,
+) -> None:
+    state = replace(
+        _dummy_state("a" * 32, TrialPhase.NEEDS_ATTENTION), reason="agent_failed"
+    )
+    view = replace(
+        _dummy_view(state, reason="agent_failed"),
+        attempts=(_failed_attempt(stderr_tail),),
+    )
+    text = _text(view)
+    assert "secret-value" not in text
+    assert "flag-secret" not in text
+    assert "[REDACTED]" in text

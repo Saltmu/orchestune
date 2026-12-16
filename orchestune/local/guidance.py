@@ -395,6 +395,37 @@ _SECRET_PATTERNS = (
         ),
         r"\1\2[REDACTED]",
     ),
+    (
+        re.compile(
+            r"(?i)(--?(?:token|password|passwd|secret|api-key|auth-token|"
+            r"access-token|refresh-token|private-key))(\s*=\s*|\s+)"
+            r"([^\s'\"]+|'[^']*'|\"[^\"]*\")"
+        ),
+        r"\1\2[REDACTED]",
+    ),
+    (
+        re.compile(
+            r"(?i)(['\"])(--?(?:token|password|passwd|secret|api-key|auth-token|"
+            r"access-token|refresh-token|private-key)=)([^'\"]*)\1"
+        ),
+        r"\1\2[REDACTED]\1",
+    ),
+    (
+        re.compile(
+            r"(?i)(['\"]--?(?:token|password|passwd|secret|api-key|auth-token|"
+            r"access-token|refresh-token|private-key)['\"]\s*,\s*)(['\"])"
+            r"([^'\"]+)\2"
+        ),
+        r"\1\2[REDACTED]\2",
+    ),
+    (
+        re.compile(
+            r"(?i)\b(token|api[_-]?key|secret|password|passwd|auth[_-]?token|"
+            r"access[_-]?token|refresh[_-]?token|private[_-]?key)\s*([=:])\s*"
+            r"(['\"])([^\r\n]*?)\3"
+        ),
+        r"\1\2\3[REDACTED]\3",
+    ),
 )
 
 
