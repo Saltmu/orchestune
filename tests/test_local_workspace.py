@@ -247,9 +247,10 @@ def test_ensure_storage_ignored_and_prepare(tmp_path: Path) -> None:
 
     trial_id = "1" * 32
     paths = ws_impl.paths(repo_id, trial_id)
-    assert f"{trial_id}/impl" in paths.implementation_path
-    assert f"{trial_id}/review" in paths.review_path
-    assert ".orchestune/local/worktrees" in paths.implementation_path.replace("\\", "/")
+    impl_norm = paths.implementation_path.replace("\\", "/")
+    review_norm = paths.review_path.replace("\\", "/")
+    assert f".orchestune/local/worktrees/{trial_id}/impl" in impl_norm
+    assert f".orchestune/local/worktrees/{trial_id}/review" in review_norm
     assert f"orchestune/local/{trial_id}" == paths.branch
 
     # prepare worktree
