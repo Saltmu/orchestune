@@ -1114,14 +1114,20 @@ def _install_github_guard(
     return env, gh_log, push_log
 
 
-def _run_tty_cli(args: list[str], env: dict[str, str], cwd: Path) -> tuple[int, str]:
-    """Run `orchestune local <args>` on a PTY without interactive prompts."""
+def _run_pty_session(
+    args: list[str],
+    env: dict[str, str],
+    cwd: Path,
+    prompt_reply: tuple[str, bytes] | None = None,
+    timeout: float = 120.0,
+) -> tuple[int, str]:
+    """Run `orchestune local <args>` on a PTY until process exit or overall deadline."""
     import pty
     import select
+    import time
 
     master_fd, slave_fd = pty.openpty()
-    cli_env = dict(env)
-    cli_env["PYTHONIOENCODING"] = "utf-8"
+    cli_env = dict(env, PYTHONIOENCODING="utf-8")
     proc = subprocess.Popen(
         [sys.executable, "-m", "orchestune.cli", "local", *args],
         stdin=slave_fd,
@@ -1133,75 +1139,52 @@ def _run_tty_cli(args: list[str], env: dict[str, str], cwd: Path) -> tuple[int, 
     )
     os.close(slave_fd)
     chunks: list[bytes] = []
+    sent_reply = False
+    deadline = time.monotonic() + timeout
     try:
         while True:
-            rlist, _, _ = select.select([master_fd], [], [], 30.0)
-            if not rlist:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                proc.kill()
+                proc.wait(timeout=5)
+                raise TimeoutError(f"PTY command timed out after {timeout}s: {args}")
+            rlist, _, _ = select.select([master_fd], [], [], min(0.25, remaining))
+            if rlist:
+                try:
+                    data = os.read(master_fd, 4096)
+                except OSError:
+                    break
+                if not data:
+                    break
+                chunks.append(data)
+                if prompt_reply and not sent_reply:
+                    if prompt_reply[0] in b"".join(chunks).decode(
+                        "utf-8", errors="replace"
+                    ):
+                        os.write(master_fd, prompt_reply[1])
+                        sent_reply = True
+            elif proc.poll() is not None:
                 break
-            try:
-                data = os.read(master_fd, 4096)
-            except OSError:
-                break
-            if not data:
-                break
-            chunks.append(data)
     finally:
         os.close(master_fd)
-    return proc.wait(timeout=30), b"".join(chunks).decode("utf-8", errors="replace")
+    return proc.wait(timeout=10), b"".join(chunks).decode("utf-8", errors="replace")
+
+
+def _run_tty_cli(args: list[str], env: dict[str, str], cwd: Path) -> tuple[int, str]:
+    """Run `orchestune local <args>` on a PTY without interactive prompts."""
+    return _run_pty_session(args, env, cwd)
 
 
 def _run_tty_start_and_approve(
     repo: Path, env: dict[str, str], request_text: str
 ) -> tuple[int, str]:
     """Run `orchestune local start` on a PTY and confirm plan with `y`."""
-    import pty
-    import select
-
-    master_fd, slave_fd = pty.openpty()
-    cli_env = dict(env)
-    cli_env["PYTHONIOENCODING"] = "utf-8"
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "orchestune.cli",
-            "local",
-            "start",
-            "--request",
-            request_text,
-            "--repo",
-            str(repo),
-        ],
-        stdin=slave_fd,
-        stdout=slave_fd,
-        stderr=slave_fd,
-        cwd=repo,
-        env=cli_env,
-        close_fds=True,
+    return _run_pty_session(
+        ["start", "--request", request_text, "--repo", str(repo)],
+        env,
+        repo,
+        prompt_reply=("この計画で実装しますか？ [y/N]:", b"y\n"),
     )
-    os.close(slave_fd)
-    chunks: list[bytes] = []
-    sent_y = False
-    try:
-        while True:
-            rlist, _, _ = select.select([master_fd], [], [], 30.0)
-            if not rlist:
-                break
-            try:
-                data = os.read(master_fd, 4096)
-            except OSError:
-                break
-            if not data:
-                break
-            chunks.append(data)
-            text = b"".join(chunks).decode("utf-8", errors="replace")
-            if not sent_y and "この計画で実装しますか？ [y/N]:" in text:
-                os.write(master_fd, b"y\n")
-                sent_y = True
-    finally:
-        os.close(master_fd)
-    rc = proc.wait(timeout=30)
-    return rc, b"".join(chunks).decode("utf-8", errors="replace")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX pty required")
