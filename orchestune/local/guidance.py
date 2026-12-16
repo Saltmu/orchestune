@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import re
+
 from orchestune.local.contracts import format_dirty_workspace, state_plan_digest
 from orchestune.local.models import (
+    AttemptResult,
     TrialPhase,
     TrialState,
     TrialView,
@@ -39,6 +42,7 @@ def guidance_from_trial(view: TrialView, repo: str) -> OperatorGuidance:
         or _stop_unconfirmed(view)
         or _dirty(view, repo)
         or _budget(view)
+        or _agent_failed(view, repo)
         or _blocked_reason(view)
         or _approval(view, repo)
         or _ready(view)
@@ -65,6 +69,7 @@ def _guidance(
     progress: ProgressOutlook,
     actions: tuple[GuidanceAction, ...] = (),
     condition: str | None = None,
+    references: tuple[str, ...] = (),
     evidence: EvidenceState = _CURRENT,
     note: str = _NOTE,
 ) -> OperatorGuidance:
@@ -78,7 +83,7 @@ def _guidance(
         progress=progress,
         progress_condition=condition,
         actions=actions,
-        references=(),
+        references=references,
         evidence_state=evidence,
         evidence_note=note,
     )
@@ -183,6 +188,63 @@ def _budget(view: TrialView) -> OperatorGuidance | None:
         owner=NextOwner.USER,
         progress=ProgressOutlook.MANUAL,
     )
+
+
+def _agent_failed(view: TrialView, repo: str) -> OperatorGuidance | None:
+    if view.reason != "agent_failed" or view.state is None:
+        return None
+    attempt = view.attempts[-1] if view.attempts else None
+    explanation = _agent_failed_explanation(attempt)
+    references = (
+        (
+            f".orchestune/local/jobs/{view.state.trial_id}/attempts/"
+            f"{attempt.input.attempt_id}.json",
+        )
+        if attempt is not None
+        else ()
+    )
+    actions = (
+        GuidanceAction(
+            description=(
+                "エージェントの認証・接続（オフライン、回線不調、認証切れ）"
+                "を確認する"
+            ),
+            preconditions=("認証", "接続"),
+            references=references,
+        ),
+        GuidanceAction(
+            description=(
+                "原因を解消したら resume で再試行する。resume が再試行に"
+                "入らない状態（停止確認が未記録など）では、汎用の resume では"
+                "解消しないため、新規に start し直す"
+            ),
+            argv=(
+                ("orchestune", "local", "resume", view.state.trial_id, "--repo", repo)
+                if repo
+                else None
+            ),
+        ),
+    )
+    return _guidance(
+        view,
+        explanation=explanation,
+        owner=NextOwner.USER,
+        progress=ProgressOutlook.MANUAL,
+        actions=actions,
+        references=references,
+    )
+
+
+def _agent_failed_explanation(attempt: AttemptResult | None) -> str:
+    if attempt is None:
+        return "エージェント実行が失敗しました（診断記録が見つかりません）"
+    proc = attempt.process
+    parts = [f"エージェント実行が失敗しました（段階: {attempt.input.kind.value}"]
+    if proc.returncode is not None:
+        parts.append(f"exit code: {proc.returncode}")
+    summary = _truncate(_mask(proc.stderr_tail or proc.detail or ""), 500)
+    head = "、".join(parts) + "）"
+    return f"{head}\n{summary}" if summary else head
 
 
 def _blocked_reason(view: TrialView) -> OperatorGuidance | None:
@@ -314,3 +376,42 @@ def _other(view: TrialView) -> OperatorGuidance:
         owner=NextOwner.ENGINE,
         progress=ProgressOutlook.IN_PROGRESS,
     )
+
+
+_SECRET_PATTERNS = (
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]+\b"), "[REDACTED]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]+\b"), "[REDACTED]"),
+    (re.compile(r"(https?://)[^/\s:@]+:[^/\s@]+@"), r"\1[REDACTED]@"),
+    (
+        re.compile(r"(?i)(\bauthorization\s*[:=]\s*(?:bearer|token|basic)\s+)\S+"),
+        r"\1[REDACTED]",
+    ),
+    (re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._\-+/=]{8,}"), r"\1[REDACTED]"),
+    (
+        re.compile(
+            r"(?i)\b(token|api[_-]?key|secret|password|passwd|auth[_-]?token|"
+            r"access[_-]?token|refresh[_-]?token|private[_-]?key)\s*([=:])\s*"
+            r"([^\s'\"]+)"
+        ),
+        r"\1\2[REDACTED]",
+    ),
+)
+
+
+def _mask(text: str) -> str:
+    """Redact common credentials from diagnostic text shown to the operator.
+
+    Mirrors integrator.failure_diagnostics.mask_secrets; kept local because
+    importing the integrator package from local would create a package cycle.
+    """
+    for pattern, replacement in _SECRET_PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def _truncate(text: str, max_chars: int) -> str:
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(normalized) <= max_chars:
+        return normalized
+    suffix = "... [truncated]"
+    return normalized[: max_chars - len(suffix)] + suffix

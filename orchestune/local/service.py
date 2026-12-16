@@ -289,12 +289,20 @@ def _handle_plan_error(
     state: TrialState,
     err: TrialError,
     deps: TrialDependencies,
+    attempt_id: str | None = None,
 ) -> TrialState:
     pending = state.pending_attempt if err.code == "interrupted" else None
+    attempt_ids = state.attempt_ids
+    if (
+        attempt_id is not None
+        and deps.store.load_attempt(state.trial_id, attempt_id) is not None
+    ):
+        attempt_ids = tuple(dict.fromkeys((*attempt_ids, attempt_id)))
     return _save_state(
         state,
         deps,
         pending_attempt=pending,
+        attempt_ids=attempt_ids,
         phase=TrialPhase.NEEDS_ATTENTION,
         reason=err.code,
         observation=replace(state.observation, updated_at=deps.clock()),
@@ -334,7 +342,7 @@ def _run_plan_stage(
             state, res, deps, preferred_ci, plan_inp.attempt_id
         )
     except TrialError as err:
-        state = _handle_plan_error(state, err, deps)
+        state = _handle_plan_error(state, err, deps, plan_inp.attempt_id)
         if err.code != "worktree_dirty":
             snap_curr = deps.workspace.inspect(state.repository, state.workspace)
     return _make_view(state, deps, snap_curr, candidates)
@@ -798,7 +806,7 @@ def _reconcile_attempt_by_kind(
             validate_attempt(res, state, AttemptKind.PLAN, state.head_sha, None)
         except TrialError as err:
             if err.code == "agent_failed":
-                return _handle_plan_error(state, err, deps)
+                return _handle_plan_error(state, err, deps, aid)
             raise
         return _handle_plan_success(
             state, res, deps, state.request.ci_argv_override, aid
