@@ -223,3 +223,107 @@ def test_external_repo_missing_workflow_stops_without_creating_files(
     assert dec.route == "stop_workflow_missing"
     assert dec.requires_confirmation is True
     assert before == after
+
+
+@pytest.mark.integration
+def test_external_repo_without_remote_routes_local_before_gh_invocation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+
+    from orchestune.routing import cli as routing_cli
+    from orchestune.routing import observe as routing_observe
+
+    repo = tmp_path / "external-no-remote"
+    repo.mkdir(parents=True)
+    subprocess.run(
+        ["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "t@e.com"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "T"], cwd=repo, check=True, capture_output=True
+    )
+    (repo / "README.md").write_text("# local only\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "add", "README.md"], cwd=repo, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True
+    )
+    sub = repo / "src" / "pkg"
+    sub.mkdir(parents=True)
+
+    def _raise_on_gh(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("gh must not be invoked for local routing")
+
+    monkeypatch.setattr(routing_observe, "GitHubForge", _raise_on_gh)
+
+    before = sorted(
+        p.relative_to(repo).as_posix() for p in repo.rglob("*") if ".git" not in p.parts
+    )
+
+    for intent, expected_op in (
+        ("local", "start"),
+        ("local_status", "status"),
+        ("local_result", "result"),
+        ("local_resume", "resume"),
+    ):
+        rc = routing_cli.main(["--intent", intent, "--cwd", str(sub), "--json"])
+        assert rc == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["route"] == "local"
+        assert payload["target"]["checkout_root"] == repo.resolve().as_posix()
+        assert payload["target"]["repo"] is None
+        assert payload["next_action"]["argv"] == ["orchestune", "local", expected_op]
+        assert "trial" not in payload["next_action"]["argv"]
+        assert payload["requires_confirmation"] is False
+
+    # Multiple candidates for local_resume -> waits for selection without auto-filling latest ID
+    rc_multi = routing_cli.main(
+        [
+            "--intent",
+            "local_resume",
+            "--cwd",
+            str(sub),
+            "--candidate",
+            "job-1",
+            "--candidate",
+            "job-2",
+            "--json",
+        ]
+    )
+    assert rc_multi == 0
+    multi_payload = json.loads(capsys.readouterr().out)
+    assert multi_payload["route"] == "clarify_target"
+    assert multi_payload["requires_confirmation"] is True
+    assert multi_payload["next_action"]["argv"] == []
+
+    # Mixed local + GitHub write conflict -> waits for confirmation without executing either
+    rc_conflict = routing_cli.main(
+        [
+            "--intent",
+            "local",
+            "--cwd",
+            str(sub),
+            "--conflict-reason",
+            "local vs GitHub write",
+            "--json",
+        ]
+    )
+    assert rc_conflict == 0
+    conflict_payload = json.loads(capsys.readouterr().out)
+    assert conflict_payload["route"] == "clarify_conflict"
+    assert conflict_payload["requires_confirmation"] is True
+    assert conflict_payload["next_action"]["argv"] == []
+
+    after = sorted(
+        p.relative_to(repo).as_posix() for p in repo.rglob("*") if ".git" not in p.parts
+    )
+    assert before == after

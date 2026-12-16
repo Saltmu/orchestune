@@ -6,7 +6,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-RouteIntent = Literal["status", "refine", "implement", "plan", "resume", "trial"]
+RouteIntent = Literal[
+    "status",
+    "refine",
+    "implement",
+    "plan",
+    "resume",
+    "local",
+    "local_status",
+    "local_resume",
+    "local_result",
+]
 
 VALID_INTENTS: tuple[RouteIntent, ...] = (
     "status",
@@ -14,7 +24,10 @@ VALID_INTENTS: tuple[RouteIntent, ...] = (
     "implement",
     "plan",
     "resume",
-    "trial",
+    "local",
+    "local_status",
+    "local_resume",
+    "local_result",
 )
 
 ClaimState = Literal[

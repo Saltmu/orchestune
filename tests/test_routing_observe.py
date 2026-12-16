@@ -445,3 +445,41 @@ def test_workflow_detection_uses_caller_linked_worktree_not_primary(
     obs = observe_route_state(RouteRequest(intent="plan", cwd=wt))
     assert obs.workflow_status == "custom_complete"
     assert "AGENTS.md" in obs.workflow_targets
+
+
+@pytest.mark.parametrize(
+    "intent",
+    ["local", "local_status", "local_resume", "local_result"],
+)
+def test_local_intents_skip_github_auth_remote_and_issue_lookup(
+    tmp_path: Path,
+    intent: str,
+) -> None:
+    repo = tmp_path / "no-remote-repo"
+    repo.mkdir(parents=True)
+    subprocess.run(
+        ["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True
+    )
+    sub = repo / "nested"
+    sub.mkdir()
+
+    class _FailOnCallForge:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(
+                f"GitHub forge must not be called for {intent}: {name}"
+            )
+
+    before = sorted(
+        p.relative_to(repo).as_posix() for p in repo.rglob("*") if ".git" not in p.parts
+    )
+    obs = observe_route_state(
+        RouteRequest(intent=intent, cwd=sub),  # type: ignore[arg-type]
+        forge=_FailOnCallForge(),
+    )
+    after = sorted(
+        p.relative_to(repo).as_posix() for p in repo.rglob("*") if ".git" not in p.parts
+    )
+    assert obs.repo_error is None
+    assert obs.auth_ok is None
+    assert obs.target.checkout_root == repo.resolve().as_posix()
+    assert before == after

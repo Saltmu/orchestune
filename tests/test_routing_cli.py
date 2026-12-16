@@ -79,6 +79,48 @@ def test_agent_route_human_output_shares_same_decision(
     assert "orchestune status --detail" in out
 
 
+@pytest.mark.parametrize(
+    ("intent", "expected_subcommand"),
+    [
+        ("local", "start"),
+        ("local_status", "status"),
+        ("local_resume", "resume"),
+        ("local_result", "result"),
+    ],
+)
+def test_agent_route_local_intents_emit_local_cli_argv(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    intent: str,
+    expected_subcommand: str,
+) -> None:
+    obs = RouteObservation(
+        target=RouteTarget(
+            worktree_root="/repo",
+            primary_root="/repo",
+            checkout_root="/repo",
+        )
+    )
+    monkeypatch.setattr(routing_cli, "observe_route_state", lambda *_, **__: obs)
+    rc = routing_cli.main(["--intent", intent, "--json"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["intent"] == intent
+    assert payload["route"] == "local"
+    assert payload["requires_confirmation"] is False
+    assert payload["next_action"]["argv"] == [
+        "orchestune",
+        "local",
+        expected_subcommand,
+    ]
+
+
+def test_agent_route_rejects_removed_trial_intent() -> None:
+    with pytest.raises(SystemExit) as exc:
+        routing_cli.main(["--intent", "trial", "--json"])
+    assert exc.value.code == 2
+
+
 def test_root_cli_dispatches_agent_route_and_preserves_existing_subcommands(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -89,7 +131,7 @@ def test_root_cli_dispatches_agent_route_and_preserves_existing_subcommands(
     monkeypatch.setattr(routing_cli, "main", mock_main)
     monkeypatch.setattr(
         "sys.argv",
-        ["orchestune", "agent", "route", "--intent", "trial", "--json"],
+        ["orchestune", "agent", "route", "--intent", "local", "--json"],
     )
     with pytest.raises(SystemExit) as exc:
         root_cli.main()

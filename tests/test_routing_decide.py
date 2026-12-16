@@ -47,7 +47,7 @@ def _obs(**kwargs: object) -> RouteObservation:
 
 
 class TestUsageExamplesMatrix:
-    """All 8 usage-example rows (including JA/EN paraphrases and constraints)."""
+    """All usage-example rows (including JA/EN paraphrases and constraints)."""
 
     def test_status_read_only_never_mutates_or_claims(self) -> None:
         req = RouteRequest(intent="status", issue=123)
@@ -192,34 +192,75 @@ class TestUsageExamplesMatrix:
             "--json",
         )
 
-    def test_trial_does_not_require_github_or_repo(self) -> None:
+    def test_local_does_not_require_github_or_repo(self) -> None:
         obs = RouteObservation(
             target=RouteTarget(),
             repo_error="not_a_git_repository",
             auth_ok=False,
             trial_parallel_supported=False,
         )
-        dec = decide_route(RouteRequest(intent="trial"), obs)
-        assert dec.route == "local_trial"
+        dec = decide_route(RouteRequest(intent="local"), obs)
+        assert dec.route == "local"
         assert dec.requires_confirmation is False
-        assert dec.next_action.argv == ("orchestune", "trial", "start")
+        assert dec.next_action.argv == ("orchestune", "local", "start")
 
-    def test_trial_parallel_supported_vs_degraded(self) -> None:
-        req = RouteRequest(intent="trial", constraints=RouteConstraints(parallel=True))
+    def test_local_parallel_supported_vs_degraded(self) -> None:
+        req = RouteRequest(intent="local", constraints=RouteConstraints(parallel=True))
         dec_ok = decide_route(
             req, RouteObservation(target=RouteTarget(), trial_parallel_supported=True)
         )
-        assert dec_ok.route == "local_trial"
+        assert dec_ok.route == "local"
         assert dec_ok.requires_confirmation is False
-        assert dec_ok.next_action.argv == ("orchestune", "trial", "start", "--parallel")
+        assert dec_ok.next_action.argv == ("orchestune", "local", "start", "--parallel")
 
         dec_no = decide_route(
             req, RouteObservation(target=RouteTarget(), trial_parallel_supported=False)
         )
-        assert dec_no.route == "local_trial"
+        assert dec_no.route == "local"
         assert dec_no.requires_confirmation is True
         assert "trial_parallel_support" in dec_no.missing
-        assert dec_no.next_action.argv == ("orchestune", "trial", "start")
+        assert dec_no.next_action.argv == ("orchestune", "local", "start")
+
+    @pytest.mark.parametrize(
+        ("intent", "expected_subcommand"),
+        [
+            ("local_status", "status"),
+            ("local_result", "result"),
+        ],
+    )
+    def test_local_read_only_intents_never_adopt_or_approve(
+        self, intent: str, expected_subcommand: str
+    ) -> None:
+        obs = RouteObservation(target=RouteTarget(), auth_ok=False)
+        for no_changes in (False, True):
+            req = RouteRequest(
+                intent=intent,  # type: ignore[arg-type]
+                constraints=RouteConstraints(no_changes=no_changes),
+            )
+            dec = decide_route(req, obs)
+            assert dec.route == "local"
+            assert dec.requires_confirmation is False
+            assert dec.next_action.argv == ("orchestune", "local", expected_subcommand)
+            assert "--decision" not in dec.next_action.argv
+            assert "--approve-plan" not in dec.next_action.argv
+
+    def test_local_resume_delegates_selection_without_autofilling_id(self) -> None:
+        dec = decide_route(
+            RouteRequest(intent="local_resume"),
+            RouteObservation(target=RouteTarget(), auth_ok=False),
+        )
+        assert dec.route == "local"
+        assert dec.requires_confirmation is False
+        assert dec.next_action.argv == ("orchestune", "local", "resume")
+
+        dec_multi = decide_route(
+            RouteRequest(intent="local_resume", candidates=("job-1", "job-2")),
+            RouteObservation(target=RouteTarget(), auth_ok=False),
+        )
+        assert dec_multi.route == "clarify_target"
+        assert dec_multi.requires_confirmation is True
+        assert "unique_target" in dec_multi.missing
+        assert dec_multi.next_action.argv == ()
 
 
 class TestSafetyGuardsAndPrecedence:
@@ -321,9 +362,12 @@ class TestSafetyGuardsAndPrecedence:
         assert dec.requires_confirmation is expected_confirm
 
 
-def test_trial_with_no_changes_constraint_stops_for_clarification() -> None:
+@pytest.mark.parametrize("intent", ["local", "local_resume"])
+def test_mutating_local_with_no_changes_constraint_stops_for_clarification(
+    intent: str,
+) -> None:
     req = RouteRequest(
-        intent="trial",
+        intent=intent,  # type: ignore[arg-type]
         constraints=RouteConstraints(no_changes=True),
     )
     decision = decide_route(
@@ -332,4 +376,17 @@ def test_trial_with_no_changes_constraint_stops_for_clarification() -> None:
     assert decision.route == "clarify_conflict"
     assert decision.requires_confirmation is True
     assert "constraint:no_changes" in decision.evidence
-    assert "requested_intent:trial" in decision.evidence
+    assert f"requested_intent:{intent}" in decision.evidence
+
+
+def test_mixed_explicit_local_and_github_write_stops_without_executing() -> None:
+    req = RouteRequest(
+        intent="local",
+        conflict_reason="explicit local execution mixed with GitHub write request",
+    )
+    decision = decide_route(
+        req, _obs(target=_target(issue=None, repo=None, local_repo=None))
+    )
+    assert decision.route == "clarify_conflict"
+    assert decision.requires_confirmation is True
+    assert decision.next_action.argv == ()
