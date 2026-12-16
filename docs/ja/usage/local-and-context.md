@@ -26,7 +26,7 @@ orchestune local result [ID] --decision keep|adopted [--repo PATH] [--json]
 - `--request`: 依頼文を直接指定します。`--request-file` との同時指定不可。空白のみ、UTF-8でない、UTF-8で1MiBを超える入力は、エージェント起動前に拒否されます。
 - `--request-file`: タスク依頼文のファイルパス。UTF-8 strict、最大1MiB、空・読取不能・ディレクトリは終了コード1。`--request` との同時指定不可。※作業ツリーをクリーンに保つため、リポジトリ外（例: `../local-request.txt`）または無視設定されたパスに配置してください。
 - `--request` と `--request-file` の両方を省略した場合: 対話 TTY では依頼文を1行で入力するプロンプト（`依頼を入力してください (1行): `）が出ます。非対話実行では標準入力を読まずに終了コード1で失敗します。プロンプトでの EOF は終了コード1、`Ctrl+C` は終了コード130です。
-- `ID`: ジョブを一意に識別する32桁のhex文字列または一意な先頭8文字以上のプレフィックス（`--confirm-stopped` の ATTEMPT_ID は32桁hex）。
+- `ID`: ジョブを一意に識別する32桁のhex文字列（`--confirm-stopped` の ATTEMPT_ID も32桁hex）。完全な32桁の ID は `start` の出力、`orchestune local status --verbose`、または `orchestune local status --json` から取得できます（`status` 一覧の8文字表示は表示専用でありプレフィックス指定はできません）。
   - **複数ジョブの選択**: `ID` を省略して `status` を実行すると未クローズのジョブ一覧（`<8文字ID> | phase=<p> | reason=<r> | next=<cmd> | <summary>`）を表示し、`--verbose` で各ジョブの詳細状態を表示します。`resume` / `result` で `ID` を省略した場合、対話 TTY では未クローズが1件なら自動選択・複数なら `番号を選択してください [1-N]: ` で選択でき、非対話モードでは常に32桁の `ID` 明示指定が必要となり終了コード1で失敗します。
   - 判断の記録（`--decision`）により未クローズ一覧から外れるため、終了したジョブの再表示は明示の `ID` で行います。
 - `DIGEST`: 計画または作業ツリーの承認・確認用64桁hexダイジェスト（SHA-256）。別ジョブ ID のダイジェストは拒否されます。
