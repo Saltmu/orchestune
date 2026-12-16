@@ -52,6 +52,13 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         rf"\1\2{_REDACTED}",
     ),
+    # Quoted inline CLI flag=value in repr of cmd list
+    (
+        re.compile(
+            r"(?i)(['\"])(--?(?:token|password|passwd|secret|api-key|auth-token|access-token|refresh-token|private-key)=)([^'\"]*)\1"
+        ),
+        rf"\1\2{_REDACTED}\1",
+    ),
     # Quoted comma-separated CLI flag/value pairs (e.g. repr of cmd list)
     (
         re.compile(
@@ -119,6 +126,10 @@ def _sanitize_command(
         if arg.lower() in _SECRET_FLAG_NAMES:
             sanitized_args.append(arg)
             redact_next = True
+            continue
+        flag, sep, _val = arg.partition("=")
+        if sep and flag.lower() in _SECRET_FLAG_NAMES:
+            sanitized_args.append(f"{flag}={_REDACTED}")
             continue
         sanitized_args.append(mask_secrets(arg))
     return truncate_text(mask_secrets(shlex.join(sanitized_args)), max_chars=max_chars)

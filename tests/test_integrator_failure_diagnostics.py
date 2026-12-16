@@ -98,6 +98,25 @@ class TestExtractFailureDiagnostics:
         assert "dummy-sensitive-value" not in wrapped_diag["message"]
         assert "dummy-sensitive-value" not in format_failure_summary(wrapped_diag)
 
+    def test_redacts_inline_secret_flag_with_spaces_in_command_and_message(self):
+        err = subprocess.CalledProcessError(
+            returncode=1,
+            cmd=["tool", "--password=dummy sensitive value"],
+        )
+        diag = extract_failure_diagnostics(err, step="PrepareTasksStep")
+        assert "dummy" not in diag["command"]
+        assert "sensitive value" not in diag["command"]
+        assert "sensitive value" not in diag["message"]
+        assert "sensitive value" not in format_failure_summary(diag)
+        assert "--password=[REDACTED]" in diag["command"]
+
+        try:
+            raise ForgeError(f"wrapped: {err}") from err
+        except ForgeError as wrapped:
+            wrapped_diag = extract_failure_diagnostics(wrapped)
+        assert "sensitive value" not in wrapped_diag["message"]
+        assert "sensitive value" not in format_failure_summary(wrapped_diag)
+
     def test_extracts_chained_called_process_error_from_forge_error(self):
         inner = subprocess.CalledProcessError(
             returncode=1,
