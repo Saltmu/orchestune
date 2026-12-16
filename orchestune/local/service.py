@@ -33,6 +33,7 @@ from orchestune.local.models import (
     AttemptResult,
     Budget,
     Checkpoint,
+    ControllerInfo,
     Decision,
     GitIntent,
     ImplementationPayload,
@@ -241,17 +242,21 @@ def _init_state(
     trial_id: str,
     preferred_ci: tuple[str, ...] | None,
 ) -> tuple[TrialState, tuple[tuple[str, ...], ...]]:
-    repo_ident = deps.workspace.discover(request.repo)
+    repo_ident, now = deps.workspace.discover(request.repo), deps.clock()
+    req_snap = RequestSnapshot(
+        text=request.request_text,
+        digest=request_digest(request.request_text),
+        ci_argv_override=preferred_ci,
+    )
+    ctrl = ControllerInfo(pid=os.getpid(), started_at=now, token=deps.new_id())
     state = build_initial_trial_state(
         trial_id=trial_id,
         repo_ident=repo_ident,
         ws_ident=deps.workspace.paths(repo_ident, trial_id),
-        request_text=request.request_text,
-        preferred_ci=preferred_ci,
+        req_snap=req_snap,
         agent=agent,
-        pid=os.getpid(),
-        token=deps.new_id(),
-        now=deps.clock(),
+        ctrl=ctrl,
+        now=now,
     )
     return state, ()
 

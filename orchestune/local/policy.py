@@ -9,7 +9,6 @@ from orchestune.local.contracts import (
     TrialError,
     canonical_digest,
     plan_digest,
-    request_digest,
     trial_error_with_dirty,
 )
 from orchestune.local.models import (
@@ -464,16 +463,14 @@ def process_record_from_managed(result: Any) -> ProcessRecord:
     )
 
 
-def build_initial_trial_state(  # noqa: PLR0913
+def build_initial_trial_state(
     *,
     trial_id: str,
     repo_ident: RepositoryIdentity,
     ws_ident: WorkspaceIdentity,
-    request_text: str,
-    preferred_ci: tuple[str, ...] | None,
+    req_snap: RequestSnapshot,
     agent: AgentInfo,
-    pid: int,
-    token: str,
+    ctrl: ControllerInfo,
     now: str,
 ) -> TrialState:
     """Construct initial TrialState for a newly started trial."""
@@ -483,17 +480,13 @@ def build_initial_trial_state(  # noqa: PLR0913
         trial_id=trial_id,
         repository=repo_ident,
         workspace=ws_ident,
-        request=RequestSnapshot(
-            text=request_text,
-            digest=request_digest(request_text),
-            ci_argv_override=preferred_ci,
-        ),
+        request=req_snap,
         agent=agent,
         phase=TrialPhase.PREPARING,
         checkpoint=Checkpoint.PREPARE,
         revision=0,
         budget=Budget(plan_revision=0, cycles_started=0, reviews_started=0),
         head_sha=repo_ident.base_sha,
-        controller=ControllerInfo(pid=pid, started_at=now, token=token),
+        controller=ctrl,
         observation=Observation(started_at=now, updated_at=now, elapsed_seconds=0.0),
     )
