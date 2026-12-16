@@ -417,3 +417,105 @@ def test_reconcile_dirty_attempt_uses_the_observed_changes(tmp_path: Path) -> No
     with pytest.raises(TrialError, match="Worktree modified during CI") as ci_exc:
         _reconcile_attempt_by_kind(state, ci_result, snap, deps)
     assert "- R new.py <- old.py" in ci_exc.value.message
+
+
+def _failed_attempt(stderr_tail: str, detail: str = "") -> AttemptResult:
+    attempt = AttemptInput(
+        trial_id="a" * 32,
+        attempt_id="b" * 32,
+        kind=AttemptKind.PLAN,
+        input_head_sha="c" * 40,
+        base_sha="d" * 40,
+        plan_digest=None,
+        plan_revision=0,
+        cwd="/work/repo",
+        artifact_dir="/work/artifacts",
+        started_at="2026-01-01T00:00:00Z",
+    )
+    process = ProcessRecord(
+        outcome=ProcessStatus.NONZERO_EXIT,
+        returncode=1,
+        stop_confirmed=True,
+        elapsed_seconds=1.0,
+        timeout_seconds=60.0,
+        stdout_tail="",
+        stderr_tail=stderr_tail,
+        detail=detail,
+    )
+    return AttemptResult(
+        schema_version=1,
+        input=attempt,
+        process=process,
+        agent_payload=None,
+        ended_at="2026-01-01T00:00:01Z",
+    )
+
+
+def test_agent_failed_guidance_shows_reason_and_next_actions() -> None:
+    state = replace(
+        _dummy_state("a" * 32, TrialPhase.NEEDS_ATTENTION), reason="agent_failed"
+    )
+    view = replace(
+        _dummy_view(state, reason="agent_failed"),
+        attempts=(_failed_attempt("connection failed: offline"),),
+    )
+    text = _text(view)
+    assert "agent_failed（不明）" not in text
+    assert "plan" in text
+    assert "exit code: 1" in text
+    assert "connection failed: offline" in text
+    assert "次の担当: user" in text
+    assert "次の操作: なし" not in text
+    assert "認証" in text
+    assert "attempts" in text
+    assert "b" * 32 in text
+
+
+def test_agent_failed_guidance_masks_and_truncates_stderr() -> None:
+    secret = "Authorization: Bearer sk-secret-token-value"
+    state = replace(
+        _dummy_state("a" * 32, TrialPhase.NEEDS_ATTENTION), reason="agent_failed"
+    )
+    view = replace(
+        _dummy_view(state, reason="agent_failed"),
+        attempts=(_failed_attempt(secret + "\n" + "x" * 5000),),
+    )
+    text = _text(view)
+    assert "sk-secret-token-value" not in text
+    assert len(text) < 3000
+
+
+def test_agent_failed_guidance_without_attempt_still_guides() -> None:
+    state = replace(
+        _dummy_state("a" * 32, TrialPhase.NEEDS_ATTENTION), reason="agent_failed"
+    )
+    text = _text(_dummy_view(state, reason="agent_failed"))
+    assert "agent_failed（不明）" not in text
+    assert "次の担当: user" in text
+    assert "次の操作: なし" not in text
+
+
+@pytest.mark.parametrize(
+    "stderr_tail",
+    [
+        'api_key="quoted-secret-value"',
+        "token: 'quoted-secret-value'",
+        "--api-key flag-secret-value",
+        "'--api-key=quoted-flag-secret'",
+        "'--api-key', 'pair-secret-value'",
+    ],
+)
+def test_agent_failed_guidance_masks_quoted_and_flag_secrets(
+    stderr_tail: str,
+) -> None:
+    state = replace(
+        _dummy_state("a" * 32, TrialPhase.NEEDS_ATTENTION), reason="agent_failed"
+    )
+    view = replace(
+        _dummy_view(state, reason="agent_failed"),
+        attempts=(_failed_attempt(stderr_tail),),
+    )
+    text = _text(view)
+    assert "secret-value" not in text
+    assert "flag-secret" not in text
+    assert "[REDACTED]" in text

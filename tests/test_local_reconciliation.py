@@ -284,6 +284,8 @@ def test_reconcile_pending_attempt_success_plan_and_ci(tmp_path: Path) -> None:
     assert res_fail_view.reason == "agent_failed"
     assert res_fail_view.state is not None
     assert res_fail_view.state.pending_attempt is None
+    assert fail_id in res_fail_view.state.attempt_ids
+    assert any(att.input.attempt_id == fail_id for att in res_fail_view.attempts)
 
 
 def test_reconcile_pending_attempt_implement_and_review(tmp_path: Path) -> None:
