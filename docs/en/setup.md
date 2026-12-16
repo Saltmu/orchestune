@@ -51,7 +51,7 @@ Before switching an existing parent to `required`, verify snapshots can be rebui
 
 ## 1. Installation
 
-GitHub integration requires Python 3.12+, uv, and an authenticated GitHub CLI (`gh auth status`). A local trial (`orchestune trial`) needs none of these (see [Local Trial Setup](#local-trial-setup)).
+GitHub integration requires Python 3.12+, uv, and an authenticated GitHub CLI (`gh auth status`). Local execution (`orchestune local`) needs none of these (see [Local Execution Setup](#local-execution-setup)).
 
 ### GitHub Authentication and Token Requirements
 
@@ -367,9 +367,9 @@ Root-level runtime layouts remain supported without implicit migration. To migra
 
 ---
 
-## Local Trial Setup
+## Local Execution Setup
 
-Try Orchestune in a disposable directory without GitHub auth, `gh`, remotes, or labels (command details in [Local Trial & Launch Context §1](usage/trial-and-context.md#1-local-autonomous-trial-orchestune-trial)).
+Try Orchestune in a disposable directory without GitHub auth, `gh`, remotes, or labels (command details in [Local Execution & Launch Context §1](usage/local-and-context.md#1-local-autonomous-execution-orchestune-local)).
 
 ### Prerequisites
 
@@ -379,7 +379,7 @@ Try Orchestune in a disposable directory without GitHub auth, `gh`, remotes, or 
 
 ### Create the sample
 
-Commit `calc.py`, `test_calc.py`, `AGENTS.md`, and `.gitignore` (`__pycache__/`, `*.pyc`, `/.serena/`), and place the request outside the repo (`../trial-request.txt`). Trial adds `/.orchestune/` to Git `info/exclude` automatically.
+Commit `calc.py`, `test_calc.py`, `AGENTS.md`, and `.gitignore` (`__pycache__/`, `*.pyc`, `/.serena/`), and place the request outside the repo (`../local-request.txt`). `orchestune local` adds `/.orchestune/` to Git `info/exclude` automatically.
 
 POSIX shell:
 
@@ -422,7 +422,7 @@ git commit -m "Add the trial sample"
 test -z "$(git status --porcelain)"
 test -z "$(git remote -v)"
 python -m unittest test_calc.py
-printf '%s\n' 'calc.py に subtract(a: int, b: int) -> int を追加して a - b を返し、test_calc.py に減算のテストを追加する。' > ../trial-request.txt
+printf '%s\n' 'calc.py に subtract(a: int, b: int) -> int を追加して a - b を返し、test_calc.py に減算のテストを追加する。' > ../local-request.txt
 ```
 
 PowerShell:
@@ -473,38 +473,38 @@ git commit -m "Add the trial sample"
 if (git status --porcelain) { throw "checkout is not clean" }
 if (git remote -v) { throw "a remote is configured" }
 python -m unittest test_calc.py
-[System.IO.File]::WriteAllText((Join-Path (Split-Path (Get-Location) -Parent) "trial-request.txt"), "calc.py に subtract(a: int, b: int) -> int を追加して a - b を返し、test_calc.py に減算のテストを追加する。`n")
+[System.IO.File]::WriteAllText((Join-Path (Split-Path (Get-Location) -Parent) "local-request.txt"), "calc.py に subtract(a: int, b: int) -> int を追加して a - b を返し、test_calc.py に減算のテストを追加する。`n")
 ```
 
 ### Approve the plan
 
 ```bash
-# Codex CLI example (use --agent claude for Claude Code, or --request-file ../trial-request.txt)
-orchestune trial start --repo . --request "calc.py に subtract(a: int, b: int) -> int を追加して a - b を返し、test_calc.py に減算のテストを追加する。" --agent codex --ci-command "python -m unittest test_calc.py"
+# Codex CLI example (use --agent claude for Claude Code, or --request-file ../local-request.txt)
+orchestune local start --repo . --request "calc.py に subtract(a: int, b: int) -> int を追加して a - b を返し、test_calc.py に減算のテストを追加する。" --agent codex --ci-command "python -m unittest test_calc.py"
 ```
 
-On a TTY, verify `trial_id`, `goal`, `write_paths`, `ci_argv`, and `plan_digest`, then type `yes`. Without a TTY, redirect stdout outside the repo (`> ../trial-start.txt`), verify `effective_phase: planned` and `reason: approval_required`, and resume (ID optional when active):
+On a TTY, verify `trial_id`, `goal`, `write_paths`, `ci_argv`, and `plan_digest`, then type `y`. Without a TTY, redirect stdout outside the repo (`> ../local-start.txt`), verify `effective_phase: planned` and `reason: approval_required`, and resume:
 
 ```bash
-orchestune trial resume "$trial_id" --repo . --approve-plan "$digest"
+orchestune local resume "$job_id" --repo . --approve-plan "$digest"
 ```
 
 ### Read the result and decide
 
 ```bash
-orchestune trial status "$trial_id" --repo .
-orchestune trial result "$trial_id" --repo .
+orchestune local status "$job_id" --repo . --verbose
+orchestune local result "$job_id" --repo .
 ```
 
-Use `effective_phase: ready`, `approved_plan_digest`, passing CI and separate-session review on the same `head_sha`, and `diff:` (or `git diff "$base_sha" "$head_sha"`) — not exit codes — to decide:
+Use `effective_phase: ready (ローカルの採用候補)`, `approved_plan_digest`, passing CI and separate-session review on the same `head_sha`, and `diff:` (or `git diff "$base_sha" "$head_sha"`) — not exit codes — to decide:
 
 ```bash
 # Keep result without merging
-orchestune trial result "$trial_id" --repo . --decision keep
+orchestune local result "$job_id" --repo . --decision keep
 
 # Fast-forward into the clean starting branch and record adoption
-git merge --ff-only "trial/$trial_id"
-orchestune trial result "$trial_id" --repo . --decision adopted
+git merge --ff-only "orchestune/local/$job_id"
+orchestune local result "$job_id" --repo . --decision adopted
 ```
 
-Recording a decision clears the active pointer; pass `$trial_id` explicitly to re-display a closed trial.
+After you record a decision with `--decision`, the closed job still appears in `orchestune local status` and remains selectable in `orchestune local result` on an interactive TTY.

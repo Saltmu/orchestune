@@ -90,56 +90,88 @@ def _check_ambiguity_or_conflict(
     return None
 
 
-def _route_trial(request: RouteRequest, obs: RouteObservation) -> RouteDecision:
-    if request.constraints.parallel:
+_LOCAL_SUBCOMMANDS: dict[str, str] = {
+    "local": "start",
+    "local_status": "status",
+    "local_resume": "resume",
+    "local_result": "result",
+}
+
+_LOCAL_DESCRIPTIONS: dict[str, tuple[str, str]] = {
+    "local": (
+        "Local execution does not require GitHub authentication or repository remotes.",
+        "Guide the user into `orchestune local start` without GitHub setup.",
+    ),
+    "local_status": (
+        "Read-only local status check without GitHub or repository mutations.",
+        "Inspect local job progress via `orchestune local status` without approving or adopting.",
+    ),
+    "local_resume": (
+        "Local resume delegates job selection and approval to `orchestune local resume` without auto-filling an ID.",
+        "Delegate local job selection, confirmation, and resume to `orchestune local resume`.",
+    ),
+    "local_result": (
+        "Read-only local result/diff inspection without approving or adopting.",
+        "Inspect local diff and results via `orchestune local result` without recording adoption.",
+    ),
+}
+
+
+def _route_local(request: RouteRequest, obs: RouteObservation) -> RouteDecision:
+    subcmd = _LOCAL_SUBCOMMANDS[request.intent]
+    if request.intent == "local" and request.constraints.parallel:
         if obs.trial_parallel_supported:
             return _decision(
                 request,
                 obs,
-                route="local_trial",
-                reason="Local parallel trial without GitHub is supported.",
+                route="local",
+                reason="Local parallel execution without GitHub is supported.",
                 evidence=(
-                    "intent:trial",
+                    "intent:local",
                     "constraint:parallel",
                     "trial_parallel:supported",
                 ),
                 action=RouteAction(
-                    id="run_trial_parallel",
-                    argv=("orchestune", "trial", "start", "--parallel"),
-                    description="Start a local parallel trial without GitHub.",
+                    id="run_local_parallel",
+                    argv=("orchestune", "local", "start", "--parallel"),
+                    description="Start parallel local execution without GitHub.",
                 ),
             )
         return _stop_confirm(
             request,
             obs,
-            route="local_trial",
-            reason="Parallel trial (--parallel, #2441) is not installed; offer standard local trial.",
+            route="local",
+            reason="Parallel local execution (--parallel, #2441) is not implemented; confirm before running single local execution.",
             evidence=(
-                "intent:trial",
+                "intent:local",
                 "constraint:parallel",
                 "trial_parallel:unavailable",
             ),
             missing=("trial_parallel_support",),
-            action_id="run_trial",
-            argv=("orchestune", "trial", "start"),
-            description="Explain --parallel (#2441) is unavailable and offer standard `orchestune trial start`.",
+            action_id="run_local_start",
+            argv=("orchestune", "local", "start"),
+            description="Explain --parallel (#2441) is unavailable and ask confirmation before running `orchestune local start`.",
         )
+    reason, description = _LOCAL_DESCRIPTIONS[request.intent]
     return _decision(
         request,
         obs,
-        route="local_trial",
-        reason="Local trial does not require GitHub authentication or repository remotes.",
-        evidence=("intent:trial",),
+        route="local",
+        reason=reason,
+        evidence=(f"intent:{request.intent}",),
         action=RouteAction(
-            id="run_trial",
-            argv=("orchestune", "trial", "start"),
-            description="Guide the user into `orchestune trial start` without GitHub setup.",
+            id=f"run_local_{subcmd}",
+            argv=("orchestune", "local", subcmd),
+            description=description,
         ),
     )
 
 
 def _is_read_only_request(request: RouteRequest) -> bool:
-    return request.intent == "status" or request.constraints.no_changes
+    return (
+        request.intent in {"status", "local_status", "local_result"}
+        or request.constraints.no_changes
+    )
 
 
 def _is_cross_repo_mismatch(obs: RouteObservation) -> bool:
@@ -153,19 +185,25 @@ def _is_cross_repo_mismatch(obs: RouteObservation) -> bool:
 def _check_scope_conflict(
     request: RouteRequest, obs: RouteObservation
 ) -> RouteDecision | None:
-    if request.intent == "trial":
-        if request.constraints.no_changes:
+    if request.intent in _LOCAL_SUBCOMMANDS:
+        if request.constraints.no_changes and request.intent in {
+            "local",
+            "local_resume",
+        }:
             return _stop_confirm(
                 request,
                 obs,
                 route="clarify_conflict",
-                reason="Explicit no-changes constraint conflicts with running a local trial, which writes local trial state and workspace files.",
-                evidence=("constraint:no_changes", "requested_intent:trial"),
+                reason="Explicit no-changes constraint conflicts with starting or resuming local execution, which writes local state and workspace files.",
+                evidence=(
+                    "constraint:no_changes",
+                    f"requested_intent:{request.intent}",
+                ),
                 missing=("clarified_scope",),
                 action_id="ask_clarification",
-                description="Clarify whether the user wants a read-only explanation or to start a local trial.",
+                description="Clarify whether the user wants a read-only local check or to start/resume local execution.",
             )
-        return _route_trial(request, obs)
+        return _route_local(request, obs)
     if (
         request.constraints.no_changes
         and request.intent in {"implement", "refine", "resume"}

@@ -8,12 +8,13 @@ import pytest
 
 from orchestune.infra.cli_guidance import render_guidance
 from orchestune.infra.managed_process import ManagedProcessResult, ManagedProcessSpec
-from orchestune.local_trial.contracts import (
+from orchestune.local.contracts import (
     TrialError,
     format_dirty_workspace,
+    state_plan_digest,
 )
-from orchestune.local_trial.guidance import guidance_from_trial
-from orchestune.local_trial.models import (
+from orchestune.local.guidance import guidance_from_trial
+from orchestune.local.models import (
     SCHEMA_VERSION,
     AttemptInput,
     AttemptKind,
@@ -26,9 +27,8 @@ from orchestune.local_trial.models import (
     TrialPhase,
     WorktreeKind,
 )
-from orchestune.local_trial.planning import validate_plan
-from orchestune.local_trial.policy import verify_clean_review
-from orchestune.local_trial.service import (
+from orchestune.local.policy import verify_clean_review
+from orchestune.local.service import (
     ResumeRequest,
     StartRequest,
     _reconcile_attempt_by_kind,
@@ -36,8 +36,8 @@ from orchestune.local_trial.service import (
     start_trial,
 )
 from orchestune.operator_guidance import NextOwner, ProgressOutlook
-from tests.test_local_trial_cli import _dummy_state, _dummy_view
-from tests.test_local_trial_service import FakeProcessRunner, _make_fake_deps
+from tests.test_local_cli import _dummy_state, _dummy_view
+from tests.test_local_service import FakeProcessRunner, _make_fake_deps
 
 
 def _text(view, repo: str = "/work/repo") -> str:
@@ -124,7 +124,7 @@ def test_base_change_and_budget_do_not_offer_generic_resume() -> None:
     state = _dummy_state("a" * 32, TrialPhase.NEEDS_ATTENTION)
     base = _dummy_view(state, reason="base_changed")
     base_text = _text(base)
-    assert "orchestune trial resume" not in base_text
+    assert "orchestune local resume" not in base_text
     assert "コマンド:" not in base_text
     assert "汎用の resume では解消しません" in base_text
 
@@ -133,7 +133,7 @@ def test_base_change_and_budget_do_not_offer_generic_resume() -> None:
     )
     text = _text(_dummy_view(limited, reason="budget_exhausted"))
     assert "修正回数" in text and "レビュー回数" in text
-    assert "orchestune trial resume" not in text
+    assert "orchestune local resume" not in text
 
 
 def test_ready_adoption_requires_ready_is_current() -> None:
@@ -297,9 +297,7 @@ def test_execute_review_rejects_dirty_review_worktree(tmp_path: Path) -> None:
     view1 = start_trial(req, deps)
     assert view1.state is not None and view1.state.plan is not None
     trial_id = view1.state.trial_id
-    plan_dig = validate_plan(
-        view1.state.plan, tmp_path, "implement something", ws.base_sha
-    )
+    plan_dig = state_plan_digest(view1.state)
 
     # Simulate dirty review worktree during review
     def on_run(req_arg: Any) -> None:
@@ -330,9 +328,7 @@ def test_ci_and_review_head_drift_do_not_invent_paths(tmp_path: Path) -> None:
         deps,
     )
     assert view.state is not None and view.state.plan is not None
-    plan_dig = validate_plan(
-        view.state.plan, str(tmp_path), "implement something", ws.base_sha
-    )
+    plan_dig = state_plan_digest(view.state)
 
     def run(spec: ManagedProcessSpec) -> ManagedProcessResult:
         ws.head_sha = "b" * 40

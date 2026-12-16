@@ -10,7 +10,7 @@ Orchestune turns an approved decomposition plan into dependency-aware GitHub Iss
 
 | Layer | Purpose | Documents |
 | :--- | :--- | :--- |
-| **1. Quickstart** | Try Orchestune in 5 minutes (`orchestune trial` or your first Issue task) | [Quickstart Guide](docs/en/quickstart.md) |
+| **1. Quickstart** | Try Orchestune in 5 minutes (`orchestune local` or your first Issue task) | [Quickstart Guide](docs/en/quickstart.md) |
 | **2. Operator Guide** | Daily command cheatsheet, `blocked-human-review` triage, recovery guide | [Operator Guide](docs/en/operator-guide.md) |
 | **3. Reference** | Canonical specifications, CLI options, and contracts | [Setup Guide](docs/en/setup.md), [Usage & Command Reference](docs/en/usage.md), [status:* Label Lifecycle](docs/en/status-labels.md), [Verification Contracts](docs/en/verification-contracts.md), [Architecture & Design](docs/en/architecture.md) |
 
@@ -38,9 +38,9 @@ Ask your coding assistant: "Use orchestune to decompose this feature and tell me
 orchestune dag --plan "<saved-plan-path>"
 ```
 
-### Local Trial (No GitHub Setup Required)
+### Local Execution (No GitHub Setup Required)
 
-To test Orchestune locally without GitHub auth, `gh`, a remote, or labels, use `orchestune trial` (requires Orchestune, Git, `python`, and an authenticated online `codex` or `claude` CLI on `PATH`). You approve a sample plan, inspect the diff after CI and a separate review session pass on the same head, and choose `keep` or `adopted`. See [Setup Guide](docs/en/setup.md#local-trial-setup) and [Usage Reference](docs/en/usage/trial-and-context.md#1-local-autonomous-trial-orchestune-trial).
+To try Orchestune locally without GitHub auth, `gh`, a remote, or labels, run `orchestune local start --request "Add a small change"` (requires an initial Git commit, a runnable verification command, and an authenticated online `codex` or `claude` CLI on `PATH`). You review and approve the plan, inspect the diff on the isolated `orchestune/local/<ID>` branch after verification and review pass, and choose `keep` or `adopted`. See [Quickstart Guide](docs/en/quickstart.md), [Setup Guide](docs/en/setup.md#local-execution-setup), and [Usage Reference](docs/en/usage/local-and-context.md#1-local-autonomous-execution-orchestune-local).
 
 ⚠️ **Beta**: The core workflow is operational, but APIs, CLI commands, and workflows may change before the stable release.
 

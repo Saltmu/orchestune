@@ -51,7 +51,7 @@ stale-read-gate = "advisory" # advisory / required / off
 
 ## 1. インストール方法
 
-既存プロジェクトへのGitHub連携導入には Python 3.12+、uv、認証済み GitHub CLI（`gh auth status`）が必要です。`orchestune trial` によるローカル初回体験ではGitHub CLI・認証は不要です（[ローカル初回体験のセットアップ](#ローカル初回体験のセットアップ)参照）。
+既存プロジェクトへのGitHub連携導入には Python 3.12+、uv、認証済み GitHub CLI（`gh auth status`）が必要です。`orchestune local` によるローカル自律実行ではGitHub CLI・認証は不要です（[ローカル自律実行のセットアップ](#ローカル自律実行のセットアップ)参照）。
 
 ### GitHub認証とトークンの要件
 
@@ -367,9 +367,9 @@ report-dir = ".orchestune/reports/dispatch"
 
 ---
 
-## ローカル初回体験のセットアップ
+## ローカル自律実行のセットアップ
 
-使い捨てのサンプルディレクトリを作成し、計画承認・CIおよび別セッションレビュー済み差分の確認・採用判断までをGitHub不要で体験します（コマンド詳細は [ローカル自律試行 §1](usage/trial-and-context.md#1-ローカル自律試行-orchestune-trial)）。
+使い捨てのサンプルディレクトリを作成し、計画承認・CIおよび別セッションレビュー済み差分の確認・採用判断までをGitHub不要で体験します（コマンド詳細は [ローカル自律実行 §1](usage/local-and-context.md#1-ローカル自律実行-orchestune-local)）。
 
 ### 前提条件
 
@@ -379,7 +379,7 @@ report-dir = ".orchestune/reports/dispatch"
 
 ### サンプルの作成
 
-`calc.py`、`test_calc.py`、`AGENTS.md`、`.gitignore`（`__pycache__/`, `*.pyc`, `/.serena/`）を初回コミットし、要求文をリポジトリ外（`../trial-request.txt`）に用意します（`/.orchestune/` は開始時にGitの `info/exclude` へ自動追加）。
+`calc.py`、`test_calc.py`、`AGENTS.md`、`.gitignore`（`__pycache__/`, `*.pyc`, `/.serena/`）を初回コミットし、要求文をリポジトリ外（`../local-request.txt`）に用意します（`/.orchestune/` は開始時にGitの `info/exclude` へ自動追加）。
 
 POSIX シェル:
 
@@ -422,7 +422,7 @@ git commit -m "Add the trial sample"
 test -z "$(git status --porcelain)"
 test -z "$(git remote -v)"
 python -m unittest test_calc.py
-printf '%s\n' 'calc.py に subtract(a: int, b: int) -> int を追加して a - b を返し、test_calc.py に減算のテストを追加する。' > ../trial-request.txt
+printf '%s\n' 'calc.py に subtract(a: int, b: int) -> int を追加して a - b を返し、test_calc.py に減算のテストを追加する。' > ../local-request.txt
 ```
 
 PowerShell:
@@ -473,38 +473,38 @@ git commit -m "Add the trial sample"
 if (git status --porcelain) { throw "checkout is not clean" }
 if (git remote -v) { throw "a remote is configured" }
 python -m unittest test_calc.py
-[System.IO.File]::WriteAllText((Join-Path (Split-Path (Get-Location) -Parent) "trial-request.txt"), "calc.py に subtract(a: int, b: int) -> int を追加して a - b を返し、test_calc.py に減算のテストを追加する。`n")
+[System.IO.File]::WriteAllText((Join-Path (Split-Path (Get-Location) -Parent) "local-request.txt"), "calc.py に subtract(a: int, b: int) -> int を追加して a - b を返し、test_calc.py に減算のテストを追加する。`n")
 ```
 
 ### 計画の承認
 
 ```bash
-# Codex CLI の例（Claude Code は --agent claude、ファイル指定は --request-file ../trial-request.txt）
-orchestune trial start --repo . --request "calc.py に subtract(a: int, b: int) -> int を追加して a - b を返し、test_calc.py に減算のテストを追加する。" --agent codex --ci-command "python -m unittest test_calc.py"
+# Codex CLI の例（Claude Code は --agent claude、ファイル指定は --request-file ../local-request.txt）
+orchestune local start --repo . --request "calc.py に subtract(a: int, b: int) -> int を追加して a - b を返し、test_calc.py に減算のテストを追加する。" --agent codex --ci-command "python -m unittest test_calc.py"
 ```
 
-TTYでは `trial_id`・`goal`・`write_paths`・`ci_argv`・`plan_digest` を確認して `yes` を入力します。非TTYでは標準出力をリポジトリ外（`> ../trial-start.txt`）へ保存し、`effective_phase: planned`・`reason: approval_required` を確認後に `resume` で承認します（試行IDはアクティブ時省略可）:
+TTYでは `trial_id`・`goal`・`write_paths`・`ci_argv`・`plan_digest` を確認して `y` を入力します。非TTYでは標準出力をリポジトリ外（`> ../local-start.txt`）へ保存し、`effective_phase: planned`・`reason: approval_required` を確認後に `resume` で承認します:
 
 ```bash
-orchestune trial resume "$trial_id" --repo . --approve-plan "$digest"
+orchestune local resume "$job_id" --repo . --approve-plan "$digest"
 ```
 
 ### 結果の確認と決定
 
 ```bash
-orchestune trial status "$trial_id" --repo .
-orchestune trial result "$trial_id" --repo .
+orchestune local status "$job_id" --repo . --verbose
+orchestune local result "$job_id" --repo .
 ```
 
-終了コードではなく出力の `effective_phase: ready`、`approved_plan_digest`、同一 `head_sha` でのCI・レビュー通過、`diff:`（または `git diff "$base_sha" "$head_sha"`）を確認して判断します。
+終了コードではなく出力の `effective_phase: ready (ローカルの採用候補)`、`approved_plan_digest`、同一 `head_sha` でのCI・レビュー通過、`diff:`（または `git diff "$base_sha" "$head_sha"`）を確認して判断します。
 
 ```bash
 # 変更を保持する場合
-orchestune trial result "$trial_id" --repo . --decision keep
+orchestune local result "$job_id" --repo . --decision keep
 
 # 元のクリーンなブランチへ fast-forward 採用して完了記録する場合
-git merge --ff-only "trial/$trial_id"
-orchestune trial result "$trial_id" --repo . --decision adopted
+git merge --ff-only "orchestune/local/$job_id"
+orchestune local result "$job_id" --repo . --decision adopted
 ```
 
-採用記録後はアクティブポインターがクリアされるため、終了済みの試行を再表示する場合は `$trial_id` を明示指定してください。
+`--decision` で判断を記録して終了したジョブも、`orchestune local status` の一覧に表示され、対話 TTY では `orchestune local result` で選択できます。

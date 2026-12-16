@@ -10,7 +10,7 @@ Orchestuneは、承認された分解計画を依存関係付きのGitHub Issue�
 
 | 層 | 目的 | ドキュメント |
 | :--- | :--- | :--- |
-| **1. Quickstart** | 5 分で試す（`orchestune trial` または既存リポジトリでの最初の 1 タスク） | [クイックスタートガイド](docs/ja/quickstart.md) |
+| **1. Quickstart** | 5 分で試す（`orchestune local` または既存リポジトリでの最初の 1 タスク） | [クイックスタートガイド](docs/ja/quickstart.md) |
 | **2. Operator Guide** | 日常運用の早見表、`blocked-human-review` 対処、復旧コマンド逆引き | [Operator Guide](docs/ja/operator-guide.md) |
 | **3. Reference** | 詳細仕様・全 CLI オプション・契約の正本 | [セットアップガイド](docs/ja/setup.md)、[使用方法とコマンドリファレンス](docs/ja/usage.md)、[status:* ラベルのライフサイクル](docs/ja/status-labels.md)、[検証契約](docs/ja/verification-contracts.md)、[アーキテクチャと設計思想](docs/ja/architecture.md) |
 
@@ -38,9 +38,9 @@ orchestune config init
 orchestune dag --plan "<saved-plan-path>"
 ```
 
-### ローカル初回体験（GitHub設定不要）
+### ローカル自律実行（GitHub設定不要）
 
-GitHub認証・`gh`・remote・ラベルなしで試す場合は `orchestune trial` を使います（Orchestune、Git、`python`、PATH上の認証済みオンライン `codex` または `claude` CLIが必要）。サンプル計画を承認し、同じheadのCIと別セッションレビューが通った差分を確認して `keep` / `adopted` を選べます。手順は[セットアップガイド](docs/ja/setup.md#ローカル初回体験のセットアップ)と[利用手引き](docs/ja/usage/trial-and-context.md#1-ローカル自律試行-orchestune-trial)を参照してください。
+GitHub認証・`gh`・remote・ラベルなしで試す場合は `orchestune local start --request "小さな変更の依頼"` を使います（初回コミット済みのGitリポジトリ、実行可能な検証コマンド、PATH上の認証済みオンライン `codex` または `claude` CLIが必要）。計画を確認・承認し、検証とレビューが通った分離ブランチ `orchestune/local/<ID>` の差分を確認したうえで `keep` / `adopted` を選べます。手順は[クイックスタートガイド](docs/ja/quickstart.md)、[セットアップガイド](docs/ja/setup.md#ローカル自律実行のセットアップ)、[利用手引き](docs/ja/usage/local-and-context.md#1-ローカル自律実行-orchestune-local)を参照してください。
 
 ⚠️ **β版**: 主要ワークフローは利用可能ですが、安定版までにAPI、CLIコマンド、ワークフローが変更される可能性があります。
 

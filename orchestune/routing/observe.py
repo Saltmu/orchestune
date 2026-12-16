@@ -32,7 +32,7 @@ from orchestune.installer.workflow_detection import detect_project_workflow
 from orchestune.issue_parsing import find_children_by_parent, is_epic_issue
 from orchestune.labels import StatusLabel
 from orchestune.ledger.run_state import ActiveWorktree, load_run_state_readonly
-from orchestune.local_trial import contracts as local_trial_contracts
+from orchestune.local import contracts as local_trial_contracts
 from orchestune.models import IssueRecord
 from orchestune.recovery import contracts as recovery_contracts
 from orchestune.routing.contracts import (
@@ -438,7 +438,7 @@ def observe_route_state(
         cwd=cwd, issue_ref=request.issue_ref, issue=request.issue, repo=request.repo
     )
     caps = _resolve_capabilities(recovery_plan_supported, trial_parallel_supported)
-    if request.intent == "trial":
+    if request.intent in {"local", "local_status", "local_resume", "local_result"}:
         return _partial_observation(resolution.target, caps)
     if resolution.error is not None:
         return _partial_observation(

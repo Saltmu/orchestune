@@ -358,6 +358,12 @@ class AgentRequest:
 
 
 @dataclass(frozen=True, kw_only=True)
+class CommitInfo:
+    sha: str
+    subject: str
+
+
+@dataclass(frozen=True, kw_only=True)
 class TrialView:
     state: TrialState | None
     effective_phase: TrialPhase
@@ -369,3 +375,16 @@ class TrialView:
     ci_candidates: tuple[tuple[str, ...], ...]
     ready_is_current: bool
     dirty_workspace: DirtyWorkspace | None = None
+    commits: tuple[CommitInfo, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobSummary:
+    trial_id: str
+    request_summary: str
+    phase: TrialPhase | None = None
+    reason: str | None = None
+    updated_at: str | None = None
+    revision: int | None = None
+    error_code: str | None = None
+    error_message: str | None = None

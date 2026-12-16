@@ -1,4 +1,4 @@
-"""Tests for LocalTrialWorkspace in orchestune.local_trial.workspace."""
+"""Tests for LocalTrialWorkspace in orchestune.local.workspace."""
 
 from __future__ import annotations
 
@@ -10,12 +10,12 @@ from typing import Any
 import pytest
 
 from orchestune.infra.git_cli import run_git
-from orchestune.local_trial.contracts import (
+from orchestune.local.contracts import (
     TrialError,
     TrialWorkspace,
     format_dirty_workspace,
 )
-from orchestune.local_trial.models import (
+from orchestune.local.models import (
     AgentInfo,
     Budget,
     Checkpoint,
@@ -32,7 +32,7 @@ from orchestune.local_trial.models import (
     WorkspaceIdentity,
     WorktreeKind,
 )
-from orchestune.local_trial.workspace import LocalTrialWorkspace, workspace_digest
+from orchestune.local.workspace import LocalTrialWorkspace, workspace_digest
 
 pytestmark = pytest.mark.integration
 
@@ -247,8 +247,11 @@ def test_ensure_storage_ignored_and_prepare(tmp_path: Path) -> None:
 
     trial_id = "1" * 32
     paths = ws_impl.paths(repo_id, trial_id)
-    assert f"trial-{trial_id}" in paths.implementation_path
-    assert f"trial/{trial_id}" == paths.branch
+    impl_norm = paths.implementation_path.replace("\\", "/")
+    review_norm = paths.review_path.replace("\\", "/")
+    assert f".orchestune/local/worktrees/{trial_id}/impl" in impl_norm
+    assert f".orchestune/local/worktrees/{trial_id}/review" in review_norm
+    assert f"orchestune/local/{trial_id}" == paths.branch
 
     # prepare worktree
     ws_impl.prepare(repo_id, paths)

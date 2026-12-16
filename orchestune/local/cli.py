@@ -1,4 +1,4 @@
-"""CLI entrypoints and argument parsing for local trial (#1734, #1738)."""
+"""CLI entrypoints and argument parsing for local trial (#1734, #1738, #2511)."""
 
 from __future__ import annotations
 
@@ -15,26 +15,30 @@ from pathlib import Path
 from typing import Any
 
 from orchestune.infra.cli_guidance import render_guidance
-from orchestune.local_trial.contracts import (
+from orchestune.local.contracts import (
     TrialError,
+    _encode_plan,
     encode_attempt,
     encode_state,
-    plan_digest,
+    state_plan_digest,
 )
-from orchestune.local_trial.guidance import guidance_from_trial
-from orchestune.local_trial.models import (
+from orchestune.local.guidance import guidance_from_trial
+from orchestune.local.models import (
     DisciplineStatus,
+    JobSummary,
     TrialPhase,
     TrialState,
     TrialView,
 )
-from orchestune.local_trial.service import (
+from orchestune.local.service import (
     ResumeRequest,
     StartRequest,
     TrialDependencies,
     inspect_trial,
+    list_jobs,
     make_dependencies,
     record_decision,
+    resolve_job_id,
     resume_trial,
     start_trial,
 )
@@ -116,13 +120,61 @@ def _resolve_request_text(args: argparse.Namespace, is_interactive: bool) -> str
     return _read_request_interactive()
 
 
-def _resolve_trial_id(raw_id: str | None, deps: TrialDependencies) -> str:
+def _prompt_job_selection(
+    valid: list[JobSummary], corrupt: list[JobSummary]
+) -> tuple[str, int | None]:
+    print("対象のローカル作業を選択してください:")
+    for idx, job in enumerate(valid, 1):
+        phase_str = job.phase.value if job.phase else "unknown"
+        reason_part = f" ({job.reason})" if job.reason else ""
+        print(
+            f"  {idx}. {job.trial_id[:8]} [{phase_str}{reason_part}] {job.request_summary}"
+        )
+    for c in corrupt:
+        print(f"  [破損] {c.trial_id[:8]}: {c.error_message or c.error_code}")
+    while True:
+        try:
+            choice = input(f"番号を選択してください [1-{len(valid)}]: ").strip()
+        except EOFError:
+            raise TrialError("invalid_input", "Trial selection aborted") from None
+        if choice.isdigit() and 1 <= int(choice) <= len(valid):
+            selected = valid[int(choice) - 1]
+            return selected.trial_id, selected.revision
+        print("有効な番号を入力してください。")
+
+
+def _resolve_trial_id(
+    raw_id: str | None,
+    deps: TrialDependencies,
+    *,
+    include_closed: bool,
+    is_interactive: bool,
+) -> tuple[str, int | None]:
     if raw_id is not None:
-        return _validate_hex_id("trial_id", raw_id)
-    active = deps.store.active_trial_id()
-    if active is None:
-        raise TrialError("not_found", "No active trial found")
-    return _validate_hex_id("trial_id", active)
+        return _validate_hex_id("trial_id", raw_id), None
+    if not is_interactive:
+        tid = resolve_job_id(
+            None, deps, include_closed=include_closed, allow_auto_select=False
+        )
+        return tid, None
+    jobs = list_jobs(deps)
+    corrupt = [j for j in jobs if j.error_code is not None]
+    valid = [
+        j
+        for j in jobs
+        if j.error_code is None and (include_closed or j.phase != TrialPhase.CLOSED)
+    ]
+    if not valid:
+        if corrupt:
+            err = corrupt[0]
+            raise TrialError(
+                err.error_code or "state_invalid",
+                err.error_message or f"Corrupt state for trial {err.trial_id}",
+            )
+        raise TrialError("not_found", "No matching local trial found")
+    if len(valid) == 1 and not corrupt:
+        return valid[0].trial_id, valid[0].revision
+    return _prompt_job_selection(valid, corrupt)
 
 
 def _parse_ci_override(ci_str: str | None) -> tuple[str, ...] | None:
@@ -137,13 +189,7 @@ def _parse_ci_override(ci_str: str | None) -> tuple[str, ...] | None:
     return tuple(parsed)
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="orchestune trial",
-        description="Local autonomous trial without GitHub setup",
-    )
-    sub = parser.add_subparsers(dest="subcommand", required=True)
-
+def _add_start_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     start_p = sub.add_parser("start", help="Start a new local trial")
     req_group = start_p.add_mutually_exclusive_group()
     req_group.add_argument(
@@ -159,12 +205,12 @@ def _build_parser() -> argparse.ArgumentParser:
     start_p.add_argument(
         "--ci-command", default=None, help="Preferred CI command string"
     )
+    start_p.add_argument("--json", action="store_true", help="Output JSON format")
 
-    status_p = sub.add_parser("status", help="Show status of local trial")
-    status_p.add_argument("id", nargs="?", default=None, help="Trial ID (optional)")
-    status_p.add_argument("--repo", default=None, help="Repository root path")
-    status_p.add_argument("--json", action="store_true", help="Output JSON format")
 
+def _add_resume_parser(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
     res_p = sub.add_parser("resume", help="Resume or confirm a local trial")
     res_p.add_argument("id", nargs="?", default=None, help="Trial ID (optional)")
     res_p.add_argument("--repo", default=None, help="Repository root path")
@@ -181,7 +227,22 @@ def _build_parser() -> argparse.ArgumentParser:
         "--request-file", default=None, help="Path to new request text file"
     )
     res_p.add_argument("--ci-command", default=None, help="New CI command string")
+    res_p.add_argument("--json", action="store_true", help="Output JSON format")
 
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="orchestune local",
+        description="Local autonomous execution without GitHub setup",
+    )
+    sub = parser.add_subparsers(dest="subcommand", required=True)
+    _add_start_parser(sub)
+    status_p = sub.add_parser("status", help="Show status of local trial")
+    status_p.add_argument("id", nargs="?", default=None, help="Trial ID (optional)")
+    status_p.add_argument("--repo", default=None, help="Repository root path")
+    status_p.add_argument("--verbose", action="store_true", help="Show detailed state")
+    status_p.add_argument("--json", action="store_true", help="Output JSON format")
+    _add_resume_parser(sub)
     ret_p = sub.add_parser("result", help="Inspect result or record adoption decision")
     ret_p.add_argument("id", nargs="?", default=None, help="Trial ID (optional)")
     ret_p.add_argument(
@@ -205,29 +266,119 @@ def _exit_code_for_view(view: TrialView) -> int:
     return 1
 
 
-def _render_json(view: TrialView, trial_id: str) -> None:
+def _next_action_summary(view: TrialView, repo_arg: str) -> str | None:
+    if view.next_actions:
+        return view.next_actions[0]
+    guidance = guidance_from_trial(view, repo_arg)
+    if guidance.actions:
+        act = guidance.actions[0]
+        if act.argv:
+            return shlex.join(act.argv)
+        return act.description
+    return guidance.explanation
+
+
+def _render_json(view: TrialView, trial_id: str, *, repo_arg: str = "") -> None:
     phase_str = (
         view.effective_phase.value
         if hasattr(view.effective_phase, "value")
         else str(view.effective_phase)
     )
+    st = view.state
+    p_dig = state_plan_digest(st) if st is not None and st.plan is not None else None
+    plan_obj = _encode_plan(st.plan) if st is not None and st.plan is not None else None
     data: dict[str, Any] = {
         "schema_version": 1,
+        "id": trial_id,
         "trial_id": trial_id,
-        "state": encode_state(view.state) if view.state is not None else None,
+        "phase": phase_str,
         "effective_phase": phase_str,
         "reason": view.reason,
+        "next_action": _next_action_summary(view, repo_arg),
+        "next_actions": list(view.next_actions),
+        "plan_digest": p_dig,
+        "revision": st.revision if st is not None else None,
+        "plan": plan_obj,
+        "state": encode_state(st) if st is not None else None,
         "ready_is_current": view.ready_is_current,
         "worktree_digest": view.worktree_digest,
         "ci_candidates": [list(c) for c in view.ci_candidates],
         "attempts": [encode_attempt(att) for att in view.attempts],
         "diff": view.diff,
-        "next_actions": list(view.next_actions),
+        "commits": [{"sha": c.sha, "subject": c.subject} for c in view.commits],
     }
     print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
-def _render_text_plan(state: TrialState, lines: list[str]) -> str | None:
+def _summary_next_action(job: JobSummary) -> str:
+    if job.error_code:
+        return "状態ファイルを確認してください"
+    phase = job.phase
+    if phase == TrialPhase.PLANNED:
+        return f"orchestune local resume {job.trial_id}"
+    if phase == TrialPhase.READY:
+        return f"orchestune local result {job.trial_id}"
+    if phase == TrialPhase.CLOSED:
+        return f"orchestune local result {job.trial_id}"
+    if phase == TrialPhase.NEEDS_ATTENTION:
+        return f"orchestune local status {job.trial_id} --verbose"
+    return f"orchestune local resume {job.trial_id}"
+
+
+def _render_status_list_json(jobs: tuple[JobSummary, ...]) -> None:
+    items = [
+        {
+            "id": j.trial_id,
+            "trial_id": j.trial_id,
+            "phase": j.phase.value if j.phase is not None else None,
+            "reason": j.reason,
+            "next_action": _summary_next_action(j),
+            "request_summary": j.request_summary,
+            "updated_at": j.updated_at,
+            "revision": j.revision,
+            "error_code": j.error_code,
+            "error_message": j.error_message,
+        }
+        for j in jobs
+    ]
+    print(
+        json.dumps({"schema_version": 1, "items": items}, ensure_ascii=False, indent=2)
+    )
+
+
+def _render_status_list_text(
+    jobs: tuple[JobSummary, ...], deps: TrialDependencies, repo_arg: str, verbose: bool
+) -> None:
+    if not jobs:
+        print("ローカル作業はまだありません。")
+        print('開始例: orchestune local start --request "変更内容"')
+        return
+    for job in jobs:
+        if job.error_code is not None:
+            print(
+                f"{job.trial_id[:8]} | phase=error | reason={job.error_code} | "
+                f"next={_summary_next_action(job)} | {job.error_message}"
+            )
+            continue
+        if not verbose:
+            phase_str = job.phase.value if job.phase is not None else "unknown"
+            print(
+                f"{job.trial_id[:8]} | phase={phase_str} | reason={job.reason or '-'} | "
+                f"next={_summary_next_action(job)} | {job.request_summary}"
+            )
+            continue
+        view = inspect_trial(job.trial_id, deps)
+        _render_text(view, is_result=False, repo_arg=repo_arg, verbose=True)
+        print("")
+
+
+def _render_text_plan(
+    state: TrialState, view: TrialView, lines: list[str]
+) -> str | None:
+    lines.append(f"root: {state.repository.primary_root}")
+    lines.append(f"base_branch: {state.repository.base_ref}")
+    lines.append(f"base_sha: {state.repository.base_sha}")
+    lines.append(f"request: {state.request.text}")
     if state.plan is None:
         return None
     plan = state.plan
@@ -240,12 +391,16 @@ def _render_text_plan(state: TrialState, lines: list[str]) -> str | None:
         lines.append("write_paths:")
         for wp in plan.write_paths:
             lines.append(f"  - {wp}")
-    lines.append(f"discipline_status: {plan.discipline_status}")
-    if plan.discipline_notes:
-        lines.append(f"discipline_notes: {plan.discipline_notes}")
     ci_disp = shlex.join(plan.ci_argv) if plan.ci_argv else "(none)"
     lines.append(f"ci_argv: {ci_disp}")
-    p_dig = plan_digest(plan, state.request.digest, state.repository.base_sha)
+    lines.append(f"discipline_status: {plan.discipline_status}")
+    if plan.discipline_notes or view.ci_candidates:
+        lines.append("unconfirmed_items:")
+        for note in plan.discipline_notes:
+            lines.append(f"  - {note}")
+        if plan.ci_argv is None and view.ci_candidates:
+            lines.append("  - CIコマンド未確定")
+    p_dig = state_plan_digest(state)
     lines.append(f"plan_digest: {p_dig}")
     return p_dig
 
@@ -277,10 +432,12 @@ def _render_text_guidance(view: TrialView, repo_arg: str, lines: list[str]) -> N
     lines.append(render_guidance(guidance_from_trial(view, repo_arg)))
 
 
-def _render_text(view: TrialView, *, is_result: bool, repo_arg: str) -> None:
+def _render_text(
+    view: TrialView, *, is_result: bool, repo_arg: str, verbose: bool = True
+) -> None:
     lines: list[str] = []
     tid = view.state.trial_id if view.state else "(unknown)"
-    lines.append(f"trial_id: {tid}")
+    lines.append(f"trial_id: {tid if verbose else tid[:8]}")
     phase_val = (
         view.effective_phase.value
         if hasattr(view.effective_phase, "value")
@@ -298,14 +455,21 @@ def _render_text(view: TrialView, *, is_result: bool, repo_arg: str) -> None:
         return
 
     st = view.state
-    lines.append(f"base_sha: {st.repository.base_sha}")
-    lines.append(f"head_sha: {st.head_sha}")
-    lines.append(f"implementation_path: {st.workspace.implementation_path}")
-    lines.append(f"review_path: {st.workspace.review_path}")
-    _render_text_plan(st, lines)
-    if st.approved_plan_digest:
+    if verbose:
+        lines.append(f"revision: {st.revision}")
+        lines.append(f"checkpoint: {st.checkpoint.value}")
+        lines.append(f"head_sha: {st.head_sha}")
+        lines.append(f"branch: {st.workspace.branch}")
+        lines.append(f"implementation_path: {st.workspace.implementation_path}")
+        lines.append(f"review_path: {st.workspace.review_path}")
+    _render_text_plan(st, view, lines)
+    if st.approved_plan_digest and verbose:
         lines.append(f"approved_plan_digest: {st.approved_plan_digest}")
     _render_text_evidence(st, lines)
+    if is_result and view.commits:
+        lines.append("commits:")
+        for c in view.commits:
+            lines.append(f"  - {c.sha[:12]} {c.subject}")
     if is_result and view.diff:
         lines.append("\ndiff:\n" + view.diff)
     if is_result and st.decision:
@@ -329,13 +493,18 @@ def _select_agent(
             )
         return explicit_agent
     if not detected:
-        raise TrialError("agent_unavailable", "No trial agent available")
+        raise TrialError(
+            "agent_unavailable",
+            "No trial agent available. Install claude or codex CLI and authenticate before running.",
+        )
     if len(detected) == 1:
         return detected[0].name
     if not is_interactive:
+        names = ", ".join(a.name for a in detected)
+        example = f'orchestune local start --agent {detected[0].name} --request "..."'
         raise TrialError(
             "invalid_input",
-            f"Multiple agents available ({', '.join(a.name for a in detected)}); specify --agent",
+            f"Multiple agents available ({names}); specify --agent (e.g.: {example})",
         )
     print("利用可能なエージェントが複数見つかりました:")
     for idx, a in enumerate(detected, 1):
@@ -352,6 +521,20 @@ def _select_agent(
         print("有効な番号を入力してください。")
 
 
+def _verify_unchanged_revision(
+    deps: TrialDependencies, trial_id: str, expected_revision: int | None
+) -> TrialView | None:
+    if expected_revision is None:
+        return None
+    try:
+        current = deps.store.load(trial_id)
+    except TrialError:
+        return None
+    if current.trial_id != trial_id or current.revision != expected_revision:
+        return inspect_trial(trial_id, deps)
+    return None
+
+
 def _interactive_ci_selection(
     view: TrialView, deps: TrialDependencies
 ) -> tuple[TrialView, bool]:
@@ -359,6 +542,7 @@ def _interactive_ci_selection(
         view.reason == "ci_missing" and view.ci_candidates and view.state is not None
     ):
         return view, False
+    expected_rev = view.state.revision
     print("\nCIコマンドが未設定です。候補:")
     for idx, cand in enumerate(view.ci_candidates, 1):
         print(f"  {idx}. {' '.join(cand)}")
@@ -368,6 +552,8 @@ def _interactive_ci_selection(
         return view, False
     if not sel:
         return view, False
+    if changed := _verify_unchanged_revision(deps, view.state.trial_id, expected_rev):
+        return changed, True
     if sel.isdigit() and 1 <= int(sel) <= len(view.ci_candidates):
         ci_override = view.ci_candidates[int(sel) - 1]
     else:
@@ -390,18 +576,20 @@ def _interactive_plan_approval(
         and view.state.plan.discipline_status == DisciplineStatus.COMPATIBLE
     ):
         return view, False
-    p_dig = plan_digest(
-        view.state.plan, view.state.request.digest, view.state.repository.base_sha
-    )
+    expected_rev = view.state.revision
+    p_dig = state_plan_digest(view.state)
     try:
-        ans = input("\nこの計画で開始しますか? (yes/no) [no]: ").strip().lower()
+        ans = input("\nこの計画で実装しますか？ [y/N]: ").strip().lower()
     except EOFError:
         return view, False
-    if ans in ("yes", "y"):
-        res_req = ResumeRequest(trial_id=view.state.trial_id, approve_plan=p_dig)
-        new_view = resume_trial(res_req, deps)
-        return new_view, True
-    return view, False
+    if ans not in ("y", "yes"):
+        return view, False
+    if changed := _verify_unchanged_revision(deps, view.state.trial_id, expected_rev):
+        print("\n作業状態が更新されたため、最新の内容を再表示します。")
+        return changed, True
+    res_req = ResumeRequest(trial_id=view.state.trial_id, approve_plan=p_dig)
+    new_view = resume_trial(res_req, deps)
+    return new_view, True
 
 
 def _handle_interactive_start(
@@ -412,7 +600,8 @@ def _handle_interactive_start(
         _render_text(view, is_result=False, repo_arg=repo_arg)
     view, approved = _interactive_plan_approval(view, deps)
     if approved:
-        _render_text(view, is_result=False, repo_arg=repo_arg)
+        is_ready = view.effective_phase == TrialPhase.READY
+        _render_text(view, is_result=is_ready, repo_arg=repo_arg)
     return view
 
 
@@ -430,8 +619,12 @@ def _cmd_start(args: argparse.Namespace, is_interactive: bool) -> int:
         ci_argv_override=ci_argv,
     )
     view = start_trial(start_req, deps)
-    _render_text(view, is_result=False, repo_arg=repo)
+    if args.json:
+        tid = view.state.trial_id if view.state else ""
+        _render_json(view, tid, repo_arg=repo)
+        return _exit_code_for_view(view)
 
+    _render_text(view, is_result=False, repo_arg=repo)
     if is_interactive and view.effective_phase == TrialPhase.PLANNED:
         view = _handle_interactive_start(view, deps, repo)
     return _exit_code_for_view(view)
@@ -460,40 +653,54 @@ def _validate_resume_flags(args: argparse.Namespace) -> None:
         )
 
 
+def _build_resume_request(args: argparse.Namespace, trial_id: str) -> ResumeRequest:
+    return ResumeRequest(
+        trial_id=trial_id,
+        approve_plan=_validate_hex_digest("approve-plan", args.approve_plan)
+        if args.approve_plan
+        else None,
+        confirm_stopped=_validate_hex_id("confirm-stopped", args.confirm_stopped)
+        if args.confirm_stopped
+        else None,
+        confirm_worktree=_validate_hex_digest("confirm-worktree", args.confirm_worktree)
+        if args.confirm_worktree
+        else None,
+        request_text=_read_request_file(args.request_file)
+        if args.request_file
+        else None,
+        ci_argv_override=_parse_ci_override(args.ci_command),
+    )
+
+
 def _cmd_resume(args: argparse.Namespace, is_interactive: bool) -> int:
     _validate_resume_flags(args)
-    approve_dig = (
-        _validate_hex_digest("approve-plan", args.approve_plan)
-        if args.approve_plan
-        else None
-    )
-    stopped_id = (
-        _validate_hex_id("confirm-stopped", args.confirm_stopped)
-        if args.confirm_stopped
-        else None
-    )
-    wt_dig = (
-        _validate_hex_digest("confirm-worktree", args.confirm_worktree)
-        if args.confirm_worktree
-        else None
-    )
-    req_text = _read_request_file(args.request_file) if args.request_file else None
-    ci_argv = _parse_ci_override(args.ci_command)
-
     repo = os.path.abspath(args.repo) if args.repo else os.getcwd()
     deps = make_dependencies(repo)
-    trial_id = _resolve_trial_id(args.id, deps)
-    res_req = ResumeRequest(
-        trial_id=trial_id,
-        approve_plan=approve_dig,
-        confirm_stopped=stopped_id,
-        confirm_worktree=wt_dig,
-        request_text=req_text,
-        ci_argv_override=ci_argv,
+    trial_id, selected_rev = _resolve_trial_id(
+        args.id, deps, include_closed=False, is_interactive=is_interactive
     )
+    if selected_rev is not None and (
+        changed := _verify_unchanged_revision(deps, trial_id, selected_rev)
+    ):
+        if args.json:
+            _render_json(changed, trial_id, repo_arg=repo)
+        else:
+            print("\n作業状態が更新されたため、最新の内容を表示します。")
+            _render_text(
+                changed,
+                is_result=(changed.effective_phase == TrialPhase.READY),
+                repo_arg=repo,
+            )
+        return _exit_code_for_view(changed)
+    res_req = _build_resume_request(args, trial_id)
     view = resume_trial(res_req, deps)
-    _render_text(view, is_result=False, repo_arg=repo)
+    if args.json:
+        _render_json(view, trial_id, repo_arg=repo)
+        return _exit_code_for_view(view)
 
+    _render_text(
+        view, is_result=(view.effective_phase == TrialPhase.READY), repo_arg=repo
+    )
     if is_interactive and view.effective_phase == TrialPhase.PLANNED:
         view = _handle_interactive_start(view, deps, repo)
     return _exit_code_for_view(view)
@@ -502,22 +709,39 @@ def _cmd_resume(args: argparse.Namespace, is_interactive: bool) -> int:
 def _cmd_status(args: argparse.Namespace) -> int:
     repo = os.path.abspath(args.repo) if args.repo else os.getcwd()
     deps = make_dependencies(repo)
-    trial_id = _resolve_trial_id(args.id, deps)
+    if args.id is None:
+        jobs = list_jobs(deps)
+        if args.json:
+            _render_status_list_json(jobs)
+        else:
+            _render_status_list_text(jobs, deps, repo, args.verbose)
+        return 0
 
+    trial_id = _validate_hex_id("trial_id", args.id)
     view = inspect_trial(trial_id, deps)
     if view.state is None:
         raise TrialError("not_found", f"Trial {trial_id} not found")
     if args.json:
-        _render_json(view, trial_id)
+        _render_json(view, trial_id, repo_arg=repo)
     else:
-        _render_text(view, is_result=False, repo_arg=repo)
+        _render_text(view, is_result=False, repo_arg=repo, verbose=args.verbose)
     return 0
 
 
-def _cmd_result(args: argparse.Namespace) -> int:
+def _cmd_result(args: argparse.Namespace, is_interactive: bool) -> int:
     repo = os.path.abspath(args.repo) if args.repo else os.getcwd()
     deps = make_dependencies(repo)
-    trial_id = _resolve_trial_id(args.id, deps)
+    trial_id, selected_rev = _resolve_trial_id(
+        args.id, deps, include_closed=True, is_interactive=is_interactive
+    )
+    if selected_rev is not None:
+        if changed := _verify_unchanged_revision(deps, trial_id, selected_rev):
+            if not args.json:
+                print("\n作業状態が更新されたため、最新の内容を表示します。")
+                _render_text(changed, is_result=True, repo_arg=repo)
+            else:
+                _render_json(changed, trial_id, repo_arg=repo)
+            return 0
 
     if args.decision is not None:
         view = record_decision(trial_id, args.decision, deps)
@@ -527,10 +751,39 @@ def _cmd_result(args: argparse.Namespace) -> int:
             raise TrialError("not_found", f"Trial {trial_id} not found")
 
     if args.json:
-        _render_json(view, trial_id)
+        _render_json(view, trial_id, repo_arg=repo)
     else:
         _render_text(view, is_result=True, repo_arg=repo)
     return 0
+
+
+def _dispatch_command(args: argparse.Namespace, is_interactive: bool) -> int:
+    if args.subcommand == "start":
+        return _cmd_start(args, is_interactive)
+    if args.subcommand == "resume":
+        return _cmd_resume(args, is_interactive)
+    if args.subcommand == "status":
+        return _cmd_status(args)
+    if args.subcommand == "result":
+        return _cmd_result(args, is_interactive)
+    raise TrialError("invalid_input", f"Unknown subcommand: {args.subcommand}")
+
+
+def _render_error(code: str, message: str, *, json_mode: bool) -> None:
+    if json_mode:
+        print(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "ok": False,
+                    "error_code": code,
+                    "error_message": message,
+                },
+                ensure_ascii=False,
+            )
+        )
+    else:
+        print(f"Error ({code}): {message}", file=sys.stderr)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -548,26 +801,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
 
-    is_interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    json_mode = bool(getattr(args, "json", False))
+    is_interactive = sys.stdin.isatty() and sys.stdout.isatty() and not json_mode
     try:
-        if args.subcommand == "start":
-            return _cmd_start(args, is_interactive)
-        if args.subcommand == "resume":
-            return _cmd_resume(args, is_interactive)
-        if args.subcommand == "status":
-            return _cmd_status(args)
-        if args.subcommand == "result":
-            return _cmd_result(args)
-        raise TrialError("invalid_input", f"Unknown subcommand: {args.subcommand}")
+        return _dispatch_command(args, is_interactive)
     except KeyboardInterrupt:
         return 130
     except TrialError as exc:
-        print(f"Error ({exc.code}): {exc.message}", file=sys.stderr)
-        if exc.code == "interrupted":
-            return 130
-        if exc.code in ("agent_failed", "ci_failed", "review_failed"):
-            return 1
-        return 2
+        _render_error(exc.code, exc.message, json_mode=json_mode)
+        return 130 if exc.code == "interrupted" else 1
     except Exception as exc:  # noqa: BLE001 - boundary: render unexpected trial failures safely
-        print(f"Error: {exc}", file=sys.stderr)
-        return 2
+        _render_error("internal_error", str(exc), json_mode=json_mode)
+        return 1

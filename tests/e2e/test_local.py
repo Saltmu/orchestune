@@ -10,13 +10,14 @@ import stat
 import subprocess
 import sys
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+from typing import Any
 
 import pytest
 
 from orchestune.config_schema import parse_ci_command
 from orchestune.infra.git_cli import get_clean_git_env
-from orchestune.local_trial.contracts import plan_digest
-from orchestune.local_trial.models import TrialPlan
+from orchestune.local.contracts import plan_digest
+from orchestune.local.models import TrialPlan
 
 pytestmark = pytest.mark.integration
 
@@ -250,12 +251,24 @@ def e2e_setup(tmp_path: Path, _e2e_template: dict):
     }
 
 
+def _single_status_json(repo: Path, env: dict[str, str]) -> dict[str, Any]:
+    list_res = _run_cli(["status", "--repo", str(repo), "--json"], env, repo)
+    assert list_res.returncode == 0, list_res.stderr
+    items = json.loads(list_res.stdout)["items"]
+    assert len(items) == 1
+    tid = items[0]["id"]
+    detail_res = _run_cli(["status", tid, "--repo", str(repo), "--json"], env, repo)
+    assert detail_res.returncode == 0, detail_res.stderr
+    parsed: dict[str, Any] = json.loads(detail_res.stdout)
+    return parsed
+
+
 def _run_cli(
     args: list[str], env: dict[str, str], cwd: Path
 ) -> subprocess.CompletedProcess[str]:
     cli_env = dict(env)
     cli_env["PYTHONIOENCODING"] = "utf-8"
-    cmd = [sys.executable, "-m", "orchestune.cli", "trial", *args]
+    cmd = [sys.executable, "-m", "orchestune.cli", "local", *args]
     return subprocess.run(
         cmd,
         env=cli_env,
@@ -281,9 +294,7 @@ def test_e2e_normal_flow_keep(e2e_setup):
     assert "effective_phase: planned" in res.stdout
 
     # 2. Status inspection
-    res = _run_cli(["status", "--repo", str(repo), "--json"], env, repo)
-    assert res.returncode == 0, res.stderr
-    status_data = json.loads(res.stdout)
+    status_data = _single_status_json(repo, env)
     trial_id = status_data["trial_id"]
     assert status_data["effective_phase"] == "planned"
     assert status_data["ready_is_current"] is False
@@ -299,7 +310,14 @@ def test_e2e_normal_flow_keep(e2e_setup):
         ci_argv=tuple(plan_dict["ci_argv"]),
         discipline_status=plan_dict["discipline_status"],
     )
-    p_dig = plan_digest(p_obj, st["request"]["digest"], st["repository"]["base_sha"])
+    p_dig = plan_digest(
+        p_obj,
+        st["request"]["digest"],
+        st["repository"]["base_sha"],
+        trial_id=st["trial_id"],
+        agent_name=st["agent"]["name"],
+        plan_revision=st["budget"]["plan_revision"],
+    )
 
     # 3. Resume with approval
     res = _run_cli(
@@ -343,9 +361,9 @@ def test_e2e_inline_request_and_omitted_id(e2e_setup):
 
     # No request source in a non-interactive run is rejected (exit 2).
     res = _run_cli(["start", "--repo", str(repo)], env, repo)
-    assert res.returncode == 2, res.stderr
+    assert res.returncode == 1, res.stderr
 
-    # --request and --request-file are mutually exclusive.
+    # --request and --request-file are mutually exclusive (argparse returns 2).
     res = _run_cli(
         ["start", "--request", inline, "--request-file", str(req), "--repo", str(repo)],
         env,
@@ -359,9 +377,7 @@ def test_e2e_inline_request_and_omitted_id(e2e_setup):
     assert "effective_phase: planned" in res.stdout
 
     # 2. Status inspection without an id resolves the active trial
-    res = _run_cli(["status", "--repo", str(repo), "--json"], env, repo)
-    assert res.returncode == 0, res.stderr
-    status_data = json.loads(res.stdout)
+    status_data = _single_status_json(repo, env)
     trial_id = status_data["trial_id"]
     assert status_data["effective_phase"] == "planned"
     assert status_data["state"]["request"]["text"] == inline
@@ -377,20 +393,42 @@ def test_e2e_inline_request_and_omitted_id(e2e_setup):
         ci_argv=tuple(plan_dict["ci_argv"]),
         discipline_status=plan_dict["discipline_status"],
     )
-    p_dig = plan_digest(p_obj, st["request"]["digest"], st["repository"]["base_sha"])
+    p_dig = plan_digest(
+        p_obj,
+        st["request"]["digest"],
+        st["repository"]["base_sha"],
+        trial_id=st["trial_id"],
+        agent_name=st["agent"]["name"],
+        plan_revision=st["budget"]["plan_revision"],
+    )
 
-    # 3. Resume without an id approves the plan
-    res = _run_cli(["resume", "--repo", str(repo), "--approve-plan", p_dig], env, repo)
+    # 3. Non-interactive resume without full id is rejected with candidate & example
+    res_noid = _run_cli(
+        ["resume", "--repo", str(repo), "--approve-plan", p_dig], env, repo
+    )
+    assert res_noid.returncode == 1, res_noid.stderr
+    assert trial_id in res_noid.stderr
+
+    # Explicit full id approves the plan
+    res = _run_cli(
+        ["resume", trial_id, "--repo", str(repo), "--approve-plan", p_dig], env, repo
+    )
     assert res.returncode == 0, res.stderr
     assert "effective_phase: ready" in res.stdout
 
-    # 4. Record decision keep without an id
-    res = _run_cli(["result", "--decision", "keep", "--repo", str(repo)], env, repo)
+    # 4. Non-interactive result without full id is rejected, explicit id records keep
+    res_rnoid = _run_cli(
+        ["result", "--decision", "keep", "--repo", str(repo)], env, repo
+    )
+    assert res_rnoid.returncode == 1, res_rnoid.stderr
+
+    res = _run_cli(
+        ["result", trial_id, "--decision", "keep", "--repo", str(repo)], env, repo
+    )
     assert res.returncode == 0, res.stderr
     assert "decision: keep" in res.stdout
 
-    # 5. Re-display the closed trial with the explicit id: closing the
-    # trial clears the active pointer, so the omitted id no longer resolves.
+    # 5. Re-display the closed trial with explicit id, and verify omitted id is rejected
     res = _run_cli(["result", trial_id, "--repo", str(repo), "--json"], env, repo)
     assert res.returncode == 0, res.stderr
     result_data = json.loads(res.stdout)
@@ -398,7 +436,10 @@ def test_e2e_inline_request_and_omitted_id(e2e_setup):
     assert result_data["state"]["decision"]["value"] == "keep"
 
     res = _run_cli(["result", "--repo", str(repo), "--json"], env, repo)
-    assert res.returncode == 2, res.stderr
+    assert res.returncode == 1, res.stderr
+
+    res = _run_cli(["resume", "--repo", str(repo)], env, repo)
+    assert res.returncode == 1, res.stderr
 
 
 def test_e2e_manual_adoption(e2e_setup):
@@ -411,8 +452,7 @@ def test_e2e_manual_adoption(e2e_setup):
         ["start", "--request-file", str(req), "--repo", str(repo)], env, repo
     )
     assert res.returncode == 0
-    res = _run_cli(["status", "--repo", str(repo), "--json"], env, repo)
-    data = json.loads(res.stdout)
+    data = _single_status_json(repo, env)
     trial_id = data["trial_id"]
     plan_dict = data["state"]["plan"]
     p_obj = TrialPlan(
@@ -428,6 +468,9 @@ def test_e2e_manual_adoption(e2e_setup):
         p_obj,
         data["state"]["request"]["digest"],
         data["state"]["repository"]["base_sha"],
+        trial_id=data["state"]["trial_id"],
+        agent_name=data["state"]["agent"]["name"],
+        plan_revision=data["state"]["budget"]["plan_revision"],
     )
 
     res = _run_cli(
@@ -468,8 +511,7 @@ def test_e2e_ci_failure_and_fix(e2e_setup):
         ["start", "--request-file", str(req), "--repo", str(repo)], env, repo
     )
     assert res.returncode == 0
-    res = _run_cli(["status", "--repo", str(repo), "--json"], env, repo)
-    data = json.loads(res.stdout)
+    data = _single_status_json(repo, env)
     trial_id = data["trial_id"]
     plan_dict = data["state"]["plan"]
     p_obj = TrialPlan(
@@ -485,6 +527,9 @@ def test_e2e_ci_failure_and_fix(e2e_setup):
         p_obj,
         data["state"]["request"]["digest"],
         data["state"]["repository"]["base_sha"],
+        trial_id=data["state"]["trial_id"],
+        agent_name=data["state"]["agent"]["name"],
+        plan_revision=data["state"]["budget"]["plan_revision"],
     )
 
     # Resume: initial CI fails, fix runs with clean content, re-runs CI -> ready
@@ -505,8 +550,7 @@ def test_e2e_review_findings_and_fix(e2e_setup):
         ["start", "--request-file", str(req), "--repo", str(repo)], env, repo
     )
     assert res.returncode == 0
-    res = _run_cli(["status", "--repo", str(repo), "--json"], env, repo)
-    data = json.loads(res.stdout)
+    data = _single_status_json(repo, env)
     trial_id = data["trial_id"]
     plan_dict = data["state"]["plan"]
     p_obj = TrialPlan(
@@ -522,6 +566,9 @@ def test_e2e_review_findings_and_fix(e2e_setup):
         p_obj,
         data["state"]["request"]["digest"],
         data["state"]["repository"]["base_sha"],
+        trial_id=data["state"]["trial_id"],
+        agent_name=data["state"]["agent"]["name"],
+        plan_revision=data["state"]["budget"]["plan_revision"],
     )
 
     res = _run_cli(
@@ -531,7 +578,7 @@ def test_e2e_review_findings_and_fix(e2e_setup):
     assert "effective_phase: ready" in res.stdout
 
 
-def test_e2e_concurrent_start_rejection(e2e_setup):
+def test_e2e_multiple_trials_and_omitted_id_ambiguity(e2e_setup):
     repo = e2e_setup["repo_dir"]
     req = e2e_setup["req_file"]
     env = e2e_setup["env"]
@@ -542,15 +589,18 @@ def test_e2e_concurrent_start_rejection(e2e_setup):
     )
     assert res.returncode == 0
 
-    # Second trial on same repo rejected
+    # Second trial on same repo also succeeds
     res2 = _run_cli(
         ["start", "--request-file", str(req), "--repo", str(repo)], env, repo
     )
-    assert res2.returncode == 2
-    assert (
-        "already active" in res2.stderr.lower()
-        or "already_active" in res2.stderr.lower()
-    )
+    assert res2.returncode == 0
+
+    # Omitted ID with multiple trials lists all trials (exit 0) while resume requires full ID (exit 1)
+    res_status = _run_cli(["status", "--repo", str(repo)], env, repo)
+    assert res_status.returncode == 0
+    res_resume = _run_cli(["resume", "--repo", str(repo)], env, repo)
+    assert res_resume.returncode == 1
+    assert "orchestune local resume" in res_resume.stderr
 
 
 def test_e2e_base_changed_invalidates_ready(e2e_setup):
@@ -562,8 +612,7 @@ def test_e2e_base_changed_invalidates_ready(e2e_setup):
         ["start", "--request-file", str(req), "--repo", str(repo)], env, repo
     )
     assert res.returncode == 0
-    res = _run_cli(["status", "--repo", str(repo), "--json"], env, repo)
-    data = json.loads(res.stdout)
+    data = _single_status_json(repo, env)
     trial_id = data["trial_id"]
     plan_dict = data["state"]["plan"]
     p_obj = TrialPlan(
@@ -579,6 +628,9 @@ def test_e2e_base_changed_invalidates_ready(e2e_setup):
         p_obj,
         data["state"]["request"]["digest"],
         data["state"]["repository"]["base_sha"],
+        trial_id=data["state"]["trial_id"],
+        agent_name=data["state"]["agent"]["name"],
+        plan_revision=data["state"]["budget"]["plan_revision"],
     )
 
     res = _run_cli(
@@ -605,7 +657,7 @@ def test_e2e_base_changed_invalidates_ready(e2e_setup):
     res = _run_cli(
         ["result", trial_id, "--decision", "adopted", "--repo", str(repo)], env, repo
     )
-    assert res.returncode == 2
+    assert res.returncode == 1
 
 
 def test_e2e_budget_exhaustion_stops(e2e_setup):
@@ -619,8 +671,7 @@ def test_e2e_budget_exhaustion_stops(e2e_setup):
         ["start", "--request-file", str(req), "--repo", str(repo)], env, repo
     )
     assert res.returncode == 0
-    res = _run_cli(["status", "--repo", str(repo), "--json"], env, repo)
-    data = json.loads(res.stdout)
+    data = _single_status_json(repo, env)
     trial_id = data["trial_id"]
     plan_dict = data["state"]["plan"]
     p_obj = TrialPlan(
@@ -636,6 +687,9 @@ def test_e2e_budget_exhaustion_stops(e2e_setup):
         p_obj,
         data["state"]["request"]["digest"],
         data["state"]["repository"]["base_sha"],
+        trial_id=data["state"]["trial_id"],
+        agent_name=data["state"]["agent"]["name"],
+        plan_revision=data["state"]["budget"]["plan_revision"],
     )
 
     # Resume: fails after 3 cycles and stops at needs_attention
@@ -664,13 +718,12 @@ def test_e2e_stopped_confirmation(e2e_setup):
         ["start", "--request-file", str(req), "--repo", str(repo)], env, repo
     )
     assert res.returncode == 0
-    res = _run_cli(["status", "--repo", str(repo), "--json"], env, repo)
-    data = json.loads(res.stdout)
+    data = _single_status_json(repo, env)
     trial_id = data["trial_id"]
     initial_runs = len(list(marker_dir.glob("run_*.json")))
 
     # Inject real interrupted needs_attention state with pending_attempt
-    state_file = repo / ".orchestune" / "trials" / trial_id / "state.json"
+    state_file = repo / ".orchestune" / "local" / "jobs" / trial_id / "state.json"
     state_data = json.loads(state_file.read_text(encoding="utf-8"))
     plan_dict = state_data["plan"]
     p_obj = TrialPlan(
@@ -683,7 +736,12 @@ def test_e2e_stopped_confirmation(e2e_setup):
         discipline_status=plan_dict["discipline_status"],
     )
     plan_dig = plan_digest(
-        p_obj, state_data["request"]["digest"], state_data["repository"]["base_sha"]
+        p_obj,
+        state_data["request"]["digest"],
+        state_data["repository"]["base_sha"],
+        trial_id=state_data["trial_id"],
+        agent_name=state_data["agent"]["name"],
+        plan_revision=state_data["budget"]["plan_revision"],
     )
     attempt_id = "e" * 32
     state_data["phase"] = "needs_attention"
@@ -707,7 +765,7 @@ def test_e2e_stopped_confirmation(e2e_setup):
 
     # 1. Resume without confirmation fails with execution_unknown
     res_fail = _run_cli(["resume", trial_id, "--repo", str(repo)], env, repo)
-    assert res_fail.returncode == 2
+    assert res_fail.returncode == 1
     assert "execution_unknown" in res_fail.stderr
     assert len(list(marker_dir.glob("run_*.json"))) == initial_runs
 
@@ -730,7 +788,7 @@ def test_e2e_stopped_confirmation(e2e_setup):
     assert len(list(marker_dir.glob("run_*.json"))) > initial_runs
 
     # Status verifies ready and receipt persisted
-    res_st = _run_cli(["status", "--repo", str(repo), "--json"], env, repo)
+    res_st = _run_cli(["status", trial_id, "--repo", str(repo), "--json"], env, repo)
     st_data = json.loads(res_st.stdout)
     assert st_data["effective_phase"] == "ready"
     assert len(st_data["state"]["stop_confirmations"]) == 1
@@ -797,8 +855,7 @@ sys.exit(0)
     assert "effective_phase: planned" in res.stdout
 
     # Get trial id and initial plan digest
-    res = _run_cli(["status", "--repo", str(repo), "--json"], env, repo)
-    data = json.loads(res.stdout)
+    data = _single_status_json(repo, env)
     trial_id = data["trial_id"]
     st = data["state"]
     plan_dict = st["plan"]
@@ -811,7 +868,14 @@ sys.exit(0)
         ci_argv=tuple(plan_dict["ci_argv"]),
         discipline_status=plan_dict["discipline_status"],
     )
-    old_dig = plan_digest(p_obj, st["request"]["digest"], st["repository"]["base_sha"])
+    old_dig = plan_digest(
+        p_obj,
+        st["request"]["digest"],
+        st["repository"]["base_sha"],
+        trial_id=st["trial_id"],
+        agent_name=st["agent"]["name"],
+        plan_revision=st["budget"]["plan_revision"],
+    )
 
     # 2. Change CI command to new_test.py
     new_cmd = _ci_command(Path(sys.executable), script_name)
@@ -848,7 +912,12 @@ sys.exit(0)
         discipline_status=plan_dict["discipline_status"],
     )
     new_dig = plan_digest(
-        p_obj_new, st["request"]["digest"], st["repository"]["base_sha"]
+        p_obj_new,
+        st["request"]["digest"],
+        st["repository"]["base_sha"],
+        trial_id=st["trial_id"],
+        agent_name=st["agent"]["name"],
+        plan_revision=st["budget"]["plan_revision"],
     )
     assert new_dig != old_dig
 
@@ -872,8 +941,7 @@ def test_e2e_persisted_attempt_reconciliation(e2e_setup):
         ["start", "--request-file", str(req), "--repo", str(repo)], env, repo
     )
     assert res.returncode == 0
-    res = _run_cli(["status", "--repo", str(repo), "--json"], env, repo)
-    data = json.loads(res.stdout)
+    data = _single_status_json(repo, env)
     trial_id = data["trial_id"]
     head_sha = data["state"]["head_sha"]
     base_sha = data["state"]["repository"]["base_sha"]
@@ -893,13 +961,19 @@ def test_e2e_persisted_attempt_reconciliation(e2e_setup):
         "artifact_dir": f"{impl_path}/.orchestune/artifacts/{attempt_id}",
         "started_at": "2026-01-01T00:00:00Z",
     }
-    state_file = repo / ".orchestune" / "trials" / trial_id / "state.json"
+    state_file = repo / ".orchestune" / "local" / "jobs" / trial_id / "state.json"
     state_data = json.loads(state_file.read_text(encoding="utf-8"))
     state_data["pending_attempt"] = attempt_input
     state_file.write_text(json.dumps(state_data))
 
     attempt_file = (
-        repo / ".orchestune" / "trials" / trial_id / "attempts" / f"{attempt_id}.json"
+        repo
+        / ".orchestune"
+        / "local"
+        / "jobs"
+        / trial_id
+        / "attempts"
+        / f"{attempt_id}.json"
     )
     attempt_file.parent.mkdir(parents=True, exist_ok=True)
     attempt_payload = {
@@ -950,3 +1024,49 @@ def test_e2e_persisted_attempt_reconciliation(e2e_setup):
     assert data_st["state"]["pending_attempt"] is None
     assert attempt_id in data_st["state"]["attempt_ids"]
     assert data_st["state"]["plan"]["goal"] == "persisted plan goal"
+
+
+def test_local_ignores_legacy_trial_artifacts_and_rejects_trial_command(
+    e2e_setup,
+) -> None:
+    """#2509: legacy trial storage/pointers are untouched and `orchestune trial` fails."""
+    repo = e2e_setup["repo_dir"]
+    req = e2e_setup["req_file"]
+    env = e2e_setup["env"]
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text("/.orchestune/\n", encoding="utf-8")
+    legacy_id = "d" * 32
+    legacy_state = repo / ".orchestune" / "trials" / legacy_id / "state.json"
+    legacy_state.parent.mkdir(parents=True, exist_ok=True)
+    legacy_state.write_text('{"legacy": true}', encoding="utf-8")
+    legacy_ptr = repo / ".git" / "orchestune" / "trial-active.json"
+    legacy_ptr.parent.mkdir(parents=True, exist_ok=True)
+    legacy_ptr.write_text('{"trial_id": "' + legacy_id + '"}', encoding="utf-8")
+    legacy_wt_diff = (
+        repo / ".orchestune" / "worktrees" / f"trial-{legacy_id}" / "dirty.txt"
+    )
+    legacy_wt_diff.parent.mkdir(parents=True, exist_ok=True)
+    legacy_wt_diff.write_text("keep me", encoding="utf-8")
+
+    old_cmd = subprocess.run(
+        [sys.executable, "-m", "orchestune.cli", "trial", "start", "--repo", str(repo)],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert old_cmd.returncode == 1
+    assert "Unknown command: trial" in old_cmd.stdout
+
+    res = _run_cli(
+        ["start", "--request-file", str(req), "--repo", str(repo)], env, repo
+    )
+    assert res.returncode == 0, res.stderr
+    data = _single_status_json(repo, env)
+    job_id = data["trial_id"]
+    assert (repo / ".orchestune" / "local" / "jobs" / job_id / "state.json").is_file()
+    assert legacy_state.read_text(encoding="utf-8") == '{"legacy": true}'
+    assert legacy_ptr.read_text(encoding="utf-8") == '{"trial_id": "' + legacy_id + '"}'
+    assert legacy_wt_diff.read_text(encoding="utf-8") == "keep me"

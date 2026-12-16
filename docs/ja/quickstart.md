@@ -10,47 +10,52 @@
 
 | ルート | 向いているケース | GitHub 設定 |
 | :--- | :--- | :--- |
-| **ルート A: `orchestune trial`** | まず 5 分で計画承認→実装→CI→別セッションレビューの流れを体験したい | 不要 |
+| **ルート A: `orchestune local`** | まず 5 分で計画承認→実装→検証→別セッションレビューの流れを体験したい | 不要 |
 | **ルート B: 既存リポジトリで 1 タスク回す** | 自分の GitHub リポジトリで Issue 単位の worktree 開発を始めたい | 必要（`gh` 認証） |
 
 ---
 
-## ルート A: GitHub なしで 5 分試す（`orchestune trial`）
+## ルート A: GitHub なしで 5 分試す（`orchestune local`）
 
-GitHub 認証やリモートリポジトリなしで、単一タスクの計画・承認・実装・CI・別セッションレビュー・採用判断までをローカルで完走できます。
+GitHub 認証やリモートリポジトリなしで、単一タスクの計画・承認・実装・検証・別セッションレビュー・採用判断までをローカルで完走できます。
 
 ### 1. 前提環境
 
 - Python 3.12 以上（`python` コマンドで利用可能）、`uv`、Git
+- 初回コミット済みで作業ツリーがクリーン（`git status --porcelain` が空）であり、実行可能な検証コマンド（例: `pytest`、`python -m unittest`、`make ci`）がある Git リポジトリ
 - `PATH` 上の認証済み Codex CLI（`codex`）または Claude Code（`claude`）
   - ※ モデル呼び出しはオンラインで行われます（オフライン実行は非対応）。
-- クリーンな Git 作業ツリー（`git status --porcelain` が空）と初期 CI が通る対象リポジトリ
 
-### 2. 最小コマンド
+### 2. 最小の対話フロー
+
+対話モードでは、ジョブ ID・計画ダイジェスト・DAG ファイルを手入力する必要はありません。
 
 ```bash
 # 1. Orchestune CLI を導入（または対象リポジトリで `uv sync`）
 uv tool install "git+https://github.com/Saltmu/orchestune.git"
 
-# 2. 試行を開始（計画を作成し、対話モードなら承認プロンプトを表示）
-orchestune trial start --request "add(a, b) に負数テストを追加する"
-
-# 3. 進行状態と承認ダイジェストを確認
-orchestune trial status
-
-# 4. 非対話モードで計画を承認して実装・CI・レビューを実行
-orchestune trial resume <TRIAL_ID> --approve-plan <DIGEST>
-
-# 5. 差分・レビュー結果を確認し、取り込むか保持してクローズ
-orchestune trial result <TRIAL_ID>
-# 採用する場合: 元のブランチへ試行ブランチを fast-forward マージしてから記録
-git merge --ff-only "trial/<TRIAL_ID>"
-orchestune trial result <TRIAL_ID> --decision adopted
-# マージせず成果物だけ保持してクローズする場合:
-# orchestune trial result <TRIAL_ID> --decision keep
+# 2. リポジトリ内でローカル実行を開始（計画を作成し、承認プロンプトを表示）
+orchestune local start --request "小さな変更とテストを追加する"
 ```
 
-サンプルリポジトリの作成手順は [セットアップガイド: ローカル初回体験のセットアップ](setup.md#ローカル初回体験のセットアップ)、終了コードや中断復旧の詳細は [ローカル自律試行と起動コンテキスト §1 ローカル自律試行](usage/trial-and-context.md#1-ローカル自律試行-orchestune-trial) を参照してください。
+1. **計画を読む**: 端末に表示された `goal`・`write_paths`・`ci_argv` を確認します。
+2. **承認または保留**: `この計画で実装しますか？ [y/N]: ` で `y` を入力すると実装・検証・レビューが進みます。`N`（または Enter）を押すとコードを変更せずに承認を保留できます（保留中のジョブは `orchestune local status` でいつでも確認できます）。
+3. **差分とレビュー結果を確認する**:
+   ```bash
+   orchestune local result
+   ```
+   変更は隔離ブランチ（`orchestune/local/<ID>`）上に作成されており、**まだ元のブランチには反映されていません**。
+4. **保持または採用を決定する**:
+   ```bash
+   # 元のブランチへ採用する場合:
+   git merge --ff-only "orchestune/local/<ID>"
+   orchestune local result --decision adopted
+
+   # 元のブランチへマージせず、ブランチと成果物を保持して終了する場合:
+   # orchestune local result --decision keep
+   ```
+
+サンプルリポジトリの作成手順は [セットアップガイド: ローカル自律実行のセットアップ](setup.md#ローカル自律実行のセットアップ) を参照してください。複数ジョブ選択、`status --verbose`、非対話での `resume --approve-plan`、検証失敗からの再開、終了コードの詳細は [ローカル自律実行と起動コンテキスト §1 ローカル自律実行](usage/local-and-context.md#1-ローカル自律実行-orchestune-local) を参照してください。
 
 ---
 

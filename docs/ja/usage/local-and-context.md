@@ -1,104 +1,118 @@
-# ローカル自律試行と起動コンテキスト
+# ローカル自律実行と起動コンテキスト
 
-[English](../../en/usage/trial-and-context.md) | [日本語](trial-and-context.md)
+[English](../../en/usage/local-and-context.md) | [日本語](local-and-context.md)
 
-`orchestune trial` および `orchestune agent context` の詳細リファレンスです。[使用方法とコマンドリファレンス](../usage.md)へ戻る。
+`orchestune local` および `orchestune agent context` の詳細リファレンスです。[使用方法とコマンドリファレンス](../usage.md)へ戻る。GitHub Issue / PR 連携の設定は[セットアップガイド](../setup.md)を参照してください。
 
 ---
 
-## 1. ローカル自律試行 (`orchestune trial`)
+## 1. ローカル自律実行 (`orchestune local`)
 
-`trial` サブコマンド群は、GitHub設定やリモートリポジトリなしで、単一タスクの計画・承認・実装・CI・別セッションレビュー・採用判断をローカル完走できる機能です。
+`local` サブコマンド群は、GitHub設定やリモートリポジトリなしで、単一タスクの計画・承認・実装・検証・別セッションレビュー・採用判断をローカル完走できる機能です。
 
 `status` と `result` の人向け表示、および `start` / `resume` のテキスト出力は、workflow next と同じ案内を出します。承認 digest、作業ツリー digest、attempt ID が無い操作はコマンドにしません。停止未確認では、プロセスと成果物の確認を先に示し、確認前の `--confirm-stopped` は実行可能なコマンドにしません。`--json` にはこの案内を混ぜません。
 
 ### CLI 構文 (Grammar)
 
 ```text
-orchestune trial start [--request TEXT | --request-file FILE] [--repo PATH] [--agent claude|codex] [--ci-command TEXT]
-orchestune trial status [ID] [--repo PATH] [--json]
-orchestune trial resume [ID] [--repo PATH] [--approve-plan DIGEST] [--confirm-stopped ATTEMPT_ID] [--confirm-worktree DIGEST] [--request-file FILE] [--ci-command TEXT]
-orchestune trial result [ID] [--repo PATH] [--json]
-orchestune trial result [ID] --decision keep|adopted [--repo PATH] [--json]
+orchestune local start [--request TEXT | --request-file FILE] [--repo PATH] [--agent claude|codex] [--ci-command TEXT] [--json]
+orchestune local status [ID] [--repo PATH] [--verbose] [--json]
+orchestune local resume [ID] [--repo PATH] [--approve-plan DIGEST] [--confirm-stopped ATTEMPT_ID] [--confirm-worktree DIGEST] [--request-file FILE] [--ci-command TEXT] [--json]
+orchestune local result [ID] [--repo PATH] [--json]
+orchestune local result [ID] --decision keep|adopted [--repo PATH] [--json]
 ```
 
 - `--repo`: 対象リポジトリのパス（既定はカレントディレクトリ `cwd`）。
 - `--request`: 依頼文を直接指定します。`--request-file` との同時指定不可。空白のみ、UTF-8でない、UTF-8で1MiBを超える入力は、エージェント起動前に拒否されます。
-- `--request-file`: タスク依頼文のファイルパス。UTF-8 strict、最大1MiB、空・読取不能・ディレクトリは終了コード2。`--request` との同時指定不可。※作業ツリーをクリーンに保つため、リポジトリ外（例: `../trial-request.txt`）または無視設定されたパスに配置してください。
-- `--request` と `--request-file` の両方を省略した場合: 対話 TTY では依頼文を1行で入力するプロンプト（`依頼を入力してください (1行): `）が出ます。非対話実行では標準入力を読まずに終了コード2で失敗します。プロンプトでの EOF は終了コード2、`Ctrl+C` は終了コード130です。
-- `ID`: 試行を一意に識別する32桁のhex文字列（`--confirm-stopped` の ATTEMPT_ID も32桁hex）。省略すると `status`、`resume`、`result` は `--repo` のアクティブな試行を使います（ストアの `active_trial_id()` をちょうど1回だけ読みます）。アクティブな試行がない場合は `not_found`、ポインタ破損や未対応スキーマの場合はストアのエラーをそのまま返します。判断の記録でアクティブなポインタは消えるため、終了した試行の再表示は明示の ID で行います。
-- `DIGEST`: 計画または作業ツリーの承認・確認用64桁hexダイジェスト（SHA-256）。
-- `--ci-command`: shell構文を解釈せず直接引数リストへ展開するCI検証コマンド。Windows環境ではフォワードスラッシュとクォート（例: `"./scripts/local-ci.ps1"`）を案内します。
+- `--request-file`: タスク依頼文のファイルパス。UTF-8 strict、最大1MiB、空・読取不能・ディレクトリは終了コード1。`--request` との同時指定不可。※作業ツリーをクリーンに保つため、リポジトリ外（例: `../local-request.txt`）または無視設定されたパスに配置してください。
+- `--request` と `--request-file` の両方を省略した場合: 対話 TTY では依頼文を1行で入力するプロンプト（`依頼を入力してください (1行): `）が出ます。非対話実行では標準入力を読まずに終了コード1で失敗します。プロンプトでの EOF は終了コード1、`Ctrl+C` は終了コード130です。
+- `ID`: ジョブを一意に識別する32桁のhex文字列（`--confirm-stopped` の ATTEMPT_ID も32桁hex）。完全な32桁の ID は `start` の出力、`orchestune local status --verbose`、または `orchestune local status --json` から取得できます（`status` 一覧の8文字表示は表示専用でありプレフィックス指定はできません）。
+  - **複数ジョブの選択**: `ID` を省略して `status` を実行すると終了済みを含む全ジョブの一覧（`<8文字ID> | phase=<p> | reason=<r> | next=<cmd> | <summary>`）を表示し、`--verbose` で各ジョブの詳細状態を表示します。
+  - `ID` を省略した場合、`resume` の選択対象は未クローズのジョブのみです。`result` では終了済みのジョブも選択できます。どちらも対話 TTY では対象が1件なら自動選択され、複数なら `番号を選択してください [1-N]: ` で番号を選びます。非対話モードでは、どちらも32桁の `ID` を省略すると終了コード1で失敗します。
+- `DIGEST`: 計画または作業ツリーの承認・確認用64桁hexダイジェスト（SHA-256）。別ジョブ ID のダイジェストは拒否されます。
+- `--ci-command`: shell構文を解釈せず直接引数リストへ展開する検証コマンド。Windows環境ではフォワードスラッシュとクォート（例: `"./scripts/local-ci.ps1"`）を案内します。
 - `--confirm-stopped`: 中断したプロセスの停止確認ID。他の変更フラグとは同時指定不可。
 - `--approve-plan`: `--request-file` や `--ci-command` との同時指定不可。`--confirm-worktree` とは対象ダイジェストが現在と一致する場合のみ併用可能。
+- `--json`: 機械可読な JSON（`{"schema_version": 1, ...}`）を出力します。
 
 ### 終了コード表 (Exit Codes)
 
 | 操作 / 結果 | 終了コード |
 | :--- | :--- |
-| `start` / `resume` で `ready` に到達、または `approval_required` の `planned` | `0` |
-| `start` / `resume` で `ci_missing`、規律不整合/未検証、`needs_attention`（予算枯渇、CI失敗等） | `1` |
+| `start` / `resume` で `ready` に到達、または `reason=approval_required`（または `None`）の `planned` | `0` |
+| `start` / `resume` で `ci_missing`、規律不整合/未検証、`needs_attention`（検証失敗、予算枯渇等） | `1` |
+| `TrialError`（未知・曖昧な ID、不正な入力やダイジェスト、実行中競合、エージェント利用不可、状態破損、ベース変更、`--decision` 拒否等）および `internal_error` | `1` |
+| CLI 引数・フラグ構文エラー（`argparse`） | `2` |
 | 実行中断として保存された `reason=interrupted`、または対話プロンプト待ちでの `Ctrl+C` | `130` |
-| 引数エラー、未知・不正なID（32桁hex以外）やダイジェスト（64桁hex以外）、不正な依頼ファイル、前提未充足/ロック競合 (`TrialError`) | `2` |
-| `status` / `result` の正常表示（試行が `needs_attention` の場合も表示成功として0） | `0` |
-| `status` / `result` で未知ID、状態破損、引数エラー | `2` |
+| `status` / `result` の正常表示（ジョブが `needs_attention` の場合も表示成功として `0`） | `0` |
 | `result --decision` の記録成功 | `0` |
-| `result --decision` で未解決実行やHEAD包含不一致による拒否 | `2` |
 
 ### 対話・非対話フロー
 - **対話モード** (`sys.stdin.isatty() and sys.stdout.isatty()`):
-  `--request` と `--request-file` のどちらも指定がない場合、依頼文はプロンプト `依頼を入力してください (1行): ` から1行読み取ります。プロンプトでの EOF は終了コード2、`Ctrl+C` は終了コード130です。
+  `--request` と `--request-file` のどちらも指定がない場合、依頼文はプロンプト `依頼を入力してください (1行): ` から1行読み取ります。プロンプトでの EOF は終了コード1、`Ctrl+C` は終了コード130です。
   計画生成後、`phase=planned` かつ `reason=approval_required` の場合に確認プロンプトが表示されます:
-  `この計画で開始しますか? (yes/no) [no]: `
-  明示的に `yes` と入力すると直ちに計画ダイジェスト付きで実装・CI・レビューを開始します。`no` またはEOFの場合はplanned状態を保持して終了コード0で復帰します。
+  `この計画で実装しますか？ [y/N]: `
+  `y`（または `yes`）と入力すると直ちに計画ダイジェスト付きで実装・検証・レビューを開始します。`N`・Enter・EOF の場合は `planned` 状態を保持して終了コード0で復帰します。
 - **非対話モード**:
-  `--request` と `--request-file` の両方を省略すると、標準入力を読まずに終了コード2で失敗します。
-  入力を求めず計画を保存して終了コード0で復帰し、再開コマンドを表示します:
-  `orchestune trial resume <ID> --repo <PATH> --approve-plan <DIGEST>`
+  `start` で `--request` と `--request-file` の両方を省略すると、標準入力を読まずに終了コード1で失敗します。
+  計画生成後、入力を求めず `planned` 状態を保存して終了コード0で復帰し、再開コマンドを表示します:
+  ```bash
+  orchestune local start --request "小さな変更を追加する" --repo .
+  orchestune local resume <ID> --repo . --approve-plan <DIGEST>
+  orchestune local result <ID> --repo .
+  ```
 
-### 中断復旧と作業ツリー変更確認
-意図しない副作用を防ぎ安全に状態遷移を行うため、確認の記録と実行の再開は2つの独立したステップに分かれています:
+### 検証失敗・中断・作業ツリー変更からの再開
+検証失敗またはレビューで修正要求が出た場合、ジョブは `needs_attention` 等に留まり、**採用候補としては表示されません**（`ready_is_current` は `false`、`effective_phase` は `ready` 以外になります）。
 
-1. **停止確認またはDirty Worktreeの確認**:
+1. **状態と失敗理由の確認**:
+   ```bash
+   orchestune local status <ID> --verbose
+   ```
+2. **停止確認またはDirty Worktreeの確認（必要な場合）**:
    - **プロセス中断**: 前回の実行が異常終了した場合やコントローラが停止した場合、まず停止確認を記録します:
      ```bash
-     orchestune trial resume <TRIAL_ID> --confirm-stopped <ATTEMPT_ID> [--repo <PATH>]
+     orchestune local resume <ID> --confirm-stopped <ATTEMPT_ID> [--repo <PATH>]
      ```
-     これにより停止確認レシートが保存され、pending attemptが解除されて安全に `needs_attention` で待機します（エージェントやCIは起動しません）。
+     これにより停止確認レシートが保存され、pending attemptが解除されて安全に `needs_attention` で待機します（エージェントや検証コマンドは起動しません）。
    - **dirty作業ツリー**: 分離worktree内に未コミット変更がある場合、変更状態を確認・承認します:
      ```bash
-     orchestune trial resume <TRIAL_ID> --confirm-worktree <WORKTREE_DIGEST> [--repo <PATH>]
+     orchestune local resume <ID> --confirm-worktree <WORKTREE_DIGEST> [--repo <PATH>]
      ```
      これにより `approved_worktree_digest` と `approved_index_digest` が保存され、処理を実行せずに待機します。
-
-2. **別呼出しによる実行の再開**:
-   確認完了後、通常の `resume`（計画承認待ちの場合は `resume --approve-plan <DIGEST>`）を別呼出しで実行して安全なcheckpointから処理を再開します:
+3. **実行の再開**:
+   原因解消後（必要に応じて `--ci-command` や `--request-file` を指定）、`resume` を実行してチェックポイントから実装・検証・レビューを再開します:
    ```bash
-   orchestune trial resume <TRIAL_ID> [--repo <PATH>]
+   orchestune local resume <ID> [--repo <PATH>]
    ```
-   安全なcheckpointから実装・CI検証・レビューが順次進み、`ready` まで完走します。
 
 ### 予算制御 (Budget Constraints)
-無限ループや過剰なAPI消費を防ぐため、試行ごとに有限の予算が設定されています:
+無限ループや過剰なAPI消費を防ぐため、ジョブごとに有限の予算が設定されています:
 - 実装・修正サイクル: 最大3回まで。
 - レビューサイクル: 最大3回まで。
 上限に達した場合は `phase=needs_attention`、`reason=budget_exhausted` となり停止します。
 
-### 手動採用手順 (Manual Adoption Flow)
-試行が `ready` かつ `ready_is_current=true`（ベース最新かつ未コミット変更なし）に達した場合、利用者は手動で変更を作業ブランチへ取り込みます:
+### `keep` と `adopted` の意味と手動採用手順
+`orchestune local` が作成した変更は隔離ブランチ `orchestune/local/<ID>` 上にのみ存在し（worktree は `.orchestune/local/worktrees/<ID>/{impl,review}`、状態は `.orchestune/local/jobs/<ID>/state.json`）、元のブランチは自動変更されません。
+
+- **`adopted`**: 隔離ブランチ `orchestune/local/<ID>` を元のブランチへ手動マージしたことを記録します（元のブランチの `HEAD` が隔離ブランチ先端を含んでいる必要があります）。
+- **`keep`**: 元のブランチへマージせずにジョブを終了し、`orchestune/local/<ID>` ブランチと成果物を後から参照・取り込みできる状態で保持します。
+
 ```bash
 # 1. 元のリポジトリがcleanかつbaseであることを確認
 git -C "<source_root>" status
 
-# 2. 試行ブランチを手動でff-onlyマージ
-git -C "<source_root>" merge --ff-only "<trial_branch>"
+# 2. ローカルブランチを手動でff-onlyマージ
+git -C "<source_root>" merge --ff-only "orchestune/local/<ID>"
 
-# 3. 採用判断を記録して試行を安全にクローズ
-orchestune trial result <TRIAL_ID> --decision adopted --repo "<source_root>"
+# 3. 採用判断を記録してジョブを安全にクローズ
+orchestune local result <ID> --decision adopted --repo "<source_root>"
 
 # （取り込まずに成果物だけ保持してクローズする場合）:
-orchestune trial result <TRIAL_ID> --decision keep --repo "<source_root>"
+orchestune local result <ID> --decision keep --repo "<source_root>"
 ```
+
+GitHub Issue / PR や複数タスクの DAG 連携に進む場合は[セットアップガイド](../setup.md)を参照してください。
 
 ---
 

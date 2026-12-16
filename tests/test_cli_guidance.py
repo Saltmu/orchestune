@@ -12,7 +12,7 @@ from orchestune.operator_guidance import (
 
 def _guidance(**overrides: object) -> OperatorGuidance:
     values: dict[str, object] = {
-        "target": "trial abc",
+        "target": "local abc",
         "stage": "planned",
         "reason_codes": ("approval_required",),
         "explanation": "計画の承認が必要です",
@@ -22,7 +22,7 @@ def _guidance(**overrides: object) -> OperatorGuidance:
         "actions": (
             GuidanceAction(
                 description="承認する",
-                argv=("orchestune", "trial", "resume", "abc", "--repo", "my dir"),
+                argv=("orchestune", "local", "resume", "abc", "--repo", "my dir"),
             ),
         ),
         "references": ("docs/ja/usage.md",),
@@ -35,7 +35,7 @@ def _guidance(**overrides: object) -> OperatorGuidance:
 
 def test_render_keeps_the_common_fields() -> None:
     text = render_guidance(_guidance())
-    assert "対象: trial abc" in text
+    assert "対象: local abc" in text
     assert "段階: planned" in text
     assert "理由: approval_required（計画の承認が必要です）" in text
     assert "次の担当: user" in text
@@ -88,11 +88,11 @@ def test_placeholder_is_not_an_executable_command() -> None:
 
 
 def test_posix_and_windows_quote_paths_with_spaces() -> None:
-    argv = ("orchestune", "trial", "resume", "abc", "--repo", r"C:\work\my dir")
+    argv = ("orchestune", "local", "resume", "abc", "--repo", r"C:\work\my dir")
     posix = quote_command(argv, posix=True)
     windows = quote_command(argv, posix=False)
     assert "C:/work/my dir" in posix
-    assert posix.startswith("orchestune trial resume abc --repo ")
+    assert posix.startswith("orchestune local resume abc --repo ")
     assert "'" in posix
     assert "C:/work/my dir" in windows
     assert '"' in windows

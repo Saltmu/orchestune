@@ -1,4 +1,4 @@
-"""State storage, serialization, and locking for local trial (#1734, #1736)."""
+"""State storage, serialization, and locking for local trial (#1734, #1736, #2510)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 
 from orchestune.infra.json_state import write_json_atomic
 from orchestune.infra.process_utils import FileLock, FileLockContentionError
-from orchestune.local_trial.contracts import (
+from orchestune.local.contracts import (
     TrialError,
     TrialStore,
     canonical_digest,
@@ -20,14 +20,28 @@ from orchestune.local_trial.contracts import (
     encode_attempt,
     encode_state,
 )
-from orchestune.local_trial.models import (
+from orchestune.local.models import (
     AttemptResult,
     Checkpoint,
+    JobSummary,
     TrialPhase,
     TrialState,
 )
 
 _ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _invalid_summary(trial_id: str, message: str) -> JobSummary:
+    return JobSummary(
+        trial_id=trial_id,
+        request_summary="",
+        phase=None,
+        reason="state_invalid",
+        updated_at=None,
+        revision=None,
+        error_code="state_invalid",
+        error_message=message,
+    )
 
 
 class LocalTrialStore(TrialStore):
@@ -40,8 +54,7 @@ class LocalTrialStore(TrialStore):
     ) -> None:
         self.common_dir = Path(common_dir).resolve()
         self.primary_root = Path(primary_root).resolve()
-        self.lock_path = self.common_dir / "orchestune" / "trial.lock"
-        self.pointer_file = self.common_dir / "orchestune" / "trial-active.json"
+        self.lock_path = self.common_dir / "orchestune" / "local.lock"
         self._is_locked = False
         self._owner_thread: int | None = None
         self._thread_lock = threading.Lock()
@@ -53,10 +66,19 @@ class LocalTrialStore(TrialStore):
             )
         return value
 
+    def _jobs_root(self) -> Path:
+        return self.primary_root / ".orchestune" / "local" / "jobs"
+
     def _state_path(self, trial_id: str) -> Path:
         self._validate_id("trial_id", trial_id)
-        trials_dir = (self.primary_root / ".orchestune" / "trials").resolve()
-        trial_dir = (trials_dir / trial_id).resolve()
+        jobs_raw = self._jobs_root()
+        if jobs_raw.is_symlink():
+            raise TrialError("state_invalid", "Jobs directory cannot be a symlink")
+        trials_dir = jobs_raw.resolve()
+        raw_trial_dir = jobs_raw / trial_id
+        if raw_trial_dir.is_symlink():
+            raise TrialError("state_invalid", "Trial directory cannot be a symlink")
+        trial_dir = raw_trial_dir.resolve()
         try:
             trial_dir.relative_to(trials_dir)
             trial_dir.relative_to(self.primary_root)
@@ -64,14 +86,23 @@ class LocalTrialStore(TrialStore):
             raise TrialError(
                 "invalid_input", "trial_id escapes root directory"
             ) from None
-        return trial_dir / "state.json"
+        state_file = trial_dir / "state.json"
+        if state_file.is_symlink():
+            raise TrialError("state_invalid", "State file cannot be a symlink")
+        return state_file
 
     def _attempt_path(self, trial_id: str, attempt_id: str) -> Path:
         self._validate_id("trial_id", trial_id)
         self._validate_id("attempt_id", attempt_id)
         state_file = self._state_path(trial_id)
-        attempts_dir = (state_file.parent / "attempts").resolve()
-        target = (attempts_dir / f"{attempt_id}.json").resolve()
+        attempts_raw = state_file.parent / "attempts"
+        if attempts_raw.is_symlink():
+            raise TrialError("state_invalid", "Attempts directory cannot be a symlink")
+        attempts_dir = attempts_raw.resolve()
+        raw_target = attempts_raw / f"{attempt_id}.json"
+        if raw_target.is_symlink():
+            raise TrialError("state_invalid", "Attempt file cannot be a symlink")
+        target = raw_target.resolve()
         try:
             target.relative_to(attempts_dir)
             target.relative_to(self.primary_root)
@@ -111,105 +142,84 @@ class LocalTrialStore(TrialStore):
                 self._owner_thread = None
             file_lock.release()
 
-    def active_trial_id(self) -> str | None:
-        if not self.pointer_file.exists():
+    def _summarize_job_dir(self, entry: Path, resolved_jobs: Path) -> JobSummary | None:
+        tid = entry.name
+        if not _ID_RE.fullmatch(tid):
             return None
+        if entry.is_symlink() or not entry.is_dir():
+            return _invalid_summary(tid, "Job entry is a symlink or not a directory")
         try:
-            raw = json.loads(self.pointer_file.read_text(encoding="utf-8"))
-        except Exception as exc:
-            raise TrialError(
-                "state_invalid", f"Failed to parse active pointer JSON: {exc}"
-            ) from exc
-        if not isinstance(raw, dict) or set(raw.keys()) != {
-            "schema_version",
-            "trial_id",
-            "seed",
-        }:
-            raise TrialError("state_invalid", "Invalid schema keys in active pointer")
-        if raw["schema_version"] != 1:
-            raise TrialError(
-                "schema_unsupported",
-                f"Unsupported schema version: {raw.get('schema_version')}",
+            resolved_entry = entry.resolve()
+            resolved_entry.relative_to(resolved_jobs)
+            resolved_entry.relative_to(self.primary_root)
+        except ValueError:
+            return _invalid_summary(tid, "Job path escapes repository root")
+        state_file = entry / "state.json"
+        if state_file.is_symlink() or not state_file.is_file():
+            return _invalid_summary(tid, "Missing or symlinked state.json")
+        try:
+            raw = json.loads(state_file.read_text(encoding="utf-8"))
+            loaded = decode_state(raw)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, TrialError) as exc:
+            return _invalid_summary(tid, f"Failed to read job state: {exc}")
+        if loaded.trial_id != tid:
+            return _invalid_summary(
+                tid, f"trial_id mismatch: {loaded.trial_id} != {tid}"
             )
-        tid = raw.get("trial_id")
-        if not isinstance(tid, str) or not _ID_RE.fullmatch(tid):
-            raise TrialError("state_invalid", "Invalid trial_id format in pointer")
-        try:
-            decode_state(raw.get("seed"))
-        except Exception as exc:
-            raise TrialError(
-                "state_invalid", f"Invalid seed in pointer: {exc}"
-            ) from exc
-        return tid
-
-    def reserve(self, state: TrialState) -> None:
-        self._require_writer_lock()
-        self._validate_id("trial_id", state.trial_id)
         if (
-            state.phase != TrialPhase.PREPARING
-            or state.checkpoint != Checkpoint.PREPARE
-            or state.revision != 0
-            or state.pending_attempt is not None
+            Path(loaded.repository.primary_root).resolve() != self.primary_root
+            or Path(loaded.repository.common_dir).resolve() != self.common_dir
         ):
-            raise TrialError(
-                "invalid_input",
-                "Reserve requires initial preparing/prepare state with revision 0",
-            )
-        current_active = self.active_trial_id()
-        if current_active is not None:
-            raise TrialError(
-                "already_active", f"Trial {current_active} is already active"
-            )
-        pointer_data = {
-            "schema_version": 1,
-            "trial_id": state.trial_id,
-            "seed": encode_state(state),
-        }
-        write_json_atomic(self.pointer_file, pointer_data)
+            return _invalid_summary(tid, "Repository identity mismatch")
+        summary_text = " ".join(loaded.request.text.split())
+        return JobSummary(
+            trial_id=loaded.trial_id,
+            request_summary=summary_text,
+            phase=loaded.phase,
+            reason=loaded.reason,
+            updated_at=loaded.observation.updated_at,
+            revision=loaded.revision,
+        )
+
+    def list_jobs(self) -> tuple[JobSummary, ...]:
+        jobs_dir = self._jobs_root()
+        if not jobs_dir.exists() or jobs_dir.is_symlink() or not jobs_dir.is_dir():
+            return ()
+        resolved_jobs = jobs_dir.resolve()
+        items: list[JobSummary] = []
+        for entry in jobs_dir.iterdir():
+            summary = self._summarize_job_dir(entry, resolved_jobs)
+            if summary is not None:
+                items.append(summary)
+        items.sort(key=lambda s: s.trial_id)
+        items.sort(
+            key=lambda s: (s.updated_at is not None, s.updated_at or ""),
+            reverse=True,
+        )
+        return tuple(items)
 
     def load(self, trial_id: str) -> TrialState:
         self._validate_id("trial_id", trial_id)
         state_path = self._state_path(trial_id)
-        if state_path.exists():
-            try:
-                raw = json.loads(state_path.read_text(encoding="utf-8"))
-            except Exception as exc:
-                raise TrialError(
-                    "state_invalid", f"Failed to parse state JSON: {exc}"
-                ) from exc
-            loaded = decode_state(raw)
-            if loaded.trial_id != trial_id:
-                raise TrialError(
-                    "identity_mismatch",
-                    f"State trial_id {loaded.trial_id} != requested {trial_id}",
-                )
-            return loaded
-        active_id = self.active_trial_id()
-        if active_id == trial_id:
-            raw = json.loads(self.pointer_file.read_text(encoding="utf-8"))
-            seed = decode_state(raw["seed"])
-            if (
-                seed.trial_id != trial_id
-                or seed.phase != TrialPhase.PREPARING
-                or seed.checkpoint != Checkpoint.PREPARE
-                or seed.pending_attempt is not None
-            ):
-                raise TrialError(
-                    "identity_mismatch",
-                    "Pointer seed does not match valid preparing state",
-                )
-            return seed
-        raise TrialError("not_found", f"Trial {trial_id} not found")
+        if not state_path.exists():
+            raise TrialError("not_found", f"Trial {trial_id} not found")
+        try:
+            raw = json.loads(state_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise TrialError(
+                "state_invalid", f"Failed to parse state JSON: {exc}"
+            ) from exc
+        loaded = decode_state(raw)
+        if loaded.trial_id != trial_id:
+            raise TrialError(
+                "identity_mismatch",
+                f"State trial_id {loaded.trial_id} != requested {trial_id}",
+            )
+        return loaded
 
     def save(self, state: TrialState, *, expected_revision: int | None) -> None:
         self._require_writer_lock()
         self._validate_id("trial_id", state.trial_id)
-        active_id = self.active_trial_id()
-        if active_id != state.trial_id:
-            raise TrialError(
-                "state_invalid",
-                f"Trial {state.trial_id} does not match active {active_id}",
-            )
         state_path = self._state_path(state.trial_id)
         if expected_revision is None:
             self._save_initial(state, state_path)
@@ -252,11 +262,6 @@ class LocalTrialStore(TrialStore):
         self._require_writer_lock()
         trial_id = result.input.trial_id
         attempt_id = result.input.attempt_id
-        active_id = self.active_trial_id()
-        if active_id != trial_id:
-            raise TrialError(
-                "state_invalid", f"Trial {trial_id} does not match active {active_id}"
-            )
         current_state = self.load(trial_id)
         if (
             not current_state.pending_attempt
@@ -306,38 +311,18 @@ class LocalTrialStore(TrialStore):
                 "State must be closed with decision and without pending attempts",
             )
         state_path = self._state_path(state.trial_id)
-        if self.pointer_file.exists():
-            active_id = self.active_trial_id()
-            if active_id != state.trial_id:
-                raise TrialError(
-                    "identity_mismatch",
-                    f"Active pointer {active_id} != closing {state.trial_id}",
-                )
-            self._persist_final_state(state, state_path)
-            try:
-                self.pointer_file.unlink()
-            except FileNotFoundError:
-                pass
-        else:
-            if state_path.exists():
-                existing = self.load(state.trial_id)
-                if canonical_digest(encode_state(existing)) == canonical_digest(
-                    encode_state(state)
-                ):
-                    return
-            raise TrialError("not_found", "No active trial to close")
+        if not state_path.exists():
+            raise TrialError("not_found", f"Trial {state.trial_id} not found")
+        self._persist_final_state(state, state_path)
 
     def _persist_final_state(self, state: TrialState, state_path: Path) -> None:
-        if state_path.exists():
-            existing = self.load(state.trial_id)
-            if canonical_digest(encode_state(existing)) != canonical_digest(
-                encode_state(state)
-            ):
-                if state.revision != existing.revision + 1:
-                    raise TrialError(
-                        "stale_revision",
-                        f"Final state revision mismatch: expected {existing.revision + 1}, got {state.revision}",
-                    )
-                write_json_atomic(state_path, encode_state(state))
-        else:
+        existing = self.load(state.trial_id)
+        if canonical_digest(encode_state(existing)) != canonical_digest(
+            encode_state(state)
+        ):
+            if state.revision != existing.revision + 1:
+                raise TrialError(
+                    "stale_revision",
+                    f"Final state revision mismatch: expected {existing.revision + 1}, got {state.revision}",
+                )
             write_json_atomic(state_path, encode_state(state))

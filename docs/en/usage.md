@@ -14,7 +14,7 @@ Detailed CLI options, schemas, and operational procedures are organized by comma
 | [Dispatch, Integration & Monitoring](usage/dispatch-and-integration.md) | `orchestune-dispatch`, integration & review gates, launch control defaults, `orchestune status` |
 | [Claim, Workflow Gates, Completion & GC](usage/claim-and-complete.md) | `orchestune agent claim`, `orchestune agent complete`, `orchestune agent workflow next`, `orchestune agent workflow check`, `orchestune gc` |
 | [Recovery & Runtime Maintenance](usage/recovery-and-maintenance.md) | `orchestune recover`, `orchestune maintenance` (`compact` / `prune`) |
-| [Local Trial & Launch Context](usage/trial-and-context.md) | `orchestune trial`, `orchestune agent context`, `orchestune config`, `orchestune agent scratch` |
+| [Local Execution & Launch Context](usage/local-and-context.md) | `orchestune local`, `orchestune agent context`, `orchestune config`, `orchestune agent scratch` |
 
 ## Preview and apply quick reference
 
