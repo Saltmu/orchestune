@@ -23,7 +23,9 @@ from orchestune.provisioning.connector_plan import (
     ConnectorPlannedSubtask,
     ConnectorProvisionOperation,
     ConnectorProvisionPlan,
+    compute_connector_approval_digest,
 )
+from orchestune.provisioning.plan import parent_only_subtask_ids
 from orchestune.provisioning.plan_manifest import project_plan_manifest
 from orchestune.provisioning.rendering import _subtask_id_from_body
 
@@ -102,6 +104,8 @@ class ConnectorReconcileObservation:
     observation_complete: bool = True
     observed_parent: IssueRecord | None = None
     observed_children: tuple[IssueRecord, ...] = ()
+    parent_observed: bool = True
+    children_observed: bool = True
     sub_issue_numbers: tuple[int, ...] | None = None
     blocked_by_edges: tuple[tuple[int, int], ...] | None = None
     available_capabilities: tuple[str, ...] | None = None
@@ -204,14 +208,31 @@ def issue_record_from_dict(data: Mapping[str, Any]) -> IssueRecord:
     )
 
 
-def observation_from_dict(data: Mapping[str, Any]) -> ConnectorReconcileObservation:
-    """Deserialize a ConnectorReconcileObservation from JSON data."""
+def _parse_observed_parent_and_children(
+    data: Mapping[str, Any],
+) -> tuple[IssueRecord | None, tuple[IssueRecord, ...], bool, bool]:
     parent_raw = data.get("observed_parent")
+    parent_observed = "observed_parent" in data and (
+        parent_raw is None or isinstance(parent_raw, Mapping)
+    )
     parent = (
         issue_record_from_dict(parent_raw) if isinstance(parent_raw, Mapping) else None
     )
-    children = tuple(
-        issue_record_from_dict(item) for item in data.get("observed_children", ())
+    children_raw = data.get("observed_children")
+    if isinstance(children_raw, list):
+        return (
+            parent,
+            tuple(issue_record_from_dict(item) for item in children_raw),
+            parent_observed,
+            True,
+        )
+    return parent, (), parent_observed, False
+
+
+def observation_from_dict(data: Mapping[str, Any]) -> ConnectorReconcileObservation:
+    """Deserialize a ConnectorReconcileObservation from JSON data."""
+    parent, children, parent_observed, children_observed = (
+        _parse_observed_parent_and_children(data)
     )
     sub_nums_raw = data.get("sub_issue_numbers")
     sub_nums = (
@@ -243,9 +264,11 @@ def observation_from_dict(data: Mapping[str, Any]) -> ConnectorReconcileObservat
             if data.get("observed_repo") is not None
             else None
         ),
-        observation_complete=bool(data.get("observation_complete", True)),
+        observation_complete=data.get("observation_complete") is True,
         observed_parent=parent,
         observed_children=children,
+        parent_observed=parent_observed,
+        children_observed=children_observed,
         sub_issue_numbers=sub_nums,
         blocked_by_edges=blocked,
         available_capabilities=caps,
@@ -370,19 +393,42 @@ def _parent_changed_externally(
     return frozenset(parent.labels) not in allowed_labels
 
 
-def _check_parent_preconditions(
-    plan: ConnectorProvisionPlan, obs: ConnectorReconcileObservation
-) -> list[str]:
+def _check_plan_approval(plan: ConnectorProvisionPlan) -> list[str]:
     reasons: list[str] = []
     if not plan.approved:
         reasons.append("plan_not_approved")
     if plan.status != "ready":
         reasons.append("plan_blocked")
     reasons.extend(plan.blocking_reasons)
-    if obs.observed_repo is not None and obs.observed_repo.strip() != plan.repo:
-        reasons.append("repo_mismatch")
+    expected_digest = compute_connector_approval_digest(
+        repo=plan.repo,
+        parent=plan.parent,
+        subtasks=plan.subtasks,
+        dependency_edges=plan.dependency_edges,
+    )
+    if plan.approval_digest != expected_digest:
+        reasons.append("approval_digest_mismatch")
+    return reasons
+
+
+def _check_observation_completeness(obs: ConnectorReconcileObservation) -> list[str]:
+    reasons: list[str] = []
     if not obs.observation_complete:
         reasons.append("observation_incomplete")
+    if not obs.parent_observed:
+        reasons.append("observation_incomplete:parent")
+    if not obs.children_observed:
+        reasons.append("observation_incomplete:children")
+    return reasons
+
+
+def _check_parent_preconditions(
+    plan: ConnectorProvisionPlan, obs: ConnectorReconcileObservation
+) -> list[str]:
+    reasons = _check_plan_approval(plan)
+    if obs.observed_repo is not None and obs.observed_repo.strip() != plan.repo:
+        reasons.append("repo_mismatch")
+    reasons.extend(_check_observation_completeness(obs))
     parent = obs.observed_parent
     if obs.expected_parent_snapshot is not None:
         exp = obs.expected_parent_snapshot
@@ -390,6 +436,10 @@ def _check_parent_preconditions(
             reasons.append("parent_missing_after_approval")
         elif _parent_changed_externally(parent, exp, plan):
             reasons.append("parent_externally_modified")
+    if parent is not None:
+        local_plan = {"subtasks": [{"id": s.subtask_id} for s in plan.subtasks]}
+        if parent_only_subtask_ids(parent.body, local_plan):
+            reasons.append("parent_only_subtasks")
     if (
         plan.parent.issue_number is not None
         and parent is not None

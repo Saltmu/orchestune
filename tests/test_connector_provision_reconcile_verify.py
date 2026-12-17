@@ -26,6 +26,7 @@ from orchestune.provisioning.connector_reconcile import (
     ConnectorRelationshipOutcome,
     ParentSnapshot,
     load_connector_plan_from_dict,
+    observation_from_dict,
     reconcile_connector_provision,
 )
 from orchestune.provisioning.connector_verify import verify_connector_provision
@@ -971,3 +972,85 @@ def test_missing_previously_registered_child_stops_without_recreate(
     assert res.status == "stopped"
     assert res.next_action is None
     assert "subtask_missing:step-1" in res.stop_reasons
+
+
+def test_parent_only_registered_subtask_blocks_before_sync(tmp_path: Path) -> None:
+    _, _, plan, parent = _setup_serial_five_plan(tmp_path)
+    snapshot = ParentSnapshot.from_issue(parent)
+    remediation_block = (
+        f"{_ORIGINAL_PROSE}\n\n{PARENT_MARKER}\n\n"
+        f"{DECOMPOSITION_PLAN_MARKER}\n"
+        "```yaml\n"
+        "plan_format: manifest-v1\n"
+        "title: Serial Five Fixture\n"
+        "subtasks:\n"
+        "  - id: rem-999\n"
+        "    issue_number: 9999\n"
+        "    depends_on: []\n"
+        "```\n"
+    )
+    updated_parent = IssueRecord(
+        number=parent.number,
+        title=parent.title,
+        body=remediation_block,
+        labels=parent.labels,
+        created_at=parent.created_at,
+    )
+    res = reconcile_connector_provision(
+        plan,
+        ConnectorReconcileObservation(
+            observed_repo=_REPO,
+            observed_parent=updated_parent,
+            observed_children=(),
+            expected_parent_snapshot=snapshot,
+        ),
+    )
+    assert res.status == "stopped"
+    assert res.next_action is None
+    assert "parent_only_subtasks" in res.stop_reasons
+
+
+def test_observation_from_dict_rejects_omitted_required_fields(tmp_path: Path) -> None:
+    _, _, plan, parent = _setup_serial_five_plan(tmp_path)
+    empty_obs = observation_from_dict({})
+    res_empty = reconcile_connector_provision(plan, empty_obs)
+    assert res_empty.status == "stopped"
+    assert res_empty.next_action is None
+    assert "observation_incomplete" in res_empty.stop_reasons
+    assert "observation_incomplete:parent" in res_empty.stop_reasons
+    assert "observation_incomplete:children" in res_empty.stop_reasons
+
+    missing_children_obs = observation_from_dict(
+        {
+            "observed_repo": _REPO,
+            "observation_complete": True,
+            "observed_parent": {
+                "number": parent.number,
+                "title": parent.title,
+                "body": parent.body,
+                "labels": list(parent.labels),
+            },
+        }
+    )
+    res_no_children = reconcile_connector_provision(plan, missing_children_obs)
+    assert res_no_children.status == "stopped"
+    assert res_no_children.next_action is None
+    assert "observation_incomplete:children" in res_no_children.stop_reasons
+
+
+def test_tampered_plan_json_with_stale_approval_digest_stops(tmp_path: Path) -> None:
+    _, _, plan, parent = _setup_serial_five_plan(tmp_path)
+    tampered_dict = json.loads(plan.to_json())
+    tampered_dict["parent"]["title"] = "[EPIC] Tampered Unapproved Title"
+    tampered_plan = load_connector_plan_from_dict(tampered_dict)
+    res = reconcile_connector_provision(
+        tampered_plan,
+        ConnectorReconcileObservation(
+            observed_repo=_REPO,
+            observed_parent=parent,
+            observed_children=(),
+        ),
+    )
+    assert res.status == "stopped"
+    assert res.next_action is None
+    assert "approval_digest_mismatch" in res.stop_reasons
