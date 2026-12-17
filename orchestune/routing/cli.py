@@ -10,6 +10,7 @@ from pathlib import Path
 
 from orchestune.routing.contracts import (
     VALID_INTENTS,
+    VALID_ROUTE_BACKENDS,
     RouteConstraints,
     RouteDecision,
     RouteRequest,
@@ -55,6 +56,18 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repo", help="Explicit target repository slug (`owner/repo`)")
     parser.add_argument("--cwd", type=Path, help="Caller working directory")
     parser.add_argument("--session-dir", type=Path, help="Workflow session directory")
+    parser.add_argument(
+        "--backend",
+        choices=VALID_ROUTE_BACKENDS,
+        default="auto",
+        help="Observation backend (`auto`, `gh`, or `connector`)",
+    )
+    parser.add_argument(
+        "--connector-observation",
+        type=Path,
+        dest="connector_observation_path",
+        help="Path to versioned GitHub connector observation JSON",
+    )
     _add_constraint_flags(parser)
     parser.add_argument("--candidate", action="append", default=[])
     parser.add_argument("--conflict-reason")
@@ -77,6 +90,8 @@ def _build_request(args: argparse.Namespace) -> RouteRequest:
         ),
         candidates=tuple(args.candidate),
         conflict_reason=args.conflict_reason,
+        backend=args.backend,
+        connector_observation_path=args.connector_observation_path,
     )
 
 
