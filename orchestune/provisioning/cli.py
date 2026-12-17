@@ -17,12 +17,17 @@ from orchestune.infra.cli_output import Block, CliOutput, Level, make_output
 from orchestune.infra.cli_progress import ProgressHandle, progress
 from orchestune.infra.repository_config import resolve_repo_root
 from orchestune.provisioning.adoption_preview import AdoptionPreviewResult
+from orchestune.provisioning.connector_plan import (
+    ConnectorApprovalOptions,
+    ConnectorObservationSnapshot,
+)
 from orchestune.provisioning.flow import (
     IssuePreview,
     ProvisionProgress,
     ProvisionProgressHook,
     ProvisionResult,
     _build_provisioning_dag,
+    build_connector_provision_preview,
     init_plan_from_issues,
 )
 from orchestune.provisioning.flow import provision_issues as _provision_issues
@@ -414,6 +419,50 @@ def _print_result_rich(result: ProvisionResult, output: CliOutput) -> None:
         )
 
 
+def _add_connector_preview_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--connector-preview-json",
+        action="store_true",
+        help="emit machine-readable connector provisioning preview JSON without network writes",
+    )
+    parser.add_argument(
+        "--repo",
+        type=str,
+        default=None,
+        metavar="OWNER/REPO",
+        help="target repository slug for --connector-preview-json",
+    )
+    parser.add_argument(
+        "--observed-repo",
+        type=str,
+        default=None,
+        metavar="OWNER/REPO",
+        help="observed repository slug verified against --repo for --connector-preview-json",
+    )
+    parser.add_argument(
+        "--approved",
+        action="store_true",
+        help="mark connector preview as approved so write operations may be emitted",
+    )
+    parser.add_argument(
+        "--expected-digest",
+        type=str,
+        default=None,
+        help="expected approval digest for --connector-preview-json",
+    )
+    parser.add_argument(
+        "--capability",
+        action="append",
+        default=None,
+        help="available connector capability (repeatable) for --connector-preview-json",
+    )
+    parser.add_argument(
+        "--observation-incomplete",
+        action="store_true",
+        help="mark connector observation state as incomplete (fail-closed)",
+    )
+
+
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="orchestune provision",
@@ -439,6 +488,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         metavar="N1,N2,...",
         help="generate a read-only draft plan from existing open Issue numbers",
     )
+    _add_connector_preview_args(parser)
     return parser
 
 
@@ -497,10 +547,42 @@ def _restore_plan(args: argparse.Namespace, output: CliOutput) -> None:
         )
 
 
+def _emit_connector_preview(args: argparse.Namespace, output: CliOutput) -> int:
+    if args.apply or args.restore_plan is not None or args.init_from_issues is not None:
+        raise ConfigError(
+            "--connector-preview-json cannot be combined with --apply, --restore-plan, or --init-from-issues"
+        )
+    if not args.repo:
+        raise ConfigError("--connector-preview-json requires --repo OWNER/REPO")
+    plan = build_connector_provision_preview(
+        args.plan,
+        repo=args.repo,
+        template_path=args.template,
+        repo_root=resolve_repo_root(args.plan),
+        parent_issue=args.parent_issue,
+        observation=ConnectorObservationSnapshot(
+            observed_repo=args.observed_repo,
+            observation_complete=not args.observation_incomplete,
+            available_capabilities=(
+                tuple(args.capability) if args.capability is not None else None
+            ),
+        ),
+        approval=ConnectorApprovalOptions(
+            approved=args.approved,
+            expected_digest=args.expected_digest,
+        ),
+    )
+    _say(output, plan.to_json(), multiline=True)
+    non_approval = tuple(r for r in plan.blocking_reasons if r != "approval_required")
+    return 1 if non_approval else 0
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     args = _build_arg_parser().parse_args(argv)
     output = make_output()
     try:
+        if args.connector_preview_json:
+            raise SystemExit(_emit_connector_preview(args, output))
         if args.init_from_issues is not None:
             _init_from_issues(args, output)
             raise SystemExit(0)

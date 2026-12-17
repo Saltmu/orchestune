@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from orchestune.forge import ForgeError, IssueForge, LabelSpec
@@ -18,6 +19,66 @@ from orchestune.provisioning.plan import (
 )
 
 _EPIC_LABEL_SPEC = LabelSpec(EPIC_LABEL, "5319E7", "Orchestune parent EPIC issue")
+
+
+@dataclass(frozen=True)
+class ExplicitParentNormalizationPlan:
+    """Pure plan describing how an explicit parent Issue would be normalized."""
+
+    issue_number: int
+    original_title: str
+    planned_title: str
+    original_body: str
+    planned_body: str
+    state: str
+    labels: tuple[str, ...]
+    already_epic: bool
+    needs_title_update: bool
+    needs_body_update: bool
+    needs_epic_label: bool
+
+    @property
+    def requires_mutation(self) -> bool:
+        return (
+            self.needs_title_update or self.needs_body_update or self.needs_epic_label
+        )
+
+
+def plan_explicit_parent_normalization(
+    issue: IssueRecord,
+) -> ExplicitParentNormalizationPlan:
+    """Compute explicit parent normalization without performing any writes."""
+    if issue.state.upper() == "CLOSED":
+        raise RuntimeError(
+            f"Adopted parent issue #{issue.number} is closed; refusing to adopt a closed issue as EPIC parent."
+        )
+    already_epic = is_epic_issue(issue)
+    planned_body = (
+        ensure_parent_marker(issue.body)
+        if PARENT_MARKER not in issue.body
+        else issue.body
+    )
+    planned_title = (
+        issue.title
+        if already_epic or issue.title.startswith("[EPIC] ")
+        else f"[EPIC] {issue.title}"
+    )
+    needs_title_update = not already_epic and planned_title != issue.title
+    needs_body_update = not already_epic and PARENT_MARKER not in issue.body
+    needs_epic_label = EPIC_LABEL not in issue.labels
+    return ExplicitParentNormalizationPlan(
+        issue_number=issue.number,
+        original_title=issue.title,
+        planned_title=planned_title,
+        original_body=issue.body,
+        planned_body=planned_body,
+        state=issue.state,
+        labels=tuple(issue.labels),
+        already_epic=already_epic,
+        needs_title_update=needs_title_update,
+        needs_body_update=needs_body_update,
+        needs_epic_label=needs_epic_label,
+    )
 
 
 def _ensure_epic_label(
@@ -50,16 +111,8 @@ def _inspect_explicit_parent(
         raise RuntimeError(
             f"Adopted parent issue #{validated_parent} does not exist; refusing to provision subtasks under it."
         )
-    if issue.state.upper() == "CLOSED":
-        raise RuntimeError(
-            f"Adopted parent issue #{validated_parent} is closed; refusing to adopt a closed issue as EPIC parent."
-        )
-    body = (
-        ensure_parent_marker(issue.body)
-        if PARENT_MARKER not in issue.body
-        else issue.body
-    )
-    return validated_parent, body, issue
+    plan = plan_explicit_parent_normalization(issue)
+    return validated_parent, plan.planned_body, issue
 
 
 def _inspect_adopted_parent(
@@ -126,18 +179,14 @@ def _resolve_explicit_parent_issue(
     metadata: PlanMetadata | None = None,
     sync_plan: bool = True,
 ) -> tuple[int, bool]:
-    _, body, issue = _inspect_explicit_parent(forge, parent_issue_number)
-    if not is_epic_issue(issue):
-        title = (
-            issue.title
-            if issue.title.startswith("[EPIC] ")
-            else f"[EPIC] {issue.title}"
-        )
-        if title != issue.title:
-            forge.update_issue_title(parent_issue_number, title)
-        if PARENT_MARKER not in issue.body:
-            forge.update_issue_body(parent_issue_number, body)
-    _ensure_epic_label(forge, parent_issue_number, issue.labels)
+    _, _, issue = _inspect_explicit_parent(forge, parent_issue_number)
+    plan = plan_explicit_parent_normalization(issue)
+    if plan.needs_title_update:
+        forge.update_issue_title(parent_issue_number, plan.planned_title)
+    if plan.needs_body_update:
+        forge.update_issue_body(parent_issue_number, plan.planned_body)
+    if plan.needs_epic_label:
+        _ensure_epic_label(forge, parent_issue_number, plan.labels)
     if (
         metadata is None
         or metadata.parent_issue_number != parent_issue_number
