@@ -333,6 +333,8 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "provisioning.adoption_preview",
             "provisioning.body_parsing",
             "provisioning.connector_plan",
+            "provisioning.connector_reconcile",
+            "provisioning.connector_verify",
             "provisioning.parent",
             "provisioning.plan",
             "provisioning.plan_loading",
