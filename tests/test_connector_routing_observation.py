@@ -423,3 +423,91 @@ def test_cli_supports_explicit_connector_observation_file_read_only(
     assert payload["route"] == "show_status"
     assert payload["target"]["issue"] == 42
     assert not (repo / "run_state.json").exists()
+
+
+def test_get_issue_preserves_rest_dependency_failure_instead_of_relabeling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from orchestune.forge import ForgeGraphQLUnavailableError
+
+    forge = GitHubForge()
+
+    def _fake_run(args: list[str], input_text: str | None = None) -> str:
+        _ = input_text
+        if args[:3] == ["gh", "issue", "view"]:
+            raise subprocess.CalledProcessError(
+                1, args, stderr="Unknown JSON field: parent"
+            )
+        if args[:2] == ["gh", "api"] and "dependencies/blocked_by" in args[-1]:
+            raise subprocess.CalledProcessError(
+                1, args, stderr="HTTP 403: API rate limit exceeded"
+            )
+        if args[:2] == ["gh", "api"]:
+            return json.dumps(
+                {
+                    "number": 42,
+                    "title": "Old gh",
+                    "body": "",
+                    "state": "open",
+                    "labels": [],
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "sub_issues_summary": {"total": 0},
+                    "issue_dependencies_summary": {"total_blocked_by": 1},
+                }
+            )
+        raise AssertionError(f"Unexpected call: {args}")
+
+    monkeypatch.setattr(forge, "_run", _fake_run)
+    with pytest.raises(ForgeGraphQLUnavailableError) as exc_info:
+        forge.get_issue(42)
+    assert not isinstance(exc_info.value, ForgeUnsupportedIssueFieldsError)
+
+
+def test_connector_observation_preserves_native_parent_for_reparented_metadata_child(
+    tmp_path: Path,
+) -> None:
+    repo = _init_git_repo(tmp_path / "repo")
+    payload = _valid_payload(
+        metadata_children={
+            "status": "complete",
+            "items": [
+                {
+                    "number": 99,
+                    "state": "OPEN",
+                    "title": "Reparented child",
+                    "body": "```yaml\nparent_issue_number: 42\n```\n",
+                    "labels": [],
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "parent": {"number": 777},
+                }
+            ],
+        }
+    )
+    obs = observe_route_state(
+        RouteRequest(
+            intent="implement", issue_ref="#42", cwd=repo, backend="connector"
+        ),
+        connector_observation=payload,
+    )
+    assert obs.is_parent_epic is False
+
+    bad_parent = _valid_payload(
+        metadata_children={
+            "status": "complete",
+            "items": [
+                {
+                    "number": 99,
+                    "state": "OPEN",
+                    "title": "Bad parent",
+                    "body": "",
+                    "labels": [],
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "parent": {"number": "invalid"},
+                }
+            ],
+        }
+    )
+    with pytest.raises(ConnectorObservationError):
+        validate_connector_observation(
+            bad_parent, expected_repo="acme/alpha", expected_issue=42
+        )

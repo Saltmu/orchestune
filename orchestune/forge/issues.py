@@ -310,7 +310,7 @@ class GitHubIssueMixin(
             try:
                 return self._get_issue_rest(number)
             except ForgeGraphQLUnavailableError as exc:
-                if unsupported_fields:
+                if unsupported_fields and exc.__cause__ is None:
                     raise ForgeUnsupportedIssueFieldsError(str(exc)) from exc
                 raise
 

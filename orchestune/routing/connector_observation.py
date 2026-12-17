@@ -53,7 +53,9 @@ _FORBIDDEN_DECISION_KEYS = frozenset(
     }
 )
 
-_ALLOWED_ISSUE_KEYS = frozenset({"state", "title", "body", "labels", "created_at"})
+_ALLOWED_ISSUE_KEYS = frozenset(
+    {"state", "title", "body", "labels", "created_at", "parent"}
+)
 _ALLOWED_LIST_KEYS = frozenset({"status", "items"})
 _ALLOWED_ERROR_KEYS = frozenset({"code", "message"})
 
@@ -212,6 +214,32 @@ def _require_str_field(
     return value
 
 
+def _parse_parent_ref(raw_parent: Any, context: str) -> dict[str, int] | None:
+    if raw_parent is None:
+        return None
+    if not isinstance(raw_parent, Mapping):
+        raise ConnectorObservationError(
+            f"{context}.parent must be null or an object with 'number'",
+            completeness="incomplete",
+            gaps=(f"{context}_parent_invalid",),
+        )
+    _reject_unknown_or_forbidden_keys(
+        raw_parent, frozenset({"number"}), f"{context}.parent"
+    )
+    parent_number = raw_parent.get("number")
+    if (
+        not isinstance(parent_number, int)
+        or isinstance(parent_number, bool)
+        or parent_number <= 0
+    ):
+        raise ConnectorObservationError(
+            f"{context}.parent.number must be a positive integer",
+            completeness="incomplete",
+            gaps=(f"{context}_parent_invalid",),
+        )
+    return {"number": parent_number}
+
+
 def _parse_issue_record(raw: Any, issue_number: int, context: str) -> IssueRecord:
     if not isinstance(raw, Mapping):
         raise ConnectorObservationError(
@@ -233,6 +261,7 @@ def _parse_issue_record(raw: Any, issue_number: int, context: str) -> IssueRecor
             completeness="incomplete",
             gaps=(f"{context}_labels_invalid",),
         )
+    parent = _parse_parent_ref(raw.get("parent"), context)
     return IssueRecord(
         number=issue_number,
         title=title,
@@ -240,6 +269,7 @@ def _parse_issue_record(raw: Any, issue_number: int, context: str) -> IssueRecor
         labels=tuple(labels),
         created_at=created_at,
         state=state.upper(),
+        parent=parent,
     )
 
 
