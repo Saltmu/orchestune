@@ -160,39 +160,52 @@ Running with `--parent-issue` automatically persists `parent_issue_source: adopt
 * **Idempotency check order**: (1) reuse the subtask's `issue_number` if already set; (2) otherwise search the parent's existing child issues for one whose body embeds a matching `subtask_id` in its Footprint YAML block, and reuse it if found; (3) only create a new issue if neither matches.
 * Requires the `gh` CLI to be installed and authenticated (`orchestune doctor --fix` verifies this and creates missing labels beforehand). When `gh` is unavailable, use the connector-driven workflow below (see also the [orchestune-provision skill](../../../skills/orchestune-provision/SKILL.md)).
 
-### Connector-Driven Provisioning Without `gh` (Derived Parent & Subtasks Only)
+### Connector-Driven Provisioning Without `gh` (Envelope v2 / Derived Parent & Subtasks Only)
 
-When running from a host environment that provides a GitHub connector without `gh` CLI authentication, **do not** store tokens/credentials or fall back to ad-hoc manual filing. Use the three read-only JSON commands (none of them can be combined with `--apply`, `--restore-plan`, or `--init-from-issues`). For existing-parent (`--parent-issue <N>` / `parent_issue_source: adopted`) plans, pass `--observation-json <obs-json>` (with explicit `observed_parent`, `observed_children`, and `observation_complete: true`) to `--connector-preview-json`. Adopted child plans remain `gh` CLI only:
+When running from a host environment that provides a GitHub connector without `gh` CLI authentication, **do not** store tokens/credentials or fall back to ad-hoc manual filing. Use the three mutually exclusive `schema_version: 2` read-only JSON commands (none can be combined with `--apply`, `--restore-plan`, or `--init-from-issues`). For existing-parent (`--parent-issue <N>` / `parent_issue_source: adopted`) plans, pass a complete v2 `ObservationEnvelope` via `--observation-json`. Adopted child plans remain `gh` CLI only. Removed flags (`--observed-repo`, `--capability`, `--observation-incomplete`), legacy plan v1, and unversioned observation JSON are rejected at runtime.
 
-1. **Routing observation (`orchestune agent route`)**: Pass `--backend connector` (or `--backend auto` with connector fallback) and `--connector-observation <path>` pointing to a `schema_version: 1` JSON file under `.orchestune/tmp/`. Unknown or decision/credential keys (`claim_state`, `approval`, `approved`, `route`, `decision`, `next_action`, `token`, `access_token`, `authorization`, `password`, `secret`, etc.) are rejected. If `completeness` is `incomplete`, `unsupported`, or `failed`, or if `repo`/`issue_number` mismatches the target, routing stops fail-closed. Before writing updates during `refine`, re-fetch the live Issue and verify it has not changed externally.
-2. **Preview & approval (`--connector-preview-json`)**: Generate an unapproved plan JSON and show `repo`, `parent`, `approval_digest`, `operations`, `missing_capabilities`, and `blocking_reasons` to the user before any GitHub write:
+1. **Routing observation (`orchestune agent route`)**: Pass `--backend connector` (or `--backend auto`) and `--connector-observation <path>` pointing to a `schema_version: 1` JSON file. Unknown or decision/credential keys are rejected, and incomplete observations or repo/issue mismatches stop fail-closed.
+2. **Preview & approval (`--connector-preview-json`)**:
+   - **Offline draft preview** (no `--observation-json`): emits `kind: "draft_preview"` with no `approval_digest` and no executable actions. Do not proceed to approval from a draft.
+   - **Approvable preview** (`--observation-json <obs-json>`, `binding.mode: "preview"`): emits `kind: "preview"` with `approval_digest` and `scope`. Invalid or incomplete observations return `kind: "blocked"` (exit `1`) and never fall back to `draft_preview`.
 
 ```bash
 orchestune provision --connector-preview-json --plan <plan-path> --repo <owner/repo> \
-  [--observed-repo <owner/repo>] [--template <template-path>] \
-  [--capability <cap>] [--observation-incomplete]
+  --observation-json <obs-json> [--template <template-path>]
 ```
 
-   After explicit approval, regenerate the frozen plan JSON with `--approved --expected-digest <approval_digest> --observed-repo <owner/repo>`. Any change to `repo`, parent target/provenance, subtask content, labels, edges, or external parent edits invalidates the digest (`approval_digest_mismatch`) and requires fresh approval. The command exits `1` on any non-approval blocking reason (`repo_mismatch`, `observation_incomplete`, `parent_only_subtasks`, `approval_digest_mismatch`).
-3. **Reconcile & resume (`--connector-reconcile-json`)**: Save the live connector snapshot into `<obs-json>` (`observed_repo`, `observation_complete`, `observed_parent`, `observed_children`, `sub_issue_numbers`, `blocked_by_edges`, `available_capabilities`, `relationship_outcomes`, `expected_parent_snapshot`, `plan_frontmatter`) and run:
+   Retain the `approval_digest` shown at explicit approval **independently** from the plan file, then freeze into `kind: "approved_plan"` (`<plan-json>`) with `--approved --expected-digest <approval_digest>` and the complete observation:
 
 ```bash
-orchestune provision --connector-reconcile-json --plan-json <plan-json> --observation-json <obs-json>
-```
-
-   - `status: "ready"`: execute only `next_action.kind` (`create_parent`, `normalize_parent`, `add_parent_label`, `create_subtask`, `link_sub_issue`, `link_blocked_by`, or `sync_parent_plan`), refresh `<obs-json>`, and re-run.
-   - `status: "complete"`: proceed to verification.
-   - `status: "stopped"` (exit `1`): stop immediately and report `stop_reasons`. After an interruption, re-observe live state and re-run `--connector-reconcile-json` to resume idempotently without duplicating Issues.
-4. **Final verification (`--connector-verify-json`)**:
-
-```bash
-orchestune provision --connector-verify-json --plan-json <plan-json> --observation-json <obs-json> \
+orchestune provision --connector-preview-json --plan <plan-path> --repo <owner/repo> \
+  --observation-json <obs-json> --approved --expected-digest <approval_digest> \
   [--template <template-path>]
 ```
 
-   - `complete` (exit `0`): parent body preserved, manifest present, restoration verified, and all native links confirmed.
-   - `degraded` (exit `0`): all Issues and manifest are verified, while optional native links (`sub_issue:write` / `blocked_by:write`) are **unsupported** by the connector (reported in `unsupported_sub_issues` and `unsupported_blocked_by`).
-   - `incomplete` (exit `1`): provisioning is not complete — including when native relationship writes fail (`relationship_write_failed` / `failed_relationships`); inspect `issues`, `failed_relationships`, and `resume_point`.
+3. **Reconcile & execute one action at a time (`--connector-reconcile-json`)**: Emit `status: "complete"` in `ObservationEnvelope` (`binding: {"mode": "approved", "approval_digest": "<digest>"}`) only after all pages are fetched, known Issue numbers are checked individually, and candidate searches/identifications finish. Re-observe live state before and after every write.
+
+```bash
+orchestune provision --connector-reconcile-json \
+  --plan-json <plan-json> --observation-json <obs-json> \
+  --expected-digest <approval_digest>
+```
+
+   - `status: "ready"`: execute only `next_action.kind`, re-observe live state, and repeat.
+   - `status: "complete"`: proceed to final verification.
+   - `status: "stopped"` (`next_action: null`, exit `1`): stop immediately and report `stop_reasons`. If `approval_digest` is lost, re-observe, re-preview, and re-approve; never recreate Issues with unknown creation outcomes. If a new parent creation response is lost, stop without auto-adopting or recreating, re-observe, and re-approve. Existing manifests with unknown keys must be migrated to the supported format before re-observation and re-approval.
+4. **Final verification (`--connector-verify-json`)**:
+
+```bash
+orchestune provision --connector-verify-json \
+  --plan-json <plan-json> --observation-json <obs-json> \
+  --expected-digest <approval_digest>
+```
+
+   - `complete` (exit `0`): parent body preserved, manifest synced, and all native links verified.
+   - `degraded` (exit `0`): all Issues and manifest synced, while optional native links (`sub_issue:write` / `blocked_by:write`) are **unsupported** by the connector (`gaps.unsupported_sub_issues`, `gaps.unsupported_blocked_by`).
+   - `incomplete` (exit `1`): unfinished or failed validation (including `relationship_write_failed` / `gaps.failed_relationships`); inspect `issues`, `gaps`, and `resume_point`.
+
+> **Guarantee scope**: Envelope validation guarantees structural/internal consistency and detection of external edits visible in the received observation against a trusted independent approval record. It does not guarantee against forged complete observations, truncated/deleted histories, altered approval records, post-observation races, or strict exactly-once writes.
 
 ---
 
