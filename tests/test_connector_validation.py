@@ -807,3 +807,88 @@ def test_round1_verify_reports_incomplete_when_parent_epic_label_pending() -> No
     assert ver.classification == "incomplete"
     assert ver.resume_point == "add_parent_label"
     assert "parent_mutation_pending:add_parent_label" in ver.issues
+
+
+def test_round2_normalize_parent_without_trailing_newline_converges() -> None:
+    sub = _make_subtask("task-a")
+    child = ObservedChildIssue(
+        number=101,
+        title=sub.title,
+        body=sub.body,
+        labels=sub.labels,
+        state="OPEN",
+        native_parent=NativeParentPresent(status="present", issue_number=100),
+    )
+    snap_body = "Original parent body"
+    norm_body = f"Original parent body\n\n{PARENT_MARKER}"
+    scope = ApprovedPlanScope(
+        repo=_REPO,
+        parent=PlanParentScope(
+            source="adopted",
+            issue_number=100,
+            operation="normalize",
+            title="[EPIC] Sample Plan",
+            body=norm_body,
+            labels=(EPIC_LABEL,),
+            needs_title_update=False,
+            needs_body_update=True,
+            needs_epic_label=False,
+        ),
+        subtasks=(sub,),
+        dependency_edges=(),
+        manifest_inputs=ManifestInputsScope(
+            plan_format="manifest-v1",
+            title="Sample Plan",
+            parent_issue_source="adopted",
+            parent_issue_number=100,
+        ),
+        template_sha256=_TEMPLATE_SHA,
+        capabilities=CapabilityContract(
+            required=REQUIRED_CAPABILITIES,
+            optional=OPTIONAL_CAPABILITIES,
+        ),
+        parent_snapshot=ParentSnapshotPresent(
+            kind="present",
+            number=100,
+            title="[EPIC] Sample Plan",
+            body=snap_body,
+            labels=(EPIC_LABEL,),
+            state="OPEN",
+        ),
+        existing_children=(),
+        capability_observation=CapabilityObservation(available=_ALL_CAPS),
+    )
+    digest = compute_approval_digest(scope)
+    plan = ApprovedPlanEnvelope(
+        schema_version=2, kind="approved_plan", approval_digest=digest, scope=scope
+    )
+    synced_body = build_connector_manifest_body(
+        norm_body, scope, {"task-a": 101}, parent_issue_number=100
+    )
+    obs = ObservationEnvelope(
+        schema_version=2,
+        kind="observation",
+        repo=_REPO,
+        binding=ApprovedBinding(mode="approved", approval_digest=digest),
+        observation=CompleteObservation(
+            status="complete",
+            parent=ObservedParentIssue(
+                number=100,
+                title="[EPIC] Sample Plan",
+                body=synced_body,
+                labels=(EPIC_LABEL,),
+                state="OPEN",
+            ),
+            children=(child,),
+            available_capabilities=_ALL_CAPS,
+            sub_issues=SubIssuesComplete(status="complete", issue_numbers=(101,)),
+            blocked_by=BlockedByComplete(status="complete", edges=()),
+            relationship_outcomes=(),
+            parent_creation=ParentCreationNotAttempted(status="not_attempted"),
+        ),
+    )
+    rec = reconcile_connector_envelopes_v2(plan, obs, expected_digest=digest)
+    assert rec.status == "complete"
+    assert rec.next_action is None
+    ver = verify_connector_envelopes_v2(plan, obs, expected_digest=digest)
+    assert ver.classification == "complete"

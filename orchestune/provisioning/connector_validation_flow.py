@@ -78,7 +78,12 @@ def _select_parent_action_v2(
         (p.needs_title_update and parent.title != p.title)
         or (
             p.needs_body_update
-            and _strip_manifest_exact(parent.body) != _strip_manifest_exact(p.body)
+            and _strip_manifest_exact(parent.body)
+            not in _allowed_prose_variants(
+                p.body,
+                DECOMPOSITION_PLAN_BLOCK_PATTERN.search(normalize_newlines(parent.body))
+                is not None,
+            )
         )
     ):
         return ConnectorNextActionV2(
