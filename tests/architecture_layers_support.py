@@ -87,6 +87,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "workflow.check",
             "workflow.next",
             "routing.decide",
+            "routing.connector_observation",
             "routing.observe",
             "routing.target_resolution",
             "workflow.readers",

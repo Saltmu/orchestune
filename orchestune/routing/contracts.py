@@ -30,6 +30,17 @@ VALID_INTENTS: tuple[RouteIntent, ...] = (
     "local_result",
 )
 
+RouteBackend = Literal["auto", "gh", "connector"]
+VALID_ROUTE_BACKENDS: tuple[RouteBackend, ...] = ("auto", "gh", "connector")
+
+ObservationSource = Literal["none", "gh", "connector"]
+ObservationCompleteness = Literal["complete", "unsupported", "incomplete", "failed"]
+ConnectorFallbackReason = Literal[
+    "gh_missing",
+    "gh_unauthenticated",
+    "gh_unsupported_issue_fields",
+]
+
 ClaimState = Literal[
     "none",
     "own_active",
@@ -134,6 +145,8 @@ class RouteRequest:
     constraints: RouteConstraints = RouteConstraints()
     candidates: tuple[str, ...] = ()
     conflict_reason: str | None = None
+    backend: RouteBackend = "auto"
+    connector_observation_path: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,3 +176,7 @@ class RouteObservation:
     workflow_template_placeholders: bool = False
     recovery_plan_supported: bool = False
     trial_parallel_supported: bool = False
+    observation_source: ObservationSource = "none"
+    observation_completeness: ObservationCompleteness | None = None
+    observation_gaps: tuple[str, ...] = ()
+    fallback_reason: ConnectorFallbackReason | None = None
