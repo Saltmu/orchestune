@@ -160,39 +160,52 @@ orchestune provision --apply --plan decomposition_plan.md --parent-issue 123
 * **冪等性の判定順**: (1) そのサブタスクの `issue_number` が設定済みならそれを再利用、(2) 未設定なら親Issue配下の既存子Issueの本文に埋め込まれたFootprint YAMLの `subtask_id` と照合して一致すれば再利用、(3) どちらもなければ新規作成。
 * 実行には `gh` CLIのインストール・認証が必要です（`orchestune doctor --fix` で事前確認・不足ラベル作成）。`gh` が使えない環境では下記のコネクタ駆動手順を使用してください（[orchestune-provision スキル](../../../skills/orchestune-provision/SKILL.md) も参照）。
 
-### `gh` を使わないコネクタ駆動の起票・復旧・検証（derived 親・サブタスクのみ）
+### `gh` を使わないコネクタ駆動の起票・復旧・検証（封筒型 v2 / derived 親・サブタスクのみ）
 
-`gh` CLI の認証が利用できず、ホスト側の GitHub コネクタ経由で操作する場合は、認証情報やトークンを保存せず、またアドホックな手動起票にもフォールバックせず、以下の読み取り専用 JSON コマンド（いずれも `--apply`・`--restore-plan`・`--init-from-issues` とは併用不可）を使用します。既存親 Issue の採用（`--parent-issue <N>` / `parent_issue_source: adopted`）では、`observed_parent`・`observed_children`・`observation_complete: true` を明示した `--observation-json <obs-json>` を `--connector-preview-json` に渡してください。adopted 子タスクを含む計画は承認前に停止して `gh` CLI を使用してください。
+`gh` CLI の認証が利用できず、ホスト側の GitHub コネクタ経由で操作する場合は、認証情報やトークンを保存せず、アドホックな手動起票にもフォールバックせず、`schema_version: 2` 封筒契約の 3 つの読み取り専用 JSON コマンド（相互排他、`--apply`・`--restore-plan`・`--init-from-issues` とは併用不可）を使用します。既存親 Issue の採用（`--parent-issue <N>` / `parent_issue_source: adopted`）では完全観測付きの `ObservationEnvelope`（`--observation-json`）を渡します。adopted 子タスクを含む計画は承認前に停止して `gh` CLI を使用してください。廃止済み引数（`--observed-repo`・`--capability`・`--observation-incomplete`）および旧 v1 計画・version なし観測 JSON は実行時に拒否されます。
 
-1. **ルーティング観測（`orchestune agent route`）**: `--backend connector`（またはコネクタフォールバック付き `--backend auto`）と、`schema_version: 1` の観測 JSON を指す `--connector-observation <path>`（`.orchestune/tmp/` 配下）を指定します。未知のキーや判断・認証キー（`claim_state`、`approval`、`approved`、`route`、`decision`、`next_action`、`token`、`access_token`、`authorization`、`password`、`secret` など）は拒否されます。`completeness` が `incomplete`・`unsupported`・`failed` の場合や、`repo` / `issue_number` が対象と一致しない場合は fail-closed で停止します。`refine` での書き込み直前には最新 Issue を再取得し、外部編集がないことを再照合してください。
-2. **プレビューと承認（`--connector-preview-json`）**: GitHub 書き込み前に未承認の計画 JSON を生成し、`repo`・`parent`・`approval_digest`・`operations`・`missing_capabilities`・`blocking_reasons` をユーザーへ提示します。
+1. **ルーティング観測（`orchestune agent route`）**: `--backend connector`（または `--backend auto`）と `schema_version: 1` の観測 JSON（`--connector-observation <path>`）を指定します。未知キーや判断・認証キーは拒否され、不完全観測・repo/issue 不一致時は fail-closed で停止します。
+2. **プレビューと承認（`--connector-preview-json`）**:
+   - **オフライン draft プレビュー**（`--observation-json` なし）: `kind: "draft_preview"` を出力します（承認用 `approval_digest` や実行可能アクションは出しません。ここから承認へは進みません）。
+   - **完全観測付きプレビュー**（`--observation-json <obs-json>`、`binding.mode: "preview"`）: `kind: "preview"` と `approval_digest`・`scope` を出力します。観測不正・不完全時は `kind: "blocked"`（終了コード `1`）で停止し、`draft_preview` へは自動フォールバックしません。
 
 ```bash
 orchestune provision --connector-preview-json --plan <plan-path> --repo <owner/repo> \
-  [--observed-repo <owner/repo>] [--template <template-path>] \
-  [--capability <cap>] [--observation-incomplete]
+  --observation-json <obs-json> [--template <template-path>]
 ```
 
-   明示承認後に `--approved --expected-digest <approval_digest> --observed-repo <owner/repo>` を付けて承認済み計画 JSON を固定化します。`repo`・親 Issue の対象や由来・サブタスク内容・ラベル・依存辺・親本文の外部変更のいずれかが変わると `approval_digest_mismatch` となり再承認が必要です。承認以外のブロッキング理由（`repo_mismatch`・`observation_incomplete`・`parent_only_subtasks`・`approval_digest_mismatch`）がある場合は終了コード `1` で停止します。
-3. **照合と中断後復旧（`--connector-reconcile-json`）**: ホスト側コネクタで取得した最新状態を `<obs-json>`（`observed_repo`、`observation_complete`、`observed_parent`、`observed_children`、`sub_issue_numbers`、`blocked_by_edges`、`available_capabilities`、`relationship_outcomes`、`expected_parent_snapshot`、`plan_frontmatter`）に保存して実行します。
+   明示承認時に提示した `approval_digest` を計画ファイルとは独立して保持し、freeze 時に `--approved --expected-digest <approval_digest>` と完全観測を渡して `kind: "approved_plan"` 封筒（`<plan-json>`）へ固定化します。
 
 ```bash
-orchestune provision --connector-reconcile-json --plan-json <plan-json> --observation-json <obs-json>
-```
-
-   - `status: "ready"`: `next_action.kind`（`create_parent`・`normalize_parent`・`add_parent_label`・`create_subtask`・`link_sub_issue`・`link_blocked_by`・`sync_parent_plan`）のみを1件実行し、`<obs-json>` を最新化して再実行します。
-   - `status: "complete"`: 最終検証へ進みます。
-   - `status: "stopped"`（終了コード `1`）: 直ちに停止して `stop_reasons` を報告します。中断後は最新状態を再観測して `--connector-reconcile-json` を再実行すると、作成済み Issue を重複させず冪等に再開できます。
-4. **最終検証（`--connector-verify-json`）**:
-
-```bash
-orchestune provision --connector-verify-json --plan-json <plan-json> --observation-json <obs-json> \
+orchestune provision --connector-preview-json --plan <plan-path> --repo <owner/repo> \
+  --observation-json <obs-json> --approved --expected-digest <approval_digest> \
   [--template <template-path>]
 ```
 
-   - `complete`（終了コード `0`）: 親本文の保持・manifest 存在・復元検証・全 native 関係を確認済み。
-   - `degraded`（終了コード `0`）: 全 Issue と manifest は確認済みだが、任意の native 関係（`sub_issue:write` / `blocked_by:write`）がコネクタ**未対応**（`unsupported_sub_issues`・`unsupported_blocked_by` で報告）。
-   - `incomplete`（終了コード `1`）: 起票未完了（native 関係の書き込み失敗 `relationship_write_failed` / `failed_relationships` を含む）のため、`issues`・`failed_relationships`・`resume_point` を報告して停止します。
+3. **照合と 1 操作ずつの実行・復旧（`--connector-reconcile-json`）**: ホストは全ページ取得・既知番号の個別確認・候補探索・識別が完了した場合のみ `status: "complete"` の v2 `ObservationEnvelope`（`binding: {"mode": "approved", "approval_digest": "<digest>"}`）を生成し、各書込の前後で再観測して実行します。
+
+```bash
+orchestune provision --connector-reconcile-json \
+  --plan-json <plan-json> --observation-json <obs-json> \
+  --expected-digest <approval_digest>
+```
+
+   - `status: "ready"`: `next_action.kind` のみ 1 件実行し、再観測して繰り返します。
+   - `status: "complete"`: 最終検証へ進みます。
+   - `status: "stopped"`（`next_action: null`、終了コード `1`）: 直ちに停止して `stop_reasons` を報告します。`digest` 紛失時は再観測→再 preview→再承認に戻り、作成結果不明の Issue は再作成しません。新規親作成の応答喪失時は自動採用・再作成せず停止・再観測・再承認します。未知項目を含む既存 manifest は対応形式へ移行した後に再観測・再承認します。
+4. **最終検証（`--connector-verify-json`）**:
+
+```bash
+orchestune provision --connector-verify-json \
+  --plan-json <plan-json> --observation-json <obs-json> \
+  --expected-digest <approval_digest>
+```
+
+   - `complete`（終了コード `0`）: 親本文保持・manifest 同期・全 native 関係を確認済み。
+   - `degraded`（終了コード `0`）: 全 Issue と manifest は同期済みで、任意の native 関係（`sub_issue:write` / `blocked_by:write`）のみコネクタ**未対応**（`gaps.unsupported_sub_issues` / `gaps.unsupported_blocked_by`）。
+   - `incomplete`（終了コード `1`）: 未完了または検証失敗（`relationship_write_failed` / `gaps.failed_relationships` を含む）。`issues`・`gaps`・`resume_point` を報告して停止します。
+
+> **保証範囲**: 封筒検証は、信頼する独立承認記録と受領した観測の構造・内部整合性、および観測に現れた外部変更の検出までを保証します。虚偽の完全観測、履歴全削除・末尾削除、承認記録自体の改変、観測後の競合の完全検知、完全な exactly-once は保証対象外です。
 
 ---
 

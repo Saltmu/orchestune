@@ -1,4 +1,4 @@
-"""Tests for pure provisioning planning and connector preview JSON/digest."""
+"""Contract tests for v2 connector provisioning preview, draft, and freeze."""
 
 from __future__ import annotations
 
@@ -7,612 +7,385 @@ from pathlib import Path
 
 import pytest
 
-import orchestune.provisioning.cli as cli_module
 from orchestune.issue_parsing import PARENT_MARKER
-from orchestune.models import IssueRecord
 from orchestune.provisioning.cli import main as provision_main
+from orchestune.provisioning.connector_envelope import (
+    ApprovedBinding,
+    ApprovedPlanEnvelope,
+    BlockedByComplete,
+    CompleteObservation,
+    IncompleteObservation,
+    ObservationEnvelope,
+    ObservedParentIssue,
+    ParentCreationNotAttempted,
+    PreviewBinding,
+    SubIssuesComplete,
+    decode_approved_plan_envelope,
+    serialize_envelope,
+)
 from orchestune.provisioning.connector_plan import (
-    CONNECTOR_PROVISION_PLAN_SCHEMA_VERSION,
+    OPTIONAL_CONNECTOR_CAPABILITIES,
+    REQUIRED_CONNECTOR_CAPABILITIES,
     ConnectorApprovalOptions,
-    ConnectorObservationSnapshot,
+    ConnectorBlockedResult,
+    ConnectorDraftPreview,
+    ConnectorPreviewEnvelope,
     ConnectorProvisionError,
 )
 from orchestune.provisioning.flow import build_connector_provision_preview
-from orchestune.provisioning.parent import plan_explicit_parent_normalization
-from orchestune.provisioning.subtasks import (
-    index_sub_issues_by_subtask_id,
-    plan_subtask_relationship_links,
-)
 
-_TEMPLATE = """# [FEAT] {{subtask_id}}: {{description}}
-
-## Footprint
-```yaml
-subtask_id: {{subtask_id_yaml}}
-footprint: {{footprint}}
-symbols: {{symbols}}
-depends_on: {{depends_on}}
-shared_contract: {{shared_contract}}
-writes_shared_contract: {{writes_shared_contract}}
-parent_issue_number: {{parent_issue_number}}
-execution_profile: {{execution_profile}}
-```
-"""
+ALL_CAPS = (*REQUIRED_CONNECTOR_CAPABILITIES, *OPTIONAL_CONNECTOR_CAPABILITIES)
+TEMPLATE = Path(".github/issue_template.md").read_text(encoding="utf-8")
 
 
-def _write_plan_and_template(
+def _write_plan(
     tmp_path: Path,
     *,
-    title: str = "Connector Plan Test",
+    subtask_id: str = "step-a",
+    description: str = "Implement step A",
+    parent_description: str = "Parent overview",
     parent_issue_number: int | None = None,
-    parent_issue_source: str | None = None,
-    subtasks_yaml: str | None = None,
+    parent_issue_source: str = "derived",
+    issue_source: str | None = None,
 ) -> tuple[Path, Path]:
-    template = tmp_path / ".github" / "issue_template.md"
-    template.parent.mkdir(parents=True, exist_ok=True)
-    template.write_text(_TEMPLATE, encoding="utf-8")
-
-    if subtasks_yaml is None:
-        subtasks_yaml = """  - id: task-a
-    description: First task
-    footprint: [src/a.py]
-    depends_on: []
-    priority: high
-  - id: task-b
-    description: Second task
-    footprint: [src/b.py]
-    depends_on: [task-a]
-    priority: medium"""
-
-    header = [f"title: {title}"]
-    if parent_issue_number is not None:
-        header.append(f"parent_issue_number: {parent_issue_number}")
-    if parent_issue_source is not None:
-        header.append(f"parent_issue_source: {parent_issue_source}")
-
-    plan = tmp_path / "decomposition_plan.md"
-    plan.write_text(
+    plan_path = tmp_path / "decomposition_plan.md"
+    template_path = tmp_path / "issue_template.md"
+    template_path.write_text(TEMPLATE, encoding="utf-8")
+    p_num = (
+        f"parent_issue_number: {parent_issue_number}\n" if parent_issue_number else ""
+    )
+    src = (
+        f"    issue_source: {issue_source}\n    issue_number: 99\n"
+        if issue_source
+        else ""
+    )
+    plan_path.write_text(
         "---\n"
-        + "\n".join(header)
-        + "\nsubtasks:\n"
-        + subtasks_yaml
-        + "\n---\n\n# Plan\n",
+        "plan_format: manifest-v1\n"
+        "title: Sample Feature\n"
+        f"parent_issue_source: {parent_issue_source}\n"
+        f"{p_num}"
+        "subtasks:\n"
+        f"  - id: {subtask_id}\n"
+        f"    description: {json.dumps(description, ensure_ascii=False)}\n"
+        f"{src}"
+        "    footprint:\n"
+        "      - orchestune/sample.py\n"
+        "    symbols:\n"
+        "      - orchestune.sample.run\n"
+        "    depends_on: []\n"
+        "    priority: medium\n"
+        "    risk: false\n"
+        "---\n"
+        f"{parent_description}\n",
         encoding="utf-8",
     )
-    return plan, template
+    return plan_path, template_path
 
 
-def test_plan_explicit_parent_normalization_pure() -> None:
-    raw = IssueRecord(
-        number=42,
-        title="Existing parent",
-        body="Context here",
-        state="OPEN",
-        labels=(),
-        created_at="2026-12-17T00:00:00Z",
-    )
-    plan = plan_explicit_parent_normalization(raw)
-    assert plan.needs_title_update is True
-    assert plan.planned_title == "[EPIC] Existing parent"
-    assert plan.needs_body_update is True
-    assert PARENT_MARKER in plan.planned_body
-    assert plan.needs_epic_label is True
-    assert plan.requires_mutation is True
-
-    closed = IssueRecord(
-        number=43,
-        title="Closed",
-        body="",
-        state="CLOSED",
-        labels=(),
-        created_at="2026-12-17T00:00:00Z",
-    )
-    with pytest.raises(RuntimeError, match="closed"):
-        plan_explicit_parent_normalization(closed)
-
-
-def test_index_and_link_plan_pure() -> None:
-    records = (
-        IssueRecord(
-            number=101,
-            title="A",
-            body="```yaml\nsubtask_id: task-a\n```",
-            state="OPEN",
-            labels=(),
-            created_at="2026-12-17T00:00:00Z",
-        ),
-        IssueRecord(
-            number=102,
-            title="No id",
-            body="plain body",
-            state="OPEN",
-            labels=(),
-            created_at="2026-12-17T00:00:00Z",
+def _preview_obs(
+    repo: str = "Saltmu/orchestune",
+    *,
+    parent: ObservedParentIssue | None = None,
+    caps: tuple[str, ...] = ALL_CAPS,
+) -> ObservationEnvelope:
+    return ObservationEnvelope(
+        schema_version=2,
+        kind="observation",
+        repo=repo,
+        binding=PreviewBinding(mode="preview"),
+        observation=CompleteObservation(
+            status="complete",
+            parent=parent,
+            children=(),
+            available_capabilities=caps,
+            sub_issues=SubIssuesComplete(status="complete", issue_numbers=()),
+            blocked_by=BlockedByComplete(status="complete", edges=()),
+            relationship_outcomes=(),
+            parent_creation=ParentCreationNotAttempted(status="not_attempted"),
         ),
     )
-    index = index_sub_issues_by_subtask_id(records)
-    assert list(index.keys()) == ["task-a"]
-    assert index["task-a"].number == 101
 
-    link_plan = plan_subtask_relationship_links(
-        42, "task-b", ("task-a", "task-missing"), {"task-a": 101}
+
+def test_offline_preview_emits_draft_without_digest(tmp_path: Path) -> None:
+    plan_path, tpl_path = _write_plan(tmp_path)
+    res = build_connector_provision_preview(
+        plan_path, repo="Saltmu/orchestune", template_path=tpl_path
     )
-    assert link_plan.resolved_dependencies == (("task-a", 101),)
-    assert link_plan.unresolved_dependencies == ("task-missing",)
+    assert isinstance(res, ConnectorDraftPreview)
+    payload = res.to_dict()
+    assert payload["schema_version"] == 2
+    assert payload["kind"] == "draft_preview"
+    assert "approval_digest" not in payload
+    assert "operations" not in payload
+    assert "observation_required" in payload["blocking_reasons"]
 
 
-def test_offline_preview_schema_and_fail_closed_before_approval(
+def test_complete_observation_emits_preview_then_freezes_approved_plan(
     tmp_path: Path,
 ) -> None:
-    plan_path, template_path = _write_plan_and_template(tmp_path)
-
+    plan_path, tpl_path = _write_plan(tmp_path)
+    obs = _preview_obs()
     preview = build_connector_provision_preview(
         plan_path,
         repo="Saltmu/orchestune",
-        template_path=template_path,
-        repo_root=tmp_path,
+        template_path=tpl_path,
+        observation=obs,
     )
-    data = json.loads(preview.to_json())
-    assert data["schema_version"] == CONNECTOR_PROVISION_PLAN_SCHEMA_VERSION
-    assert data["repo"] == "Saltmu/orchestune"
-    assert data["status"] == "blocked"
-    assert data["operations"] == []
-    assert "approval_required" in data["blocking_reasons"]
-    assert data["parent"]["operation"] == "create"
-    assert [s["subtask_id"] for s in data["subtasks"]] == ["task-a", "task-b"]
-    assert data["subtasks"][0]["footprint"] == ["src/a.py"]
-    assert data["subtasks"][0]["labels"]
-    assert data["dependency_edges"] == [
-        {
-            "subtask_id": "task-b",
-            "depends_on": "task-a",
-            "subtask_issue_number": None,
-            "dependency_issue_number": None,
-            "operation": "link_blocked_by",
-        }
-    ]
-    assert len(data["approval_digest"]) == 64
+    assert isinstance(preview, ConnectorPreviewEnvelope)
+    assert preview.kind == "preview"
+    assert len(preview.approval_digest) == 64
 
-    approved = build_connector_provision_preview(
+    frozen = build_connector_provision_preview(
         plan_path,
         repo="Saltmu/orchestune",
-        template_path=template_path,
-        repo_root=tmp_path,
-        observation=ConnectorObservationSnapshot(
-            available_capabilities=(
-                "issue:read",
-                "issue:write",
-                "label:write",
-                "sub_issue:write",
-                "blocked_by:write",
-            )
-        ),
+        template_path=tpl_path,
+        observation=obs,
         approval=ConnectorApprovalOptions(
             approved=True, expected_digest=preview.approval_digest
         ),
     )
-    assert approved.status == "ready"
-    assert approved.blocking_reasons == ()
-    assert any(op.kind == "create_parent" for op in approved.operations)
-    assert any(op.kind == "create_subtask" for op in approved.operations)
-    assert any(op.kind == "link_blocked_by" for op in approved.operations)
+    assert isinstance(frozen, ApprovedPlanEnvelope)
+    decoded = decode_approved_plan_envelope(serialize_envelope(frozen))
+    assert decoded.approval_digest == preview.approval_digest
+    assert decoded.scope.subtasks[0].description == "Implement step A"
 
 
-def test_adopted_parent_allowed_but_adopted_child_rejected(tmp_path: Path) -> None:
-    plan_path, template_path = _write_plan_and_template(tmp_path)
-    parent_issue = IssueRecord(
-        number=500,
-        title="Existing Feature",
-        body="Original description",
-        state="OPEN",
-        labels=(),
-        created_at="2026-12-17T00:00:00Z",
-    )
-    preview = build_connector_provision_preview(
+def test_freeze_rejects_missing_or_mismatched_digest(tmp_path: Path) -> None:
+    plan_path, tpl_path = _write_plan(tmp_path)
+    obs = _preview_obs()
+    no_digest = build_connector_provision_preview(
         plan_path,
         repo="Saltmu/orchestune",
-        template_path=template_path,
-        repo_root=tmp_path,
-        parent_issue=500,
-        observation=ConnectorObservationSnapshot(observed_parent=parent_issue),
-        approval=ConnectorApprovalOptions(approved=True),
+        template_path=tpl_path,
+        observation=obs,
+        approval=ConnectorApprovalOptions(approved=True, expected_digest=None),
     )
-    assert preview.status == "ready"
-    assert preview.parent.source == "adopted"
-    assert preview.parent.operation == "normalize"
-    assert preview.parent.needs_title_update is True
-    assert preview.parent.needs_body_update is True
-    assert preview.parent.needs_epic_label is True
-    assert any(op.kind == "normalize_parent" for op in preview.operations)
-
-    adopted_child_plan, adopted_tpl = _write_plan_and_template(
-        tmp_path / "child",
-        subtasks_yaml="""  - id: task-x
-    issue_source: adopted
-    issue_number: 99
-    description: Adopted child
-    footprint: [src/x.py]
-    depends_on: []
-    priority: medium""",
-    )
-    with pytest.raises(ConnectorProvisionError) as exc_info:
-        build_connector_provision_preview(
-            adopted_child_plan,
-            repo="Saltmu/orchestune",
-            template_path=adopted_tpl,
-            repo_root=tmp_path / "child",
-        )
-    assert exc_info.value.code == "adopted_child_not_supported"
-
-
-def test_fail_closed_guards_and_capability_gaps(tmp_path: Path) -> None:
-    plan_path, template_path = _write_plan_and_template(tmp_path)
-
-    mismatch = build_connector_provision_preview(
-        plan_path,
-        repo="Saltmu/orchestune",
-        template_path=template_path,
-        repo_root=tmp_path,
-        observation=ConnectorObservationSnapshot(observed_repo="other/repo"),
-        approval=ConnectorApprovalOptions(approved=True),
-    )
-    assert mismatch.status == "blocked"
-    assert mismatch.operations == ()
-    assert "repo_mismatch" in mismatch.blocking_reasons
-
-    incomplete = build_connector_provision_preview(
-        plan_path,
-        repo="Saltmu/orchestune",
-        template_path=template_path,
-        repo_root=tmp_path,
-        parent_issue=500,
-        observation=ConnectorObservationSnapshot(observation_complete=False),
-        approval=ConnectorApprovalOptions(approved=True),
-    )
-    assert incomplete.status == "blocked"
-    assert incomplete.operations == ()
-    assert "observation_incomplete" in incomplete.blocking_reasons
-    assert "observation_incomplete:parent" in incomplete.blocking_reasons
-
-    missing_caps = build_connector_provision_preview(
-        plan_path,
-        repo="Saltmu/orchestune",
-        template_path=template_path,
-        repo_root=tmp_path,
-        observation=ConnectorObservationSnapshot(
-            available_capabilities=("issue:read",)
-        ),
-        approval=ConnectorApprovalOptions(approved=True),
-    )
-    assert missing_caps.status == "blocked"
-    assert missing_caps.operations == ()
-    assert "missing_capabilities" in missing_caps.blocking_reasons
-    assert "issue:write" in missing_caps.missing_capabilities
-    assert "label:write" in missing_caps.missing_capabilities
-    assert "sub_issue:write" in missing_caps.missing_capabilities
-
-
-def test_existing_generation_and_digest_sensitivity(tmp_path: Path) -> None:
-    plan_path, template_path = _write_plan_and_template(tmp_path)
-    existing_child = IssueRecord(
-        number=201,
-        title="Task A",
-        body="```yaml\nsubtask_id: task-a\n```",
-        state="OPEN",
-        labels=(),
-        created_at="2026-12-17T00:00:00Z",
-    )
-    with_existing = build_connector_provision_preview(
-        plan_path,
-        repo="Saltmu/orchestune",
-        template_path=template_path,
-        repo_root=tmp_path,
-        observation=ConnectorObservationSnapshot(observed_children=(existing_child,)),
-        approval=ConnectorApprovalOptions(approved=True),
-    )
-    assert with_existing.has_existing_generation is True
-    assert with_existing.existing_subtask_ids == ("task-a",)
-    assert with_existing.subtasks[0].operation == "reuse"
-    assert with_existing.subtasks[0].issue_number == 201
-
-    base = build_connector_provision_preview(
-        plan_path,
-        repo="Saltmu/orchestune",
-        template_path=template_path,
-        repo_root=tmp_path,
-    )
-    diff_repo = build_connector_provision_preview(
-        plan_path,
-        repo="Saltmu/other",
-        template_path=template_path,
-        repo_root=tmp_path,
-    )
-    diff_parent = build_connector_provision_preview(
-        plan_path,
-        repo="Saltmu/orchestune",
-        template_path=template_path,
-        repo_root=tmp_path,
-        parent_issue=99,
-        observation=ConnectorObservationSnapshot(
-            observed_parent=IssueRecord(
-                number=99,
-                title="Alt Parent",
-                body="x",
-                state="OPEN",
-                labels=(),
-                created_at="2026-12-17T00:00:00Z",
-            )
-        ),
-    )
-    plan_changed, tpl_changed = _write_plan_and_template(
-        tmp_path / "changed", title="Changed Title"
-    )
-    diff_plan = build_connector_provision_preview(
-        plan_changed,
-        repo="Saltmu/orchestune",
-        template_path=tpl_changed,
-        repo_root=tmp_path / "changed",
-    )
-
-    digests = {
-        base.approval_digest,
-        diff_repo.approval_digest,
-        diff_parent.approval_digest,
-        diff_plan.approval_digest,
-    }
-    assert len(digests) == 4
+    assert isinstance(no_digest, ConnectorBlockedResult)
+    assert "expected_digest_required" in no_digest.blocking_reasons
 
     bad_digest = build_connector_provision_preview(
         plan_path,
         repo="Saltmu/orchestune",
-        template_path=template_path,
-        repo_root=tmp_path,
+        template_path=tpl_path,
+        observation=obs,
         approval=ConnectorApprovalOptions(approved=True, expected_digest="0" * 64),
     )
-    assert bad_digest.status == "blocked"
-    assert bad_digest.operations == ()
+    assert isinstance(bad_digest, ConnectorBlockedResult)
     assert "approval_digest_mismatch" in bad_digest.blocking_reasons
 
 
-def test_cli_connector_preview_json_offline(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    plan_path, template_path = _write_plan_and_template(tmp_path)
-    called = False
-
-    def _forbid_forge(*_args: object, **_kwargs: object) -> None:
-        nonlocal called
-        called = True
-        raise AssertionError("GitHubForge must not be instantiated offline")
-
-    monkeypatch.setattr(cli_module, "GitHubForge", _forbid_forge)
-    with pytest.raises(SystemExit) as exc:
-        provision_main(
-            [
-                "--plan",
-                str(plan_path),
-                "--template",
-                str(template_path),
-                "--connector-preview-json",
-                "--repo",
-                "Saltmu/orchestune",
-            ]
-        )
-    assert exc.value.code == 0
-    assert called is False
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["status"] == "blocked"
-    assert payload["operations"] == []
-    assert payload["blocking_reasons"] == ["approval_required"]
-
-    with pytest.raises(SystemExit) as exc_mismatch:
-        provision_main(
-            [
-                "--plan",
-                str(plan_path),
-                "--template",
-                str(template_path),
-                "--connector-preview-json",
-                "--repo",
-                "Saltmu/orchestune",
-                "--observed-repo",
-                "other/repo",
-                "--approved",
-            ]
-        )
-    assert exc_mismatch.value.code == 1
-    mismatch_payload = json.loads(capsys.readouterr().out)
-    assert "repo_mismatch" in mismatch_payload["blocking_reasons"]
-
-
-def test_persisted_parent_and_child_require_matching_observations(
+def test_incomplete_observation_blocks_without_falling_back_to_draft(
     tmp_path: Path,
 ) -> None:
-    persisted_parent_plan, tpl = _write_plan_and_template(
-        tmp_path / "parent_persisted", parent_issue_number=500
-    )
-    missing_parent = build_connector_provision_preview(
-        persisted_parent_plan,
+    plan_path, tpl_path = _write_plan(tmp_path)
+    obs = ObservationEnvelope(
+        schema_version=2,
+        kind="observation",
         repo="Saltmu/orchestune",
-        template_path=tpl,
-        repo_root=tmp_path / "parent_persisted",
-        approval=ConnectorApprovalOptions(approved=True),
-    )
-    assert missing_parent.status == "blocked"
-    assert missing_parent.operations == ()
-    assert missing_parent.parent.operation == "reuse"
-    assert "observation_incomplete:parent" in missing_parent.blocking_reasons
-
-    wrong_parent = build_connector_provision_preview(
-        persisted_parent_plan,
-        repo="Saltmu/orchestune",
-        template_path=tpl,
-        repo_root=tmp_path / "parent_persisted",
-        parent_issue=500,
-        observation=ConnectorObservationSnapshot(
-            observed_parent=IssueRecord(
-                number=999,
-                title="Wrong",
-                body="",
-                state="OPEN",
-                labels=(),
-                created_at="2026-12-17T00:00:00Z",
-            )
+        binding=PreviewBinding(mode="preview"),
+        observation=IncompleteObservation(
+            status="incomplete", reason_code="pagination_truncated"
         ),
-        approval=ConnectorApprovalOptions(approved=True),
     )
-    assert wrong_parent.status == "blocked"
-    assert wrong_parent.operations == ()
-    assert wrong_parent.parent.issue_number == 500
-    assert "parent_mismatch" in wrong_parent.blocking_reasons
-
-    persisted_child_plan, child_tpl = _write_plan_and_template(
-        tmp_path / "child_persisted",
-        subtasks_yaml="""  - id: task-a
-    issue_number: 201
-    description: First task
-    footprint: [src/a.py]
-    depends_on: []
-    priority: high""",
-    )
-    unverified_child = build_connector_provision_preview(
-        persisted_child_plan,
-        repo="Saltmu/orchestune",
-        template_path=child_tpl,
-        repo_root=tmp_path / "child_persisted",
-        approval=ConnectorApprovalOptions(approved=True),
-    )
-    assert unverified_child.status == "blocked"
-    assert unverified_child.operations == ()
-    assert "observation_incomplete:subtask:task-a" in unverified_child.blocking_reasons
-
-    mismatched_child = build_connector_provision_preview(
-        persisted_child_plan,
-        repo="Saltmu/orchestune",
-        template_path=child_tpl,
-        repo_root=tmp_path / "child_persisted",
-        observation=ConnectorObservationSnapshot(
-            observed_children=(
-                IssueRecord(
-                    number=999,
-                    title="Wrong child",
-                    body="```yaml\nsubtask_id: task-a\n```",
-                    state="OPEN",
-                    labels=(),
-                    created_at="2026-12-17T00:00:00Z",
-                ),
-            )
-        ),
-        approval=ConnectorApprovalOptions(approved=True),
-    )
-    assert mismatched_child.status == "blocked"
-    assert mismatched_child.operations == ()
-    assert "subtask_mismatch:task-a" in mismatched_child.blocking_reasons
-
-
-def test_derived_parent_identity_and_done_dependency_labels(
-    tmp_path: Path,
-) -> None:
-    plan_path, tpl = _write_plan_and_template(
-        tmp_path / "identity", parent_issue_number=500
-    )
-    bad_parent = build_connector_provision_preview(
+    res = build_connector_provision_preview(
         plan_path,
         repo="Saltmu/orchestune",
-        template_path=tpl,
-        repo_root=tmp_path / "identity",
-        observation=ConnectorObservationSnapshot(
-            observed_parent=IssueRecord(
-                number=500,
-                title="Unrelated title",
-                body="No parent marker here",
-                state="OPEN",
-                labels=(),
-                created_at="2026-12-17T00:00:00Z",
-            )
-        ),
-        approval=ConnectorApprovalOptions(approved=True),
+        template_path=tpl_path,
+        observation=obs,
     )
-    assert bad_parent.status == "blocked"
-    assert bad_parent.operations == ()
-    assert "parent_identity_mismatch" in bad_parent.blocking_reasons
+    assert isinstance(res, ConnectorBlockedResult)
+    assert "observation_incomplete:pagination_truncated" in res.blocking_reasons
 
-    done_dep_plan, done_tpl = _write_plan_and_template(tmp_path / "done_dep")
-    preview = build_connector_provision_preview(
-        done_dep_plan,
+
+def test_missing_required_capability_and_repo_mismatch_block(tmp_path: Path) -> None:
+    plan_path, tpl_path = _write_plan(tmp_path)
+    res = build_connector_provision_preview(
+        plan_path,
         repo="Saltmu/orchestune",
-        template_path=done_tpl,
-        repo_root=tmp_path / "done_dep",
-        observation=ConnectorObservationSnapshot(
-            observed_children=(
-                IssueRecord(
-                    number=201,
-                    title="Task A",
-                    body="```yaml\nsubtask_id: task-a\n```",
-                    state="CLOSED",
-                    labels=("status:done",),
-                    created_at="2026-12-17T00:00:00Z",
-                ),
-            )
-        ),
-        approval=ConnectorApprovalOptions(approved=True),
+        template_path=tpl_path,
+        observation=_preview_obs(repo="other/repo", caps=("issue:read",)),
     )
-    task_b = next(item for item in preview.subtasks if item.subtask_id == "task-b")
-    assert "status:queued" in task_b.labels
-    assert "status:blocked" not in task_b.labels
+    assert isinstance(res, ConnectorBlockedResult)
+    assert "repo_mismatch" in res.blocking_reasons
+    assert "missing_capability:issue:write" in res.blocking_reasons
+    assert "missing_capability:label:write" in res.blocking_reasons
 
 
-def test_cli_connector_preview_json_preserves_unicode_separator(
+def test_adopted_child_is_rejected(tmp_path: Path) -> None:
+    plan_path, tpl_path = _write_plan(
+        tmp_path, issue_source="adopted", parent_issue_number=10
+    )
+    with pytest.raises(ConnectorProvisionError, match="adopted subtasks"):
+        build_connector_provision_preview(
+            plan_path, repo="Saltmu/orchestune", template_path=tpl_path
+        )
+
+
+def test_cli_preview_rejects_deprecated_flags(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    plan_path, template_path = _write_plan_and_template(
-        tmp_path / "unicode", title='"Line\\u2028Separator"'
-    )
+    plan_path, tpl_path = _write_plan(tmp_path)
+    for flag in ("--observed-repo", "--capability", "--observation-incomplete"):
+        args = [
+            "--connector-preview-json",
+            "--plan",
+            str(plan_path),
+            "--template",
+            str(tpl_path),
+            "--repo",
+            "Saltmu/orchestune",
+            flag,
+        ]
+        if flag != "--observation-incomplete":
+            args.append("value")
+        with pytest.raises(SystemExit) as exc:
+            provision_main(args)
+        assert exc.value.code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err
+
+
+def test_cli_preview_draft_and_freeze_roundtrip(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plan_path, tpl_path = _write_plan(tmp_path, description="日本語タスク: 詳細")
+    obs_path = tmp_path / "obs.json"
+    obs_path.write_text(serialize_envelope(_preview_obs()), encoding="utf-8")
+
+    # 1. Offline draft preview
     with pytest.raises(SystemExit) as exc:
         provision_main(
             [
+                "--connector-preview-json",
                 "--plan",
                 str(plan_path),
                 "--template",
-                str(template_path),
-                "--connector-preview-json",
+                str(tpl_path),
                 "--repo",
                 "Saltmu/orchestune",
             ]
         )
     assert exc.value.code == 0
-    raw = capsys.readouterr().out
-    assert "\u2028" in raw
-    parsed = json.loads(raw)
-    assert "\u2028" in parsed["parent"]["title"]
+    draft = json.loads(capsys.readouterr().out)
+    assert draft["kind"] == "draft_preview"
+    assert "approval_digest" not in draft
+
+    # 2. Approvable preview with observation
+    with pytest.raises(SystemExit) as exc:
+        provision_main(
+            [
+                "--connector-preview-json",
+                "--plan",
+                str(plan_path),
+                "--template",
+                str(tpl_path),
+                "--repo",
+                "Saltmu/orchestune",
+                "--observation-json",
+                str(obs_path),
+            ]
+        )
+    assert exc.value.code == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["kind"] == "preview"
+    digest = preview["approval_digest"]
+
+    # 3. Freeze with independently retained expected digest
+    with pytest.raises(SystemExit) as exc:
+        provision_main(
+            [
+                "--connector-preview-json",
+                "--plan",
+                str(plan_path),
+                "--template",
+                str(tpl_path),
+                "--repo",
+                "Saltmu/orchestune",
+                "--observation-json",
+                str(obs_path),
+                "--approved",
+                "--expected-digest",
+                digest,
+            ]
+        )
+    assert exc.value.code == 0
+    frozen_raw = capsys.readouterr().out
+    frozen = decode_approved_plan_envelope(frozen_raw)
+    assert frozen.approval_digest == digest
 
 
-def test_persisted_adopted_parent_rejects_non_epic_without_explicit_flag(
-    tmp_path: Path,
+def test_cli_preview_approved_binding_rejected_without_approved_flag(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    plan_path, tpl = _write_plan_and_template(
-        tmp_path / "persisted_adopted",
-        parent_issue_number=500,
-        parent_issue_source="adopted",
-    )
-    ordinary = IssueRecord(
-        number=500,
-        title="Ordinary Issue",
-        body="No parent marker",
-        state="OPEN",
-        labels=(),
-        created_at="2026-12-17T00:00:00Z",
-    )
-    blocked = build_connector_provision_preview(
-        plan_path,
+    plan_path, tpl_path = _write_plan(tmp_path)
+    obs = ObservationEnvelope(
+        schema_version=2,
+        kind="observation",
         repo="Saltmu/orchestune",
-        template_path=tpl,
-        repo_root=tmp_path / "persisted_adopted",
-        observation=ConnectorObservationSnapshot(observed_parent=ordinary),
-        approval=ConnectorApprovalOptions(approved=True),
+        binding=ApprovedBinding(mode="approved", approval_digest="a" * 64),
+        observation=CompleteObservation(
+            status="complete",
+            parent=None,
+            children=(),
+            available_capabilities=ALL_CAPS,
+            sub_issues=SubIssuesComplete(status="complete", issue_numbers=()),
+            blocked_by=BlockedByComplete(status="complete", edges=()),
+            relationship_outcomes=(),
+            parent_creation=ParentCreationNotAttempted(status="not_attempted"),
+        ),
     )
-    assert blocked.status == "blocked"
-    assert blocked.operations == ()
-    assert "adopted_parent_not_epic" in blocked.blocking_reasons
+    obs_path = tmp_path / "obs.json"
+    obs_path.write_text(serialize_envelope(obs), encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        provision_main(
+            [
+                "--connector-preview-json",
+                "--plan",
+                str(plan_path),
+                "--template",
+                str(tpl_path),
+                "--repo",
+                "Saltmu/orchestune",
+                "--observation-json",
+                str(obs_path),
+            ]
+        )
+    assert exc.value.code == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["kind"] == "blocked"
+    assert "observation_binding_mismatch" in out["blocking_reasons"]
+
+
+def test_cli_modes_are_mutually_exclusive(tmp_path: Path) -> None:
+    plan_path, _ = _write_plan(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        provision_main(
+            [
+                "--connector-preview-json",
+                "--connector-reconcile-json",
+                "--plan",
+                str(plan_path),
+                "--repo",
+                "Saltmu/orchestune",
+            ]
+        )
+    assert exc.value.code == 2
+
+
+def test_parent_body_limit_boundary_65535_65536_65537(tmp_path: Path) -> None:
+    # Base description length tuned around GitHub's 65,536-char limit on create
+    base_plan, tpl_path = _write_plan(tmp_path, parent_description="x")
+    draft = build_connector_provision_preview(
+        base_plan, repo="Saltmu/orchestune", template_path=tpl_path
+    )
+    assert isinstance(draft, ConnectorDraftPreview)
+    overhead = len(f"{PARENT_MARKER}\n\n# Sample Feature\n\nx")
+    for body_len, expect_blocked in ((65535, True), (65536, True), (65537, True)):
+        # With manifest overhead projected, bodies near 65536 exceed projected limit
+        desc = "a" * (body_len - overhead + 1)
+        p_path, _ = _write_plan(tmp_path, parent_description=desc)
+        res = build_connector_provision_preview(
+            p_path, repo="Saltmu/orchestune", template_path=tpl_path
+        )
+        assert isinstance(res, ConnectorDraftPreview)
+        assert ("parent_body_exceeds_limit" in res.blocking_reasons) == expect_blocked

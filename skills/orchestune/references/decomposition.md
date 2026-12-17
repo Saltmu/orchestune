@@ -139,24 +139,28 @@ uv run orchestune-dag --plan <plan-path>
 
 1. Present the validated plan (topological order, parallel leaves, conflict risks,
    adopted Issues if any) to the user.
-2. When using the GitHub connector backend (no `gh` CLI), also generate an unapproved
-   preview via `orchestune provision --connector-preview-json --plan <plan-path> --repo <owner/repo>`
-   and present the **approval scope** explicitly:
+2. When using the GitHub connector backend (no `gh` CLI), follow the v2 envelope
+   workflow in [orchestune-provision](../../orchestune-provision/SKILL.md):
+   offline `--connector-preview-json` emits `draft_preview` (no digest, not
+   approvable). Pass a complete `preview`-bound `--observation-json` to emit
+   `kind: "preview"`, retain `approval_digest` independently from the plan
+   file, and present the **approval scope** explicitly:
    - Target repository (`repo`)
-   - Parent Issue (`parent.issue_number` / `parent.source` / `parent.title`)
+   - Parent Issue (`scope.parent.issue_number` / `scope.parent.source` / `scope.parent.title`)
    - Plan digest (`approval_digest`)
-   - Planned operations, `missing_capabilities`, and `blocking_reasons`
+   - Subtasks, dependency edges, capability contract, and observed capabilities
 3. Wait for explicit user approval before any provisioning or dispatch. No GitHub writes
-   are permitted before approval. If the user gives feedback, revise `<plan-path>` and
-   return to Stage 2.
+   are permitted before approval. Freeze into `approved_plan` with `--approved
+   --expected-digest <digest>` and complete observation. If the user gives
+   feedback, revise `<plan-path>` and return to Stage 2.
 4. **Re-approval conditions (fail-closed)**: Any change to the following invalidates
    prior approval (`approval_digest_mismatch`) and requires returning to Stage 3 for
    fresh approval before writing:
-   - Target repository (`repo` vs `observed_repo`)
+   - Target repository (`repo` vs observation `repo`)
    - Parent Issue target or provenance (`parent_issue_number`, `parent_issue_source`, title)
-   - Plan contents (subtask IDs, descriptions, bodies, labels, footprints, `depends_on`, or edges)
-   - External modification of the parent Issue body/title/labels detected before writing
-   - Capability gaps or incomplete observation (`observation_incomplete`, `parent_only_subtasks`)
+   - Plan contents (subtask IDs, descriptions, bodies, labels, footprints, `depends_on`, array order, or template hash)
+   - External modification of the parent Issue body/title/labels/manifest detected before writing
+   - Missing required capabilities, incomplete/failed observation, or `parent_only_subtask:*`
 
 ## Stage 4: Provision Issues (Default) & Optional Dispatch
 

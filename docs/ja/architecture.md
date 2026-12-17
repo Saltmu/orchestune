@@ -207,7 +207,7 @@ Orchestuneの目標は「常に自動解決する」ことではなく、**収�
 **層配置の設計ポイント**:
 
 - **DTOをL1より下のL0に置く理由**: `GitHubForge`（L1）が`IssueRecord`・`PrRecord`を返すため、純粋なDTOをL1より上位に置くと依存が上向きになります。
-- **コネクタ登録のL2モジュール**: `provisioning.connector_envelope`・`provisioning.connector_parent_guard`・`provisioning.connector_validation`・`provisioning.connector_validation_flow`・`provisioning.connector_plan`・`provisioning.connector_reconcile`・`provisioning.connector_verify` はL2の純粋モジュールに配置し、Forgeやネットワークへの書き込みを行いません。
+- **コネクタ登録のL2モジュール（封筒型v2）**: 公開 wire は `schema_version: 2` 封筒型へ統一されており、`provisioning.connector_envelope` が不変型・strict JSON decoder（重複キー検出・暗黙変換禁止）・canonical digest、`provisioning.connector_validation` が共通検証入口、`provisioning.connector_validation_flow` が検証済み状態からのアクション選択・reconcile・verify、`provisioning.connector_plan` が `draft_preview` / `preview` / `approved_plan` 構築を担います。`connector_reconcile`・`connector_verify`・`connector_parent_guard` は旧 permissive decoder を撤去し共通検証への純粋委譲とします。
 - **L4の定義**: 「`main()`を持ち、`cli`以外からimportされない」ことで定義されます。`cli`が各サブコマンドのエントリポイントへ振り分ける唯一の例外であり、`ALLOWED_L4_DEPENDENTS`で管理されます。
 - **機能パッケージの層分割例**:
   - `claim`: 分散リース契約（L0 `claim.lease_contracts`）、Git ref CASリース・3層Footprint照合・適格EPIC発見（L2 `claim.remote_lease` / `claim.distributed_footprint` / `claim.epic_board`）、選出・取得ワークフロー（L3 `claim.service`）、CLI（L4 `claim.cli`）。

@@ -713,15 +713,11 @@ def test_digest_changes_on_subtask_order_and_body_edit() -> None:
     )
 
 
-def test_production_connector_modules_do_not_import_envelope_in_phase_a() -> None:
+def test_production_connector_modules_switched_to_envelope_v2_in_phase_c() -> None:
     provisioning_dir = Path("orchestune/provisioning")
-    for name in (
-        "connector_plan.py",
-        "connector_parent_guard.py",
-        "connector_reconcile.py",
-        "connector_verify.py",
-        "flow.py",
-        "cli.py",
-    ):
+    for name in ("connector_plan.py", "flow.py", "cli.py"):
         source = (provisioning_dir / name).read_text(encoding="utf-8")
-        assert "connector_envelope" not in source
+        assert "connector_envelope" in source
+    for name in ("connector_reconcile.py", "connector_verify.py"):
+        source = (provisioning_dir / name).read_text(encoding="utf-8")
+        assert "connector_validation_flow" in source
