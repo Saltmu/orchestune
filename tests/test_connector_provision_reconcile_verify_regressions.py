@@ -24,18 +24,22 @@ from orchestune.provisioning.connector_plan import (
 )
 from orchestune.provisioning.connector_reconcile import (
     ConnectorReconcileObservation,
+    ConnectorRelationshipOutcome,
     ParentSnapshot,
     build_parent_manifest_body,
     load_connector_plan_from_dict,
     observation_from_dict,
     reconcile_connector_provision,
 )
+from orchestune.provisioning.connector_verify import verify_connector_provision
 from orchestune.provisioning.flow import build_connector_provision_preview
 from orchestune.provisioning.plan import GITHUB_ISSUE_BODY_LIMIT
 from tests.test_connector_provision_reconcile_verify import (
     _ORIGINAL_PROSE,
     _PARENT_NUMBER,
     _REPO,
+    _FakeConnectorHost,
+    _run_reconcile_loop,
     _setup_serial_five_plan,
 )
 
@@ -468,3 +472,69 @@ def test_preflight_blocks_when_projected_manifest_exceeds_body_limit(
     assert approved.status == "blocked"
     assert "parent_body_exceeds_limit" in approved.blocking_reasons
     assert approved.operations == ()
+
+
+def test_stale_failed_outcome_ignored_once_relationship_is_linked(
+    tmp_path: Path,
+) -> None:
+    _, template, plan, parent = _setup_serial_five_plan(tmp_path)
+    snapshot = ParentSnapshot.from_issue(parent)
+    host = _FakeConnectorHost(parent=parent)
+    final_res = _run_reconcile_loop(plan, host, expected_snapshot=snapshot)
+    assert final_res.status == "complete"
+
+    first_sub = plan.subtasks[0].subtask_id
+    first_edge = plan.dependency_edges[0]
+    stale_failures = (
+        ConnectorRelationshipOutcome(
+            kind="sub_issue",
+            target=first_sub,
+            status="failed",
+            reason="transient 502 before retry succeeded",
+        ),
+        ConnectorRelationshipOutcome(
+            kind="blocked_by",
+            target=f"{first_edge.subtask_id}<-{first_edge.depends_on}",
+            status="failed",
+            reason="lost response after write succeeded",
+        ),
+    )
+
+    obs_linked = host.observe(expected_snapshot=snapshot)
+    obs_with_stale_failures = ConnectorReconcileObservation(
+        observed_repo=obs_linked.observed_repo,
+        observation_complete=obs_linked.observation_complete,
+        observed_parent=obs_linked.observed_parent,
+        observed_children=obs_linked.observed_children,
+        sub_issue_numbers=obs_linked.sub_issue_numbers,
+        blocked_by_edges=obs_linked.blocked_by_edges,
+        available_capabilities=obs_linked.available_capabilities,
+        relationship_outcomes=stale_failures,
+        expected_parent_snapshot=obs_linked.expected_parent_snapshot,
+    )
+    verify_ok = verify_connector_provision(
+        plan, obs_with_stale_failures, template_path=template
+    )
+    assert verify_ok.classification == "complete"
+    assert not any("relationship_write_failed" in issue for issue in verify_ok.issues)
+
+    # Fail-closed: if the link is still missing, the failed outcome must remain flagged.
+    unlinked_num = final_res.resolved_subtask_numbers[first_sub]
+    obs_still_unlinked = ConnectorReconcileObservation(
+        observed_repo=obs_linked.observed_repo,
+        observation_complete=obs_linked.observation_complete,
+        observed_parent=obs_linked.observed_parent,
+        observed_children=obs_linked.observed_children,
+        sub_issue_numbers=tuple(
+            n for n in (obs_linked.sub_issue_numbers or ()) if n != unlinked_num
+        ),
+        blocked_by_edges=obs_linked.blocked_by_edges,
+        available_capabilities=obs_linked.available_capabilities,
+        relationship_outcomes=(stale_failures[0],),
+        expected_parent_snapshot=obs_linked.expected_parent_snapshot,
+    )
+    verify_fail = verify_connector_provision(
+        plan, obs_still_unlinked, template_path=template
+    )
+    assert verify_fail.classification == "incomplete"
+    assert any("relationship_write_failed" in issue for issue in verify_fail.issues)

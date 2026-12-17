@@ -615,6 +615,45 @@ def _classify_blocked_by(
     return tuple(missing), tuple(unsupported)
 
 
+def _active_failed_relationship_outcomes(
+    plan: ConnectorProvisionPlan,
+    obs: ConnectorReconcileObservation,
+    resolved: Mapping[str, int],
+) -> tuple[ConnectorRelationshipOutcome, ...]:
+    linked_subs = (
+        set(obs.sub_issue_numbers) if obs.sub_issue_numbers is not None else set()
+    )
+    linked_blks = (
+        set(obs.blocked_by_edges) if obs.blocked_by_edges is not None else set()
+    )
+    edge_pairs = {
+        _edge_key(edge.subtask_id, edge.depends_on): (
+            resolved.get(edge.subtask_id),
+            resolved.get(edge.depends_on),
+        )
+        for edge in plan.dependency_edges
+    }
+    active: list[ConnectorRelationshipOutcome] = []
+    for outcome in obs.relationship_outcomes:
+        if outcome.status != "failed":
+            continue
+        if outcome.kind == "sub_issue":
+            num = resolved.get(outcome.target)
+            if num is not None and num in linked_subs:
+                continue
+        elif outcome.kind == "blocked_by":
+            pair = edge_pairs.get(outcome.target)
+            if (
+                pair is not None
+                and pair[0] is not None
+                and pair[1] is not None
+                and (pair[0], pair[1]) in linked_blks
+            ):
+                continue
+        active.append(outcome)
+    return tuple(active)
+
+
 def classify_relationship_gaps(
     plan: ConnectorProvisionPlan,
     obs: ConnectorReconcileObservation,
@@ -636,7 +675,7 @@ def classify_relationship_gaps(
     cap_no_blk = caps is not None and BLOCKED_BY_WRITE_CAPABILITY not in caps
     missing_subs, unsup_subs = _classify_sub_issues(plan, obs, resolved, cap_no_sub)
     missing_blks, unsup_blks = _classify_blocked_by(plan, obs, resolved, cap_no_blk)
-    failed = tuple(o for o in obs.relationship_outcomes if o.status == "failed")
+    failed = _active_failed_relationship_outcomes(plan, obs, resolved)
     return missing_subs, missing_blks, unsup_subs, unsup_blks, failed
 
 
