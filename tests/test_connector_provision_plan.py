@@ -587,3 +587,32 @@ def test_cli_connector_preview_json_preserves_unicode_separator(
     assert "\u2028" in raw
     parsed = json.loads(raw)
     assert "\u2028" in parsed["parent"]["title"]
+
+
+def test_persisted_adopted_parent_rejects_non_epic_without_explicit_flag(
+    tmp_path: Path,
+) -> None:
+    plan_path, tpl = _write_plan_and_template(
+        tmp_path / "persisted_adopted",
+        parent_issue_number=500,
+        parent_issue_source="adopted",
+    )
+    ordinary = IssueRecord(
+        number=500,
+        title="Ordinary Issue",
+        body="No parent marker",
+        state="OPEN",
+        labels=(),
+        created_at="2026-12-17T00:00:00Z",
+    )
+    blocked = build_connector_provision_preview(
+        plan_path,
+        repo="Saltmu/orchestune",
+        template_path=tpl,
+        repo_root=tmp_path / "persisted_adopted",
+        observation=ConnectorObservationSnapshot(observed_parent=ordinary),
+        approval=ConnectorApprovalOptions(approved=True),
+    )
+    assert blocked.status == "blocked"
+    assert blocked.operations == ()
+    assert "adopted_parent_not_epic" in blocked.blocking_reasons

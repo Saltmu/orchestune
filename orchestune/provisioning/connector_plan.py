@@ -232,46 +232,33 @@ def _plan_adopted_parent(
     metadata: PlanMetadata,
     parent_num: int | None,
     observed_parent: IssueRecord | None,
+    *,
+    explicit: bool,
 ) -> tuple[ConnectorPlannedParent, list[str]]:
     if observed_parent is None:
-        return (
-            ConnectorPlannedParent(
-                source="adopted",
-                issue_number=parent_num,
-                title=f"[EPIC] {metadata.title}",
-                body=_parent_body(metadata.title, metadata.description, None),
-                labels=(EPIC_LABEL,),
-                operation="normalize",
-            ),
-            ["observation_incomplete:parent"],
-        )
+        return _placeholder_parent(
+            metadata, source="adopted", issue_number=parent_num, operation="normalize"
+        ), ["observation_incomplete:parent"]
     if parent_num is not None and observed_parent.number != parent_num:
-        return (
-            ConnectorPlannedParent(
-                source="adopted",
-                issue_number=parent_num,
-                title=f"[EPIC] {metadata.title}",
-                body=_parent_body(metadata.title, metadata.description, None),
-                labels=(EPIC_LABEL,),
-                operation="normalize",
-            ),
-            ["parent_mismatch"],
-        )
+        return _placeholder_parent(
+            metadata, source="adopted", issue_number=parent_num, operation="normalize"
+        ), ["parent_mismatch"]
     norm = plan_explicit_parent_normalization(observed_parent)
-    return (
-        ConnectorPlannedParent(
-            source="adopted",
-            issue_number=norm.issue_number,
-            title=norm.planned_title,
-            body=norm.planned_body,
-            labels=_labels_with_epic(norm.labels, norm.needs_epic_label),
-            operation="normalize" if norm.requires_mutation else "reuse",
-            needs_title_update=norm.needs_title_update,
-            needs_body_update=norm.needs_body_update,
-            needs_epic_label=norm.needs_epic_label,
-        ),
-        [],
-    )
+    if not explicit and not norm.already_epic:
+        return _placeholder_parent(
+            metadata, source="adopted", issue_number=parent_num, operation="reuse"
+        ), ["adopted_parent_not_epic"]
+    return ConnectorPlannedParent(
+        source="adopted",
+        issue_number=norm.issue_number,
+        title=norm.planned_title,
+        body=norm.planned_body,
+        labels=_labels_with_epic(norm.labels, norm.needs_epic_label),
+        operation="normalize" if norm.requires_mutation else "reuse",
+        needs_title_update=norm.needs_title_update,
+        needs_body_update=norm.needs_body_update,
+        needs_epic_label=norm.needs_epic_label,
+    ), []
 
 
 def _placeholder_parent(
@@ -351,7 +338,9 @@ def _plan_parent(
             if validated_parent is not None
             else metadata.parent_issue_number
         )
-        return _plan_adopted_parent(metadata, parent_num, observed_parent)
+        return _plan_adopted_parent(
+            metadata, parent_num, observed_parent, explicit=validated_parent is not None
+        )
     return _plan_derived_parent(metadata, observed_parent)
 
 
