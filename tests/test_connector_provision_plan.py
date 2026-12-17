@@ -510,3 +510,80 @@ def test_persisted_parent_and_child_require_matching_observations(
     assert mismatched_child.status == "blocked"
     assert mismatched_child.operations == ()
     assert "subtask_mismatch:task-a" in mismatched_child.blocking_reasons
+
+
+def test_derived_parent_identity_and_done_dependency_labels(
+    tmp_path: Path,
+) -> None:
+    plan_path, tpl = _write_plan_and_template(
+        tmp_path / "identity", parent_issue_number=500
+    )
+    bad_parent = build_connector_provision_preview(
+        plan_path,
+        repo="Saltmu/orchestune",
+        template_path=tpl,
+        repo_root=tmp_path / "identity",
+        observation=ConnectorObservationSnapshot(
+            observed_parent=IssueRecord(
+                number=500,
+                title="Unrelated title",
+                body="No parent marker here",
+                state="OPEN",
+                labels=(),
+                created_at="2026-12-17T00:00:00Z",
+            )
+        ),
+        approval=ConnectorApprovalOptions(approved=True),
+    )
+    assert bad_parent.status == "blocked"
+    assert bad_parent.operations == ()
+    assert "parent_identity_mismatch" in bad_parent.blocking_reasons
+
+    done_dep_plan, done_tpl = _write_plan_and_template(tmp_path / "done_dep")
+    preview = build_connector_provision_preview(
+        done_dep_plan,
+        repo="Saltmu/orchestune",
+        template_path=done_tpl,
+        repo_root=tmp_path / "done_dep",
+        observation=ConnectorObservationSnapshot(
+            observed_children=(
+                IssueRecord(
+                    number=201,
+                    title="Task A",
+                    body="```yaml\nsubtask_id: task-a\n```",
+                    state="CLOSED",
+                    labels=("status:done",),
+                    created_at="2026-12-17T00:00:00Z",
+                ),
+            )
+        ),
+        approval=ConnectorApprovalOptions(approved=True),
+    )
+    task_b = next(item for item in preview.subtasks if item.subtask_id == "task-b")
+    assert "status:queued" in task_b.labels
+    assert "status:blocked" not in task_b.labels
+
+
+def test_cli_connector_preview_json_preserves_unicode_separator(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plan_path, template_path = _write_plan_and_template(
+        tmp_path / "unicode", title='"Line\\u2028Separator"'
+    )
+    with pytest.raises(SystemExit) as exc:
+        provision_main(
+            [
+                "--plan",
+                str(plan_path),
+                "--template",
+                str(template_path),
+                "--connector-preview-json",
+                "--repo",
+                "Saltmu/orchestune",
+            ]
+        )
+    assert exc.value.code == 0
+    raw = capsys.readouterr().out
+    assert "\u2028" in raw
+    parsed = json.loads(raw)
+    assert "\u2028" in parsed["parent"]["title"]

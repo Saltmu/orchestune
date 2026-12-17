@@ -572,7 +572,7 @@ def _emit_connector_preview(args: argparse.Namespace, output: CliOutput) -> int:
             expected_digest=args.expected_digest,
         ),
     )
-    _say(output, plan.to_json(), multiline=True)
+    output.payload(plan.to_json())
     non_approval = tuple(r for r in plan.blocking_reasons if r != "approval_required")
     return 1 if non_approval else 0
 

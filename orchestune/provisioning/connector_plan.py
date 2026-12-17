@@ -12,7 +12,8 @@ from typing import Any
 
 from orchestune.dag.models import ISSUE_SOURCE_ADOPTED, DagResult, SubTask
 from orchestune.footprint_paths import normalize_footprint_path
-from orchestune.labels import EPIC_LABEL
+from orchestune.issue_parsing import PARENT_MARKER
+from orchestune.labels import EPIC_LABEL, StatusLabel
 from orchestune.models import IssueRecord
 from orchestune.provisioning.parent import plan_explicit_parent_normalization
 from orchestune.provisioning.plan import (
@@ -292,52 +293,51 @@ def _placeholder_parent(
     )
 
 
+def _derived_parent_placeholder(
+    metadata: PlanMetadata, num: int | None, op: str, *, needs_label: bool = False
+) -> ConnectorPlannedParent:
+    return _placeholder_parent(
+        metadata,
+        source="derived",
+        issue_number=num,
+        operation=op,
+        needs_epic_label=needs_label,
+    )
+
+
 def _plan_derived_parent(
-    metadata: PlanMetadata,
-    observed_parent: IssueRecord | None,
+    metadata: PlanMetadata, observed_parent: IssueRecord | None
 ) -> tuple[ConnectorPlannedParent, list[str]]:
     persisted = metadata.parent_issue_number
     if observed_parent is None:
         if persisted is not None:
-            return (
-                _placeholder_parent(
-                    metadata,
-                    source="derived",
-                    issue_number=persisted,
-                    operation="reuse",
-                ),
-                ["observation_incomplete:parent"],
-            )
-        return (
-            _placeholder_parent(
-                metadata,
-                source="derived",
-                issue_number=None,
-                operation="create",
-                needs_epic_label=True,
-            ),
-            [],
-        )
+            return _derived_parent_placeholder(metadata, persisted, "reuse"), [
+                "observation_incomplete:parent"
+            ]
+        return _derived_parent_placeholder(
+            metadata, None, "create", needs_label=True
+        ), []
     if persisted is not None and observed_parent.number != persisted:
-        return (
-            _placeholder_parent(
-                metadata, source="derived", issue_number=persisted, operation="reuse"
-            ),
-            ["parent_mismatch"],
-        )
+        return _derived_parent_placeholder(metadata, persisted, "reuse"), [
+            "parent_mismatch"
+        ]
+    if (
+        observed_parent.title != f"[EPIC] {metadata.title}"
+        or PARENT_MARKER not in observed_parent.body
+    ):
+        return _derived_parent_placeholder(metadata, observed_parent.number, "reuse"), [
+            "parent_identity_mismatch"
+        ]
     needs_label = EPIC_LABEL not in observed_parent.labels
-    return (
-        ConnectorPlannedParent(
-            source="derived",
-            issue_number=observed_parent.number,
-            title=observed_parent.title,
-            body=observed_parent.body,
-            labels=_labels_with_epic(observed_parent.labels, needs_label),
-            operation="reuse",
-            needs_epic_label=needs_label,
-        ),
-        [],
-    )
+    return ConnectorPlannedParent(
+        source="derived",
+        issue_number=observed_parent.number,
+        title=observed_parent.title,
+        body=observed_parent.body,
+        labels=_labels_with_epic(observed_parent.labels, needs_label),
+        operation="reuse",
+        needs_epic_label=needs_label,
+    ), []
 
 
 def _plan_parent(
@@ -362,6 +362,8 @@ def _build_planned_subtask(
     template: str,
     repo_root: Path,
     parent_issue_number: int | None,
+    *,
+    dependencies_done: bool = False,
 ) -> ConnectorPlannedSubtask:
     return ConnectorPlannedSubtask(
         subtask_id=task.id,
@@ -370,13 +372,23 @@ def _build_planned_subtask(
         body=_build_subtask_issue_body(task, template, repo_root, parent_issue_number),
         footprint=tuple(normalize_footprint_path(p) for p in task.footprint),
         symbols=tuple(task.symbols),
-        labels=_derive_labels(task, dependencies_done=False),
+        labels=_derive_labels(task, dependencies_done=dependencies_done),
         depends_on=tuple(task.depends_on),
         priority=task.priority,
         risk=bool(task.risk),
         operation="reuse" if has_existing else "create",
         has_existing_issue=has_existing,
     )
+
+
+def _verify_persisted_child(task: SubTask, existing: IssueRecord | None) -> str | None:
+    if task.issue_number is None:
+        return None
+    if existing is None:
+        return f"observation_incomplete:subtask:{task.id}"
+    if existing.number != task.issue_number:
+        return f"subtask_mismatch:{task.id}"
+    return None
 
 
 def _plan_subtasks_and_edges(
@@ -397,26 +409,31 @@ def _plan_subtasks_and_edges(
     issue_nums: dict[str, int | None] = {}
     existing_ids: list[str] = []
     subtask_reasons: list[str] = []
+    deps_done: dict[str, bool] = {}
 
     for subtask_id in dag.topological_order:
         task = by_id[subtask_id]
         existing = existing_index.get(subtask_id)
-        if task.issue_number is not None and existing is None:
-            subtask_reasons.append(f"observation_incomplete:subtask:{subtask_id}")
-        elif (
-            task.issue_number is not None
-            and existing is not None
-            and existing.number != task.issue_number
-        ):
-            subtask_reasons.append(f"subtask_mismatch:{subtask_id}")
+        if reason := _verify_persisted_child(task, existing):
+            subtask_reasons.append(reason)
         has_existing = task.issue_number is not None or existing is not None
         issue_num = existing.number if existing is not None else task.issue_number
         if has_existing:
             existing_ids.append(subtask_id)
         issue_nums[subtask_id] = issue_num
+        all_deps_done = all(deps_done.get(dep, False) for dep in task.depends_on)
+        deps_done[subtask_id] = (
+            existing is not None and StatusLabel.DONE in existing.labels
+        )
         planned_subtasks.append(
             _build_planned_subtask(
-                task, issue_num, has_existing, template, repo_root, parent_issue_number
+                task,
+                issue_num,
+                has_existing,
+                template,
+                repo_root,
+                parent_issue_number,
+                dependencies_done=all_deps_done,
             )
         )
 
