@@ -10,6 +10,7 @@ from typing import Any
 
 from orchestune.issue_parsing import (
     DECOMPOSITION_PLAN_BLOCK_PATTERN,
+    PARENT_MARKER,
     backfill_parent_issue_number,
     effective_parent_number,
     embed_decomposition_plan_in_parent_body,
@@ -42,6 +43,7 @@ class ParentSnapshot:
     title: str
     body: str
     labels: tuple[str, ...]
+    state: str = "OPEN"
 
     @classmethod
     def from_issue(cls, issue: IssueRecord) -> ParentSnapshot:
@@ -50,6 +52,7 @@ class ParentSnapshot:
             title=issue.title,
             body=normalize_newlines(issue.body),
             labels=tuple(issue.labels),
+            state=issue.state,
         )
 
     @classmethod
@@ -59,6 +62,7 @@ class ParentSnapshot:
             title=str(data["title"]),
             body=normalize_newlines(str(data["body"])),
             labels=tuple(str(item) for item in data.get("labels", ())),
+            state=str(data.get("state", "OPEN")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -67,6 +71,7 @@ class ParentSnapshot:
             "title": self.title,
             "body": self.body,
             "labels": list(self.labels),
+            "state": self.state,
         }
 
 
@@ -378,6 +383,8 @@ def _parent_changed_externally(
 ) -> bool:
     if parent.number != exp.number:
         return True
+    if parent.state.strip().upper() != exp.state.strip().upper():
+        return True
     allowed_titles = {exp.title}
     if plan.parent.needs_title_update:
         allowed_titles.add(plan.parent.title)
@@ -452,6 +459,8 @@ def _check_parent_preconditions(
     elif requires_parent_snapshot:
         reasons.append("expected_parent_snapshot_missing")
     if parent is not None:
+        if parent.state.strip().upper() != "OPEN":
+            reasons.append("parent_closed")
         local_plan = {"subtasks": [{"id": s.subtask_id} for s in plan.subtasks]}
         if parent_only_subtask_ids(parent.body, local_plan):
             reasons.append("parent_only_subtasks")
@@ -459,6 +468,16 @@ def _check_parent_preconditions(
         plan.parent.issue_number is not None
         and parent is not None
         and parent.number != plan.parent.issue_number
+    ):
+        reasons.append("parent_mismatch")
+    if (
+        plan.parent.operation == "create"
+        and parent is not None
+        and (
+            parent.title != plan.parent.title
+            or PARENT_MARKER not in parent.body
+            or _strip_plan_block(parent.body) != _strip_plan_block(plan.parent.body)
+        )
     ):
         reasons.append("parent_mismatch")
     if plan.parent.operation != "create" and parent is None:
@@ -647,6 +666,9 @@ _TITLE_PREFIX_RE = re.compile(r"^\[[A-Z]+\]\s+[^:]+:\s*")
 
 
 def _subtask_description_from_title(subtask: ConnectorPlannedSubtask) -> str:
+    exact_re = re.compile(rf"^\[[A-Z]+\]\s+{re.escape(subtask.subtask_id)}:\s*")
+    if exact_re.match(subtask.title):
+        return exact_re.sub("", subtask.title, count=1).strip()
     return _TITLE_PREFIX_RE.sub("", subtask.title, count=1).strip()
 
 

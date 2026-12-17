@@ -3,20 +3,28 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from orchestune.issue_parsing import DECOMPOSITION_PLAN_MARKER, PARENT_MARKER
+from orchestune.issue_parsing import (
+    DECOMPOSITION_PLAN_MARKER,
+    PARENT_MARKER,
+    decomposition_plan_from_parent_body,
+)
 from orchestune.models import IssueRecord
 from orchestune.provisioning.cli import main as provision_main
 from orchestune.provisioning.connector_plan import (
     ConnectorApprovalOptions,
     ConnectorObservationSnapshot,
+    ConnectorPlannedSubtask,
+    compute_connector_approval_digest,
 )
 from orchestune.provisioning.connector_reconcile import (
     ConnectorReconcileObservation,
     ParentSnapshot,
+    build_parent_manifest_body,
     load_connector_plan_from_dict,
     observation_from_dict,
     reconcile_connector_provision,
@@ -248,3 +256,111 @@ def test_reconcile_stops_when_required_capabilities_missing(tmp_path: Path) -> N
     assert res.status == "stopped"
     assert res.next_action is None
     assert "missing_capabilities" in res.stop_reasons
+
+
+def test_create_parent_resume_rejects_unrelated_observed_parent(tmp_path: Path) -> None:
+    _, _, base_plan, parent = _setup_serial_five_plan(tmp_path)
+    create_parent = replace(base_plan.parent, operation="create", issue_number=None)
+    digest = compute_connector_approval_digest(
+        repo=base_plan.repo,
+        parent=create_parent,
+        subtasks=base_plan.subtasks,
+        dependency_edges=base_plan.dependency_edges,
+    )
+    plan = replace(base_plan, parent=create_parent, approval_digest=digest)
+    assert plan.parent.operation == "create"
+
+    unrelated_title = IssueRecord(
+        number=9991,
+        title="Unrelated Issue",
+        body=parent.body,
+        labels=parent.labels,
+        created_at=parent.created_at,
+    )
+    res_title = reconcile_connector_provision(
+        plan,
+        ConnectorReconcileObservation(
+            observed_repo=_REPO,
+            observed_parent=unrelated_title,
+            observed_children=(),
+        ),
+    )
+    assert res_title.status == "stopped"
+    assert res_title.next_action is None
+    assert "parent_mismatch" in res_title.stop_reasons
+
+    missing_marker = IssueRecord(
+        number=9992,
+        title=parent.title,
+        body="Just some unrelated body without parent marker.",
+        labels=parent.labels,
+        created_at=parent.created_at,
+    )
+    res_marker = reconcile_connector_provision(
+        plan,
+        ConnectorReconcileObservation(
+            observed_repo=_REPO,
+            observed_parent=missing_marker,
+            observed_children=(),
+        ),
+    )
+    assert res_marker.status == "stopped"
+    assert res_marker.next_action is None
+    assert "parent_mismatch" in res_marker.stop_reasons
+
+
+def test_closed_parent_stops_before_write_action(tmp_path: Path) -> None:
+    _, _, plan, parent = _setup_serial_five_plan(tmp_path)
+    open_snapshot = ParentSnapshot.from_issue(parent)
+    assert open_snapshot.state == "OPEN"
+    assert ParentSnapshot.from_dict(open_snapshot.to_dict()).state == "OPEN"
+
+    closed_parent = IssueRecord(
+        number=parent.number,
+        title=parent.title,
+        body=parent.body,
+        labels=parent.labels,
+        created_at=parent.created_at,
+        state="CLOSED",
+    )
+    res = reconcile_connector_provision(
+        plan,
+        ConnectorReconcileObservation(
+            observed_repo=_REPO,
+            observed_parent=closed_parent,
+            observed_children=(),
+            expected_parent_snapshot=open_snapshot,
+        ),
+    )
+    assert res.status == "stopped"
+    assert res.next_action is None
+    assert "parent_closed" in res.stop_reasons
+    assert "parent_externally_modified" in res.stop_reasons
+
+
+def test_manifest_description_preserves_colon_subtask_id(tmp_path: Path) -> None:
+    _, _, plan, parent = _setup_serial_five_plan(tmp_path)
+    colon_sub = ConnectorPlannedSubtask(
+        subtask_id="api:parser",
+        issue_number=None,
+        title="[FEAT] api:parser: Parse API payloads",
+        body="body",
+        footprint=("orchestune/api.py",),
+        symbols=("parse",),
+        labels=(),
+        depends_on=(),
+        priority="P2",
+        risk=False,
+        operation="create",
+    )
+    colon_plan = replace(plan, subtasks=(colon_sub,), dependency_edges=())
+    manifest_body = build_parent_manifest_body(
+        colon_plan,
+        parent.body,
+        {"api:parser": 6001},
+        parent_issue_number=parent.number,
+    )
+    embedded = decomposition_plan_from_parent_body(manifest_body)
+    assert embedded is not None
+    assert embedded["subtasks"][0]["id"] == "api:parser"
+    assert embedded["subtasks"][0]["description"] == "Parse API payloads"
