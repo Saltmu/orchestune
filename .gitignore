@@ -14,8 +14,11 @@ dist/
 
 # Orchestune run state and working directories
 run_state.json
-run_state.lock
+/run_state*.json
+/run_state*.lock
+/run_state.json.bak-*
 not_needed_review_state.json
+/not_needed_review_state.lock
 events.jsonl
 worktrees/
 worktree/
