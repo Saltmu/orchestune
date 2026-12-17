@@ -25,6 +25,10 @@ class ForgeError(RuntimeError):
 class ForgeAuthError(ForgeError):
     """フォージCLI(gh等)が未インストール、または未認証の場合に送出する。"""
 
+    def __init__(self, message: str, *, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.reason = reason
+
 
 class RelationshipUnavailableError(ForgeError):
     """ネイティブなIssue関係操作をForgeが提供できないことを示す。"""
@@ -39,6 +43,47 @@ class ForgeGraphQLUnavailableError(ForgeError):
 
 
 _LABEL_LIST_LIMIT = 1000
+
+_TRANSIENT_OR_ACCESS_MARKERS = (
+    "rate limit",
+    "secondary rate limit",
+    "http 403",
+    "403 forbidden",
+    "http 500",
+    "http 502",
+    "http 503",
+    "http 504",
+    "timeout",
+    "timed out",
+    "network",
+    "connection refused",
+    "connection reset",
+    "could not resolve host",
+    "no such host",
+    "tls",
+    "certificate",
+    "temporary failure",
+    "service unavailable",
+    "bad gateway",
+)
+
+_UNAUTHENTICATED_MARKERS = (
+    "not logged in",
+    "no oauth token",
+    "to get started with github cli",
+    "authentication required",
+    "token in",
+)
+
+
+def _classify_auth_failure(stdout: str, stderr: str) -> str:
+    """Distinguish confirmed unauthenticated `gh` from other auth-check failures."""
+    detail = f"{stdout}\n{stderr}".lower()
+    if any(marker in detail for marker in _TRANSIENT_OR_ACCESS_MARKERS):
+        return "auth_check_failed"
+    if any(marker in detail for marker in _UNAUTHENTICATED_MARKERS):
+        return "gh_unauthenticated"
+    return "auth_check_failed"
 
 
 @contextmanager
@@ -77,7 +122,8 @@ class GitHubRepoAdminMixin:
     def check_auth(self) -> None:
         if shutil.which("gh") is None:
             raise ForgeAuthError(
-                "gh CLIが見つかりません。https://cli.github.com/ からインストールしてください。"
+                "gh CLIが見つかりません。https://cli.github.com/ からインストールしてください。",
+                reason="gh_missing",
             )
         with _scoped_gh("auth status") as bound:
             result = subprocess.run(
@@ -89,9 +135,15 @@ class GitHubRepoAdminMixin:
                 **bound,
             )
         if result.returncode != 0:
-            raise ForgeAuthError(
-                f"gh認証が未設定です。`gh auth login`を実行してください: {result.stderr.strip()}"
-            )
+            reason = _classify_auth_failure(result.stdout or "", result.stderr or "")
+            if reason == "gh_unauthenticated":
+                message = (
+                    f"gh認証が未設定です。`gh auth login`を実行してください: "
+                    f"{result.stderr.strip()}"
+                )
+            else:
+                message = f"gh認証状態を確認できませんでした: {result.stderr.strip()}"
+            raise ForgeAuthError(message, reason=reason)
 
     def ensure_labels(self, labels: tuple[LabelSpec, ...]) -> BootstrapResult:
         for label in labels:

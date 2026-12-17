@@ -1,7 +1,7 @@
 ---
 name: "orchestune-provision"
-description: "Internal follow-up skill invoked by orchestune once a decomposition plan is approved: creates GitHub Issues for each subtask using the orchestune provision CLI (or manual fallback)."
-version: "1.0.0"
+description: "Internal follow-up skill invoked by orchestune once a decomposition plan is approved: creates GitHub Issues for each subtask using the orchestune provision CLI (or connector-driven preview/reconcile/verify)."
+version: "2.0.0"
 category: "Development"
 input_schema:
   type: "object"
@@ -36,7 +36,7 @@ already-provisioned unstarted generation or sync edited Issue text — use
 
 - `orchestune` CLI (`orchestune provision`, `orchestune doctor`) is installed.
 
-## Workflow: Issue Provisioning
+## Workflow: Issue Provisioning (`gh` backend)
 
 1. **Pre-flight**: Run `orchestune doctor --fix` to verify `gh` auth and create
    missing required labels (`status:*`, `priority:*`, `risk:flagged`,
@@ -104,19 +104,87 @@ already-provisioned unstarted generation or sync edited Issue text — use
    Adoption preserves each child's title, original body, comments, and existing
    labels.
 
-### Fallback Without `gh` (Manual Filing, Derived Subtasks Only)
+## Connector-Driven Provisioning Without `gh` (Derived Subtasks)
 
-Adopted child plans require the CLI for live snapshot validation. For derived
-subtasks when `gh` cannot be used, file via GitHub MCP or Web UI:
+When `gh` is unavailable or unauthenticated, **never** fall back to ad-hoc manual
+filing or store tokens/credentials. Use the approved machine-readable connector
+plan, reconcile loop, and final verification commands. Adopted **child** plans are not supported by connector provisioning; stop before
+approval and use the `gh` CLI for those plans. Existing-parent
+(`--parent-issue <N>` / `parent_issue_source: adopted`) plans are supported by
+passing `--observation-json <obs-json>` (with explicit `observed_parent`,
+`observed_children`, and `observation_complete: true`) to
+`--connector-preview-json`.
 
-- **Parent Issue**: title `[EPIC] <title>`; record its number in
-  `parent_issue_number`.
-- **Child Issues**: fill `.github/issue_template.md` placeholders from each
-  subtask and write back `issue_number`. Use `{{subtask_id}}` for headings,
-  `{{subtask_id_yaml}}` inside the Footprint YAML block, and always populate
-  `{{parent_issue_number}}` (required fallback for parent discovery).
-- **Mandatory labels**: `status:queued` if `depends_on` is empty (or all deps
-  done), else `status:blocked`; `priority:<priority>` (default `medium`);
-  `risk:flagged` when `risk: true`. Unlabeled Issues are never picked up.
-- **Dependencies**: preserve `depends_on` in Footprint YAML even if native
-  GitHub parent/blocked-by links cannot be set via MCP.
+### 1. Generate Preview JSON (Before Approval)
+
+```bash
+orchestune provision --connector-preview-json --plan <plan-path> --repo <owner/repo> \
+  [--observation-json <obs-json>] [--observed-repo <owner/repo>] \
+  [--template <template-path>] [--capability <cap>] [--observation-incomplete]
+```
+
+Present `repo`, `parent`, `approval_digest`, `operations`, `missing_capabilities`,
+and `blocking_reasons` to the user. Wait for explicit approval before any GitHub
+write.
+
+### 2. Freeze Approved Plan JSON
+
+After explicit approval, emit the approved plan JSON using the exact digest shown
+to the user and save it under the session scratch directory (`<plan-json>`):
+
+```bash
+orchestune provision --connector-preview-json --plan <plan-path> --repo <owner/repo> \
+  [--observation-json <obs-json>] --observed-repo <owner/repo> --approved \
+  --expected-digest <approval_digest> [--template <template-path>] [--capability <cap>]
+```
+
+- Fails closed (exit 1) if `repo_mismatch`, `observation_incomplete`,
+  `parent_only_subtasks`, or `approval_digest_mismatch` occurs.
+- Never combine `--connector-preview-json` with `--apply`, `--restore-plan`, or
+  `--init-from-issues`.
+
+### 3. Reconcile & Execute One Action at a Time (Including Resume After Interruption)
+
+Save the host connector's live state snapshot into `<obs-json>` under the session
+scratch directory (`observed_repo`, `observation_complete`, `observed_parent`,
+`observed_children`, `sub_issue_numbers`, `blocked_by_edges`,
+`available_capabilities`, `relationship_outcomes`, `expected_parent_snapshot`,
+`plan_frontmatter`), then run:
+
+```bash
+orchestune provision --connector-reconcile-json --plan-json <plan-json> --observation-json <obs-json>
+```
+
+Inspect `status` (`ready` | `complete` | `stopped`) and `next_action`:
+- `ready`: execute **only** `next_action.kind` (`create_parent`,
+  `normalize_parent`, `add_parent_label`, `create_subtask`, `link_sub_issue`,
+  `link_blocked_by`, or `sync_parent_plan`) via the host GitHub connector, refresh
+  `<obs-json>` with the updated live state, and repeat.
+- `complete`: proceed to final verification.
+- `stopped` (exit 1): stop immediately, report `stop_reasons`, and do not write
+  further (never overwrite externally modified parent content or duplicate an
+  existing subtask).
+- **Resume after interruption**: re-observe the live GitHub state into `<obs-json>`
+  and re-run `--connector-reconcile-json`; already-created parent/subtasks are
+  reused idempotently and missing links or manifest sync resume from the exact
+  next step.
+
+### 4. Final Verification
+
+```bash
+orchestune provision --connector-verify-json --plan-json <plan-json> --observation-json <obs-json> \
+  [--template <template-path>]
+```
+
+Read `classification` (`complete` | `degraded` | `incomplete`) and report it to
+the user along with `parent_issue_number`, `registered_subtask_numbers`, `issues`,
+and `resume_point`:
+- `complete`: parent body preserved, manifest present, restoration check passed,
+  and all native relationships verified.
+- `degraded`: all Issues and manifest are present, but optional native
+  relationships (`sub_issue:write` / `blocked_by:write`) are **unsupported**
+  by the connector; report `unsupported_sub_issues` and `unsupported_blocked_by`.
+- `incomplete` (exit 1): provisioning is unfinished — including transient or
+  permanent native relationship write failures (`relationship_write_failed` /
+  `failed_relationships`). Stop and report `issues`, `failed_relationships`, and
+  `resume_point`; do not claim provisioning succeeded.

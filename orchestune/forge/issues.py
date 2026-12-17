@@ -29,6 +29,10 @@ _VALID_ISSUE_STATES = frozenset({"open", "closed", "all"})
 _VALID_CLOSE_REASONS = frozenset({"completed", "not planned"})
 
 
+class ForgeUnsupportedIssueFieldsError(ForgeGraphQLUnavailableError):
+    """Older `gh` rejected `parent`/`blockedBy` and REST could not fill the gap."""
+
+
 @dataclass(frozen=True)
 class IssueReference:
     """An Issue-or-PR number as the REST issues endpoint reports it."""
@@ -289,9 +293,30 @@ class GitHubIssueMixin(
 
     def get_issue(self, issue_number: int | str) -> IssueRecord | None:
         number = validate_issue_number(issue_number)
+        unsupported_fields = False
+
+        def _fetch_graphql() -> IssueRecord | None:
+            nonlocal unsupported_fields
+            try:
+                return self._get_issue_graphql(number)
+            except subprocess.CalledProcessError as exc:
+                if issues_rest.is_unsupported_issue_field(
+                    _error_detail(exc), _ISSUE_VIEW_FIELDS
+                ):
+                    unsupported_fields = True
+                raise
+
+        def _fetch_rest() -> IssueRecord | None:
+            try:
+                return self._get_issue_rest(number)
+            except ForgeGraphQLUnavailableError as exc:
+                if unsupported_fields and exc.__cause__ is None:
+                    raise ForgeUnsupportedIssueFieldsError(str(exc)) from exc
+                raise
+
         return self._graphql_or_rest(
-            lambda: self._get_issue_graphql(number),
-            lambda: self._get_issue_rest(number),
+            _fetch_graphql,
+            _fetch_rest,
             _ISSUE_VIEW_FIELDS,
         )
 

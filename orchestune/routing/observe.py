@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -27,6 +27,7 @@ from orchestune.forge import (
     GitHubForge,
     RelationshipUnavailableError,
 )
+from orchestune.forge.issues import ForgeUnsupportedIssueFieldsError
 from orchestune.infra.process_utils import is_process_alive
 from orchestune.installer.workflow_detection import detect_project_workflow
 from orchestune.issue_parsing import find_children_by_parent, is_epic_issue
@@ -35,8 +36,17 @@ from orchestune.ledger.run_state import ActiveWorktree, load_run_state_readonly
 from orchestune.local import contracts as local_trial_contracts
 from orchestune.models import IssueRecord
 from orchestune.recovery import contracts as recovery_contracts
+from orchestune.routing.connector_observation import (
+    ConnectorObservationError,
+    ValidatedConnectorObservation,
+    load_connector_observation_file,
+    validate_connector_observation,
+)
 from orchestune.routing.contracts import (
     ClaimState,
+    ConnectorFallbackReason,
+    ObservationCompleteness,
+    ObservationSource,
     RouteObservation,
     RouteRequest,
     RouteTarget,
@@ -69,6 +79,54 @@ class _WorkflowObservation:
 class _Capabilities:
     recovery_plan: bool
     trial_parallel: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _ObservationMeta:
+    source: ObservationSource = "none"
+    completeness: ObservationCompleteness | None = None
+    gaps: tuple[str, ...] = ()
+    fallback_reason: ConnectorFallbackReason | None = None
+
+
+_DEFAULT_META = _ObservationMeta()
+_DEFAULT_GH_META = _ObservationMeta(source="gh", completeness="complete")
+
+
+class _ConnectorReadOnlyForge:
+    """Read-only adapter exposing validated connector children to parent detection."""
+
+    def __init__(self, observation: ValidatedConnectorObservation) -> None:
+        self._observation = observation
+
+    def list_sub_issues(self, _parent_issue_number: int | str) -> list[IssueRecord]:
+        return list(self._observation.sub_issues)
+
+    def find_issues_by_parent_metadata(
+        self, _parent_issue_number: int | str
+    ) -> list[IssueRecord]:
+        return list(self._observation.metadata_children)
+
+
+def _allowlist_fallback_reason(error: Exception) -> ConnectorFallbackReason | None:
+    if isinstance(error, ForgeAuthError):
+        if error.reason == "gh_missing":
+            return "gh_missing"
+        if error.reason == "gh_unauthenticated":
+            return "gh_unauthenticated"
+        return None
+    if isinstance(error, ForgeUnsupportedIssueFieldsError):
+        return "gh_unsupported_issue_fields"
+    return None
+
+
+def _has_connector_input(
+    request: RouteRequest, connector_observation: Mapping[str, Any] | None
+) -> bool:
+    return (
+        connector_observation is not None
+        or request.connector_observation_path is not None
+    )
 
 
 def _resolve_capabilities(
@@ -319,6 +377,7 @@ def _base_observation(
     auth_ok: bool | None = None,
     auth_error: str | None = None,
     issue_fetch_error: str | None = None,
+    meta: _ObservationMeta = _DEFAULT_META,
 ) -> RouteObservation:
     return RouteObservation(
         target=target,
@@ -331,6 +390,166 @@ def _base_observation(
         workflow_template_placeholders=wf.template_placeholders,
         recovery_plan_supported=caps.recovery_plan,
         trial_parallel_supported=caps.trial_parallel,
+        observation_source=meta.source,
+        observation_completeness=meta.completeness,
+        observation_gaps=meta.gaps,
+        fallback_reason=meta.fallback_reason,
+    )
+
+
+def _load_validated_connector(
+    request: RouteRequest,
+    target: RouteTarget,
+    connector_observation: Mapping[str, Any] | None,
+) -> ValidatedConnectorObservation:
+    assert target.issue is not None
+    if connector_observation is None and request.connector_observation_path is None:
+        raise ConnectorObservationError(
+            "connector observation input is missing",
+            completeness="incomplete",
+            gaps=("connector_observation_missing",),
+        )
+    raw = (
+        connector_observation
+        if connector_observation is not None
+        else load_connector_observation_file(request.connector_observation_path)  # type: ignore[arg-type]
+    )
+    return validate_connector_observation(
+        raw, expected_repo=target.repo, expected_issue=target.issue
+    )
+
+
+def _observe_via_connector(
+    request: RouteRequest,
+    cwd: Path,
+    target: RouteTarget,
+    wf: _WorkflowObservation,
+    caps: _Capabilities,
+    *,
+    connector_observation: Mapping[str, Any] | None,
+    fallback_reason: ConnectorFallbackReason | None = None,
+) -> RouteObservation:
+    try:
+        validated = _load_validated_connector(request, target, connector_observation)
+    except ConnectorObservationError as error:
+        return _base_observation(
+            target,
+            wf,
+            caps,
+            issue_fetch_error=str(error),
+            meta=_ObservationMeta(
+                source="connector",
+                completeness=error.completeness,
+                gaps=error.gaps,
+                fallback_reason=fallback_reason,
+            ),
+        )
+    return _finalize_issue_observation(
+        request,
+        cwd,
+        target,
+        validated.issue,
+        _ConnectorReadOnlyForge(validated),
+        wf,
+        caps,
+        meta=_ObservationMeta(
+            source="connector",
+            completeness=validated.completeness,
+            gaps=validated.gaps,
+            fallback_reason=fallback_reason,
+        ),
+    )
+
+
+def _finalize_issue_observation(
+    request: RouteRequest,
+    cwd: Path,
+    target: RouteTarget,
+    issue: IssueRecord,
+    forge: Any,
+    wf: _WorkflowObservation,
+    caps: _Capabilities,
+    *,
+    meta: _ObservationMeta,
+) -> RouteObservation:
+    is_parent, parent_ev, parent_err = _detect_parent_epic(issue, forge)
+    if parent_err is not None:
+        return _base_observation(
+            target,
+            wf,
+            caps,
+            auth_ok=True,
+            issue_fetch_error=parent_err,
+            meta=_ObservationMeta(
+                source=meta.source,
+                completeness="failed",
+                fallback_reason=meta.fallback_reason,
+            ),
+        )
+    claim = _observe_claim(cwd, target, issue, request.session_dir)
+    return _build_full_observation(
+        target, issue, is_parent, parent_ev, claim, wf, caps, meta=meta
+    )
+
+
+def _gh_failure_observation(
+    target: RouteTarget,
+    wf: _WorkflowObservation,
+    caps: _Capabilities,
+    *,
+    error: Exception,
+    auth_ok: bool,
+    reason: ConnectorFallbackReason | None,
+) -> RouteObservation:
+    comp: ObservationCompleteness = (
+        "unsupported" if reason == "gh_unsupported_issue_fields" else "failed"
+    )
+    if not auth_ok:
+        return _base_observation(
+            target,
+            wf,
+            caps,
+            auth_ok=False,
+            auth_error=str(error),
+            meta=_ObservationMeta(
+                source="gh", completeness="failed", fallback_reason=reason
+            ),
+        )
+    return _base_observation(
+        target,
+        wf,
+        caps,
+        auth_ok=True,
+        issue_fetch_error=str(error),
+        meta=_ObservationMeta(source="gh", completeness=comp, fallback_reason=reason),
+    )
+
+
+def _handle_gh_error(
+    request: RouteRequest,
+    cwd: Path,
+    target: RouteTarget,
+    wf: _WorkflowObservation,
+    caps: _Capabilities,
+    *,
+    error: Exception,
+    auth_ok: bool,
+    allow_fallback: bool,
+    connector_observation: Mapping[str, Any] | None,
+) -> RouteObservation:
+    reason = _allowlist_fallback_reason(error)
+    if allow_fallback and reason is not None:
+        return _observe_via_connector(
+            request,
+            cwd,
+            target,
+            wf,
+            caps,
+            connector_observation=connector_observation,
+            fallback_reason=reason,
+        )
+    return _gh_failure_observation(
+        target, wf, caps, error=error, auth_ok=auth_ok, reason=reason
     )
 
 
@@ -341,18 +560,55 @@ def _observe_issue_state(
     wf: _WorkflowObservation,
     caps: _Capabilities,
     forge: Any,
+    connector_observation: Mapping[str, Any] | None = None,
 ) -> RouteObservation:
     assert target.issue is not None
+    if request.backend == "connector":
+        return _observe_via_connector(
+            request, cwd, target, wf, caps, connector_observation=connector_observation
+        )
+    allow_fb = request.backend == "auto" and _has_connector_input(
+        request, connector_observation
+    )
     active_forge = forge or GitHubForge(repo=target.repo, cwd=target.checkout_root)
+    return _observe_via_gh(
+        request, cwd, target, wf, caps, active_forge, allow_fb, connector_observation
+    )
+
+
+def _observe_via_gh(
+    request: RouteRequest,
+    cwd: Path,
+    target: RouteTarget,
+    wf: _WorkflowObservation,
+    caps: _Capabilities,
+    active_forge: Any,
+    allow_fallback: bool,
+    connector_observation: Mapping[str, Any] | None,
+) -> RouteObservation:
+    assert target.issue is not None
+    auth_ok = False
     try:
         active_forge.check_auth()
-    except ForgeAuthError as error:
-        return _base_observation(target, wf, caps, auth_ok=False, auth_error=str(error))
-    try:
+        auth_ok = True
         issue: IssueRecord | None = active_forge.get_issue(target.issue)
-    except (ForgeError, subprocess.SubprocessError, OSError) as error:
-        return _base_observation(
-            target, wf, caps, auth_ok=True, issue_fetch_error=str(error)
+    except (
+        ForgeAuthError,
+        ForgeError,
+        subprocess.SubprocessError,
+        OSError,
+        ValueError,
+    ) as error:
+        return _handle_gh_error(
+            request,
+            cwd,
+            target,
+            wf,
+            caps,
+            error=error,
+            auth_ok=auth_ok,
+            allow_fallback=allow_fallback,
+            connector_observation=connector_observation,
         )
     if issue is None:
         return _base_observation(
@@ -361,14 +617,11 @@ def _observe_issue_state(
             caps,
             auth_ok=True,
             issue_fetch_error=f"Issue #{target.issue} not found",
+            meta=_ObservationMeta(source="gh", completeness="failed"),
         )
-    is_parent, parent_ev, parent_err = _detect_parent_epic(issue, active_forge)
-    if parent_err is not None:
-        return _base_observation(
-            target, wf, caps, auth_ok=True, issue_fetch_error=parent_err
-        )
-    claim = _observe_claim(cwd, target, issue, request.session_dir)
-    return _build_full_observation(target, issue, is_parent, parent_ev, claim, wf, caps)
+    return _finalize_issue_observation(
+        request, cwd, target, issue, active_forge, wf, caps, meta=_DEFAULT_GH_META
+    )
 
 
 def _build_full_observation(
@@ -379,6 +632,8 @@ def _build_full_observation(
     claim: _ClaimObservation,
     wf: _WorkflowObservation,
     caps: _Capabilities,
+    *,
+    meta: _ObservationMeta = _DEFAULT_GH_META,
 ) -> RouteObservation:
     return RouteObservation(
         target=target,
@@ -400,6 +655,10 @@ def _build_full_observation(
         workflow_template_placeholders=wf.template_placeholders,
         recovery_plan_supported=caps.recovery_plan,
         trial_parallel_supported=caps.trial_parallel,
+        observation_source=meta.source,
+        observation_completeness=meta.completeness,
+        observation_gaps=meta.gaps,
+        fallback_reason=meta.fallback_reason,
     )
 
 
@@ -428,6 +687,7 @@ def observe_route_state(
     request: RouteRequest,
     *,
     forge: Any = None,
+    connector_observation: Mapping[str, Any] | None = None,
     extra_skills_roots: Sequence[Path] = (),
     recovery_plan_supported: bool | None = None,
     trial_parallel_supported: bool | None = None,
@@ -454,4 +714,12 @@ def observe_route_state(
     wf = _observe_workflow(checkout, extra_skills_roots)
     if resolution.target.issue is None:
         return _partial_observation(resolution.target, caps, wf=wf)
-    return _observe_issue_state(request, cwd, resolution.target, wf, caps, forge)
+    return _observe_issue_state(
+        request,
+        cwd,
+        resolution.target,
+        wf,
+        caps,
+        forge,
+        connector_observation=connector_observation,
+    )

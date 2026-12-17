@@ -158,7 +158,41 @@ orchestune provision --apply --plan decomposition_plan.md --parent-issue 123
 * **ラベル**: `orchestune provision` は新規作成・採用した親 EPIC Issue に `orchestune:epic` ラベルを付与し、`orchestune dispatch` の自動 EPIC キューが単一のラベル検索で OPEN な EPIC を低コスト発見できるようにします。子サブタスクには `depends_on` が空または依存先がすべて `status:done` なら `status:queued`（それ以外は `status:blocked`）、`priority` に応じて `priority:high`/`medium`/`low`、`risk: true` なら `risk:flagged` を付与します。
 * **自動 EPIC キューの順序制御（`blocked_by` と `priority:*`）**: 自動 EPIC キューモードでは、OPEN な EPIC を `priority:high` > `priority:medium` > `priority:low`（未設定時は `medium`）、同順位なら Issue 番号昇順で選択します。OPEN な `blocked_by` 依存先が残っている EPIC や保留ラベル（`status:blocked-human-review`、`status:external-lock`、`status:manual-merge-required`）を持つ EPIC は解消されるまでスキップされます。
 * **冪等性の判定順**: (1) そのサブタスクの `issue_number` が設定済みならそれを再利用、(2) 未設定なら親Issue配下の既存子Issueの本文に埋め込まれたFootprint YAMLの `subtask_id` と照合して一致すれば再利用、(3) どちらもなければ新規作成。
-* 実行には `gh` CLIのインストール・認証が必要です（`orchestune doctor --fix` で事前確認・不足ラベル作成）。`gh` が使えない環境でのフォールバックは [orchestune-provision スキル](../../../skills/orchestune-provision/SKILL.md) を参照してください。
+* 実行には `gh` CLIのインストール・認証が必要です（`orchestune doctor --fix` で事前確認・不足ラベル作成）。`gh` が使えない環境では下記のコネクタ駆動手順を使用してください（[orchestune-provision スキル](../../../skills/orchestune-provision/SKILL.md) も参照）。
+
+### `gh` を使わないコネクタ駆動の起票・復旧・検証（derived 親・サブタスクのみ）
+
+`gh` CLI の認証が利用できず、ホスト側の GitHub コネクタ経由で操作する場合は、認証情報やトークンを保存せず、またアドホックな手動起票にもフォールバックせず、以下の読み取り専用 JSON コマンド（いずれも `--apply`・`--restore-plan`・`--init-from-issues` とは併用不可）を使用します。既存親 Issue の採用（`--parent-issue <N>` / `parent_issue_source: adopted`）では、`observed_parent`・`observed_children`・`observation_complete: true` を明示した `--observation-json <obs-json>` を `--connector-preview-json` に渡してください。adopted 子タスクを含む計画は承認前に停止して `gh` CLI を使用してください。
+
+1. **ルーティング観測（`orchestune agent route`）**: `--backend connector`（またはコネクタフォールバック付き `--backend auto`）と、`schema_version: 1` の観測 JSON を指す `--connector-observation <path>`（`.orchestune/tmp/` 配下）を指定します。未知のキーや判断・認証キー（`claim_state`、`approval`、`approved`、`route`、`decision`、`next_action`、`token`、`access_token`、`authorization`、`password`、`secret` など）は拒否されます。`completeness` が `incomplete`・`unsupported`・`failed` の場合や、`repo` / `issue_number` が対象と一致しない場合は fail-closed で停止します。`refine` での書き込み直前には最新 Issue を再取得し、外部編集がないことを再照合してください。
+2. **プレビューと承認（`--connector-preview-json`）**: GitHub 書き込み前に未承認の計画 JSON を生成し、`repo`・`parent`・`approval_digest`・`operations`・`missing_capabilities`・`blocking_reasons` をユーザーへ提示します。
+
+```bash
+orchestune provision --connector-preview-json --plan <plan-path> --repo <owner/repo> \
+  [--observed-repo <owner/repo>] [--template <template-path>] \
+  [--capability <cap>] [--observation-incomplete]
+```
+
+   明示承認後に `--approved --expected-digest <approval_digest> --observed-repo <owner/repo>` を付けて承認済み計画 JSON を固定化します。`repo`・親 Issue の対象や由来・サブタスク内容・ラベル・依存辺・親本文の外部変更のいずれかが変わると `approval_digest_mismatch` となり再承認が必要です。承認以外のブロッキング理由（`repo_mismatch`・`observation_incomplete`・`parent_only_subtasks`・`approval_digest_mismatch`）がある場合は終了コード `1` で停止します。
+3. **照合と中断後復旧（`--connector-reconcile-json`）**: ホスト側コネクタで取得した最新状態を `<obs-json>`（`observed_repo`、`observation_complete`、`observed_parent`、`observed_children`、`sub_issue_numbers`、`blocked_by_edges`、`available_capabilities`、`relationship_outcomes`、`expected_parent_snapshot`、`plan_frontmatter`）に保存して実行します。
+
+```bash
+orchestune provision --connector-reconcile-json --plan-json <plan-json> --observation-json <obs-json>
+```
+
+   - `status: "ready"`: `next_action.kind`（`create_parent`・`normalize_parent`・`add_parent_label`・`create_subtask`・`link_sub_issue`・`link_blocked_by`・`sync_parent_plan`）のみを1件実行し、`<obs-json>` を最新化して再実行します。
+   - `status: "complete"`: 最終検証へ進みます。
+   - `status: "stopped"`（終了コード `1`）: 直ちに停止して `stop_reasons` を報告します。中断後は最新状態を再観測して `--connector-reconcile-json` を再実行すると、作成済み Issue を重複させず冪等に再開できます。
+4. **最終検証（`--connector-verify-json`）**:
+
+```bash
+orchestune provision --connector-verify-json --plan-json <plan-json> --observation-json <obs-json> \
+  [--template <template-path>]
+```
+
+   - `complete`（終了コード `0`）: 親本文の保持・manifest 存在・復元検証・全 native 関係を確認済み。
+   - `degraded`（終了コード `0`）: 全 Issue と manifest は確認済みだが、任意の native 関係（`sub_issue:write` / `blocked_by:write`）がコネクタ**未対応**（`unsupported_sub_issues`・`unsupported_blocked_by` で報告）。
+   - `incomplete`（終了コード `1`）: 起票未完了（native 関係の書き込み失敗 `relationship_write_failed` / `failed_relationships` を含む）のため、`issues`・`failed_relationships`・`resume_point` を報告して停止します。
 
 ---
 
