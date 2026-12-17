@@ -800,3 +800,127 @@ def test_verify_flags_numberless_manifest_as_incomplete_sync(tmp_path: Path) -> 
     assert verify.classification == "incomplete"
     assert "manifest_issue_number_mismatch" in verify.issues
     assert verify.resume_point == "sync_parent_plan"
+
+
+def test_derived_parent_backfills_parent_issue_number_into_child_bodies(
+    tmp_path: Path,
+) -> None:
+    template = tmp_path / ".github" / "issue_template.md"
+    template.parent.mkdir(parents=True, exist_ok=True)
+    template.write_text(_TEMPLATE, encoding="utf-8")
+    plan_path = tmp_path / "decomposition_plan.md"
+    plan_path.write_text(
+        "---\n"
+        "title: Derived Parent Fixture\n"
+        "subtasks:\n"
+        f"{_serial_five_subtasks_yaml()}\n"
+        "---\n\n# Plan\n",
+        encoding="utf-8",
+    )
+    obs = ConnectorObservationSnapshot(observed_repo=_REPO, observation_complete=True)
+    preview = build_connector_provision_preview(
+        plan_path,
+        repo=_REPO,
+        template_path=template,
+        repo_root=tmp_path,
+        observation=obs,
+        approval=ConnectorApprovalOptions(approved=False),
+    )
+    approved = build_connector_provision_preview(
+        plan_path,
+        repo=_REPO,
+        template_path=template,
+        repo_root=tmp_path,
+        observation=obs,
+        approval=ConnectorApprovalOptions(
+            approved=True, expected_digest=preview.approval_digest
+        ),
+    )
+    assert approved.parent.operation == "create"
+    assert "parent_issue_number: null" in approved.subtasks[0].body
+
+    created_parent = IssueRecord(
+        number=5000,
+        title=approved.parent.title,
+        body=approved.parent.body,
+        labels=approved.parent.labels,
+        created_at="2026-12-17T00:00:00Z",
+    )
+    host = _FakeConnectorHost(
+        parent=created_parent, next_number=5001, unsupported_caps={"sub_issue:write"}
+    )
+    final_res = _run_reconcile_loop(
+        approved,
+        host,
+        available_capabilities=(
+            "issue:read",
+            "issue:write",
+            "label:write",
+            "blocked_by:write",
+        ),
+    )
+    assert final_res.status == "complete"
+    for child in host.children.values():
+        assert "parent_issue_number: 5000" in child.body
+
+
+def test_verify_flags_pending_parent_epic_label_as_incomplete(tmp_path: Path) -> None:
+    plan_path, template, _, _ = _setup_serial_five_plan(tmp_path)
+    raw_parent = IssueRecord(
+        number=_PARENT_NUMBER,
+        title="[EPIC] Serial Five Fixture",
+        body=f"{_ORIGINAL_PROSE}\n\n{PARENT_MARKER}",
+        labels=(),
+        created_at="2026-12-17T00:00:00Z",
+    )
+    snapshot = ParentSnapshot.from_issue(raw_parent)
+    obs = ConnectorObservationSnapshot(
+        observed_repo=_REPO, observed_parent=raw_parent, observation_complete=True
+    )
+    preview = build_connector_provision_preview(
+        plan_path,
+        repo=_REPO,
+        template_path=template,
+        repo_root=tmp_path,
+        parent_issue=_PARENT_NUMBER,
+        observation=obs,
+        approval=ConnectorApprovalOptions(approved=False),
+    )
+    approved = build_connector_provision_preview(
+        plan_path,
+        repo=_REPO,
+        template_path=template,
+        repo_root=tmp_path,
+        parent_issue=_PARENT_NUMBER,
+        observation=obs,
+        approval=ConnectorApprovalOptions(
+            approved=True, expected_digest=preview.approval_digest
+        ),
+    )
+    assert approved.parent.needs_epic_label is True
+
+    # Build a host with all children/links/manifest present, but EPIC label still missing
+    host = _FakeConnectorHost(
+        parent=IssueRecord(
+            number=raw_parent.number,
+            title=raw_parent.title,
+            body=raw_parent.body,
+            labels=(EPIC_LABEL,),
+            created_at=raw_parent.created_at,
+        )
+    )
+    final_res = _run_reconcile_loop(approved, host)
+    assert final_res.status == "complete"
+    host.parent = IssueRecord(
+        number=host.parent.number,
+        title=host.parent.title,
+        body=host.parent.body,
+        labels=(),  # remove EPIC label to simulate unapplied add_parent_label
+        created_at=host.parent.created_at,
+    )
+    verify = verify_connector_provision(
+        approved, host.observe(expected_snapshot=snapshot), template_path=template
+    )
+    assert verify.classification == "incomplete"
+    assert "parent_mutation_pending:add_parent_label" in verify.issues
+    assert verify.resume_point == "add_parent_label"

@@ -17,6 +17,7 @@ from orchestune.provisioning.connector_reconcile import (
     _check_parent_preconditions,
     _edge_key,
     _match_all_subtasks,
+    _select_parent_action,
     _strip_plan_block,
     classify_relationship_gaps,
 )
@@ -192,6 +193,9 @@ def _choose_resume_point(
 ) -> str | None:
     if not parent_present:
         return "create_parent"
+    for issue in issues:
+        if issue.startswith("parent_mutation_pending:"):
+            return issue.split(":", maxsplit=1)[1]
     if missing_subtasks:
         return f"create_subtask:{missing_subtasks[0]}"
     if missing_sub_issues:
@@ -269,10 +273,16 @@ def _evaluate_restore_and_issues(
     manifest_ok, restored_ids, edge_count, dep_bad, restore_bad = _verify_restoration(
         plan, observation, resolved, template_path
     )
+    parent_pending: list[str] = []
+    if observation.observed_parent is not None:
+        pending_action = _select_parent_action(plan, observation.observed_parent)
+        if pending_action is not None:
+            parent_pending.append(f"parent_mutation_pending:{pending_action.kind}")
     issues = _collect_verify_issues(
         parent_present=observation.observed_parent is not None,
         base_issues=[
             *_check_parent_preconditions(plan, observation),
+            *parent_pending,
             *match_issues,
             *restore_bad,
         ],

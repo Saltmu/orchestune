@@ -10,6 +10,7 @@ from typing import Any
 
 from orchestune.issue_parsing import (
     DECOMPOSITION_PLAN_BLOCK_PATTERN,
+    backfill_parent_issue_number,
     effective_parent_number,
     embed_decomposition_plan_in_parent_body,
     normalize_newlines,
@@ -400,12 +401,27 @@ def _check_parent_preconditions(
     return reasons
 
 
+def _expected_subtask_body(
+    planned: ConnectorPlannedSubtask, expected_parent_number: int | None
+) -> str:
+    if expected_parent_number is None:
+        return planned.body
+    return (
+        backfill_parent_issue_number(planned.body, expected_parent_number)
+        or planned.body
+    )
+
+
 def _matches_planned_subtask_content(
-    planned: ConnectorPlannedSubtask, candidate: IssueRecord
+    planned: ConnectorPlannedSubtask,
+    candidate: IssueRecord,
+    *,
+    expected_parent_number: int | None = None,
 ) -> bool:
     if candidate.title != planned.title:
         return False
-    if normalize_newlines(candidate.body) != normalize_newlines(planned.body):
+    expected_body = _expected_subtask_body(planned, expected_parent_number)
+    if normalize_newlines(candidate.body) != normalize_newlines(expected_body):
         return False
     return set(candidate.labels) == set(planned.labels)
 
@@ -443,7 +459,9 @@ def reconcile_subtask_candidates(
     ):
         return None, f"subtask_parent_mismatch:{planned.subtask_id}"
 
-    if not _matches_planned_subtask_content(planned, candidate):
+    if not _matches_planned_subtask_content(
+        planned, candidate, expected_parent_number=expected_parent_number
+    ):
         return None, f"subtask_content_mismatch:{planned.subtask_id}"
     return candidate, None
 
@@ -649,7 +667,7 @@ def _select_subtask_or_link_action(
             kind="create_subtask",
             target=sub.subtask_id,
             title=sub.title,
-            body=sub.body,
+            body=_expected_subtask_body(sub, parent_number),
             labels=sub.labels,
             depends_on=sub.depends_on,
             parent_issue_number=parent_number,
