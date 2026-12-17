@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from orchestune.issue_parsing import (
+    DECOMPOSITION_PLAN_MARKER,
     PARENT_MARKER,
     decomposition_plan_from_parent_body,
 )
@@ -666,9 +667,9 @@ def test_verify_ignores_replaced_previous_manifest_block(tmp_path: Path) -> None
     plan_path, template, _, _ = _setup_serial_five_plan(tmp_path)
     old_manifest = (
         f"{_ORIGINAL_PROSE}\n\n{PARENT_MARKER}\n\n"
-        "<!-- orchestune-decomposition-plan:start -->\n"
+        f"{DECOMPOSITION_PLAN_MARKER}\n"
         "```yaml\nplan_format: manifest-v1\ntitle: Serial Five Fixture\nsubtasks: []\n```\n"
-        "<!-- orchestune-decomposition-plan:end -->\n"
+        "Trailing parent suffix preserved."
     )
     parent = IssueRecord(
         number=_PARENT_NUMBER,
@@ -713,3 +714,89 @@ def test_verify_ignores_replaced_previous_manifest_block(tmp_path: Path) -> None
     )
     assert verify.classification == "complete"
     assert verify.parent_body_preserved is True
+
+
+def test_external_edit_to_suffix_after_manifest_is_detected(tmp_path: Path) -> None:
+    plan_path, template, _, _ = _setup_serial_five_plan(tmp_path)
+    parent = IssueRecord(
+        number=_PARENT_NUMBER,
+        title="[EPIC] Serial Five Fixture",
+        body=(
+            f"{_ORIGINAL_PROSE}\n\n{PARENT_MARKER}\n\n"
+            f"{DECOMPOSITION_PLAN_MARKER}\n"
+            "```yaml\nplan_format: manifest-v1\ntitle: Serial Five Fixture\nsubtasks: []\n```\n\n"
+            "Original trailing note."
+        ),
+        labels=(EPIC_LABEL,),
+        created_at="2026-12-17T00:00:00Z",
+    )
+    snapshot = ParentSnapshot.from_issue(parent)
+    obs = ConnectorObservationSnapshot(
+        observed_repo=_REPO,
+        observed_parent=parent,
+        observation_complete=True,
+    )
+    preview = build_connector_provision_preview(
+        plan_path,
+        repo=_REPO,
+        template_path=template,
+        repo_root=tmp_path,
+        parent_issue=_PARENT_NUMBER,
+        observation=obs,
+        approval=ConnectorApprovalOptions(approved=False),
+    )
+    approved = build_connector_provision_preview(
+        plan_path,
+        repo=_REPO,
+        template_path=template,
+        repo_root=tmp_path,
+        parent_issue=_PARENT_NUMBER,
+        observation=obs,
+        approval=ConnectorApprovalOptions(
+            approved=True, expected_digest=preview.approval_digest
+        ),
+    )
+    tampered = IssueRecord(
+        number=parent.number,
+        title=parent.title,
+        body=parent.body.replace("Original trailing note.", "Edited trailing note."),
+        labels=parent.labels,
+        created_at=parent.created_at,
+    )
+    res = reconcile_connector_provision(
+        approved,
+        ConnectorReconcileObservation(
+            observed_repo=_REPO,
+            observed_parent=tampered,
+            expected_parent_snapshot=snapshot,
+        ),
+    )
+    assert res.status == "stopped"
+    assert "parent_externally_modified" in res.stop_reasons
+
+
+def test_verify_flags_numberless_manifest_as_incomplete_sync(tmp_path: Path) -> None:
+    _, template, plan, parent = _setup_serial_five_plan(tmp_path)
+    host = _FakeConnectorHost(parent=parent)
+    final_res = _run_reconcile_loop(plan, host)
+    assert final_res.status == "complete"
+
+    numberless_entries = "\n".join(
+        f"  - id: step-{i}\n    depends_on: [{'step-' + str(i - 1) if i > 1 else ''}]"
+        for i in range(1, 6)
+    )
+    host.parent = IssueRecord(
+        number=parent.number,
+        title=parent.title,
+        body=(
+            f"{_ORIGINAL_PROSE}\n\n{PARENT_MARKER}\n\n"
+            f"{DECOMPOSITION_PLAN_MARKER}\n"
+            f"```yaml\nplan_format: manifest-v1\ntitle: Serial Five Fixture\nsubtasks:\n{numberless_entries}\n```\n"
+        ),
+        labels=parent.labels,
+        created_at=parent.created_at,
+    )
+    verify = verify_connector_provision(plan, host.observe(), template_path=template)
+    assert verify.classification == "incomplete"
+    assert "manifest_issue_number_mismatch" in verify.issues
+    assert verify.resume_point == "sync_parent_plan"

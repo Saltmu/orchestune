@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from orchestune.issue_parsing import (
-    DECOMPOSITION_PLAN_MARKER,
+    DECOMPOSITION_PLAN_BLOCK_PATTERN,
     effective_parent_number,
     embed_decomposition_plan_in_parent_body,
     normalize_newlines,
@@ -344,7 +344,8 @@ def load_connector_plan_from_dict(data: Mapping[str, Any]) -> ConnectorProvision
 
 def _strip_plan_block(body: str) -> str:
     norm = normalize_newlines(body)
-    return norm.split(DECOMPOSITION_PLAN_MARKER, maxsplit=1)[0].rstrip()
+    stripped = DECOMPOSITION_PLAN_BLOCK_PATTERN.sub("", norm)
+    return re.sub(r"\n{3,}", "\n\n", stripped).strip()
 
 
 def _parent_changed_externally(

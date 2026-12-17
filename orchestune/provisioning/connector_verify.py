@@ -133,6 +133,7 @@ def _check_labels(
 def _verify_restoration(
     plan: ConnectorProvisionPlan,
     obs: ConnectorReconcileObservation,
+    resolved: Mapping[str, int],
     template_path: str | Path | None,
 ) -> tuple[bool, tuple[str, ...], int, tuple[str, ...], list[str]]:
     parent = obs.observed_parent
@@ -171,7 +172,14 @@ def _verify_restoration(
         dep_mismatches.append("subtask_set_mismatch")
     for sid, dep in sorted(expected_edges ^ actual_edges):
         dep_mismatches.append(_edge_key(sid, dep))
-    return True, restored_ids, len(actual_edges), tuple(dep_mismatches), []
+    restore_issues: list[str] = []
+    for entry in restored["subtasks"]:
+        sid = str(entry["id"])
+        expected_num = resolved.get(sid)
+        if expected_num is not None and entry.get("issue_number") != expected_num:
+            restore_issues.append("manifest_issue_number_mismatch")
+            break
+    return True, restored_ids, len(actual_edges), tuple(dep_mismatches), restore_issues
 
 
 def _choose_resume_point(
@@ -191,7 +199,7 @@ def _choose_resume_point(
     if missing_blocked_by:
         sid, dep = missing_blocked_by[0]
         return f"link_blocked_by:{_edge_key(sid, dep)}"
-    if not manifest_present:
+    if not manifest_present or "manifest_issue_number_mismatch" in issues:
         return "sync_parent_plan"
     if issues:
         return issues[0]
@@ -259,7 +267,7 @@ def _evaluate_restore_and_issues(
     body_ok = _check_parent_body_preserved(plan, observation)
     label_bad = _check_labels(plan, observation, resolved)
     manifest_ok, restored_ids, edge_count, dep_bad, restore_bad = _verify_restoration(
-        plan, observation, template_path
+        plan, observation, resolved, template_path
     )
     issues = _collect_verify_issues(
         parent_present=observation.observed_parent is not None,
