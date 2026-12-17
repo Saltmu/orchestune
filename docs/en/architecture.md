@@ -207,7 +207,7 @@ Every module in `orchestune/` (except `orchestune/__init__.py`) belongs to exact
 **Layer placement notes**:
 
 - **Why DTOs sit at L0 below L1**: `GitHubForge` (L1) returns `IssueRecord` and `PrRecord`; placing DTOs above adapters would point that dependency upward.
-- **Connector provisioning L2 modules**: `provisioning.connector_envelope`, `provisioning.connector_parent_guard`, `provisioning.connector_plan`, `provisioning.connector_reconcile`, and `provisioning.connector_verify` stay pure at L2 (no forge or network writes).
+- **Connector provisioning L2 modules**: `provisioning.connector_envelope`, `provisioning.connector_parent_guard`, `provisioning.connector_validation`, `provisioning.connector_validation_flow`, `provisioning.connector_plan`, `provisioning.connector_reconcile`, and `provisioning.connector_verify` stay pure at L2 (no forge or network writes).
 - **Definition of L4**: "Has a `main()` and nothing imports it except `cli`." `cli` is the sole exception because it dispatches to subcommand entrypoints (encoded in `ALLOWED_L4_DEPENDENTS`).
 - **Representative cross-layer feature splits**:
   - `claim`: distributed lease contracts (L0 `claim.lease_contracts`), Git ref CAS lease, 3-layer footprint checks & eligible EPIC discovery (L2 `claim.remote_lease` / `claim.distributed_footprint` / `claim.epic_board`), claim selection/execution workflow (L3 `claim.service`), CLI (L4 `claim.cli`).
