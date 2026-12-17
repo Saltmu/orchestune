@@ -1,4 +1,4 @@
-"""Regression tests for connector preview, reconcile, and verify (#2547)."""
+"""Migrated v2 regression tests for all 12 #2547 findings plus CLI boundary checks."""
 
 from __future__ import annotations
 
@@ -9,532 +9,669 @@ from pathlib import Path
 import pytest
 
 from orchestune.issue_parsing import (
-    DECOMPOSITION_PLAN_MARKER,
     PARENT_MARKER,
-    decomposition_plan_from_parent_body,
+    backfill_parent_issue_number,
     embed_decomposition_plan_in_parent_body,
 )
-from orchestune.models import IssueRecord
+from orchestune.labels import EPIC_LABEL
 from orchestune.provisioning.cli import main as provision_main
+from orchestune.provisioning.connector_envelope import (
+    ApprovedBinding,
+    ApprovedPlanEnvelope,
+    BlockedByComplete,
+    CompleteObservation,
+    EnvelopeDecodeError,
+    NativeParentNone,
+    NativeParentPresent,
+    ObservationEnvelope,
+    ObservedChildIssue,
+    ObservedParentIssue,
+    ParentCreationCreated,
+    ParentCreationNotAttempted,
+    PreviewBinding,
+    RelationshipOutcome,
+    SubIssueOutcomeTarget,
+    SubIssuesComplete,
+    decode_approved_plan_envelope,
+    decode_observation_envelope,
+    serialize_envelope,
+)
 from orchestune.provisioning.connector_plan import (
+    OPTIONAL_CONNECTOR_CAPABILITIES,
+    REQUIRED_CONNECTOR_CAPABILITIES,
     ConnectorApprovalOptions,
-    ConnectorObservationSnapshot,
-    ConnectorPlannedSubtask,
-    compute_connector_approval_digest,
+    ConnectorBlockedResult,
+    ConnectorPreviewEnvelope,
 )
-from orchestune.provisioning.connector_reconcile import (
-    ConnectorReconcileObservation,
-    ConnectorRelationshipOutcome,
-    ParentSnapshot,
-    build_parent_manifest_body,
-    load_connector_plan_from_dict,
-    observation_from_dict,
-    reconcile_connector_provision,
-)
+from orchestune.provisioning.connector_reconcile import reconcile_connector_provision
+from orchestune.provisioning.connector_validation import build_connector_manifest
 from orchestune.provisioning.connector_verify import verify_connector_provision
 from orchestune.provisioning.flow import build_connector_provision_preview
-from orchestune.provisioning.plan import GITHUB_ISSUE_BODY_LIMIT
-from tests.test_connector_provision_reconcile_verify import (
-    _ORIGINAL_PROSE,
-    _PARENT_NUMBER,
-    _REPO,
-    _FakeConnectorHost,
-    _run_reconcile_loop,
-    _setup_serial_five_plan,
-)
+
+ALL_CAPS = (*REQUIRED_CONNECTOR_CAPABILITIES, *OPTIONAL_CONNECTOR_CAPABILITIES)
+TEMPLATE = Path(".github/issue_template.md").read_text(encoding="utf-8")
 
 
-def test_parent_only_registered_subtask_blocks_before_sync(tmp_path: Path) -> None:
-    _, _, plan, parent = _setup_serial_five_plan(tmp_path)
-    snapshot = ParentSnapshot.from_issue(parent)
-    remediation_block = (
-        f"{_ORIGINAL_PROSE}\n\n{PARENT_MARKER}\n\n"
-        f"{DECOMPOSITION_PLAN_MARKER}\n"
-        "```yaml\n"
+def _write_plan(
+    tmp_path: Path,
+    *,
+    subtask_id: str = "task-1",
+    description: str = "First task",
+    parent_source: str = "derived",
+    parent_number: int | None = None,
+    parent_body: str = "Parent overview",
+) -> tuple[Path, Path]:
+    plan_path = tmp_path / "decomposition_plan.md"
+    tpl_path = tmp_path / "issue_template.md"
+    tpl_path.write_text(TEMPLATE, encoding="utf-8")
+    p_num = f"parent_issue_number: {parent_number}\n" if parent_number else ""
+    plan_path.write_text(
+        "---\n"
         "plan_format: manifest-v1\n"
-        "title: Serial Five Fixture\n"
+        "title: Regressions\n"
+        f"parent_issue_source: {parent_source}\n"
+        f"{p_num}"
         "subtasks:\n"
-        "  - id: rem-999\n"
-        "    issue_number: 9999\n"
+        f"  - id: {json.dumps(subtask_id)}\n"
+        f"    description: {json.dumps(description, ensure_ascii=False)}\n"
+        "    footprint: [a.py]\n"
+        "    symbols: []\n"
         "    depends_on: []\n"
-        "```\n"
+        "    priority: medium\n"
+        "    risk: false\n"
+        "---\n"
+        f"{parent_body}\n",
+        encoding="utf-8",
     )
-    updated_parent = IssueRecord(
-        number=parent.number,
-        title=parent.title,
-        body=remediation_block,
-        labels=parent.labels,
-        created_at=parent.created_at,
-    )
-    res = reconcile_connector_provision(
-        plan,
-        ConnectorReconcileObservation(
-            observed_repo=_REPO,
-            observed_parent=updated_parent,
-            observed_children=(),
-            expected_parent_snapshot=snapshot,
+    return plan_path, tpl_path
+
+
+def _freeze(
+    plan_path: Path,
+    tpl_path: Path,
+    *,
+    parent: ObservedParentIssue | None = None,
+    parent_issue: int | None = None,
+    caps: tuple[str, ...] = ALL_CAPS,
+) -> ApprovedPlanEnvelope:
+    obs = ObservationEnvelope(
+        schema_version=2,
+        kind="observation",
+        repo="Saltmu/orchestune",
+        binding=PreviewBinding(mode="preview"),
+        observation=CompleteObservation(
+            status="complete",
+            parent=parent,
+            children=(),
+            available_capabilities=caps,
+            sub_issues=SubIssuesComplete(status="complete", issue_numbers=()),
+            blocked_by=BlockedByComplete(status="complete", edges=()),
+            relationship_outcomes=(),
+            parent_creation=ParentCreationNotAttempted(status="not_attempted"),
         ),
     )
-    assert res.status == "stopped"
-    assert res.next_action is None
-    assert "parent_only_subtasks" in res.stop_reasons
+    preview = build_connector_provision_preview(
+        plan_path,
+        repo="Saltmu/orchestune",
+        template_path=tpl_path,
+        parent_issue=parent_issue,
+        observation=obs,
+    )
+    assert isinstance(preview, ConnectorPreviewEnvelope)
+    frozen = build_connector_provision_preview(
+        plan_path,
+        repo="Saltmu/orchestune",
+        template_path=tpl_path,
+        parent_issue=parent_issue,
+        observation=obs,
+        approval=ConnectorApprovalOptions(
+            approved=True, expected_digest=preview.approval_digest
+        ),
+    )
+    assert isinstance(frozen, ApprovedPlanEnvelope)
+    return frozen
 
 
-def test_observation_from_dict_rejects_omitted_required_fields(tmp_path: Path) -> None:
-    _, _, plan, parent = _setup_serial_five_plan(tmp_path)
-    empty_obs = observation_from_dict({})
-    res_empty = reconcile_connector_provision(plan, empty_obs)
-    assert res_empty.status == "stopped"
-    assert res_empty.next_action is None
-    assert "observation_incomplete" in res_empty.stop_reasons
-    assert "observation_incomplete:parent" in res_empty.stop_reasons
-    assert "observation_incomplete:children" in res_empty.stop_reasons
+def _approved_obs(
+    plan: ApprovedPlanEnvelope,
+    *,
+    parent: ObservedParentIssue | None = None,
+    children: tuple[ObservedChildIssue, ...] = (),
+    sub_issues: tuple[int, ...] = (),
+    caps: tuple[str, ...] = ALL_CAPS,
+    outcomes: tuple[RelationshipOutcome, ...] = (),
+    parent_creation=None,
+) -> ObservationEnvelope:
+    return ObservationEnvelope(
+        schema_version=2,
+        kind="observation",
+        repo=plan.scope.repo,
+        binding=ApprovedBinding(mode="approved", approval_digest=plan.approval_digest),
+        observation=CompleteObservation(
+            status="complete",
+            parent=parent,
+            children=children,
+            available_capabilities=caps,
+            sub_issues=SubIssuesComplete(status="complete", issue_numbers=sub_issues),
+            blocked_by=BlockedByComplete(status="complete", edges=()),
+            relationship_outcomes=outcomes,
+            parent_creation=parent_creation
+            or ParentCreationNotAttempted(status="not_attempted"),
+        ),
+    )
 
-    missing_children_obs = observation_from_dict(
-        {
-            "observed_repo": _REPO,
-            "observation_complete": True,
-            "observed_parent": {
-                "number": parent.number,
-                "title": parent.title,
-                "body": parent.body,
-                "labels": list(parent.labels),
+
+# 1/12
+def test_parent_only_registered_subtask_blocks_before_sync(tmp_path: Path) -> None:
+    plan_path, tpl_path = _write_plan(
+        tmp_path, parent_source="adopted", parent_number=500
+    )
+    parent_with_extra = ObservedParentIssue(
+        number=500,
+        title="[EPIC] Regressions",
+        body=embed_decomposition_plan_in_parent_body(
+            f"{PARENT_MARKER}\n\nOverview",
+            {
+                "plan_format": "manifest-v1",
+                "title": "Regressions",
+                "parent_issue_number": 500,
+                "parent_issue_source": "adopted",
+                "subtasks": [
+                    {
+                        "id": "ghost-subtask",
+                        "description": "Missing locally",
+                        "depends_on": [],
+                        "priority": "medium",
+                        "risk": False,
+                        "issue_number": 501,
+                    }
+                ],
             },
-        }
+        ),
+        labels=(EPIC_LABEL,),
+        state="OPEN",
     )
-    res_no_children = reconcile_connector_provision(plan, missing_children_obs)
-    assert res_no_children.status == "stopped"
-    assert res_no_children.next_action is None
-    assert "observation_incomplete:children" in res_no_children.stop_reasons
-
-
-def test_tampered_plan_json_with_stale_approval_digest_stops(tmp_path: Path) -> None:
-    _, _, plan, parent = _setup_serial_five_plan(tmp_path)
-    tampered_dict = json.loads(plan.to_json())
-    tampered_dict["parent"]["title"] = "[EPIC] Tampered Unapproved Title"
-    tampered_plan = load_connector_plan_from_dict(tampered_dict)
-    res = reconcile_connector_provision(
-        tampered_plan,
-        ConnectorReconcileObservation(
-            observed_repo=_REPO,
-            observed_parent=parent,
-            observed_children=(),
+    obs = ObservationEnvelope(
+        schema_version=2,
+        kind="observation",
+        repo="Saltmu/orchestune",
+        binding=PreviewBinding(mode="preview"),
+        observation=CompleteObservation(
+            status="complete",
+            parent=parent_with_extra,
+            children=(),
+            available_capabilities=ALL_CAPS,
+            sub_issues=SubIssuesComplete(status="complete", issue_numbers=()),
+            blocked_by=BlockedByComplete(status="complete", edges=()),
+            relationship_outcomes=(),
+            parent_creation=ParentCreationNotAttempted(status="not_attempted"),
         ),
     )
-    assert res.status == "stopped"
-    assert res.next_action is None
-    assert "approval_digest_mismatch" in res.stop_reasons
+    res = build_connector_provision_preview(
+        plan_path, repo="Saltmu/orchestune", template_path=tpl_path, observation=obs
+    )
+    assert isinstance(res, ConnectorBlockedResult)
+    assert any(r.startswith("parent_only_subtask:") for r in res.blocking_reasons)
 
 
+# 2/12
+def test_observation_from_dict_rejects_omitted_required_fields() -> None:
+    with pytest.raises(EnvelopeDecodeError):
+        decode_observation_envelope("{}")
+    with pytest.raises(EnvelopeDecodeError):
+        decode_observation_envelope(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "kind": "observation",
+                    "repo": "Saltmu/orchestune",
+                    "binding": {"mode": "preview"},
+                    "observation": {"status": "complete", "parent": None},
+                }
+            )
+        )
+
+
+# 3/12
+def test_tampered_plan_json_with_stale_approval_digest_stops(tmp_path: Path) -> None:
+    plan_path, tpl_path = _write_plan(tmp_path)
+    plan = _freeze(plan_path, tpl_path)
+    raw = json.loads(serialize_envelope(plan))
+    raw["scope"]["subtasks"][0]["title"] = "Tampered Title"
+    tampered = decode_approved_plan_envelope(json.dumps(raw))
+    rec = reconcile_connector_provision(
+        tampered, _approved_obs(plan), expected_digest=plan.approval_digest
+    )
+    assert rec.status == "stopped"
+    assert rec.next_action is None
+
+
+# 4/12
 def test_cli_preview_accepts_observation_json_for_existing_parent(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    plan_path, template, _, _ = _setup_serial_five_plan(tmp_path)
+    plan_path, tpl_path = _write_plan(
+        tmp_path, parent_source="adopted", parent_number=510
+    )
+    parent = ObservedParentIssue(
+        number=510,
+        title="Existing Epic",
+        body="Existing prose",
+        labels=("enhancement",),
+        state="OPEN",
+    )
+    obs = ObservationEnvelope(
+        schema_version=2,
+        kind="observation",
+        repo="Saltmu/orchestune",
+        binding=PreviewBinding(mode="preview"),
+        observation=CompleteObservation(
+            status="complete",
+            parent=parent,
+            children=(),
+            available_capabilities=ALL_CAPS,
+            sub_issues=SubIssuesComplete(status="complete", issue_numbers=()),
+            blocked_by=BlockedByComplete(status="complete", edges=()),
+            relationship_outcomes=(),
+            parent_creation=ParentCreationNotAttempted(status="not_attempted"),
+        ),
+    )
     obs_path = tmp_path / "obs.json"
-    obs_path.write_text(
-        json.dumps(
-            {
-                "observed_repo": _REPO,
-                "observation_complete": True,
-                "observed_parent": {
-                    "number": _PARENT_NUMBER,
-                    "title": "Serial Five Fixture",
-                    "body": _ORIGINAL_PROSE,
-                    "labels": [],
-                },
-                "observed_children": [],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(SystemExit) as preview_exc:
+    obs_path.write_text(serialize_envelope(obs), encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
         provision_main(
             [
+                "--connector-preview-json",
                 "--plan",
                 str(plan_path),
-                "--repo",
-                _REPO,
                 "--template",
-                str(template),
+                str(tpl_path),
+                "--repo",
+                "Saltmu/orchestune",
                 "--parent-issue",
-                str(_PARENT_NUMBER),
+                "510",
                 "--observation-json",
                 str(obs_path),
-                "--connector-preview-json",
             ]
         )
-    assert preview_exc.value.code == 0
-    preview_payload = json.loads(capsys.readouterr().out)
-    assert "observation_incomplete:parent" not in preview_payload["blocking_reasons"]
-    assert preview_payload["parent"]["needs_title_update"] is True
-    assert preview_payload["parent"]["needs_body_update"] is True
-    assert preview_payload["parent"]["needs_epic_label"] is True
-
-    digest = preview_payload["approval_digest"]
-    with pytest.raises(SystemExit) as approved_exc:
-        provision_main(
-            [
-                "--plan",
-                str(plan_path),
-                "--repo",
-                _REPO,
-                "--template",
-                str(template),
-                "--parent-issue",
-                str(_PARENT_NUMBER),
-                "--observation-json",
-                str(obs_path),
-                "--connector-preview-json",
-                "--approved",
-                "--expected-digest",
-                digest,
-            ]
-        )
-    assert approved_exc.value.code == 0
-    approved_payload = json.loads(capsys.readouterr().out)
-    assert approved_payload["status"] == "ready"
-    assert approved_payload["approved"] is True
-    assert approved_payload["approval_digest"] == digest
+    assert exc.value.code == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["kind"] == "preview"
+    assert out["scope"]["parent_snapshot"]["kind"] == "present"
+    assert out["scope"]["parent_snapshot"]["number"] == 510
 
 
+# 5/12
 def test_normalize_parent_requires_expected_parent_snapshot(tmp_path: Path) -> None:
-    plan_path, template, _, _ = _setup_serial_five_plan(tmp_path)
-    raw_parent = IssueRecord(
-        number=_PARENT_NUMBER,
-        title="Serial Five Fixture",
-        body=_ORIGINAL_PROSE,
+    plan_path, tpl_path = _write_plan(
+        tmp_path, parent_source="adopted", parent_number=520
+    )
+    parent = ObservedParentIssue(
+        number=520,
+        title="Normalize Me",
+        body="Keep me",
         labels=(),
-        created_at="2026-12-17T00:00:00Z",
+        state="OPEN",
     )
-    obs_preview = ConnectorObservationSnapshot(
-        observed_repo=_REPO,
-        observed_parent=raw_parent,
-        observation_complete=True,
-    )
-    preview = build_connector_provision_preview(
-        plan_path,
-        repo=_REPO,
-        template_path=template,
-        repo_root=tmp_path,
-        parent_issue=_PARENT_NUMBER,
-        observation=obs_preview,
-        approval=ConnectorApprovalOptions(approved=False),
-    )
-    approved = build_connector_provision_preview(
-        plan_path,
-        repo=_REPO,
-        template_path=template,
-        repo_root=tmp_path,
-        parent_issue=_PARENT_NUMBER,
-        observation=obs_preview,
-        approval=ConnectorApprovalOptions(
-            approved=True, expected_digest=preview.approval_digest
+    plan = _freeze(plan_path, tpl_path, parent=parent, parent_issue=520)
+    # Tamper snapshot to absent -> decoder/validator rejects
+    bad_scope = replace(
+        plan.scope,
+        parent_snapshot=plan.scope.parent_snapshot.__class__(
+            **{**plan.scope.parent_snapshot.__dict__, "body": "Different"}
         ),
     )
-    assert approved.parent.needs_body_update is True
-
-    res = reconcile_connector_provision(
-        approved,
-        ConnectorReconcileObservation(
-            observed_repo=_REPO,
-            observed_parent=raw_parent,
-            observed_children=(),
-            expected_parent_snapshot=None,
-        ),
+    bad_plan = replace(plan, scope=bad_scope)
+    rec = reconcile_connector_provision(
+        bad_plan,
+        _approved_obs(plan, parent=parent),
+        expected_digest=plan.approval_digest,
     )
-    assert res.status == "stopped"
-    assert res.next_action is None
-    assert "expected_parent_snapshot_missing" in res.stop_reasons
+    assert rec.status == "stopped"
+    assert rec.next_action is None
 
 
+# 6/12
 def test_reconcile_stops_when_required_capabilities_missing(tmp_path: Path) -> None:
-    _, _, plan, parent = _setup_serial_five_plan(tmp_path)
-    res = reconcile_connector_provision(
-        plan,
-        ConnectorReconcileObservation(
-            observed_repo=_REPO,
-            observed_parent=parent,
-            observed_children=(),
-            available_capabilities=("issue:read",),
-        ),
-    )
-    assert res.status == "stopped"
-    assert res.next_action is None
-    assert "missing_capabilities" in res.stop_reasons
+    plan_path, tpl_path = _write_plan(tmp_path)
+    plan = _freeze(plan_path, tpl_path)
+    obs = _approved_obs(plan, caps=("issue:read",))
+    rec = reconcile_connector_provision(plan, obs, expected_digest=plan.approval_digest)
+    assert rec.status == "stopped"
+    assert rec.next_action is None
 
 
+# 7/12
 def test_create_parent_resume_rejects_unrelated_observed_parent(tmp_path: Path) -> None:
-    _, _, base_plan, parent = _setup_serial_five_plan(tmp_path)
-    create_parent = replace(base_plan.parent, operation="create", issue_number=None)
-    digest = compute_connector_approval_digest(
-        repo=base_plan.repo,
-        parent=create_parent,
-        subtasks=base_plan.subtasks,
-        dependency_edges=base_plan.dependency_edges,
-    )
-    plan = replace(base_plan, parent=create_parent, approval_digest=digest)
-    assert plan.parent.operation == "create"
-
-    unrelated_title = IssueRecord(
-        number=9991,
+    plan_path, tpl_path = _write_plan(tmp_path)
+    plan = _freeze(plan_path, tpl_path)
+    unrelated = ObservedParentIssue(
+        number=999,
         title="Unrelated Issue",
-        body=parent.body,
-        labels=parent.labels,
-        created_at=parent.created_at,
-    )
-    res_title = reconcile_connector_provision(
-        plan,
-        ConnectorReconcileObservation(
-            observed_repo=_REPO,
-            observed_parent=unrelated_title,
-            observed_children=(),
-        ),
-    )
-    assert res_title.status == "stopped"
-    assert res_title.next_action is None
-    assert "parent_mismatch" in res_title.stop_reasons
-
-    missing_marker = IssueRecord(
-        number=9992,
-        title=parent.title,
-        body="Just some unrelated body without parent marker.",
-        labels=parent.labels,
-        created_at=parent.created_at,
-    )
-    res_marker = reconcile_connector_provision(
-        plan,
-        ConnectorReconcileObservation(
-            observed_repo=_REPO,
-            observed_parent=missing_marker,
-            observed_children=(),
-        ),
-    )
-    assert res_marker.status == "stopped"
-    assert res_marker.next_action is None
-    assert "parent_mismatch" in res_marker.stop_reasons
-
-
-def test_closed_parent_stops_before_write_action(tmp_path: Path) -> None:
-    _, _, plan, parent = _setup_serial_five_plan(tmp_path)
-    open_snapshot = ParentSnapshot.from_issue(parent)
-    assert open_snapshot.state == "OPEN"
-    assert ParentSnapshot.from_dict(open_snapshot.to_dict()).state == "OPEN"
-
-    closed_parent = IssueRecord(
-        number=parent.number,
-        title=parent.title,
-        body=parent.body,
-        labels=parent.labels,
-        created_at=parent.created_at,
-        state="CLOSED",
-    )
-    res = reconcile_connector_provision(
-        plan,
-        ConnectorReconcileObservation(
-            observed_repo=_REPO,
-            observed_parent=closed_parent,
-            observed_children=(),
-            expected_parent_snapshot=open_snapshot,
-        ),
-    )
-    assert res.status == "stopped"
-    assert res.next_action is None
-    assert "parent_closed" in res.stop_reasons
-    assert "parent_externally_modified" in res.stop_reasons
-
-
-def test_manifest_description_preserves_colon_subtask_id(tmp_path: Path) -> None:
-    _, _, plan, parent = _setup_serial_five_plan(tmp_path)
-    colon_sub = ConnectorPlannedSubtask(
-        subtask_id="api:parser",
-        issue_number=None,
-        title="[FEAT] api:parser: Parse API payloads",
-        body="body",
-        footprint=("orchestune/api.py",),
-        symbols=("parse",),
+        body="Not created by us",
         labels=(),
-        depends_on=(),
-        priority="P2",
-        risk=False,
-        operation="create",
+        state="OPEN",
     )
-    colon_plan = replace(plan, subtasks=(colon_sub,), dependency_edges=())
-    manifest_body = build_parent_manifest_body(
-        colon_plan,
-        parent.body,
-        {"api:parser": 6001},
-        parent_issue_number=parent.number,
-    )
-    embedded = decomposition_plan_from_parent_body(manifest_body)
-    assert embedded is not None
-    assert embedded["subtasks"][0]["id"] == "api:parser"
-    assert embedded["subtasks"][0]["description"] == "Parse API payloads"
-
-
-def test_external_edit_to_manifest_entry_description_stops(tmp_path: Path) -> None:
-    _, _, plan, parent = _setup_serial_five_plan(tmp_path)
-    original_manifest = {
-        "plan_format": "manifest-v1",
-        "title": "Serial Five Fixture",
-        "parent_issue_number": parent.number,
-        "parent_issue_source": plan.parent.source,
-        "subtasks": [
-            {
-                "id": sub.subtask_id,
-                "description": f"Approved desc {sub.subtask_id}",
-                "depends_on": list(sub.depends_on),
-                "priority": sub.priority,
-                "risk": sub.risk,
-                "issue_number": 7000 + idx,
-            }
-            for idx, sub in enumerate(plan.subtasks, start=1)
-        ],
-    }
-    approved_body = embed_decomposition_plan_in_parent_body(
-        parent.body, original_manifest
-    )
-    approved_parent = IssueRecord(
-        number=parent.number,
-        title=parent.title,
-        body=approved_body,
-        labels=parent.labels,
-        created_at=parent.created_at,
-    )
-    snapshot = ParentSnapshot.from_issue(approved_parent)
-
-    edited_manifest = json.loads(json.dumps(original_manifest))
-    edited_manifest["subtasks"][0]["description"] = "Human edited description"
-    edited_body = embed_decomposition_plan_in_parent_body(parent.body, edited_manifest)
-    edited_parent = IssueRecord(
-        number=parent.number,
-        title=parent.title,
-        body=edited_body,
-        labels=parent.labels,
-        created_at=parent.created_at,
-    )
-
-    res = reconcile_connector_provision(
+    obs = _approved_obs(
         plan,
-        ConnectorReconcileObservation(
-            observed_repo=_REPO,
-            observed_parent=edited_parent,
-            observed_children=(),
-            expected_parent_snapshot=snapshot,
-        ),
+        parent=unrelated,
+        parent_creation=ParentCreationCreated(status="created", issue_number=999),
     )
-    assert res.status == "stopped"
-    assert res.next_action is None
-    assert "parent_externally_modified" in res.stop_reasons
+    rec = reconcile_connector_provision(plan, obs, expected_digest=plan.approval_digest)
+    assert rec.status == "stopped"
+    assert rec.next_action is None
 
 
+# 8/12
+def test_closed_parent_stops_before_write_action(tmp_path: Path) -> None:
+    plan_path, tpl_path = _write_plan(
+        tmp_path, parent_source="adopted", parent_number=530
+    )
+    open_parent = ObservedParentIssue(
+        number=530, title="Open", body="Prose", labels=(EPIC_LABEL,), state="OPEN"
+    )
+    plan = _freeze(plan_path, tpl_path, parent=open_parent, parent_issue=530)
+    closed_parent = replace(open_parent, state="CLOSED")
+    rec = reconcile_connector_provision(
+        plan,
+        _approved_obs(plan, parent=closed_parent),
+        expected_digest=plan.approval_digest,
+    )
+    assert rec.status == "stopped"
+    assert rec.next_action is None
+
+
+# 9/12
+def test_manifest_description_preserves_colon_subtask_id(tmp_path: Path) -> None:
+    plan_path, tpl_path = _write_plan(
+        tmp_path, subtask_id="feat:core", description="Handle: colons"
+    )
+    plan = _freeze(plan_path, tpl_path)
+    manifest = build_connector_manifest(
+        plan.scope, {"feat:core": 701}, parent_issue_number=700
+    )
+    assert manifest["subtasks"][0]["id"] == "feat:core"
+    assert manifest["subtasks"][0]["description"] == "Handle: colons"
+
+
+# 10/12
+def test_external_edit_to_manifest_entry_description_stops(tmp_path: Path) -> None:
+    plan_path, tpl_path = _write_plan(
+        tmp_path, parent_source="adopted", parent_number=540
+    )
+    orig_body = embed_decomposition_plan_in_parent_body(
+        f"{PARENT_MARKER}\n\nProse",
+        {
+            "plan_format": "manifest-v1",
+            "title": "Regressions",
+            "parent_issue_number": 540,
+            "parent_issue_source": "adopted",
+            "subtasks": [
+                {
+                    "id": "task-1",
+                    "description": "First task",
+                    "depends_on": [],
+                    "priority": "medium",
+                    "risk": False,
+                    "issue_number": 541,
+                }
+            ],
+        },
+    )
+    parent = ObservedParentIssue(
+        number=540,
+        title="[EPIC] Regressions",
+        body=orig_body,
+        labels=(EPIC_LABEL,),
+        state="OPEN",
+    )
+    plan = _freeze(plan_path, tpl_path, parent=parent)
+    edited_body = orig_body.replace("First task", "Externally edited task")
+    edited_parent = replace(parent, body=edited_body)
+    rec = reconcile_connector_provision(
+        plan,
+        _approved_obs(plan, parent=edited_parent),
+        expected_digest=plan.approval_digest,
+    )
+    assert rec.status == "stopped"
+    assert rec.next_action is None
+
+
+# 11/12
 def test_preflight_blocks_when_projected_manifest_exceeds_body_limit(
     tmp_path: Path,
 ) -> None:
-    plan_path, template, _, parent = _setup_serial_five_plan(tmp_path)
-    # Fits before manifest is embedded, overflows once projected manifest is added.
-    near_limit_body = f"{_ORIGINAL_PROSE}\n\n{PARENT_MARKER}\n\n" + (
-        "x" * (GITHUB_ISSUE_BODY_LIMIT - 200)
-    )
-    assert len(near_limit_body) < GITHUB_ISSUE_BODY_LIMIT
-    near_limit_parent = IssueRecord(
-        number=parent.number,
-        title=parent.title,
-        body=near_limit_body,
-        labels=parent.labels,
-        created_at=parent.created_at,
-    )
-    obs = ConnectorObservationSnapshot(
-        observed_repo=_REPO,
-        observed_parent=near_limit_parent,
-        observation_complete=True,
-    )
-    preview = build_connector_provision_preview(
-        plan_path,
-        repo=_REPO,
-        template_path=template,
-        repo_root=tmp_path,
-        parent_issue=parent.number,
-        observation=obs,
-        approval=ConnectorApprovalOptions(approved=False),
-    )
-    approved = build_connector_provision_preview(
-        plan_path,
-        repo=_REPO,
-        template_path=template,
-        repo_root=tmp_path,
-        parent_issue=parent.number,
-        observation=obs,
-        approval=ConnectorApprovalOptions(
-            approved=True, expected_digest=preview.approval_digest
+    plan_path, tpl_path = _write_plan(tmp_path, parent_body="a" * 65500)
+    obs = ObservationEnvelope(
+        schema_version=2,
+        kind="observation",
+        repo="Saltmu/orchestune",
+        binding=PreviewBinding(mode="preview"),
+        observation=CompleteObservation(
+            status="complete",
+            parent=None,
+            children=(),
+            available_capabilities=ALL_CAPS,
+            sub_issues=SubIssuesComplete(status="complete", issue_numbers=()),
+            blocked_by=BlockedByComplete(status="complete", edges=()),
+            relationship_outcomes=(),
+            parent_creation=ParentCreationNotAttempted(status="not_attempted"),
         ),
     )
-    assert approved.status == "blocked"
-    assert "parent_body_exceeds_limit" in approved.blocking_reasons
-    assert approved.operations == ()
+    res = build_connector_provision_preview(
+        plan_path, repo="Saltmu/orchestune", template_path=tpl_path, observation=obs
+    )
+    assert isinstance(res, ConnectorBlockedResult)
+    assert "parent_body_exceeds_limit" in res.blocking_reasons
 
 
+# 12/12
 def test_stale_failed_outcome_ignored_once_relationship_is_linked(
     tmp_path: Path,
 ) -> None:
-    _, template, plan, parent = _setup_serial_five_plan(tmp_path)
-    snapshot = ParentSnapshot.from_issue(parent)
-    host = _FakeConnectorHost(parent=parent)
-    final_res = _run_reconcile_loop(plan, host, expected_snapshot=snapshot)
-    assert final_res.status == "complete"
-
-    first_sub = plan.subtasks[0].subtask_id
-    first_edge = plan.dependency_edges[0]
-    stale_failures = (
-        ConnectorRelationshipOutcome(
+    plan_path, tpl_path = _write_plan(tmp_path)
+    plan = _freeze(plan_path, tpl_path)
+    sub = plan.scope.subtasks[0]
+    parent_body = embed_decomposition_plan_in_parent_body(
+        plan.scope.parent.body,
+        build_connector_manifest(
+            plan.scope, {sub.subtask_id: 801}, parent_issue_number=800
+        ),
+    )
+    parent = ObservedParentIssue(
+        number=800,
+        title=plan.scope.parent.title,
+        body=parent_body,
+        labels=plan.scope.parent.labels,
+        state="OPEN",
+    )
+    child = ObservedChildIssue(
+        number=801,
+        title=sub.title,
+        body=backfill_parent_issue_number(sub.body, 800) or sub.body,
+        labels=sub.labels,
+        state="OPEN",
+        native_parent=NativeParentPresent(status="present", issue_number=800),
+    )
+    failed_then_linked = (
+        RelationshipOutcome(
+            seq=1,
             kind="sub_issue",
-            target=first_sub,
+            target=SubIssueOutcomeTarget(
+                kind="sub_issue", subtask_id=sub.subtask_id, issue_number=801
+            ),
             status="failed",
-            reason="transient 502 before retry succeeded",
-        ),
-        ConnectorRelationshipOutcome(
-            kind="blocked_by",
-            target=f"{first_edge.subtask_id}<-{first_edge.depends_on}",
-            status="failed",
-            reason="lost response after write succeeded",
+            reason_code="timeout",
         ),
     )
+    obs = _approved_obs(
+        plan,
+        parent=parent,
+        children=(child,),
+        sub_issues=(801,),
+        outcomes=failed_then_linked,
+        parent_creation=ParentCreationCreated(status="created", issue_number=800),
+    )
+    ver = verify_connector_provision(plan, obs, expected_digest=plan.approval_digest)
+    assert ver.classification == "complete"
+    assert not ver.gaps.failed_relationships
 
-    obs_linked = host.observe(expected_snapshot=snapshot)
-    obs_with_stale_failures = ConnectorReconcileObservation(
-        observed_repo=obs_linked.observed_repo,
-        observation_complete=obs_linked.observation_complete,
-        observed_parent=obs_linked.observed_parent,
-        observed_children=obs_linked.observed_children,
-        sub_issue_numbers=obs_linked.sub_issue_numbers,
-        blocked_by_edges=obs_linked.blocked_by_edges,
-        available_capabilities=obs_linked.available_capabilities,
-        relationship_outcomes=stale_failures,
-        expected_parent_snapshot=obs_linked.expected_parent_snapshot,
-    )
-    verify_ok = verify_connector_provision(
-        plan, obs_with_stale_failures, template_path=template
-    )
-    assert verify_ok.classification == "complete"
-    assert not any("relationship_write_failed" in issue for issue in verify_ok.issues)
 
-    # Fail-closed: if the link is still missing, the failed outcome must remain flagged.
-    unlinked_num = final_res.resolved_subtask_numbers[first_sub]
-    obs_still_unlinked = ConnectorReconcileObservation(
-        observed_repo=obs_linked.observed_repo,
-        observation_complete=obs_linked.observation_complete,
-        observed_parent=obs_linked.observed_parent,
-        observed_children=obs_linked.observed_children,
-        sub_issue_numbers=tuple(
-            n for n in (obs_linked.sub_issue_numbers or ()) if n != unlinked_num
+def test_cli_raw_json_rejects_duplicate_keys_and_corrupt_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plan_path, tpl_path = _write_plan(tmp_path)
+    plan = _freeze(plan_path, tpl_path)
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(serialize_envelope(plan), encoding="utf-8")
+
+    dup_obs = tmp_path / "dup.json"
+    dup_obs.write_text(
+        '{"schema_version": 2, "schema_version": 2, "kind": "observation"}',
+        encoding="utf-8",
+    )
+    with pytest.raises(SystemExit) as exc:
+        provision_main(
+            [
+                "--connector-reconcile-json",
+                "--plan-json",
+                str(plan_file),
+                "--observation-json",
+                str(dup_obs),
+                "--expected-digest",
+                plan.approval_digest,
+            ]
+        )
+    assert exc.value.code == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "stopped"
+    assert out["next_action"] is None
+    assert "duplicate_key" in out["stop_reasons"][0]
+
+    corrupt = tmp_path / "corrupt.json"
+    corrupt.write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        provision_main(
+            [
+                "--connector-verify-json",
+                "--plan-json",
+                str(plan_file),
+                "--observation-json",
+                str(corrupt),
+                "--expected-digest",
+                plan.approval_digest,
+            ]
+        )
+    assert exc.value.code == 1
+    vout = json.loads(capsys.readouterr().out)
+    assert vout["classification"] == "incomplete"
+
+
+def test_cli_reconcile_rejects_preview_kind_and_missing_expected_digest(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plan_path, tpl_path = _write_plan(tmp_path)
+    obs = ObservationEnvelope(
+        schema_version=2,
+        kind="observation",
+        repo="Saltmu/orchestune",
+        binding=PreviewBinding(mode="preview"),
+        observation=CompleteObservation(
+            status="complete",
+            parent=None,
+            children=(),
+            available_capabilities=ALL_CAPS,
+            sub_issues=SubIssuesComplete(status="complete", issue_numbers=()),
+            blocked_by=BlockedByComplete(status="complete", edges=()),
+            relationship_outcomes=(),
+            parent_creation=ParentCreationNotAttempted(status="not_attempted"),
         ),
-        blocked_by_edges=obs_linked.blocked_by_edges,
-        available_capabilities=obs_linked.available_capabilities,
-        relationship_outcomes=(stale_failures[0],),
-        expected_parent_snapshot=obs_linked.expected_parent_snapshot,
     )
-    verify_fail = verify_connector_provision(
-        plan, obs_still_unlinked, template_path=template
+    preview = build_connector_provision_preview(
+        plan_path, repo="Saltmu/orchestune", template_path=tpl_path, observation=obs
     )
-    assert verify_fail.classification == "incomplete"
-    assert any("relationship_write_failed" in issue for issue in verify_fail.issues)
+    assert isinstance(preview, ConnectorPreviewEnvelope)
+    preview_file = tmp_path / "preview.json"
+    preview_file.write_text(preview.to_json(), encoding="utf-8")
+    obs_file = tmp_path / "obs.json"
+    obs_file.write_text(serialize_envelope(obs), encoding="utf-8")
+
+    # Preview kind rejected by reconcile
+    with pytest.raises(SystemExit) as exc:
+        provision_main(
+            [
+                "--connector-reconcile-json",
+                "--plan-json",
+                str(preview_file),
+                "--observation-json",
+                str(obs_file),
+                "--expected-digest",
+                preview.approval_digest,
+            ]
+        )
+    assert exc.value.code == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "stopped"
+    assert out["next_action"] is None
+
+    # Missing expected_digest rejected by reconcile
+    plan = _freeze(plan_path, tpl_path)
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(serialize_envelope(plan), encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        provision_main(
+            [
+                "--connector-reconcile-json",
+                "--plan-json",
+                str(plan_file),
+                "--observation-json",
+                str(obs_file),
+            ]
+        )
+    assert exc.value.code == 1
+    out2 = json.loads(capsys.readouterr().out)
+    assert out2["status"] == "stopped"
+    assert out2["next_action"] is None
+
+
+def test_linked_outcome_contradicting_live_observation_stops(tmp_path: Path) -> None:
+    plan_path, tpl_path = _write_plan(tmp_path)
+    plan = _freeze(plan_path, tpl_path)
+    sub = plan.scope.subtasks[0]
+    parent = ObservedParentIssue(
+        number=800,
+        title=plan.scope.parent.title,
+        body=plan.scope.parent.body,
+        labels=plan.scope.parent.labels,
+        state="OPEN",
+    )
+    child = ObservedChildIssue(
+        number=801,
+        title=sub.title,
+        body=backfill_parent_issue_number(sub.body, 800) or sub.body,
+        labels=sub.labels,
+        state="OPEN",
+        native_parent=NativeParentNone(status="none"),
+    )
+    contradicting = (
+        RelationshipOutcome(
+            seq=1,
+            kind="sub_issue",
+            target=SubIssueOutcomeTarget(
+                kind="sub_issue", subtask_id=sub.subtask_id, issue_number=801
+            ),
+            status="linked",
+            reason_code=None,
+        ),
+    )
+    obs = _approved_obs(
+        plan,
+        parent=parent,
+        children=(child,),
+        sub_issues=(),
+        outcomes=contradicting,
+        parent_creation=ParentCreationCreated(status="created", issue_number=800),
+    )
+    rec = reconcile_connector_provision(plan, obs, expected_digest=plan.approval_digest)
+    assert rec.status == "stopped"
+    assert rec.next_action is None

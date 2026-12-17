@@ -1,4 +1,4 @@
-"""L2 pure connector provisioning plan, preview JSON, and approval digest."""
+"""L2 pure v2 connector provisioning preview, draft, and freeze envelope builder."""
 
 from __future__ import annotations
 
@@ -8,26 +8,27 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from orchestune.dag.models import ISSUE_SOURCE_ADOPTED, DagResult, SubTask
 from orchestune.footprint_paths import normalize_footprint_path
 from orchestune.issue_parsing import (
     PARENT_MARKER,
-    embed_decomposition_plan_in_parent_body,
+    normalize_newlines,
 )
 from orchestune.labels import EPIC_LABEL, StatusLabel
 from orchestune.models import IssueRecord
+from orchestune.provisioning import connector_envelope as _env
+from orchestune.provisioning.connector_validation import (
+    _parse_manifest_blocks,
+    _validate_manifest_schema,
+    preflight_parent_body_fit_v2,
+)
 from orchestune.provisioning.parent import plan_explicit_parent_normalization
 from orchestune.provisioning.plan import (
-    GITHUB_ISSUE_BODY_LIMIT,
     PlanMetadata,
     _parent_body,
     parent_only_subtask_ids,
-)
-from orchestune.provisioning.plan_manifest import (
-    PROJECTED_ISSUE_NUMBER,
-    project_plan_manifest,
 )
 from orchestune.provisioning.rendering import (
     _build_subtask_issue_body,
@@ -36,19 +37,10 @@ from orchestune.provisioning.rendering import (
 )
 from orchestune.provisioning.subtasks import index_sub_issues_by_subtask_id
 
-CONNECTOR_PROVISION_PLAN_SCHEMA_VERSION = 1
-
-REQUIRED_CONNECTOR_CAPABILITIES: tuple[str, ...] = (
-    "issue:read",
-    "issue:write",
-    "label:write",
-)
-OPTIONAL_CONNECTOR_CAPABILITIES: tuple[str, ...] = (
-    "sub_issue:write",
-    "blocked_by:write",
-)
-
+REQUIRED_CONNECTOR_CAPABILITIES: tuple[str, ...] = _env.REQUIRED_CAPABILITIES
+OPTIONAL_CONNECTOR_CAPABILITIES: tuple[str, ...] = _env.OPTIONAL_CAPABILITIES
 _REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_MANIFEST_FORMAT = "manifest-v1"
 
 
 class ConnectorProvisionError(ValueError):
@@ -60,172 +52,145 @@ class ConnectorProvisionError(ValueError):
 
 
 @dataclass(frozen=True)
-class ConnectorObservationSnapshot:
-    """Read-only observations supplied to offline connector planning."""
+class ConnectorPlanInputs:
+    """Validated local plan inputs shared by preview, draft, and freeze builders."""
 
-    observed_repo: str | None = None
-    observed_parent: IssueRecord | None = None
-    observed_children: tuple[IssueRecord, ...] = ()
-    observation_complete: bool = True
-    available_capabilities: tuple[str, ...] | None = None
+    subtasks: Sequence[SubTask]
+    metadata: PlanMetadata
+    dag: DagResult
+    template: str
+    repo_root: Path
+    validated_parent: int | None = None
     raw_frontmatter: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
 class ConnectorApprovalOptions:
-    """Approval state and expected digest for fail-closed operation generation."""
+    """Approval state and independently retained expected digest for freeze."""
 
     approved: bool = False
     expected_digest: str | None = None
 
 
 @dataclass(frozen=True)
-class ConnectorPlannedParent:
-    source: str
-    issue_number: int | None
-    title: str
-    body: str
-    labels: tuple[str, ...]
-    operation: str
-    needs_title_update: bool = False
-    needs_body_update: bool = False
-    needs_epic_label: bool = False
+class ConnectorDraftPreview:
+    """Offline preview without approval_digest or executable actions."""
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "source": self.source,
-            "issue_number": self.issue_number,
-            "title": self.title,
-            "body": self.body,
-            "labels": list(self.labels),
-            "operation": self.operation,
-            "needs_title_update": self.needs_title_update,
-            "needs_body_update": self.needs_body_update,
-            "needs_epic_label": self.needs_epic_label,
-        }
-
-
-@dataclass(frozen=True)
-class ConnectorPlannedSubtask:
-    subtask_id: str
-    issue_number: int | None
-    title: str
-    body: str
-    footprint: tuple[str, ...]
-    symbols: tuple[str, ...]
-    labels: tuple[str, ...]
-    depends_on: tuple[str, ...]
-    priority: str
-    risk: bool
-    operation: str
-    has_existing_issue: bool = False
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "subtask_id": self.subtask_id,
-            "issue_number": self.issue_number,
-            "title": self.title,
-            "body": self.body,
-            "footprint": list(self.footprint),
-            "symbols": list(self.symbols),
-            "labels": list(self.labels),
-            "depends_on": list(self.depends_on),
-            "priority": self.priority,
-            "risk": self.risk,
-            "operation": self.operation,
-            "has_existing_issue": self.has_existing_issue,
-        }
-
-
-@dataclass(frozen=True)
-class ConnectorDependencyEdge:
-    subtask_id: str
-    depends_on: str
-    subtask_issue_number: int | None
-    dependency_issue_number: int | None
-    operation: str = "link_blocked_by"
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "subtask_id": self.subtask_id,
-            "depends_on": self.depends_on,
-            "subtask_issue_number": self.subtask_issue_number,
-            "dependency_issue_number": self.dependency_issue_number,
-            "operation": self.operation,
-        }
-
-
-@dataclass(frozen=True)
-class ConnectorProvisionOperation:
-    kind: str
-    target: str
-    depends_on: tuple[str, ...] = ()
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "kind": self.kind,
-            "target": self.target,
-            "depends_on": list(self.depends_on),
-        }
-
-
-@dataclass(frozen=True)
-class ConnectorProvisionPlan:
-    schema_version: int
     repo: str
-    approved: bool
-    status: str
-    approval_digest: str
-    parent: ConnectorPlannedParent
-    subtasks: tuple[ConnectorPlannedSubtask, ...]
-    dependency_edges: tuple[ConnectorDependencyEdge, ...]
-    operations: tuple[ConnectorProvisionOperation, ...]
-    missing_capabilities: tuple[str, ...]
+    parent: dict[str, Any]
+    subtasks: tuple[dict[str, Any], ...]
+    dependency_edges: tuple[dict[str, str], ...]
     blocking_reasons: tuple[str, ...]
-    has_existing_generation: bool
-    existing_subtask_ids: tuple[str, ...]
-    parent_only_subtask_ids: tuple[str, ...]
+    schema_version: Literal[2] = 2
+    kind: Literal["draft_preview"] = "draft_preview"
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": self.schema_version,
+            "kind": self.kind,
             "repo": self.repo,
-            "approved": self.approved,
-            "status": self.status,
-            "approval_digest": self.approval_digest,
-            "parent": self.parent.to_dict(),
-            "subtasks": [item.to_dict() for item in self.subtasks],
-            "dependency_edges": [edge.to_dict() for edge in self.dependency_edges],
-            "operations": [op.to_dict() for op in self.operations],
-            "missing_capabilities": list(self.missing_capabilities),
+            "parent": self.parent,
+            "subtasks": list(self.subtasks),
+            "dependency_edges": list(self.dependency_edges),
             "blocking_reasons": list(self.blocking_reasons),
-            "has_existing_generation": self.has_existing_generation,
-            "existing_subtask_ids": list(self.existing_subtask_ids),
-            "parent_only_subtask_ids": list(self.parent_only_subtask_ids),
         }
 
     def to_json(self, *, indent: int | None = 2) -> str:
         return json.dumps(self.to_dict(), ensure_ascii=False, indent=indent)
 
 
+@dataclass(frozen=True)
+class ConnectorPreviewEnvelope:
+    """Approvable v2 preview distinct from approved_plan (cannot run directly)."""
+
+    approval_digest: str
+    scope: _env.ApprovedPlanScope
+    schema_version: Literal[2] = 2
+    kind: Literal["preview"] = "preview"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "kind": self.kind,
+            "approval_digest": self.approval_digest,
+            "scope": _env.serialize_envelope_to_dict(self.scope)
+            if hasattr(_env, "serialize_envelope_to_dict")
+            else _env.ApprovedPlanEnvelope(
+                schema_version=2,
+                kind="approved_plan",
+                approval_digest=self.approval_digest,
+                scope=self.scope,
+            ).to_dict()["scope"],
+        }
+
+    def to_json(self, *, indent: int | None = 2) -> str:
+        return json.dumps(self.to_dict(), ensure_ascii=False, indent=indent)
+
+
+@dataclass(frozen=True)
+class ConnectorBlockedResult:
+    """Fail-closed result when preview or freeze cannot emit a valid envelope."""
+
+    repo: str
+    blocking_reasons: tuple[str, ...]
+    schema_version: Literal[2] = 2
+    kind: Literal["blocked"] = "blocked"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "kind": self.kind,
+            "repo": self.repo,
+            "blocking_reasons": list(self.blocking_reasons),
+        }
+
+    def to_json(self, *, indent: int | None = 2) -> str:
+        return json.dumps(self.to_dict(), ensure_ascii=False, indent=indent)
+
+
+ConnectorPreviewResult = (
+    ConnectorDraftPreview
+    | ConnectorPreviewEnvelope
+    | _env.ApprovedPlanEnvelope
+    | ConnectorBlockedResult
+)
+
+
 def _validate_repo_slug(repo: str) -> str:
-    cleaned = repo.strip()
-    if not _REPO_SLUG_RE.fullmatch(cleaned):
+    slug = repo.strip()
+    if not _REPO_SLUG_RE.match(slug):
         raise ConnectorProvisionError(
-            f"target repo must be in 'owner/repo' format, got {repo!r}",
+            f"invalid repository slug (expected OWNER/REPO): {repo!r}",
             code="invalid_repo",
         )
-    return cleaned
+    return slug
 
 
 def _reject_adopted_children(subtasks: Sequence[SubTask]) -> None:
     adopted = [s.id for s in subtasks if s.issue_source == ISSUE_SOURCE_ADOPTED]
     if adopted:
-        names = ", ".join(adopted)
         raise ConnectorProvisionError(
-            f"connector provisioning does not support adopted child subtask(s): {names}",
-            code="adopted_child_not_supported",
+            "connector provisioning does not support adopted subtasks: "
+            f"{', '.join(adopted)}",
+            code="adopted_child_unsupported",
         )
+
+
+def _template_sha256(template: str) -> str:
+    return hashlib.sha256(normalize_newlines(template).encode("utf-8")).hexdigest()
+
+
+def _to_issue_record(
+    item: _env.ObservedParentIssue | _env.ObservedChildIssue,
+) -> IssueRecord:
+    return IssueRecord(
+        number=item.number,
+        title=item.title,
+        body=item.body,
+        labels=item.labels,
+        state=item.state,
+        created_at="",
+    )
 
 
 def _labels_with_epic(labels: Sequence[str], needs_epic_label: bool) -> tuple[str, ...]:
@@ -236,13 +201,34 @@ def _labels_with_epic(labels: Sequence[str], needs_epic_label: bool) -> tuple[st
     )
 
 
+def _placeholder_parent(
+    metadata: PlanMetadata,
+    *,
+    source: str,
+    issue_number: int | None,
+    operation: str,
+    needs_epic_label: bool = False,
+) -> _env.PlanParentScope:
+    return _env.PlanParentScope(
+        source=source,
+        issue_number=issue_number,
+        operation=operation,
+        title=f"[EPIC] {metadata.title}",
+        body=_parent_body(metadata.title, metadata.description, None),
+        labels=(EPIC_LABEL,),
+        needs_title_update=False,
+        needs_body_update=False,
+        needs_epic_label=needs_epic_label,
+    )
+
+
 def _plan_adopted_parent(
     metadata: PlanMetadata,
     parent_num: int | None,
     observed_parent: IssueRecord | None,
     *,
     explicit: bool,
-) -> tuple[ConnectorPlannedParent, list[str]]:
+) -> tuple[_env.PlanParentScope, list[str]]:
     if observed_parent is None:
         return _placeholder_parent(
             metadata, source="adopted", issue_number=parent_num, operation="normalize"
@@ -256,90 +242,68 @@ def _plan_adopted_parent(
         return _placeholder_parent(
             metadata, source="adopted", issue_number=parent_num, operation="reuse"
         ), ["adopted_parent_not_epic"]
-    return ConnectorPlannedParent(
+    return _env.PlanParentScope(
         source="adopted",
         issue_number=norm.issue_number,
+        operation="normalize" if norm.requires_mutation else "reuse",
         title=norm.planned_title,
         body=norm.planned_body,
         labels=_labels_with_epic(norm.labels, norm.needs_epic_label),
-        operation="normalize" if norm.requires_mutation else "reuse",
         needs_title_update=norm.needs_title_update,
         needs_body_update=norm.needs_body_update,
         needs_epic_label=norm.needs_epic_label,
     ), []
 
 
-def _placeholder_parent(
-    metadata: PlanMetadata,
-    *,
-    source: str,
-    issue_number: int | None,
-    operation: str,
-    needs_epic_label: bool = False,
-) -> ConnectorPlannedParent:
-    return ConnectorPlannedParent(
-        source=source,
-        issue_number=issue_number,
-        title=f"[EPIC] {metadata.title}",
-        body=_parent_body(metadata.title, metadata.description, None),
-        labels=(EPIC_LABEL,),
-        operation=operation,
-        needs_epic_label=needs_epic_label,
-    )
-
-
-def _derived_parent_placeholder(
-    metadata: PlanMetadata, num: int | None, op: str, *, needs_label: bool = False
-) -> ConnectorPlannedParent:
-    return _placeholder_parent(
-        metadata,
-        source="derived",
-        issue_number=num,
-        operation=op,
-        needs_epic_label=needs_label,
-    )
-
-
 def _plan_derived_parent(
     metadata: PlanMetadata, observed_parent: IssueRecord | None
-) -> tuple[ConnectorPlannedParent, list[str]]:
+) -> tuple[_env.PlanParentScope, list[str]]:
     persisted = metadata.parent_issue_number
     if observed_parent is None:
         if persisted is not None:
-            return _derived_parent_placeholder(metadata, persisted, "reuse"), [
-                "observation_incomplete:parent"
-            ]
-        return _derived_parent_placeholder(
-            metadata, None, "create", needs_label=True
+            return _placeholder_parent(
+                metadata, source="derived", issue_number=persisted, operation="reuse"
+            ), ["observation_incomplete:parent"]
+        return _placeholder_parent(
+            metadata,
+            source="derived",
+            issue_number=None,
+            operation="create",
+            needs_epic_label=True,
         ), []
     if persisted is not None and observed_parent.number != persisted:
-        return _derived_parent_placeholder(metadata, persisted, "reuse"), [
-            "parent_mismatch"
-        ]
+        return _placeholder_parent(
+            metadata, source="derived", issue_number=persisted, operation="reuse"
+        ), ["parent_mismatch"]
     if (
         observed_parent.title != f"[EPIC] {metadata.title}"
         or PARENT_MARKER not in observed_parent.body
     ):
-        return _derived_parent_placeholder(metadata, observed_parent.number, "reuse"), [
-            "parent_identity_mismatch"
-        ]
+        return _placeholder_parent(
+            metadata,
+            source="derived",
+            issue_number=observed_parent.number,
+            operation="reuse",
+        ), ["parent_identity_mismatch"]
     needs_label = EPIC_LABEL not in observed_parent.labels
-    return ConnectorPlannedParent(
+    return _env.PlanParentScope(
         source="derived",
         issue_number=observed_parent.number,
+        operation="reuse",
         title=observed_parent.title,
         body=observed_parent.body,
         labels=_labels_with_epic(observed_parent.labels, needs_label),
-        operation="reuse",
+        needs_title_update=False,
+        needs_body_update=False,
         needs_epic_label=needs_label,
     ), []
 
 
-def _plan_parent(
+def _plan_parent_v2(
     metadata: PlanMetadata,
     validated_parent: int | None,
     observed_parent: IssueRecord | None,
-) -> tuple[ConnectorPlannedParent, list[str]]:
+) -> tuple[_env.PlanParentScope, list[str]]:
     if validated_parent is not None or metadata.parent_issue_source == "adopted":
         parent_num = (
             validated_parent
@@ -352,43 +316,34 @@ def _plan_parent(
     return _plan_derived_parent(metadata, observed_parent)
 
 
-def _build_planned_subtask(
+def _build_subtask_scope(
     task: SubTask,
+    *,
     issue_num: int | None,
     has_existing: bool,
     template: str,
     repo_root: Path,
     parent_issue_number: int | None,
-    *,
-    dependencies_done: bool = False,
-) -> ConnectorPlannedSubtask:
-    return ConnectorPlannedSubtask(
+    dependencies_done: bool,
+) -> _env.PlanSubtaskScope:
+    return _env.PlanSubtaskScope(
         subtask_id=task.id,
         issue_number=issue_num,
+        description=task.description,
         title=_issue_title(task),
         body=_build_subtask_issue_body(task, template, repo_root, parent_issue_number),
         footprint=tuple(normalize_footprint_path(p) for p in task.footprint),
         symbols=tuple(task.symbols),
         labels=_derive_labels(task, dependencies_done=dependencies_done),
-        depends_on=tuple(task.depends_on),
         priority=task.priority,
         risk=bool(task.risk),
+        depends_on=tuple(task.depends_on),
         operation="reuse" if has_existing else "create",
         has_existing_issue=has_existing,
     )
 
 
-def _verify_persisted_child(task: SubTask, existing: IssueRecord | None) -> str | None:
-    if task.issue_number is None:
-        return None
-    if existing is None:
-        return f"observation_incomplete:subtask:{task.id}"
-    if existing.number != task.issue_number:
-        return f"subtask_mismatch:{task.id}"
-    return None
-
-
-def _plan_subtasks_and_edges(
+def _plan_subtasks_v2(
     subtasks: Sequence[SubTask],
     dag: DagResult,
     template: str,
@@ -396,305 +351,318 @@ def _plan_subtasks_and_edges(
     parent_issue_number: int | None,
     existing_index: Mapping[str, IssueRecord],
 ) -> tuple[
-    tuple[ConnectorPlannedSubtask, ...],
-    tuple[ConnectorDependencyEdge, ...],
-    tuple[str, ...],
+    tuple[_env.PlanSubtaskScope, ...],
+    tuple[_env.PlanDependencyEdgeScope, ...],
+    tuple[_env.ExistingChildIdentity, ...],
     list[str],
 ]:
-    by_id = {subtask.id: subtask for subtask in subtasks}
-    planned_subtasks: list[ConnectorPlannedSubtask] = []
+    by_id = {s.id: s for s in subtasks}
+    planned: list[_env.PlanSubtaskScope] = []
     issue_nums: dict[str, int | None] = {}
-    existing_ids: list[str] = []
-    subtask_reasons: list[str] = []
+    existing_children: list[_env.ExistingChildIdentity] = []
+    reasons: list[str] = []
     deps_done: dict[str, bool] = {}
 
-    for subtask_id in dag.topological_order:
-        task = by_id[subtask_id]
-        existing = existing_index.get(subtask_id)
-        if reason := _verify_persisted_child(task, existing):
-            subtask_reasons.append(reason)
+    for sid in dag.topological_order:
+        task = by_id[sid]
+        existing = existing_index.get(sid)
+        if task.issue_number is not None and existing is None:
+            reasons.append(f"observation_incomplete:subtask:{sid}")
+        elif (
+            task.issue_number is not None
+            and existing is not None
+            and existing.number != task.issue_number
+        ):
+            reasons.append(f"subtask_mismatch:{sid}")
         has_existing = task.issue_number is not None or existing is not None
         issue_num = existing.number if existing is not None else task.issue_number
-        if has_existing:
-            existing_ids.append(subtask_id)
-        issue_nums[subtask_id] = issue_num
+        if existing is not None:
+            existing_children.append(_env.ExistingChildIdentity(sid, existing.number))
+        issue_nums[sid] = issue_num
         all_deps_done = all(deps_done.get(dep, False) for dep in task.depends_on)
-        deps_done[subtask_id] = (
-            existing is not None and StatusLabel.DONE in existing.labels
-        )
-        planned_subtasks.append(
-            _build_planned_subtask(
+        deps_done[sid] = existing is not None and StatusLabel.DONE in existing.labels
+        planned.append(
+            _build_subtask_scope(
                 task,
-                issue_num,
-                has_existing,
-                template,
-                repo_root,
-                parent_issue_number,
+                issue_num=issue_num,
+                has_existing=has_existing,
+                template=template,
+                repo_root=repo_root,
+                parent_issue_number=parent_issue_number,
                 dependencies_done=all_deps_done,
             )
         )
-
-    return (
-        tuple(planned_subtasks),
-        _build_dependency_edges(planned_subtasks, issue_nums),
-        tuple(existing_ids),
-        subtask_reasons,
-    )
+    edges = _build_dependency_edges(planned, issue_nums)
+    return tuple(planned), edges, tuple(existing_children), reasons
 
 
 def _build_dependency_edges(
-    planned_subtasks: Sequence[ConnectorPlannedSubtask],
-    issue_nums: Mapping[str, int | None],
-) -> tuple[ConnectorDependencyEdge, ...]:
+    planned: Sequence[_env.PlanSubtaskScope], issue_nums: Mapping[str, int | None]
+) -> tuple[_env.PlanDependencyEdgeScope, ...]:
     return tuple(
-        ConnectorDependencyEdge(
+        _env.PlanDependencyEdgeScope(
             subtask_id=item.subtask_id,
             depends_on=dep,
             subtask_issue_number=item.issue_number,
             dependency_issue_number=issue_nums.get(dep),
         )
-        for item in planned_subtasks
+        for item in planned
         for dep in item.depends_on
     )
 
 
-def _compute_capability_gaps(
-    available_capabilities: Sequence[str] | None,
-) -> tuple[tuple[str, ...], list[str]]:
-    if available_capabilities is None:
-        return (), []
-    available = set(available_capabilities)
-    missing_req = tuple(
-        cap for cap in REQUIRED_CONNECTOR_CAPABILITIES if cap not in available
-    )
-    missing_opt = tuple(
-        cap for cap in OPTIONAL_CONNECTOR_CAPABILITIES if cap not in available
-    )
-    reasons = ["missing_capabilities"] if missing_req else []
-    return missing_req + missing_opt, reasons
-
-
-def _build_operations(
-    parent: ConnectorPlannedParent,
-    subtasks: Sequence[ConnectorPlannedSubtask],
-    edges: Sequence[ConnectorDependencyEdge],
-) -> tuple[ConnectorProvisionOperation, ...]:
-    ops: list[ConnectorProvisionOperation] = []
-    if parent.operation == "create":
-        ops.append(ConnectorProvisionOperation("create_parent", "parent"))
-    elif parent.operation == "normalize":
-        ops.append(ConnectorProvisionOperation("normalize_parent", "parent"))
-    if parent.needs_epic_label:
-        ops.append(ConnectorProvisionOperation("add_parent_label", "parent"))
-
-    for item in subtasks:
-        kind = "reuse_subtask" if item.operation == "reuse" else "create_subtask"
-        ops.append(ConnectorProvisionOperation(kind, item.subtask_id, item.depends_on))
-        ops.append(
-            ConnectorProvisionOperation("link_sub_issue", item.subtask_id, ("parent",))
-        )
-
-    for edge in edges:
-        ops.append(
-            ConnectorProvisionOperation(
-                "link_blocked_by", edge.subtask_id, (edge.depends_on,)
-            )
-        )
-    ops.append(ConnectorProvisionOperation("sync_parent_plan", "parent"))
-    return tuple(ops)
-
-
-def compute_connector_approval_digest(
+def _assemble_scope(
     *,
     repo: str,
-    parent: ConnectorPlannedParent,
-    subtasks: Sequence[ConnectorPlannedSubtask],
-    dependency_edges: Sequence[ConnectorDependencyEdge],
-) -> str:
-    """Compute a deterministic SHA-256 approval digest bound to repo, parent, and plan."""
-    payload = {
-        "schema_version": CONNECTOR_PROVISION_PLAN_SCHEMA_VERSION,
-        "repo": repo,
-        "parent": parent.to_dict(),
-        "subtasks": [
-            item.to_dict() for item in sorted(subtasks, key=lambda s: s.subtask_id)
-        ],
-        "dependency_edges": [
-            edge.to_dict()
-            for edge in sorted(
-                dependency_edges, key=lambda e: (e.subtask_id, e.depends_on)
-            )
-        ],
-    }
-    encoded = json.dumps(
-        payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
-
-
-def _collect_blocking_reasons(
-    *,
-    approved: bool,
-    target_repo: str,
-    observed_repo: str | None,
-    observation_complete: bool,
-    parent_reasons: Sequence[str],
-    capability_reasons: Sequence[str],
-    parent_only_ids: Sequence[str],
-    expected_digest: str | None,
-    approval_digest: str,
-) -> tuple[str, ...]:
-    reasons: list[str] = []
-    if not approved:
-        reasons.append("approval_required")
-    if observed_repo is not None and observed_repo.strip() != target_repo:
-        reasons.append("repo_mismatch")
-    if not observation_complete:
-        reasons.append("observation_incomplete")
-    reasons.extend(parent_reasons)
-    reasons.extend(capability_reasons)
-    if parent_only_ids:
-        reasons.append("parent_only_subtasks")
-    if expected_digest is not None and expected_digest != approval_digest:
-        reasons.append("approval_digest_mismatch")
-    return tuple(dict.fromkeys(reasons))
-
-
-def _detect_parent_only_subtasks(
-    obs: ConnectorObservationSnapshot,
-) -> tuple[str, ...]:
-    if obs.observed_parent is None or obs.raw_frontmatter is None:
-        return ()
-    return parent_only_subtask_ids(obs.observed_parent.body, obs.raw_frontmatter)
-
-
-def _finalize_connector_plan(
-    target_repo: str,
-    parent: ConnectorPlannedParent,
-    planned_subtasks: tuple[ConnectorPlannedSubtask, ...],
-    edges: tuple[ConnectorDependencyEdge, ...],
-    existing_ids: tuple[str, ...],
-    parent_reasons: Sequence[str],
-    obs: ConnectorObservationSnapshot,
-    appr: ConnectorApprovalOptions,
-) -> ConnectorProvisionPlan:
-    parent_only_ids = _detect_parent_only_subtasks(obs)
-    missing_caps, cap_reasons = _compute_capability_gaps(obs.available_capabilities)
-    digest = compute_connector_approval_digest(
-        repo=target_repo,
+    inputs: ConnectorPlanInputs,
+    parent: _env.PlanParentScope,
+    planned: tuple[_env.PlanSubtaskScope, ...],
+    edges: tuple[_env.PlanDependencyEdgeScope, ...],
+    parent_snapshot: _env.ParentSnapshot,
+    existing_children: tuple[_env.ExistingChildIdentity, ...],
+    available_capabilities: tuple[str, ...],
+) -> _env.ApprovedPlanScope:
+    return _env.ApprovedPlanScope(
+        repo=repo,
         parent=parent,
-        subtasks=planned_subtasks,
+        subtasks=planned,
         dependency_edges=edges,
-    )
-    reasons = _collect_blocking_reasons(
-        approved=appr.approved,
-        target_repo=target_repo,
-        observed_repo=obs.observed_repo,
-        observation_complete=obs.observation_complete,
-        parent_reasons=parent_reasons,
-        capability_reasons=cap_reasons,
-        parent_only_ids=parent_only_ids,
-        expected_digest=appr.expected_digest,
-        approval_digest=digest,
-    )
-    ops = () if reasons else _build_operations(parent, planned_subtasks, edges)
-    return ConnectorProvisionPlan(
-        schema_version=CONNECTOR_PROVISION_PLAN_SCHEMA_VERSION,
-        repo=target_repo,
-        approved=appr.approved,
-        status="blocked" if reasons else "ready",
-        approval_digest=digest,
-        parent=parent,
-        subtasks=planned_subtasks,
-        dependency_edges=edges,
-        operations=ops,
-        missing_capabilities=missing_caps,
-        blocking_reasons=reasons,
-        has_existing_generation=bool(
-            existing_ids or parent_only_ids or parent.operation == "reuse"
+        manifest_inputs=_env.ManifestInputsScope(
+            plan_format=_MANIFEST_FORMAT,
+            title=inputs.metadata.title or parent.title.removeprefix("[EPIC] ").strip(),
+            parent_issue_source=parent.source,
+            parent_issue_number=parent.issue_number,
         ),
-        existing_subtask_ids=existing_ids,
-        parent_only_subtask_ids=parent_only_ids,
+        template_sha256=_template_sha256(inputs.template),
+        capabilities=_env.CapabilityContract(
+            REQUIRED_CONNECTOR_CAPABILITIES, OPTIONAL_CONNECTOR_CAPABILITIES
+        ),
+        parent_snapshot=parent_snapshot,
+        existing_children=existing_children,
+        capability_observation=_env.CapabilityObservation(available_capabilities),
+    )
+
+
+def _parent_snapshot(parent: _env.ObservedParentIssue | None) -> _env.ParentSnapshot:
+    if parent is None:
+        return _env.ParentSnapshotAbsent(kind="absent")
+    return _env.ParentSnapshotPresent(
+        kind="present",
+        number=parent.number,
+        title=parent.title,
+        body=parent.body,
+        labels=parent.labels,
+        state=parent.state,
+    )
+
+
+def _build_draft_preview(
+    repo: str, inputs: ConnectorPlanInputs
+) -> ConnectorPreviewResult:
+    parent, _ = _plan_parent_v2(inputs.metadata, inputs.validated_parent, None)
+    planned, edges, _, _ = _plan_subtasks_v2(
+        inputs.subtasks,
+        inputs.dag,
+        inputs.template,
+        inputs.repo_root,
+        parent.issue_number,
+        {},
+    )
+    tmp_scope = _assemble_scope(
+        repo=repo,
+        inputs=inputs,
+        parent=parent,
+        planned=planned,
+        edges=edges,
+        parent_snapshot=_env.ParentSnapshotAbsent(kind="absent"),
+        existing_children=(),
+        available_capabilities=(),
+    )
+    reasons = [issue.code for issue in preflight_parent_body_fit_v2(tmp_scope)]
+    reasons.append("observation_required")
+    return ConnectorDraftPreview(
+        repo=repo,
+        parent={
+            "source": parent.source,
+            "issue_number": parent.issue_number,
+            "operation": parent.operation,
+            "title": parent.title,
+        },
+        subtasks=tuple(
+            {
+                "subtask_id": s.subtask_id,
+                "description": s.description,
+                "title": s.title,
+                "depends_on": list(s.depends_on),
+                "priority": s.priority,
+                "risk": s.risk,
+            }
+            for s in planned
+        ),
+        dependency_edges=tuple(
+            {"subtask_id": e.subtask_id, "depends_on": e.depends_on} for e in edges
+        ),
+        blocking_reasons=tuple(dict.fromkeys(reasons)),
+    )
+
+
+def _check_parent_manifest_and_only(
+    parent_rec: IssueRecord | None,
+    raw_frontmatter: dict[str, Any] | None,
+) -> list[str]:
+    if parent_rec is None:
+        return []
+    reasons: list[str] = []
+    if parent_rec.state != "OPEN":
+        reasons.append("parent_closed")
+    parsed, m_errs = _parse_manifest_blocks(
+        parent_rec.body, "$.observation.parent.body"
+    )
+    if m_errs:
+        reasons.extend(err.code for err in m_errs)
+    elif parsed is not None:
+        reasons.extend(
+            err.code
+            for err in _validate_manifest_schema(parsed, "$.observation.parent.body")
+        )
+    if raw_frontmatter is not None:
+        for sid in parent_only_subtask_ids(parent_rec.body, raw_frontmatter):
+            reasons.append(f"parent_only_subtask:{sid}")
+    return reasons
+
+
+def _check_observation_preconditions(
+    target_repo: str,
+    observation: _env.ObservationEnvelope,
+    appr: ConnectorApprovalOptions,
+) -> tuple[_env.CompleteObservation | None, list[str]]:
+    reasons: list[str] = []
+    if observation.repo != target_repo:
+        reasons.append("repo_mismatch")
+    if not isinstance(observation.observation, _env.CompleteObservation):
+        obs = observation.observation
+        reasons.append(f"observation_{obs.status}:{obs.reason_code}")
+        return None, reasons
+    if not appr.approved and not isinstance(observation.binding, _env.PreviewBinding):
+        reasons.append("observation_binding_mismatch")
+    missing_req = [
+        c
+        for c in REQUIRED_CONNECTOR_CAPABILITIES
+        if c not in observation.observation.available_capabilities
+    ]
+    if missing_req:
+        reasons.extend(f"missing_capability:{c}" for c in missing_req)
+    return observation.observation, reasons
+
+
+def _finalize_observed_preview(
+    target_repo: str,
+    scope: _env.ApprovedPlanScope,
+    observation: _env.ObservationEnvelope,
+    reasons: list[str],
+    appr: ConnectorApprovalOptions,
+) -> ConnectorPreviewResult:
+    deduped = tuple(dict.fromkeys(reasons))
+    if deduped:
+        return ConnectorBlockedResult(repo=target_repo, blocking_reasons=deduped)
+    digest = _env.compute_approval_digest(scope)
+    if not appr.approved:
+        return ConnectorPreviewEnvelope(approval_digest=digest, scope=scope)
+    if appr.expected_digest is None:
+        return ConnectorBlockedResult(
+            repo=target_repo, blocking_reasons=("expected_digest_required",)
+        )
+    if appr.expected_digest != digest:
+        return ConnectorBlockedResult(
+            repo=target_repo, blocking_reasons=("approval_digest_mismatch",)
+        )
+    if (
+        isinstance(observation.binding, _env.ApprovedBinding)
+        and observation.binding.approval_digest != digest
+    ):
+        return ConnectorBlockedResult(
+            repo=target_repo, blocking_reasons=("observation_binding_mismatch",)
+        )
+    return _env.ApprovedPlanEnvelope(
+        schema_version=2,
+        kind="approved_plan",
+        approval_digest=digest,
+        scope=scope,
     )
 
 
 def build_connector_provision_plan(
     *,
     repo: str,
-    subtasks: Sequence[SubTask],
-    metadata: PlanMetadata,
-    dag: DagResult,
-    template: str,
-    repo_root: Path,
-    validated_parent: int | None = None,
-    observation: ConnectorObservationSnapshot | None = None,
+    inputs: ConnectorPlanInputs,
+    observation: _env.ObservationEnvelope | None = None,
     approval: ConnectorApprovalOptions | None = None,
-) -> ConnectorProvisionPlan:
-    """Build a pure, fail-closed connector provisioning plan and approval digest."""
-    obs = observation or ConnectorObservationSnapshot()
+) -> ConnectorPreviewResult:
+    """Build a v2 draft preview, approvable preview, or frozen ApprovedPlanEnvelope."""
     appr = approval or ConnectorApprovalOptions()
     target_repo = _validate_repo_slug(repo)
-    _reject_adopted_children(subtasks)
-    parent, parent_reasons = _plan_parent(
-        metadata, validated_parent, obs.observed_parent
+    _reject_adopted_children(inputs.subtasks)
+    if observation is None:
+        if appr.approved or appr.expected_digest is not None:
+            return ConnectorBlockedResult(
+                repo=target_repo, blocking_reasons=("observation_required",)
+            )
+        return _build_draft_preview(target_repo, inputs)
+    comp, obs_reasons = _check_observation_preconditions(target_repo, observation, appr)
+    if comp is None:
+        return ConnectorBlockedResult(
+            repo=target_repo, blocking_reasons=tuple(dict.fromkeys(obs_reasons))
+        )
+    return _build_observed_preview(
+        target_repo=target_repo,
+        inputs=inputs,
+        comp=comp,
+        observation=observation,
+        obs_reasons=obs_reasons,
+        appr=appr,
     )
-    existing_index = index_sub_issues_by_subtask_id(obs.observed_children)
-    planned_subtasks, edges, existing_ids, subtask_reasons = _plan_subtasks_and_edges(
-        subtasks, dag, template, repo_root, parent.issue_number, existing_index
+
+
+def _build_observed_preview(
+    *,
+    target_repo: str,
+    inputs: ConnectorPlanInputs,
+    comp: _env.CompleteObservation,
+    observation: _env.ObservationEnvelope,
+    obs_reasons: list[str],
+    appr: ConnectorApprovalOptions,
+) -> ConnectorPreviewResult:
+    parent_rec = _to_issue_record(comp.parent) if comp.parent is not None else None
+    child_recs = tuple(_to_issue_record(c) for c in comp.children)
+    parent, p_reasons = _plan_parent_v2(
+        inputs.metadata, inputs.validated_parent, parent_rec
     )
-    fit_reasons = _preflight_parent_body_fit(parent, planned_subtasks, metadata)
-    return _finalize_connector_plan(
-        target_repo,
-        parent,
-        planned_subtasks,
-        edges,
-        existing_ids,
-        [*parent_reasons, *subtask_reasons, *fit_reasons],
-        obs,
-        appr,
+    existing_index = index_sub_issues_by_subtask_id(child_recs)
+    planned, edges, existing_children, s_reasons = _plan_subtasks_v2(
+        inputs.subtasks,
+        inputs.dag,
+        inputs.template,
+        inputs.repo_root,
+        parent.issue_number,
+        existing_index,
     )
-
-
-def _subtask_desc_for_manifest(sub: ConnectorPlannedSubtask) -> str:
-    exact_re = re.compile(rf"^\[[A-Z]+\]\s+{re.escape(sub.subtask_id)}:\s*")
-    if exact_re.match(sub.title):
-        return exact_re.sub("", sub.title, count=1).strip()
-    return re.sub(r"^\[[A-Z]+\]\s+[^:]+:\s*", "", sub.title, count=1).strip()
-
-
-def _preflight_parent_body_fit(
-    parent: ConnectorPlannedParent,
-    planned_subtasks: Sequence[ConnectorPlannedSubtask],
-    metadata: PlanMetadata,
-) -> list[str]:
-    if parent.operation == "create" and len(parent.body) > GITHUB_ISSUE_BODY_LIMIT:
-        return ["parent_body_exceeds_limit"]
-    raw: dict[str, Any] = {
-        "title": metadata.title or parent.title.removeprefix("[EPIC] ").strip(),
-        "parent_issue_number": (
-            parent.issue_number
-            if parent.issue_number is not None
-            else PROJECTED_ISSUE_NUMBER
-        ),
-        "parent_issue_source": parent.source,
-        "subtasks": [
-            {
-                "id": sub.subtask_id,
-                "description": _subtask_desc_for_manifest(sub),
-                "depends_on": list(sub.depends_on),
-                "priority": sub.priority,
-                "risk": sub.risk,
-                "issue_number": (
-                    sub.issue_number
-                    if sub.issue_number is not None
-                    else PROJECTED_ISSUE_NUMBER
-                ),
-            }
-            for sub in planned_subtasks
-        ],
-    }
-    manifest = project_plan_manifest(raw)
-    projected_body = embed_decomposition_plan_in_parent_body(parent.body, manifest)
-    if len(projected_body) > GITHUB_ISSUE_BODY_LIMIT:
-        return ["parent_body_exceeds_limit"]
-    return []
+    scope = _assemble_scope(
+        repo=target_repo,
+        inputs=inputs,
+        parent=parent,
+        planned=planned,
+        edges=edges,
+        parent_snapshot=_parent_snapshot(comp.parent),
+        existing_children=existing_children,
+        available_capabilities=comp.available_capabilities,
+    )
+    all_reasons = [
+        *obs_reasons,
+        *p_reasons,
+        *s_reasons,
+        *_check_parent_manifest_and_only(parent_rec, inputs.raw_frontmatter),
+        *(issue.code for issue in preflight_parent_body_fit_v2(scope)),
+    ]
+    return _finalize_observed_preview(
+        target_repo, scope, observation, all_reasons, appr
+    )

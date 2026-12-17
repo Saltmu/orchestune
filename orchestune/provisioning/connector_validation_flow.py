@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import Any
 
 from orchestune.issue_parsing import (
     DECOMPOSITION_PLAN_BLOCK_PATTERN,
@@ -24,6 +26,35 @@ from orchestune.provisioning.connector_validation import (
     validate_connector_envelopes,
 )
 
+RECONCILE_RESULT_KIND = "reconcile_result"
+VERIFY_RESULT_KIND = "verify_result"
+
+
+def _gaps_to_dict(gaps: ResolvedRelationshipGaps) -> dict[str, Any]:
+    return {
+        "missing_subtasks": list(gaps.missing_subtasks),
+        "missing_sub_issues": list(gaps.missing_sub_issues),
+        "missing_blocked_by": [
+            {"subtask_id": sid, "depends_on": dep}
+            for sid, dep in gaps.missing_blocked_by
+        ],
+        "unsupported_sub_issues": list(gaps.unsupported_sub_issues),
+        "unsupported_blocked_by": [
+            {"subtask_id": sid, "depends_on": dep}
+            for sid, dep in gaps.unsupported_blocked_by
+        ],
+        "failed_relationships": [
+            {
+                "seq": item.seq,
+                "kind": item.kind,
+                "target": item.target.__dict__,
+                "status": item.status,
+                "reason_code": item.reason_code,
+            }
+            for item in gaps.failed_relationships
+        ],
+    }
+
 
 @dataclass(frozen=True)
 class ConnectorNextActionV2:
@@ -37,6 +68,19 @@ class ConnectorNextActionV2:
     parent_issue_number: int | None = None
     dependency_issue_number: int | None = None
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "target": self.target,
+            "issue_number": self.issue_number,
+            "title": self.title,
+            "body": self.body,
+            "labels": list(self.labels),
+            "depends_on": list(self.depends_on),
+            "parent_issue_number": self.parent_issue_number,
+            "dependency_issue_number": self.dependency_issue_number,
+        }
+
 
 @dataclass(frozen=True)
 class ConnectorReconcileResultV2:
@@ -48,6 +92,25 @@ class ConnectorReconcileResultV2:
     reused_subtasks: tuple[str, ...]
     gaps: ResolvedRelationshipGaps
     stop_reasons: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": _env.CONNECTOR_ENVELOPE_SCHEMA_VERSION,
+            "kind": RECONCILE_RESULT_KIND,
+            "repo": self.repo,
+            "status": self.status,
+            "next_action": (
+                self.next_action.to_dict() if self.next_action is not None else None
+            ),
+            "parent_issue_number": self.parent_issue_number,
+            "resolved_subtask_numbers": dict(self.resolved_subtask_numbers),
+            "reused_subtasks": list(self.reused_subtasks),
+            "gaps": _gaps_to_dict(self.gaps),
+            "stop_reasons": list(self.stop_reasons),
+        }
+
+    def to_json(self, *, indent: int | None = 2) -> str:
+        return json.dumps(self.to_dict(), ensure_ascii=False, indent=indent)
 
 
 @dataclass(frozen=True)
@@ -62,8 +125,65 @@ class ConnectorVerificationResultV2:
     issues: tuple[str, ...]
     resume_point: str | None
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": _env.CONNECTOR_ENVELOPE_SCHEMA_VERSION,
+            "kind": VERIFY_RESULT_KIND,
+            "repo": self.repo,
+            "classification": self.classification,
+            "parent_issue_number": self.parent_issue_number,
+            "parent_body_preserved": self.parent_body_preserved,
+            "manifest_present": self.manifest_present,
+            "registered_subtask_numbers": dict(self.registered_subtask_numbers),
+            "gaps": _gaps_to_dict(self.gaps),
+            "issues": list(self.issues),
+            "resume_point": self.resume_point,
+        }
+
+    def to_json(self, *, indent: int | None = 2) -> str:
+        return json.dumps(self.to_dict(), ensure_ascii=False, indent=indent)
+
 
 _EMPTY_GAPS = ResolvedRelationshipGaps((), (), (), (), (), ())
+
+
+def make_stopped_reconcile_result(
+    stop_reasons: tuple[str, ...],
+    *,
+    repo: str = "",
+    parent_issue_number: int | None = None,
+) -> ConnectorReconcileResultV2:
+    """Build a fail-closed stopped reconcile result with next_action=None."""
+    return ConnectorReconcileResultV2(
+        repo=repo,
+        status="stopped",
+        next_action=None,
+        parent_issue_number=parent_issue_number,
+        resolved_subtask_numbers=MappingProxyType({}),
+        reused_subtasks=(),
+        gaps=_EMPTY_GAPS,
+        stop_reasons=stop_reasons,
+    )
+
+
+def make_incomplete_verify_result(
+    issues: tuple[str, ...],
+    *,
+    repo: str = "",
+    parent_issue_number: int | None = None,
+) -> ConnectorVerificationResultV2:
+    """Build a fail-closed incomplete verify result."""
+    return ConnectorVerificationResultV2(
+        repo=repo,
+        classification="incomplete",
+        parent_issue_number=parent_issue_number,
+        parent_body_preserved=False,
+        manifest_present=False,
+        registered_subtask_numbers=MappingProxyType({}),
+        gaps=_EMPTY_GAPS,
+        issues=issues,
+        resume_point=issues[0] if issues else None,
+    )
 
 
 def _select_parent_action_v2(
@@ -163,15 +283,10 @@ def reconcile_connector_envelopes_v2(
     """Validate v2 envelopes and return at most one action from ValidatedConnectorState."""
     v = validate_connector_envelopes(plan, observation, expected_digest=expected_digest)
     if isinstance(v, ConnectorValidationFailure):
-        return ConnectorReconcileResultV2(
-            plan.scope.repo,
-            "stopped",
-            None,
-            plan.scope.parent.issue_number,
-            MappingProxyType({}),
-            (),
-            _EMPTY_GAPS,
+        return make_stopped_reconcile_result(
             v.codes,
+            repo=plan.scope.repo,
+            parent_issue_number=plan.scope.parent.issue_number,
         )
     action = (
         _select_parent_action_v2(v)
@@ -258,16 +373,10 @@ def verify_connector_envelopes_v2(
     """Validate v2 envelopes and classify final state without emitting write actions."""
     v = validate_connector_envelopes(plan, observation, expected_digest=expected_digest)
     if isinstance(v, ConnectorValidationFailure):
-        return ConnectorVerificationResultV2(
-            plan.scope.repo,
-            "incomplete",
-            plan.scope.parent.issue_number,
-            False,
-            False,
-            MappingProxyType({}),
-            _EMPTY_GAPS,
+        return make_incomplete_verify_result(
             v.codes,
-            v.codes[0] if v.codes else None,
+            repo=plan.scope.repo,
+            parent_issue_number=plan.scope.parent.issue_number,
         )
     body_ok, m_ok = _check_body_preserved_v2(v), _manifest_is_synced_v2(v)
     p_act = _select_parent_action_v2(v)
