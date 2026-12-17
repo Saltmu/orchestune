@@ -18,6 +18,7 @@ from orchestune.issue_parsing import (
 from orchestune.labels import EPIC_LABEL
 from orchestune.models import IssueRecord
 from orchestune.provisioning.connector_plan import (
+    REQUIRED_CONNECTOR_CAPABILITIES,
     ConnectorDependencyEdge,
     ConnectorPlannedParent,
     ConnectorPlannedSubtask,
@@ -419,6 +420,10 @@ def _check_observation_completeness(obs: ConnectorReconcileObservation) -> list[
         reasons.append("observation_incomplete:parent")
     if not obs.children_observed:
         reasons.append("observation_incomplete:children")
+    if obs.available_capabilities is not None:
+        available = set(obs.available_capabilities)
+        if any(cap not in available for cap in REQUIRED_CONNECTOR_CAPABILITIES):
+            reasons.append("missing_capabilities")
     return reasons
 
 
@@ -430,12 +435,22 @@ def _check_parent_preconditions(
         reasons.append("repo_mismatch")
     reasons.extend(_check_observation_completeness(obs))
     parent = obs.observed_parent
+    requires_parent_snapshot = plan.parent.operation == "normalize" or (
+        plan.parent.operation != "create"
+        and (
+            plan.parent.needs_title_update
+            or plan.parent.needs_body_update
+            or plan.parent.needs_epic_label
+        )
+    )
     if obs.expected_parent_snapshot is not None:
         exp = obs.expected_parent_snapshot
         if parent is None:
             reasons.append("parent_missing_after_approval")
         elif _parent_changed_externally(parent, exp, plan):
             reasons.append("parent_externally_modified")
+    elif requires_parent_snapshot:
+        reasons.append("expected_parent_snapshot_missing")
     if parent is not None:
         local_plan = {"subtasks": [{"id": s.subtask_id} for s in plan.subtasks]}
         if parent_only_subtask_ids(parent.body, local_plan):

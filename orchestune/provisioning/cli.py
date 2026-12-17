@@ -494,7 +494,7 @@ def _add_connector_reconcile_verify_args(parser: argparse.ArgumentParser) -> Non
         "--observation-json",
         type=str,
         default=None,
-        help="path to connector observation JSON for reconcile/verify",
+        help="path to connector observation JSON for preview/reconcile/verify",
     )
 
 
@@ -583,6 +583,42 @@ def _restore_plan(args: argparse.Namespace, output: CliOutput) -> None:
         )
 
 
+def _build_preview_observation(
+    args: argparse.Namespace,
+) -> ConnectorObservationSnapshot:
+    if not args.observation_json:
+        return ConnectorObservationSnapshot(
+            observed_repo=args.observed_repo,
+            observation_complete=not args.observation_incomplete,
+            available_capabilities=(
+                tuple(args.capability) if args.capability is not None else None
+            ),
+        )
+    obs_data = json.loads(Path(args.observation_json).read_text(encoding="utf-8"))
+    parsed = observation_from_dict(obs_data)
+    complete = (
+        not args.observation_incomplete
+        and parsed.observation_complete
+        and parsed.parent_observed
+        and parsed.children_observed
+    )
+    return ConnectorObservationSnapshot(
+        observed_repo=(
+            args.observed_repo
+            if args.observed_repo is not None
+            else parsed.observed_repo
+        ),
+        observed_parent=parsed.observed_parent,
+        observed_children=parsed.observed_children,
+        observation_complete=complete,
+        available_capabilities=(
+            tuple(args.capability)
+            if args.capability is not None
+            else parsed.available_capabilities
+        ),
+    )
+
+
 def _emit_connector_preview(args: argparse.Namespace, output: CliOutput) -> int:
     if args.apply or args.restore_plan is not None or args.init_from_issues is not None:
         raise ConfigError(
@@ -590,19 +626,14 @@ def _emit_connector_preview(args: argparse.Namespace, output: CliOutput) -> int:
         )
     if not args.repo:
         raise ConfigError("--connector-preview-json requires --repo OWNER/REPO")
+    observation = _build_preview_observation(args)
     plan = build_connector_provision_preview(
         args.plan,
         repo=args.repo,
         template_path=args.template,
         repo_root=resolve_repo_root(args.plan),
         parent_issue=args.parent_issue,
-        observation=ConnectorObservationSnapshot(
-            observed_repo=args.observed_repo,
-            observation_complete=not args.observation_incomplete,
-            available_capabilities=(
-                tuple(args.capability) if args.capability is not None else None
-            ),
-        ),
+        observation=observation,
         approval=ConnectorApprovalOptions(
             approved=args.approved,
             expected_digest=args.expected_digest,

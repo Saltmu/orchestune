@@ -104,22 +104,23 @@ already-provisioned unstarted generation or sync edited Issue text — use
    Adoption preserves each child's title, original body, comments, and existing
    labels.
 
-## Connector-Driven Provisioning Without `gh` (Derived Parent & Subtasks Only)
+## Connector-Driven Provisioning Without `gh` (Derived Subtasks)
 
 When `gh` is unavailable or unauthenticated, **never** fall back to ad-hoc manual
 filing or store tokens/credentials. Use the approved machine-readable connector
-plan, reconcile loop, and final verification commands. Adopted child plans **and**
-existing-parent (`--parent-issue <N>` / `parent_issue_source: adopted`) plans are
-not supported by `--connector-preview-json` (it does not accept `observed_parent`
-and returns `observation_incomplete:parent`); stop before approval and use the
-`gh` CLI for those scenarios.
+plan, reconcile loop, and final verification commands. Adopted **child** plans are not supported by connector provisioning; stop before
+approval and use the `gh` CLI for those plans. Existing-parent
+(`--parent-issue <N>` / `parent_issue_source: adopted`) plans are supported by
+passing `--observation-json <obs-json>` (with explicit `observed_parent`,
+`observed_children`, and `observation_complete: true`) to
+`--connector-preview-json`.
 
 ### 1. Generate Preview JSON (Before Approval)
 
 ```bash
 orchestune provision --connector-preview-json --plan <plan-path> --repo <owner/repo> \
-  [--observed-repo <owner/repo>] [--template <template-path>] \
-  [--capability <cap>] [--observation-incomplete]
+  [--observation-json <obs-json>] [--observed-repo <owner/repo>] \
+  [--template <template-path>] [--capability <cap>] [--observation-incomplete]
 ```
 
 Present `repo`, `parent`, `approval_digest`, `operations`, `missing_capabilities`,
@@ -133,8 +134,8 @@ to the user and save it under the session scratch directory (`<plan-json>`):
 
 ```bash
 orchestune provision --connector-preview-json --plan <plan-path> --repo <owner/repo> \
-  --observed-repo <owner/repo> --approved --expected-digest <approval_digest> \
-  [--template <template-path>] [--capability <cap>]
+  [--observation-json <obs-json>] --observed-repo <owner/repo> --approved \
+  --expected-digest <approval_digest> [--template <template-path>] [--capability <cap>]
 ```
 
 - Fails closed (exit 1) if `repo_mismatch`, `observation_incomplete`,

@@ -162,7 +162,7 @@ orchestune provision --apply --plan decomposition_plan.md --parent-issue 123
 
 ### `gh` を使わないコネクタ駆動の起票・復旧・検証（derived 親・サブタスクのみ）
 
-`gh` CLI の認証が利用できず、ホスト側の GitHub コネクタ経由で操作する場合は、認証情報やトークンを保存せず、またアドホックな手動起票にもフォールバックせず、以下の読み取り専用 JSON コマンド（いずれも `--apply`・`--restore-plan`・`--init-from-issues` とは併用不可）を使用します。なお、`--connector-preview-json` は `observed_parent` を渡せないため、既存親 Issue の採用（`--parent-issue <N>` / `parent_issue_source: adopted`）では `observation_incomplete:parent` で停止します。既存親の採用および adopted 子タスクを含む計画は、承認前に停止して `gh` CLI を使用してください。
+`gh` CLI の認証が利用できず、ホスト側の GitHub コネクタ経由で操作する場合は、認証情報やトークンを保存せず、またアドホックな手動起票にもフォールバックせず、以下の読み取り専用 JSON コマンド（いずれも `--apply`・`--restore-plan`・`--init-from-issues` とは併用不可）を使用します。既存親 Issue の採用（`--parent-issue <N>` / `parent_issue_source: adopted`）では、`observed_parent`・`observed_children`・`observation_complete: true` を明示した `--observation-json <obs-json>` を `--connector-preview-json` に渡してください。adopted 子タスクを含む計画は承認前に停止して `gh` CLI を使用してください。
 
 1. **ルーティング観測（`orchestune agent route`）**: `--backend connector`（またはコネクタフォールバック付き `--backend auto`）と、`schema_version: 1` の観測 JSON を指す `--connector-observation <path>`（`.orchestune/tmp/` 配下）を指定します。未知のキーや判断・認証キー（`claim_state`、`approval`、`approved`、`route`、`decision`、`next_action`、`token`、`access_token`、`authorization`、`password`、`secret` など）は拒否されます。`completeness` が `incomplete`・`unsupported`・`failed` の場合や、`repo` / `issue_number` が対象と一致しない場合は fail-closed で停止します。`refine` での書き込み直前には最新 Issue を再取得し、外部編集がないことを再照合してください。
 2. **プレビューと承認（`--connector-preview-json`）**: GitHub 書き込み前に未承認の計画 JSON を生成し、`repo`・`parent`・`approval_digest`・`operations`・`missing_capabilities`・`blocking_reasons` をユーザーへ提示します。
