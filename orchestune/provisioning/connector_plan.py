@@ -244,6 +244,18 @@ def _plan_adopted_parent(
             ),
             ["observation_incomplete:parent"],
         )
+    if parent_num is not None and observed_parent.number != parent_num:
+        return (
+            ConnectorPlannedParent(
+                source="adopted",
+                issue_number=parent_num,
+                title=f"[EPIC] {metadata.title}",
+                body=_parent_body(metadata.title, metadata.description, None),
+                labels=(EPIC_LABEL,),
+                operation="normalize",
+            ),
+            ["parent_mismatch"],
+        )
     norm = plan_explicit_parent_normalization(observed_parent)
     return (
         ConnectorPlannedParent(
@@ -261,6 +273,73 @@ def _plan_adopted_parent(
     )
 
 
+def _placeholder_parent(
+    metadata: PlanMetadata,
+    *,
+    source: str,
+    issue_number: int | None,
+    operation: str,
+    needs_epic_label: bool = False,
+) -> ConnectorPlannedParent:
+    return ConnectorPlannedParent(
+        source=source,
+        issue_number=issue_number,
+        title=f"[EPIC] {metadata.title}",
+        body=_parent_body(metadata.title, metadata.description, None),
+        labels=(EPIC_LABEL,),
+        operation=operation,
+        needs_epic_label=needs_epic_label,
+    )
+
+
+def _plan_derived_parent(
+    metadata: PlanMetadata,
+    observed_parent: IssueRecord | None,
+) -> tuple[ConnectorPlannedParent, list[str]]:
+    persisted = metadata.parent_issue_number
+    if observed_parent is None:
+        if persisted is not None:
+            return (
+                _placeholder_parent(
+                    metadata,
+                    source="derived",
+                    issue_number=persisted,
+                    operation="reuse",
+                ),
+                ["observation_incomplete:parent"],
+            )
+        return (
+            _placeholder_parent(
+                metadata,
+                source="derived",
+                issue_number=None,
+                operation="create",
+                needs_epic_label=True,
+            ),
+            [],
+        )
+    if persisted is not None and observed_parent.number != persisted:
+        return (
+            _placeholder_parent(
+                metadata, source="derived", issue_number=persisted, operation="reuse"
+            ),
+            ["parent_mismatch"],
+        )
+    needs_label = EPIC_LABEL not in observed_parent.labels
+    return (
+        ConnectorPlannedParent(
+            source="derived",
+            issue_number=observed_parent.number,
+            title=observed_parent.title,
+            body=observed_parent.body,
+            labels=_labels_with_epic(observed_parent.labels, needs_label),
+            operation="reuse",
+            needs_epic_label=needs_label,
+        ),
+        [],
+    )
+
+
 def _plan_parent(
     metadata: PlanMetadata,
     validated_parent: int | None,
@@ -273,32 +352,7 @@ def _plan_parent(
             else metadata.parent_issue_number
         )
         return _plan_adopted_parent(metadata, parent_num, observed_parent)
-    if observed_parent is not None:
-        needs_label = EPIC_LABEL not in observed_parent.labels
-        return (
-            ConnectorPlannedParent(
-                source="derived",
-                issue_number=observed_parent.number,
-                title=observed_parent.title,
-                body=observed_parent.body,
-                labels=_labels_with_epic(observed_parent.labels, needs_label),
-                operation="reuse",
-                needs_epic_label=needs_label,
-            ),
-            [],
-        )
-    return (
-        ConnectorPlannedParent(
-            source="derived",
-            issue_number=metadata.parent_issue_number,
-            title=f"[EPIC] {metadata.title}",
-            body=_parent_body(metadata.title, metadata.description, None),
-            labels=(EPIC_LABEL,),
-            operation="create",
-            needs_epic_label=True,
-        ),
-        [],
-    )
+    return _plan_derived_parent(metadata, observed_parent)
 
 
 def _build_planned_subtask(
@@ -336,15 +390,25 @@ def _plan_subtasks_and_edges(
     tuple[ConnectorPlannedSubtask, ...],
     tuple[ConnectorDependencyEdge, ...],
     tuple[str, ...],
+    list[str],
 ]:
     by_id = {subtask.id: subtask for subtask in subtasks}
     planned_subtasks: list[ConnectorPlannedSubtask] = []
     issue_nums: dict[str, int | None] = {}
     existing_ids: list[str] = []
+    subtask_reasons: list[str] = []
 
     for subtask_id in dag.topological_order:
         task = by_id[subtask_id]
         existing = existing_index.get(subtask_id)
+        if task.issue_number is not None and existing is None:
+            subtask_reasons.append(f"observation_incomplete:subtask:{subtask_id}")
+        elif (
+            task.issue_number is not None
+            and existing is not None
+            and existing.number != task.issue_number
+        ):
+            subtask_reasons.append(f"subtask_mismatch:{subtask_id}")
         has_existing = task.issue_number is not None or existing is not None
         issue_num = existing.number if existing is not None else task.issue_number
         if has_existing:
@@ -360,6 +424,7 @@ def _plan_subtasks_and_edges(
         tuple(planned_subtasks),
         _build_dependency_edges(planned_subtasks, issue_nums),
         tuple(existing_ids),
+        subtask_reasons,
     )
 
 
@@ -560,7 +625,7 @@ def build_connector_provision_plan(
         metadata, validated_parent, obs.observed_parent
     )
     existing_index = index_sub_issues_by_subtask_id(obs.observed_children)
-    planned_subtasks, edges, existing_ids = _plan_subtasks_and_edges(
+    planned_subtasks, edges, existing_ids, subtask_reasons = _plan_subtasks_and_edges(
         subtasks, dag, template, repo_root, parent.issue_number, existing_index
     )
     return _finalize_connector_plan(
@@ -569,7 +634,7 @@ def build_connector_provision_plan(
         planned_subtasks,
         edges,
         existing_ids,
-        parent_reasons,
+        [*parent_reasons, *subtask_reasons],
         obs,
         appr,
     )

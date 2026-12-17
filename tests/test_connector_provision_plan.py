@@ -425,3 +425,88 @@ def test_cli_connector_preview_json_offline(
     assert exc_mismatch.value.code == 1
     mismatch_payload = json.loads(capsys.readouterr().out)
     assert "repo_mismatch" in mismatch_payload["blocking_reasons"]
+
+
+def test_persisted_parent_and_child_require_matching_observations(
+    tmp_path: Path,
+) -> None:
+    persisted_parent_plan, tpl = _write_plan_and_template(
+        tmp_path / "parent_persisted", parent_issue_number=500
+    )
+    missing_parent = build_connector_provision_preview(
+        persisted_parent_plan,
+        repo="Saltmu/orchestune",
+        template_path=tpl,
+        repo_root=tmp_path / "parent_persisted",
+        approval=ConnectorApprovalOptions(approved=True),
+    )
+    assert missing_parent.status == "blocked"
+    assert missing_parent.operations == ()
+    assert missing_parent.parent.operation == "reuse"
+    assert "observation_incomplete:parent" in missing_parent.blocking_reasons
+
+    wrong_parent = build_connector_provision_preview(
+        persisted_parent_plan,
+        repo="Saltmu/orchestune",
+        template_path=tpl,
+        repo_root=tmp_path / "parent_persisted",
+        parent_issue=500,
+        observation=ConnectorObservationSnapshot(
+            observed_parent=IssueRecord(
+                number=999,
+                title="Wrong",
+                body="",
+                state="OPEN",
+                labels=(),
+                created_at="2026-12-17T00:00:00Z",
+            )
+        ),
+        approval=ConnectorApprovalOptions(approved=True),
+    )
+    assert wrong_parent.status == "blocked"
+    assert wrong_parent.operations == ()
+    assert wrong_parent.parent.issue_number == 500
+    assert "parent_mismatch" in wrong_parent.blocking_reasons
+
+    persisted_child_plan, child_tpl = _write_plan_and_template(
+        tmp_path / "child_persisted",
+        subtasks_yaml="""  - id: task-a
+    issue_number: 201
+    description: First task
+    footprint: [src/a.py]
+    depends_on: []
+    priority: high""",
+    )
+    unverified_child = build_connector_provision_preview(
+        persisted_child_plan,
+        repo="Saltmu/orchestune",
+        template_path=child_tpl,
+        repo_root=tmp_path / "child_persisted",
+        approval=ConnectorApprovalOptions(approved=True),
+    )
+    assert unverified_child.status == "blocked"
+    assert unverified_child.operations == ()
+    assert "observation_incomplete:subtask:task-a" in unverified_child.blocking_reasons
+
+    mismatched_child = build_connector_provision_preview(
+        persisted_child_plan,
+        repo="Saltmu/orchestune",
+        template_path=child_tpl,
+        repo_root=tmp_path / "child_persisted",
+        observation=ConnectorObservationSnapshot(
+            observed_children=(
+                IssueRecord(
+                    number=999,
+                    title="Wrong child",
+                    body="```yaml\nsubtask_id: task-a\n```",
+                    state="OPEN",
+                    labels=(),
+                    created_at="2026-12-17T00:00:00Z",
+                ),
+            )
+        ),
+        approval=ConnectorApprovalOptions(approved=True),
+    )
+    assert mismatched_child.status == "blocked"
+    assert mismatched_child.operations == ()
+    assert "subtask_mismatch:task-a" in mismatched_child.blocking_reasons
