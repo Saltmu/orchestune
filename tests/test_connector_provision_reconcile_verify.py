@@ -924,3 +924,50 @@ def test_verify_flags_pending_parent_epic_label_as_incomplete(tmp_path: Path) ->
     assert verify.classification == "incomplete"
     assert "parent_mutation_pending:add_parent_label" in verify.issues
     assert verify.resume_point == "add_parent_label"
+
+
+def test_missing_previously_registered_child_stops_without_recreate(
+    tmp_path: Path,
+) -> None:
+    plan_path, template, _, parent = _setup_serial_five_plan(tmp_path)
+    existing_step1 = IssueRecord(
+        number=3001,
+        title="[FEAT] step-1: Step 1 task",
+        body="placeholder",
+        labels=(StatusLabel.QUEUED,),
+        created_at="2026-12-17T00:00:00Z",
+        parent={"number": _PARENT_NUMBER},
+    )
+    obs = ConnectorObservationSnapshot(
+        observed_repo=_REPO,
+        observed_parent=parent,
+        observed_children=(existing_step1,),
+        observation_complete=True,
+    )
+    # Use a plan where step-1 already records issue_number=3001
+    plan_json = json.loads(
+        build_connector_provision_preview(
+            plan_path,
+            repo=_REPO,
+            template_path=template,
+            repo_root=tmp_path,
+            parent_issue=_PARENT_NUMBER,
+            observation=obs,
+            approval=ConnectorApprovalOptions(approved=True),
+        ).to_json()
+    )
+    plan_json["subtasks"][0]["issue_number"] = 3001
+    plan_with_id = load_connector_plan_from_dict(plan_json)
+
+    # Latest observation is missing #3001 (e.g. deleted or transferred)
+    res = reconcile_connector_provision(
+        plan_with_id,
+        ConnectorReconcileObservation(
+            observed_repo=_REPO,
+            observed_parent=parent,
+            observed_children=(),
+        ),
+    )
+    assert res.status == "stopped"
+    assert res.next_action is None
+    assert "subtask_missing:step-1" in res.stop_reasons

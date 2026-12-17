@@ -439,10 +439,10 @@ def reconcile_subtask_candidates(
         if _subtask_id_from_body(issue.body) == planned.subtask_id
     ]
     if not matches:
-        if planned.issue_number is not None and any(
-            issue.number == planned.issue_number for issue in candidates
-        ):
-            return None, f"subtask_unmatchable:{planned.subtask_id}"
+        if planned.issue_number is not None:
+            if any(issue.number == planned.issue_number for issue in candidates):
+                return None, f"subtask_unmatchable:{planned.subtask_id}"
+            return None, f"subtask_missing:{planned.subtask_id}"
         return None, None
     if len(matches) > 1:
         return None, f"duplicate_subtask_matches:{planned.subtask_id}"
