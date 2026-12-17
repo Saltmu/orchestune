@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from orchestune.issue_parsing import (
-    DECOMPOSITION_PLAN_BLOCK_PATTERN,
     PARENT_MARKER,
     backfill_parent_issue_number,
     effective_parent_number,
@@ -18,6 +16,15 @@ from orchestune.issue_parsing import (
 )
 from orchestune.labels import EPIC_LABEL
 from orchestune.models import IssueRecord
+from orchestune.provisioning.connector_parent_guard import (
+    parent_changed_externally as _parent_changed_externally,
+)
+from orchestune.provisioning.connector_parent_guard import (
+    strip_plan_block as _strip_plan_block,
+)
+from orchestune.provisioning.connector_parent_guard import (
+    subtask_description_from_title as _subtask_description_from_title,
+)
 from orchestune.provisioning.connector_plan import (
     REQUIRED_CONNECTOR_CAPABILITIES,
     ConnectorDependencyEdge,
@@ -372,35 +379,6 @@ def load_connector_plan_from_dict(data: Mapping[str, Any]) -> ConnectorProvision
     )
 
 
-def _strip_plan_block(body: str) -> str:
-    norm = normalize_newlines(body)
-    stripped = DECOMPOSITION_PLAN_BLOCK_PATTERN.sub("", norm)
-    return re.sub(r"\n{3,}", "\n\n", stripped).strip()
-
-
-def _parent_changed_externally(
-    parent: IssueRecord, exp: ParentSnapshot, plan: ConnectorProvisionPlan
-) -> bool:
-    if parent.number != exp.number:
-        return True
-    if parent.state.strip().upper() != exp.state.strip().upper():
-        return True
-    allowed_titles = {exp.title}
-    if plan.parent.needs_title_update:
-        allowed_titles.add(plan.parent.title)
-    if parent.title not in allowed_titles:
-        return True
-    allowed_bodies = {_strip_plan_block(exp.body)}
-    if plan.parent.needs_body_update:
-        allowed_bodies.add(_strip_plan_block(plan.parent.body))
-    if _strip_plan_block(parent.body) not in allowed_bodies:
-        return True
-    allowed_labels = {frozenset(exp.labels)}
-    if plan.parent.needs_epic_label:
-        allowed_labels.add(frozenset({*exp.labels, EPIC_LABEL}))
-    return frozenset(parent.labels) not in allowed_labels
-
-
 def _check_plan_approval(plan: ConnectorProvisionPlan) -> list[str]:
     reasons: list[str] = []
     if not plan.approved:
@@ -660,16 +638,6 @@ def classify_relationship_gaps(
     missing_blks, unsup_blks = _classify_blocked_by(plan, obs, resolved, cap_no_blk)
     failed = tuple(o for o in obs.relationship_outcomes if o.status == "failed")
     return missing_subs, missing_blks, unsup_subs, unsup_blks, failed
-
-
-_TITLE_PREFIX_RE = re.compile(r"^\[[A-Z]+\]\s+[^:]+:\s*")
-
-
-def _subtask_description_from_title(subtask: ConnectorPlannedSubtask) -> str:
-    exact_re = re.compile(rf"^\[[A-Z]+\]\s+{re.escape(subtask.subtask_id)}:\s*")
-    if exact_re.match(subtask.title):
-        return exact_re.sub("", subtask.title, count=1).strip()
-    return _TITLE_PREFIX_RE.sub("", subtask.title, count=1).strip()
 
 
 def build_parent_manifest_body(

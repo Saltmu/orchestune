@@ -12,14 +12,22 @@ from typing import Any
 
 from orchestune.dag.models import ISSUE_SOURCE_ADOPTED, DagResult, SubTask
 from orchestune.footprint_paths import normalize_footprint_path
-from orchestune.issue_parsing import PARENT_MARKER
+from orchestune.issue_parsing import (
+    PARENT_MARKER,
+    embed_decomposition_plan_in_parent_body,
+)
 from orchestune.labels import EPIC_LABEL, StatusLabel
 from orchestune.models import IssueRecord
 from orchestune.provisioning.parent import plan_explicit_parent_normalization
 from orchestune.provisioning.plan import (
+    GITHUB_ISSUE_BODY_LIMIT,
     PlanMetadata,
     _parent_body,
     parent_only_subtask_ids,
+)
+from orchestune.provisioning.plan_manifest import (
+    PROJECTED_ISSUE_NUMBER,
+    project_plan_manifest,
 )
 from orchestune.provisioning.rendering import (
     _build_subtask_issue_body,
@@ -634,13 +642,59 @@ def build_connector_provision_plan(
     planned_subtasks, edges, existing_ids, subtask_reasons = _plan_subtasks_and_edges(
         subtasks, dag, template, repo_root, parent.issue_number, existing_index
     )
+    fit_reasons = _preflight_parent_body_fit(parent, planned_subtasks, metadata)
     return _finalize_connector_plan(
         target_repo,
         parent,
         planned_subtasks,
         edges,
         existing_ids,
-        [*parent_reasons, *subtask_reasons],
+        [*parent_reasons, *subtask_reasons, *fit_reasons],
         obs,
         appr,
     )
+
+
+def _subtask_desc_for_manifest(sub: ConnectorPlannedSubtask) -> str:
+    exact_re = re.compile(rf"^\[[A-Z]+\]\s+{re.escape(sub.subtask_id)}:\s*")
+    if exact_re.match(sub.title):
+        return exact_re.sub("", sub.title, count=1).strip()
+    return re.sub(r"^\[[A-Z]+\]\s+[^:]+:\s*", "", sub.title, count=1).strip()
+
+
+def _preflight_parent_body_fit(
+    parent: ConnectorPlannedParent,
+    planned_subtasks: Sequence[ConnectorPlannedSubtask],
+    metadata: PlanMetadata,
+) -> list[str]:
+    if parent.operation == "create" and len(parent.body) > GITHUB_ISSUE_BODY_LIMIT:
+        return ["parent_body_exceeds_limit"]
+    raw: dict[str, Any] = {
+        "title": metadata.title or parent.title.removeprefix("[EPIC] ").strip(),
+        "parent_issue_number": (
+            parent.issue_number
+            if parent.issue_number is not None
+            else PROJECTED_ISSUE_NUMBER
+        ),
+        "parent_issue_source": parent.source,
+        "subtasks": [
+            {
+                "id": sub.subtask_id,
+                "description": _subtask_desc_for_manifest(sub),
+                "depends_on": list(sub.depends_on),
+                "priority": sub.priority,
+                "risk": sub.risk,
+                "issue_number": (
+                    sub.issue_number
+                    if sub.issue_number is not None
+                    else PROJECTED_ISSUE_NUMBER
+                ),
+            }
+            for sub in planned_subtasks
+        ],
+    }
+    manifest = project_plan_manifest(raw)
+    projected_body = embed_decomposition_plan_in_parent_body(parent.body, manifest)
+    if len(projected_body) > GITHUB_ISSUE_BODY_LIMIT:
+        return ["parent_body_exceeds_limit"]
+    return []

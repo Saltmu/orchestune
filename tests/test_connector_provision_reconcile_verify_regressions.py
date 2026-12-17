@@ -12,6 +12,7 @@ from orchestune.issue_parsing import (
     DECOMPOSITION_PLAN_MARKER,
     PARENT_MARKER,
     decomposition_plan_from_parent_body,
+    embed_decomposition_plan_in_parent_body,
 )
 from orchestune.models import IssueRecord
 from orchestune.provisioning.cli import main as provision_main
@@ -30,6 +31,7 @@ from orchestune.provisioning.connector_reconcile import (
     reconcile_connector_provision,
 )
 from orchestune.provisioning.flow import build_connector_provision_preview
+from orchestune.provisioning.plan import GITHUB_ISSUE_BODY_LIMIT
 from tests.test_connector_provision_reconcile_verify import (
     _ORIGINAL_PROSE,
     _PARENT_NUMBER,
@@ -364,3 +366,105 @@ def test_manifest_description_preserves_colon_subtask_id(tmp_path: Path) -> None
     assert embedded is not None
     assert embedded["subtasks"][0]["id"] == "api:parser"
     assert embedded["subtasks"][0]["description"] == "Parse API payloads"
+
+
+def test_external_edit_to_manifest_entry_description_stops(tmp_path: Path) -> None:
+    _, _, plan, parent = _setup_serial_five_plan(tmp_path)
+    original_manifest = {
+        "plan_format": "manifest-v1",
+        "title": "Serial Five Fixture",
+        "parent_issue_number": parent.number,
+        "parent_issue_source": plan.parent.source,
+        "subtasks": [
+            {
+                "id": sub.subtask_id,
+                "description": f"Approved desc {sub.subtask_id}",
+                "depends_on": list(sub.depends_on),
+                "priority": sub.priority,
+                "risk": sub.risk,
+                "issue_number": 7000 + idx,
+            }
+            for idx, sub in enumerate(plan.subtasks, start=1)
+        ],
+    }
+    approved_body = embed_decomposition_plan_in_parent_body(
+        parent.body, original_manifest
+    )
+    approved_parent = IssueRecord(
+        number=parent.number,
+        title=parent.title,
+        body=approved_body,
+        labels=parent.labels,
+        created_at=parent.created_at,
+    )
+    snapshot = ParentSnapshot.from_issue(approved_parent)
+
+    edited_manifest = json.loads(json.dumps(original_manifest))
+    edited_manifest["subtasks"][0]["description"] = "Human edited description"
+    edited_body = embed_decomposition_plan_in_parent_body(parent.body, edited_manifest)
+    edited_parent = IssueRecord(
+        number=parent.number,
+        title=parent.title,
+        body=edited_body,
+        labels=parent.labels,
+        created_at=parent.created_at,
+    )
+
+    res = reconcile_connector_provision(
+        plan,
+        ConnectorReconcileObservation(
+            observed_repo=_REPO,
+            observed_parent=edited_parent,
+            observed_children=(),
+            expected_parent_snapshot=snapshot,
+        ),
+    )
+    assert res.status == "stopped"
+    assert res.next_action is None
+    assert "parent_externally_modified" in res.stop_reasons
+
+
+def test_preflight_blocks_when_projected_manifest_exceeds_body_limit(
+    tmp_path: Path,
+) -> None:
+    plan_path, template, _, parent = _setup_serial_five_plan(tmp_path)
+    # Fits before manifest is embedded, overflows once projected manifest is added.
+    near_limit_body = f"{_ORIGINAL_PROSE}\n\n{PARENT_MARKER}\n\n" + (
+        "x" * (GITHUB_ISSUE_BODY_LIMIT - 200)
+    )
+    assert len(near_limit_body) < GITHUB_ISSUE_BODY_LIMIT
+    near_limit_parent = IssueRecord(
+        number=parent.number,
+        title=parent.title,
+        body=near_limit_body,
+        labels=parent.labels,
+        created_at=parent.created_at,
+    )
+    obs = ConnectorObservationSnapshot(
+        observed_repo=_REPO,
+        observed_parent=near_limit_parent,
+        observation_complete=True,
+    )
+    preview = build_connector_provision_preview(
+        plan_path,
+        repo=_REPO,
+        template_path=template,
+        repo_root=tmp_path,
+        parent_issue=parent.number,
+        observation=obs,
+        approval=ConnectorApprovalOptions(approved=False),
+    )
+    approved = build_connector_provision_preview(
+        plan_path,
+        repo=_REPO,
+        template_path=template,
+        repo_root=tmp_path,
+        parent_issue=parent.number,
+        observation=obs,
+        approval=ConnectorApprovalOptions(
+            approved=True, expected_digest=preview.approval_digest
+        ),
+    )
+    assert approved.status == "blocked"
+    assert "parent_body_exceeds_limit" in approved.blocking_reasons
+    assert approved.operations == ()
