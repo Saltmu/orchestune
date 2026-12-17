@@ -140,7 +140,7 @@ uv run orchestune-dag --plan <plan-path>
 1. Present the validated plan (topological order, parallel leaves, conflict risks,
    adopted Issues if any) to the user.
 2. When using the GitHub connector backend (no `gh` CLI), follow the v2 envelope
-   workflow in [orchestune-provision](../../orchestune-provision/SKILL.md):
+   workflow in `orchestune-provision`:
    offline `--connector-preview-json` emits `draft_preview` (no digest, not
    approvable). Pass a complete `preview`-bound `--observation-json` to emit
    `kind: "preview"`, retain `approval_digest` independently from the plan

@@ -52,6 +52,19 @@ class ConnectorProvisionError(ValueError):
 
 
 @dataclass(frozen=True)
+class ConnectorPlanInputs:
+    """Validated local plan inputs shared by preview, draft, and freeze builders."""
+
+    subtasks: Sequence[SubTask]
+    metadata: PlanMetadata
+    dag: DagResult
+    template: str
+    repo_root: Path
+    validated_parent: int | None = None
+    raw_frontmatter: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
 class ConnectorApprovalOptions:
     """Approval state and independently retained expected digest for freeze."""
 
@@ -398,14 +411,13 @@ def _build_dependency_edges(
     )
 
 
-def _assemble_scope(  # noqa: PLR0913 - ApprovedPlanScope fields
+def _assemble_scope(
     *,
     repo: str,
-    metadata: PlanMetadata,
+    inputs: ConnectorPlanInputs,
     parent: _env.PlanParentScope,
     planned: tuple[_env.PlanSubtaskScope, ...],
     edges: tuple[_env.PlanDependencyEdgeScope, ...],
-    template: str,
     parent_snapshot: _env.ParentSnapshot,
     existing_children: tuple[_env.ExistingChildIdentity, ...],
     available_capabilities: tuple[str, ...],
@@ -417,11 +429,11 @@ def _assemble_scope(  # noqa: PLR0913 - ApprovedPlanScope fields
         dependency_edges=edges,
         manifest_inputs=_env.ManifestInputsScope(
             plan_format=_MANIFEST_FORMAT,
-            title=metadata.title or parent.title.removeprefix("[EPIC] ").strip(),
+            title=inputs.metadata.title or parent.title.removeprefix("[EPIC] ").strip(),
             parent_issue_source=parent.source,
             parent_issue_number=parent.issue_number,
         ),
-        template_sha256=_template_sha256(template),
+        template_sha256=_template_sha256(inputs.template),
         capabilities=_env.CapabilityContract(
             REQUIRED_CONNECTOR_CAPABILITIES, OPTIONAL_CONNECTOR_CAPABILITIES
         ),
@@ -445,25 +457,23 @@ def _parent_snapshot(parent: _env.ObservedParentIssue | None) -> _env.ParentSnap
 
 
 def _build_draft_preview(
-    repo: str,
-    metadata: PlanMetadata,
-    subtasks: Sequence[SubTask],
-    dag: DagResult,
-    template: str,
-    repo_root: Path,
-    validated_parent: int | None,
+    repo: str, inputs: ConnectorPlanInputs
 ) -> ConnectorPreviewResult:
-    parent, _ = _plan_parent_v2(metadata, validated_parent, None)
+    parent, _ = _plan_parent_v2(inputs.metadata, inputs.validated_parent, None)
     planned, edges, _, _ = _plan_subtasks_v2(
-        subtasks, dag, template, repo_root, parent.issue_number, {}
+        inputs.subtasks,
+        inputs.dag,
+        inputs.template,
+        inputs.repo_root,
+        parent.issue_number,
+        {},
     )
     tmp_scope = _assemble_scope(
         repo=repo,
-        metadata=metadata,
+        inputs=inputs,
         parent=parent,
         planned=planned,
         edges=edges,
-        template=template,
         parent_snapshot=_env.ParentSnapshotAbsent(kind="absent"),
         existing_children=(),
         available_capabilities=(),
@@ -581,31 +591,23 @@ def _finalize_observed_preview(
     )
 
 
-def build_connector_provision_plan(  # noqa: PLR0913 - keyword-only v2 envelope builder inputs
+def build_connector_provision_plan(
     *,
     repo: str,
-    subtasks: Sequence[SubTask],
-    metadata: PlanMetadata,
-    dag: DagResult,
-    template: str,
-    repo_root: Path,
-    validated_parent: int | None = None,
+    inputs: ConnectorPlanInputs,
     observation: _env.ObservationEnvelope | None = None,
     approval: ConnectorApprovalOptions | None = None,
-    raw_frontmatter: dict[str, Any] | None = None,
 ) -> ConnectorPreviewResult:
     """Build a v2 draft preview, approvable preview, or frozen ApprovedPlanEnvelope."""
     appr = approval or ConnectorApprovalOptions()
     target_repo = _validate_repo_slug(repo)
-    _reject_adopted_children(subtasks)
+    _reject_adopted_children(inputs.subtasks)
     if observation is None:
         if appr.approved or appr.expected_digest is not None:
             return ConnectorBlockedResult(
                 repo=target_repo, blocking_reasons=("observation_required",)
             )
-        return _build_draft_preview(
-            target_repo, metadata, subtasks, dag, template, repo_root, validated_parent
-        )
+        return _build_draft_preview(target_repo, inputs)
     comp, obs_reasons = _check_observation_preconditions(target_repo, observation, appr)
     if comp is None:
         return ConnectorBlockedResult(
@@ -613,49 +615,43 @@ def build_connector_provision_plan(  # noqa: PLR0913 - keyword-only v2 envelope 
         )
     return _build_observed_preview(
         target_repo=target_repo,
+        inputs=inputs,
         comp=comp,
         observation=observation,
         obs_reasons=obs_reasons,
-        metadata=metadata,
-        subtasks=subtasks,
-        dag=dag,
-        template=template,
-        repo_root=repo_root,
-        validated_parent=validated_parent,
-        raw_frontmatter=raw_frontmatter,
         appr=appr,
     )
 
 
-def _build_observed_preview(  # noqa: PLR0913 - observed v2 preview assembly inputs
+def _build_observed_preview(
     *,
     target_repo: str,
+    inputs: ConnectorPlanInputs,
     comp: _env.CompleteObservation,
     observation: _env.ObservationEnvelope,
     obs_reasons: list[str],
-    metadata: PlanMetadata,
-    subtasks: Sequence[SubTask],
-    dag: DagResult,
-    template: str,
-    repo_root: Path,
-    validated_parent: int | None,
-    raw_frontmatter: dict[str, Any] | None,
     appr: ConnectorApprovalOptions,
 ) -> ConnectorPreviewResult:
     parent_rec = _to_issue_record(comp.parent) if comp.parent is not None else None
     child_recs = tuple(_to_issue_record(c) for c in comp.children)
-    parent, p_reasons = _plan_parent_v2(metadata, validated_parent, parent_rec)
+    parent, p_reasons = _plan_parent_v2(
+        inputs.metadata, inputs.validated_parent, parent_rec
+    )
     existing_index = index_sub_issues_by_subtask_id(child_recs)
     planned, edges, existing_children, s_reasons = _plan_subtasks_v2(
-        subtasks, dag, template, repo_root, parent.issue_number, existing_index
+        inputs.subtasks,
+        inputs.dag,
+        inputs.template,
+        inputs.repo_root,
+        parent.issue_number,
+        existing_index,
     )
     scope = _assemble_scope(
         repo=target_repo,
-        metadata=metadata,
+        inputs=inputs,
         parent=parent,
         planned=planned,
         edges=edges,
-        template=template,
         parent_snapshot=_parent_snapshot(comp.parent),
         existing_children=existing_children,
         available_capabilities=comp.available_capabilities,
@@ -664,7 +660,7 @@ def _build_observed_preview(  # noqa: PLR0913 - observed v2 preview assembly inp
         *obs_reasons,
         *p_reasons,
         *s_reasons,
-        *_check_parent_manifest_and_only(parent_rec, raw_frontmatter),
+        *_check_parent_manifest_and_only(parent_rec, inputs.raw_frontmatter),
         *(issue.code for issue in preflight_parent_body_fit_v2(scope)),
     ]
     return _finalize_observed_preview(

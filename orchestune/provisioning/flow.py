@@ -51,6 +51,7 @@ from orchestune.provisioning.body_parsing import validate_reversible_subtask
 from orchestune.provisioning.connector_envelope import ObservationEnvelope
 from orchestune.provisioning.connector_plan import (
     ConnectorApprovalOptions,
+    ConnectorPlanInputs,
     ConnectorPreviewResult,
     build_connector_provision_plan,
 )
@@ -852,13 +853,15 @@ def build_connector_provision_preview(
     )
     return build_connector_provision_plan(
         repo=repo,
-        subtasks=subtasks,
-        metadata=metadata,
-        dag=dag,
-        template=template,
-        repo_root=resolved_repo_root,
-        validated_parent=validated_parent,
+        inputs=ConnectorPlanInputs(
+            subtasks=subtasks,
+            metadata=metadata,
+            dag=dag,
+            template=template,
+            repo_root=resolved_repo_root,
+            validated_parent=validated_parent,
+            raw_frontmatter=raw_frontmatter,
+        ),
         observation=observation,
         approval=approval,
-        raw_frontmatter=raw_frontmatter,
     )
