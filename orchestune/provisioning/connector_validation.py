@@ -136,6 +136,10 @@ def _validate_manifest_subtasks(subs: Any, path: str) -> list[ValidationIssue]:
         ip = f"{path}[{i}]"
         if not isinstance(item, Mapping):
             errs.append(_issue("manifest_corrupted", "entry must be a mapping", ip))
+        elif any(not isinstance(k, str) for k in item):
+            errs.append(
+                _issue("manifest_corrupted", "subtask keys must be strings", ip)
+            )
         elif extra := sorted(set(item) - _SUB_KEYS):
             errs.append(_issue("manifest_unknown_subtask_key", f"{extra!r}", ip))
     return errs
@@ -145,6 +149,9 @@ def _validate_manifest_schema(
     manifest: Mapping[str, Any], path: str, *, require_all: bool = False
 ) -> list[ValidationIssue]:
     errs: list[ValidationIssue] = []
+    if any(not isinstance(k, str) for k in manifest):
+        errs.append(_issue("manifest_corrupted", "manifest keys must be strings", path))
+        return errs
     if unknown := sorted(set(manifest) - _env.MANIFEST_TOP_LEVEL_KEYS):
         errs.append(_issue("manifest_unknown_key", f"{unknown!r}", path))
     if require_all and (

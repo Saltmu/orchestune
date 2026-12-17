@@ -892,3 +892,45 @@ def test_round2_normalize_parent_without_trailing_newline_converges() -> None:
     assert rec.next_action is None
     ver = verify_connector_envelopes_v2(plan, obs, expected_digest=digest)
     assert ver.classification == "complete"
+
+
+def test_round3_non_string_manifest_keys_return_validation_failure() -> None:
+    sub = _make_subtask("task-a")
+    base_body = f"Intro text\n\n{PARENT_MARKER}\n"
+    top_mixed = (
+        f"{base_body}\n{DECOMPOSITION_PLAN_MARKER}\n"
+        "```yaml\nplan_format: manifest-v1\nextra: 1\n123: 1\nsubtasks: []\n```\n"
+    )
+    p1, o1, d1 = _make_plan_and_obs(
+        subtasks=(sub,),
+        parent_body=base_body,
+        parent_override=ObservedParentIssue(
+            number=100,
+            title="[EPIC] Sample Plan",
+            body=top_mixed,
+            labels=(EPIC_LABEL,),
+            state="OPEN",
+        ),
+    )
+    r1 = validate_connector_envelopes(p1, o1, expected_digest=d1)
+    assert isinstance(r1, ConnectorValidationFailure)
+    assert "manifest_corrupted" in r1.codes
+
+    sub_mixed = (
+        f"{base_body}\n{DECOMPOSITION_PLAN_MARKER}\n"
+        "```yaml\nplan_format: manifest-v1\nsubtasks:\n  - id: task-a\n    extra: 1\n    123: 1\n```\n"
+    )
+    p2, o2, d2 = _make_plan_and_obs(
+        subtasks=(sub,),
+        parent_body=base_body,
+        parent_override=ObservedParentIssue(
+            number=100,
+            title="[EPIC] Sample Plan",
+            body=sub_mixed,
+            labels=(EPIC_LABEL,),
+            state="OPEN",
+        ),
+    )
+    r2 = validate_connector_envelopes(p2, o2, expected_digest=d2)
+    assert isinstance(r2, ConnectorValidationFailure)
+    assert "manifest_corrupted" in r2.codes
