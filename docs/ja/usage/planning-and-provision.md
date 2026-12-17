@@ -160,16 +160,16 @@ orchestune provision --apply --plan decomposition_plan.md --parent-issue 123
 * **冪等性の判定順**: (1) そのサブタスクの `issue_number` が設定済みならそれを再利用、(2) 未設定なら親Issue配下の既存子Issueの本文に埋め込まれたFootprint YAMLの `subtask_id` と照合して一致すれば再利用、(3) どちらもなければ新規作成。
 * 実行には `gh` CLIのインストール・認証が必要です（`orchestune doctor --fix` で事前確認・不足ラベル作成）。`gh` が使えない環境では下記のコネクタ駆動手順を使用してください（[orchestune-provision スキル](../../../skills/orchestune-provision/SKILL.md) も参照）。
 
-### `gh` を使わないコネクタ駆動の起票・復旧・検証（derived サブタスクのみ）
+### `gh` を使わないコネクタ駆動の起票・復旧・検証（derived 親・サブタスクのみ）
 
-`gh` CLI の認証が利用できず、ホスト側の GitHub コネクタ経由で操作する場合は、認証情報やトークンを保存せず、またアドホックな手動起票にもフォールバックせず、以下の読み取り専用 JSON コマンド（いずれも `--apply`・`--restore-plan`・`--init-from-issues` とは併用不可）を使用します。
+`gh` CLI の認証が利用できず、ホスト側の GitHub コネクタ経由で操作する場合は、認証情報やトークンを保存せず、またアドホックな手動起票にもフォールバックせず、以下の読み取り専用 JSON コマンド（いずれも `--apply`・`--restore-plan`・`--init-from-issues` とは併用不可）を使用します。なお、`--connector-preview-json` は `observed_parent` を渡せないため、既存親 Issue の採用（`--parent-issue <N>` / `parent_issue_source: adopted`）では `observation_incomplete:parent` で停止します。既存親の採用および adopted 子タスクを含む計画は、承認前に停止して `gh` CLI を使用してください。
 
 1. **ルーティング観測（`orchestune agent route`）**: `--backend connector`（またはコネクタフォールバック付き `--backend auto`）と、`schema_version: 1` の観測 JSON を指す `--connector-observation <path>`（`.orchestune/tmp/` 配下）を指定します。未知のキーや判断・認証キー（`claim_state`、`approval`、`approved`、`route`、`decision`、`next_action`、`token`、`access_token`、`authorization`、`password`、`secret` など）は拒否されます。`completeness` が `incomplete`・`unsupported`・`failed` の場合や、`repo` / `issue_number` が対象と一致しない場合は fail-closed で停止します。`refine` での書き込み直前には最新 Issue を再取得し、外部編集がないことを再照合してください。
 2. **プレビューと承認（`--connector-preview-json`）**: GitHub 書き込み前に未承認の計画 JSON を生成し、`repo`・`parent`・`approval_digest`・`operations`・`missing_capabilities`・`blocking_reasons` をユーザーへ提示します。
 
 ```bash
 orchestune provision --connector-preview-json --plan <plan-path> --repo <owner/repo> \
-  [--observed-repo <owner/repo>] [--parent-issue <N>] [--template <template-path>] \
+  [--observed-repo <owner/repo>] [--template <template-path>] \
   [--capability <cap>] [--observation-incomplete]
 ```
 
@@ -191,8 +191,8 @@ orchestune provision --connector-verify-json --plan-json <plan-json> --observati
 ```
 
    - `complete`（終了コード `0`）: 親本文の保持・manifest 存在・復元検証・全 native 関係を確認済み。
-   - `degraded`（終了コード `0`）: 全 Issue と manifest は確認済みだが、任意の native 関係（`sub_issue:write` / `blocked_by:write`）が未対応または失敗（`unsupported_sub_issues`・`unsupported_blocked_by`・`failed_relationships` で報告）。
-   - `incomplete`（終了コード `1`）: 起票未完了のため `issues` と `resume_point` を報告して停止します。
+   - `degraded`（終了コード `0`）: 全 Issue と manifest は確認済みだが、任意の native 関係（`sub_issue:write` / `blocked_by:write`）がコネクタ**未対応**（`unsupported_sub_issues`・`unsupported_blocked_by` で報告）。
+   - `incomplete`（終了コード `1`）: 起票未完了（native 関係の書き込み失敗 `relationship_write_failed` / `failed_relationships` を含む）のため、`issues`・`failed_relationships`・`resume_point` を報告して停止します。
 
 ---
 

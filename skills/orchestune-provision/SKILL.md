@@ -104,18 +104,21 @@ already-provisioned unstarted generation or sync edited Issue text — use
    Adoption preserves each child's title, original body, comments, and existing
    labels.
 
-## Connector-Driven Provisioning Without `gh` (Derived Subtasks Only)
+## Connector-Driven Provisioning Without `gh` (Derived Parent & Subtasks Only)
 
 When `gh` is unavailable or unauthenticated, **never** fall back to ad-hoc manual
 filing or store tokens/credentials. Use the approved machine-readable connector
-plan, reconcile loop, and final verification commands (adopted child plans still
-require the `gh` CLI for live snapshot validation).
+plan, reconcile loop, and final verification commands. Adopted child plans **and**
+existing-parent (`--parent-issue <N>` / `parent_issue_source: adopted`) plans are
+not supported by `--connector-preview-json` (it does not accept `observed_parent`
+and returns `observation_incomplete:parent`); stop before approval and use the
+`gh` CLI for those scenarios.
 
 ### 1. Generate Preview JSON (Before Approval)
 
 ```bash
 orchestune provision --connector-preview-json --plan <plan-path> --repo <owner/repo> \
-  [--observed-repo <owner/repo>] [--parent-issue <N>] [--template <template-path>] \
+  [--observed-repo <owner/repo>] [--template <template-path>] \
   [--capability <cap>] [--observation-incomplete]
 ```
 
@@ -131,7 +134,7 @@ to the user and save it under the session scratch directory (`<plan-json>`):
 ```bash
 orchestune provision --connector-preview-json --plan <plan-path> --repo <owner/repo> \
   --observed-repo <owner/repo> --approved --expected-digest <approval_digest> \
-  [--parent-issue <N>] [--template <template-path>] [--capability <cap>]
+  [--template <template-path>] [--capability <cap>]
 ```
 
 - Fails closed (exit 1) if `repo_mismatch`, `observation_incomplete`,
@@ -178,8 +181,9 @@ and `resume_point`:
 - `complete`: parent body preserved, manifest present, restoration check passed,
   and all native relationships verified.
 - `degraded`: all Issues and manifest are present, but optional native
-  relationships (`sub_issue:write` / `blocked_by:write`) are unsupported or
-  failed; report `unsupported_sub_issues`, `unsupported_blocked_by`, and
-  `failed_relationships`.
-- `incomplete` (exit 1): stop and report `issues` and `resume_point`; do not
-  claim provisioning succeeded.
+  relationships (`sub_issue:write` / `blocked_by:write`) are **unsupported**
+  by the connector; report `unsupported_sub_issues` and `unsupported_blocked_by`.
+- `incomplete` (exit 1): provisioning is unfinished — including transient or
+  permanent native relationship write failures (`relationship_write_failed` /
+  `failed_relationships`). Stop and report `issues`, `failed_relationships`, and
+  `resume_point`; do not claim provisioning succeeded.

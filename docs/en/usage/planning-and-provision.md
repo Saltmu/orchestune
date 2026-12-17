@@ -160,16 +160,16 @@ Running with `--parent-issue` automatically persists `parent_issue_source: adopt
 * **Idempotency check order**: (1) reuse the subtask's `issue_number` if already set; (2) otherwise search the parent's existing child issues for one whose body embeds a matching `subtask_id` in its Footprint YAML block, and reuse it if found; (3) only create a new issue if neither matches.
 * Requires the `gh` CLI to be installed and authenticated (`orchestune doctor --fix` verifies this and creates missing labels beforehand). When `gh` is unavailable, use the connector-driven workflow below (see also the [orchestune-provision skill](../../../skills/orchestune-provision/SKILL.md)).
 
-### Connector-Driven Provisioning Without `gh` (Derived Subtasks Only)
+### Connector-Driven Provisioning Without `gh` (Derived Parent & Subtasks Only)
 
-When running from a host environment that provides a GitHub connector without `gh` CLI authentication, **do not** store tokens/credentials or fall back to ad-hoc manual filing. Use the three read-only JSON commands (none of them can be combined with `--apply`, `--restore-plan`, or `--init-from-issues`):
+When running from a host environment that provides a GitHub connector without `gh` CLI authentication, **do not** store tokens/credentials or fall back to ad-hoc manual filing. Use the three read-only JSON commands (none of them can be combined with `--apply`, `--restore-plan`, or `--init-from-issues`). Note that `--connector-preview-json` does not supply `observed_parent` and returns `observation_incomplete:parent` for existing-parent (`--parent-issue <N>` / `parent_issue_source: adopted`) requests; stop before approval and use the `gh` CLI for adopted parents or adopted child plans:
 
 1. **Routing observation (`orchestune agent route`)**: Pass `--backend connector` (or `--backend auto` with connector fallback) and `--connector-observation <path>` pointing to a `schema_version: 1` JSON file under `.orchestune/tmp/`. Unknown or decision/credential keys (`claim_state`, `approval`, `approved`, `route`, `decision`, `next_action`, `token`, `access_token`, `authorization`, `password`, `secret`, etc.) are rejected. If `completeness` is `incomplete`, `unsupported`, or `failed`, or if `repo`/`issue_number` mismatches the target, routing stops fail-closed. Before writing updates during `refine`, re-fetch the live Issue and verify it has not changed externally.
 2. **Preview & approval (`--connector-preview-json`)**: Generate an unapproved plan JSON and show `repo`, `parent`, `approval_digest`, `operations`, `missing_capabilities`, and `blocking_reasons` to the user before any GitHub write:
 
 ```bash
 orchestune provision --connector-preview-json --plan <plan-path> --repo <owner/repo> \
-  [--observed-repo <owner/repo>] [--parent-issue <N>] [--template <template-path>] \
+  [--observed-repo <owner/repo>] [--template <template-path>] \
   [--capability <cap>] [--observation-incomplete]
 ```
 
@@ -191,8 +191,8 @@ orchestune provision --connector-verify-json --plan-json <plan-json> --observati
 ```
 
    - `complete` (exit `0`): parent body preserved, manifest present, restoration verified, and all native links confirmed.
-   - `degraded` (exit `0`): all Issues and manifest are verified, while optional native links (`sub_issue:write` / `blocked_by:write`) are unsupported or failed (reported in `unsupported_sub_issues`, `unsupported_blocked_by`, and `failed_relationships`).
-   - `incomplete` (exit `1`): provisioning is not complete; inspect `issues` and `resume_point`.
+   - `degraded` (exit `0`): all Issues and manifest are verified, while optional native links (`sub_issue:write` / `blocked_by:write`) are **unsupported** by the connector (reported in `unsupported_sub_issues` and `unsupported_blocked_by`).
+   - `incomplete` (exit `1`): provisioning is not complete — including when native relationship writes fail (`relationship_write_failed` / `failed_relationships`); inspect `issues`, `failed_relationships`, and `resume_point`.
 
 ---
 
