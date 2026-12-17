@@ -293,15 +293,35 @@ def test_connector_observation_distinguishes_unobserved_from_empty_and_4_states(
         assert exc_state.value.completeness == state
 
 
-def test_connector_observation_redacts_secrets_in_error_messages() -> None:
+@pytest.mark.parametrize(
+    ("raw_msg", "secret"),
+    [
+        ("leaked ghp_secretTokenValue123456", "ghp_secretTokenValue123456"),
+        ("Authorization: token supersecret987", "supersecret987"),
+        ("password=mySuperPassword42", "mySuperPassword42"),
+    ],
+)
+def test_connector_observation_redacts_secrets_in_error_messages(
+    raw_msg: str, secret: str
+) -> None:
     payload = _valid_payload(completeness="failed")
-    payload["error"] = {"code": "auth", "message": "leaked ghp_secretTokenValue123456"}
+    payload["error"] = {"code": "auth", "message": raw_msg}
     with pytest.raises(ConnectorObservationError) as exc:
         validate_connector_observation(
             payload, expected_repo="acme/alpha", expected_issue=42
         )
-    assert "ghp_secretTokenValue123456" not in str(exc.value)
-    assert "[REDACTED]" in str(exc.value)
+    assert secret not in str(exc.value)
+
+
+@pytest.mark.parametrize("bad_state", ["CLOSED ", " OPEN", "MERGED", "pending"])
+def test_connector_observation_rejects_unsupported_issue_states(bad_state: str) -> None:
+    payload = _valid_payload()
+    payload["issue"]["state"] = bad_state
+    with pytest.raises(ConnectorObservationError) as exc:
+        validate_connector_observation(
+            payload, expected_repo="acme/alpha", expected_issue=42
+        )
+    assert exc.value.completeness == "incomplete"
 
 
 @pytest.mark.parametrize(

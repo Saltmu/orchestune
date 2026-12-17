@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from orchestune.integrator.failure_diagnostics import mask_secrets
 from orchestune.models import IssueRecord
 from orchestune.routing.contracts import ObservationCompleteness
 
 CONNECTOR_OBSERVATION_SCHEMA_VERSION = 1
 
 _VALID_COMPLETENESS = frozenset({"complete", "unsupported", "incomplete", "failed"})
+_VALID_ISSUE_STATES = frozenset({"OPEN", "CLOSED"})
 
 _ALLOWED_TOP_KEYS = frozenset(
     {
@@ -59,11 +60,6 @@ _ALLOWED_ISSUE_KEYS = frozenset(
 _ALLOWED_LIST_KEYS = frozenset({"status", "items"})
 _ALLOWED_ERROR_KEYS = frozenset({"code", "message"})
 
-_SECRET_PATTERN = re.compile(
-    r"(ghp_[A-Za-z0-9_]+|gho_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|bearer\s+[A-Za-z0-9._-]+)",
-    re.IGNORECASE,
-)
-
 
 class ConnectorObservationError(ValueError):
     """Raised when a connector observation payload fails strict validation."""
@@ -92,7 +88,7 @@ class ValidatedConnectorObservation:
 
 
 def _redact_secrets(text: str) -> str:
-    return _SECRET_PATTERN.sub("[REDACTED]", text)
+    return mask_secrets(text)
 
 
 def _is_positive_int(value: Any) -> bool:
@@ -248,7 +244,14 @@ def _parse_issue_record(raw: Any, issue_number: int, context: str) -> IssueRecor
             gaps=(f"{context}_missing",),
         )
     _reject_unknown_or_forbidden_keys(raw, _ALLOWED_ISSUE_KEYS, context)
-    state = _require_str_field(raw, "state", context, non_empty=True)
+    raw_state = _require_str_field(raw, "state", context, non_empty=True)
+    state = raw_state.upper()
+    if state not in _VALID_ISSUE_STATES:
+        raise ConnectorObservationError(
+            f"{context}.state must be OPEN or CLOSED, got {raw_state!r}",
+            completeness="incomplete",
+            gaps=(f"{context}_state_invalid",),
+        )
     title = _require_str_field(raw, "title", context)
     body = _require_str_field(raw, "body", context)
     created_at = _require_str_field(raw, "created_at", context, default="")
@@ -268,7 +271,7 @@ def _parse_issue_record(raw: Any, issue_number: int, context: str) -> IssueRecor
         body=body,
         labels=tuple(labels),
         created_at=created_at,
-        state=state.upper(),
+        state=state,
         parent=parent,
     )
 
