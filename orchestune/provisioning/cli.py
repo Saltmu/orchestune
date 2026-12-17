@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 from collections.abc import Sequence
 from contextlib import ExitStack, suppress
+from pathlib import Path
 
 from rich.text import Text
 
@@ -20,7 +22,15 @@ from orchestune.provisioning.adoption_preview import AdoptionPreviewResult
 from orchestune.provisioning.connector_plan import (
     ConnectorApprovalOptions,
     ConnectorObservationSnapshot,
+    ConnectorProvisionPlan,
 )
+from orchestune.provisioning.connector_reconcile import (
+    ConnectorReconcileObservation,
+    load_connector_plan_from_dict,
+    observation_from_dict,
+    reconcile_connector_provision,
+)
+from orchestune.provisioning.connector_verify import verify_connector_provision
 from orchestune.provisioning.flow import (
     IssuePreview,
     ProvisionProgress,
@@ -463,6 +473,31 @@ def _add_connector_preview_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_connector_reconcile_verify_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--connector-reconcile-json",
+        action="store_true",
+        help="reconcile a connector plan JSON against an observation JSON and emit the next action",
+    )
+    parser.add_argument(
+        "--connector-verify-json",
+        action="store_true",
+        help="verify a connector plan JSON against an observation JSON and emit classification JSON",
+    )
+    parser.add_argument(
+        "--plan-json",
+        type=str,
+        default=None,
+        help="path to connector preview plan JSON for reconcile/verify",
+    )
+    parser.add_argument(
+        "--observation-json",
+        type=str,
+        default=None,
+        help="path to connector observation JSON for reconcile/verify",
+    )
+
+
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="orchestune provision",
@@ -489,6 +524,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="generate a read-only draft plan from existing open Issue numbers",
     )
     _add_connector_preview_args(parser)
+    _add_connector_reconcile_verify_args(parser)
     return parser
 
 
@@ -577,12 +613,50 @@ def _emit_connector_preview(args: argparse.Namespace, output: CliOutput) -> int:
     return 1 if non_approval else 0
 
 
+def _load_connector_inputs(
+    args: argparse.Namespace,
+) -> tuple[ConnectorProvisionPlan, ConnectorReconcileObservation]:
+    if not args.plan_json or not args.observation_json:
+        raise ConfigError(
+            "connector reconcile/verify requires both --plan-json and --observation-json"
+        )
+    if args.apply or args.restore_plan is not None or args.init_from_issues is not None:
+        raise ConfigError(
+            "connector reconcile/verify cannot be combined with --apply, --restore-plan, or --init-from-issues"
+        )
+    plan_data = json.loads(Path(args.plan_json).read_text(encoding="utf-8"))
+    obs_data = json.loads(Path(args.observation_json).read_text(encoding="utf-8"))
+    return load_connector_plan_from_dict(plan_data), observation_from_dict(obs_data)
+
+
+def _emit_connector_reconcile(args: argparse.Namespace, output: CliOutput) -> int:
+    plan, observation = _load_connector_inputs(args)
+    result = reconcile_connector_provision(plan, observation)
+    output.payload(result.to_json())
+    return 0 if result.status in ("ready", "complete") else 1
+
+
+def _emit_connector_verify(args: argparse.Namespace, output: CliOutput) -> int:
+    plan, observation = _load_connector_inputs(args)
+    result = verify_connector_provision(
+        plan,
+        observation,
+        template_path=args.template,  # type: ignore[arg-type]
+    )
+    output.payload(result.to_json())
+    return 0 if result.classification in ("complete", "degraded") else 1
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     args = _build_arg_parser().parse_args(argv)
     output = make_output()
     try:
         if args.connector_preview_json:
             raise SystemExit(_emit_connector_preview(args, output))
+        if args.connector_reconcile_json:
+            raise SystemExit(_emit_connector_reconcile(args, output))
+        if args.connector_verify_json:
+            raise SystemExit(_emit_connector_verify(args, output))
         if args.init_from_issues is not None:
             _init_from_issues(args, output)
             raise SystemExit(0)
