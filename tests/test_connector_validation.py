@@ -624,3 +624,186 @@ def test_reconcile_and_verify_v2_end_to_end() -> None:
     assert rec_bad.next_action is None
     ver_bad = verify_connector_envelopes_v2(plan, obs_done, expected_digest="bad")
     assert ver_bad.classification == "incomplete"
+
+
+def test_round1_parent_body_without_trailing_newline_syncs_cleanly() -> None:
+    sub = _make_subtask("task-a")
+    no_nl_body = f"Intro without trailing newline\n\n{PARENT_MARKER}"
+    child = ObservedChildIssue(
+        number=101,
+        title=sub.title,
+        body=sub.body,
+        labels=sub.labels,
+        state="OPEN",
+        native_parent=NativeParentPresent(status="present", issue_number=100),
+    )
+    plan, _, digest = _make_plan_and_obs(subtasks=(sub,), parent_body=no_nl_body)
+    synced_body = build_connector_manifest_body(
+        no_nl_body, plan.scope, {"task-a": 101}, parent_issue_number=100
+    )
+    synced_parent = ObservedParentIssue(
+        number=100,
+        title=plan.scope.parent.title,
+        body=synced_body,
+        labels=plan.scope.parent.labels,
+        state="OPEN",
+    )
+    _, obs_done, _ = _make_plan_and_obs(
+        subtasks=(sub,),
+        parent_body=no_nl_body,
+        children=(child,),
+        sub_issues=SubIssuesComplete(status="complete", issue_numbers=(101,)),
+        parent_override=synced_parent,
+    )
+    res = reconcile_connector_envelopes_v2(plan, obs_done, expected_digest=digest)
+    assert res.status == "complete"
+    assert res.next_action is None
+    ver = verify_connector_envelopes_v2(plan, obs_done, expected_digest=digest)
+    assert ver.classification == "complete"
+
+
+def test_round1_verify_rejects_manifest_missing_issue_number_or_wrong_parent() -> None:
+    sub = _make_subtask("task-a")
+    child = ObservedChildIssue(
+        number=101,
+        title=sub.title,
+        body=sub.body,
+        labels=sub.labels,
+        state="OPEN",
+        native_parent=NativeParentPresent(status="present", issue_number=100),
+    )
+    plan, _, digest = _make_plan_and_obs(subtasks=(sub,))
+    manifest = build_connector_manifest(
+        plan.scope, {"task-a": 101}, parent_issue_number=100
+    )
+    # omit child issue_number
+    missing_num_manifest = {
+        **manifest,
+        "subtasks": [
+            {k: v for k, v in manifest["subtasks"][0].items() if k != "issue_number"}
+        ],
+    }
+    body_missing = embed_decomposition_plan_in_parent_body(
+        plan.scope.parent.body, missing_num_manifest
+    )
+    _, obs_missing, _ = _make_plan_and_obs(
+        subtasks=(sub,),
+        children=(child,),
+        sub_issues=SubIssuesComplete(status="complete", issue_numbers=(101,)),
+        parent_override=ObservedParentIssue(
+            number=100,
+            title=plan.scope.parent.title,
+            body=body_missing,
+            labels=plan.scope.parent.labels,
+            state="OPEN",
+        ),
+    )
+    ver_missing = verify_connector_envelopes_v2(
+        plan, obs_missing, expected_digest=digest
+    )
+    assert ver_missing.classification == "incomplete"
+    assert ver_missing.resume_point == "sync_parent_plan"
+
+    # wrong parent_issue_number
+    wrong_parent_manifest = {**manifest, "parent_issue_number": 999}
+    body_wrong = embed_decomposition_plan_in_parent_body(
+        plan.scope.parent.body, wrong_parent_manifest
+    )
+    _, obs_wrong, _ = _make_plan_and_obs(
+        subtasks=(sub,),
+        children=(child,),
+        sub_issues=SubIssuesComplete(status="complete", issue_numbers=(101,)),
+        parent_override=ObservedParentIssue(
+            number=100,
+            title=plan.scope.parent.title,
+            body=body_wrong,
+            labels=plan.scope.parent.labels,
+            state="OPEN",
+        ),
+    )
+    ver_wrong = verify_connector_envelopes_v2(plan, obs_wrong, expected_digest=digest)
+    assert ver_wrong.classification == "incomplete"
+    assert ver_wrong.resume_point == "sync_parent_plan"
+
+
+def test_round1_verify_reports_incomplete_when_parent_epic_label_pending() -> None:
+    sub = _make_subtask("task-a")
+    child = ObservedChildIssue(
+        number=101,
+        title=sub.title,
+        body=sub.body,
+        labels=sub.labels,
+        state="OPEN",
+        native_parent=NativeParentPresent(status="present", issue_number=100),
+    )
+    base_body = f"Intro text\n\n{PARENT_MARKER}\n"
+    scope = ApprovedPlanScope(
+        repo=_REPO,
+        parent=PlanParentScope(
+            source="derived",
+            issue_number=100,
+            operation="reuse",
+            title="[EPIC] Sample Plan",
+            body=base_body,
+            labels=(EPIC_LABEL,),
+            needs_title_update=False,
+            needs_body_update=False,
+            needs_epic_label=True,
+        ),
+        subtasks=(sub,),
+        dependency_edges=(),
+        manifest_inputs=ManifestInputsScope(
+            plan_format="manifest-v1",
+            title="Sample Plan",
+            parent_issue_source="derived",
+            parent_issue_number=100,
+        ),
+        template_sha256=_TEMPLATE_SHA,
+        capabilities=CapabilityContract(
+            required=REQUIRED_CAPABILITIES,
+            optional=OPTIONAL_CAPABILITIES,
+        ),
+        parent_snapshot=ParentSnapshotPresent(
+            kind="present",
+            number=100,
+            title="[EPIC] Sample Plan",
+            body=base_body,
+            labels=("priority:medium",),
+            state="OPEN",
+        ),
+        existing_children=(),
+        capability_observation=CapabilityObservation(available=_ALL_CAPS),
+    )
+    digest = compute_approval_digest(scope)
+    plan = ApprovedPlanEnvelope(
+        schema_version=2, kind="approved_plan", approval_digest=digest, scope=scope
+    )
+    synced_body = build_connector_manifest_body(
+        base_body, scope, {"task-a": 101}, parent_issue_number=100
+    )
+    obs = ObservationEnvelope(
+        schema_version=2,
+        kind="observation",
+        repo=_REPO,
+        binding=ApprovedBinding(mode="approved", approval_digest=digest),
+        observation=CompleteObservation(
+            status="complete",
+            parent=ObservedParentIssue(
+                number=100,
+                title="[EPIC] Sample Plan",
+                body=synced_body,
+                labels=("priority:medium",),
+                state="OPEN",
+            ),
+            children=(child,),
+            available_capabilities=_ALL_CAPS,
+            sub_issues=SubIssuesComplete(status="complete", issue_numbers=(101,)),
+            blocked_by=BlockedByComplete(status="complete", edges=()),
+            relationship_outcomes=(),
+            parent_creation=ParentCreationNotAttempted(status="not_attempted"),
+        ),
+    )
+    ver = verify_connector_envelopes_v2(plan, obs, expected_digest=digest)
+    assert ver.classification == "incomplete"
+    assert ver.resume_point == "add_parent_label"
+    assert "parent_mutation_pending:add_parent_label" in ver.issues

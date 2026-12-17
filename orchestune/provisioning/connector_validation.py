@@ -92,6 +92,20 @@ def _issue(code: str, msg: str, path: str = "$") -> ValidationIssue:
     return ValidationIssue(code=code, message=msg, path=path)
 
 
+def _allowed_prose_variants(base_body: str, target_has_manifest: bool) -> set[str]:
+    base = _strip_manifest_exact(base_body)
+    allowed = {base}
+    if (
+        target_has_manifest
+        and base
+        and not base.endswith("\n")
+        and DECOMPOSITION_PLAN_BLOCK_PATTERN.search(normalize_newlines(base_body))
+        is None
+    ):
+        allowed.add(base + "\n")
+    return allowed
+
+
 def _strip_manifest_exact(body: str) -> str:
     return _MANIFEST_WITH_SEP_RE.sub("", normalize_newlines(body))
 
@@ -364,7 +378,12 @@ def _check_parent_for_create(
         errs.append(_issue("parent_closed", f"state {p.state}"))
     if p.title != scope.parent.title or PARENT_MARKER not in p.body:
         errs.append(_issue("parent_mismatch", "title or marker mismatch"))
-    if _strip_manifest_exact(p.body) != _strip_manifest_exact(scope.parent.body):
+    has_m = (
+        DECOMPOSITION_PLAN_BLOCK_PATTERN.search(normalize_newlines(p.body)) is not None
+    )
+    if _strip_manifest_exact(p.body) not in _allowed_prose_variants(
+        scope.parent.body, has_m
+    ):
         errs.append(_issue("parent_externally_modified", "body drifted"))
     return p, errs
 
@@ -394,9 +413,12 @@ def _check_parent_for_existing(
     )
     if p.title not in titles:
         errs.append(_issue("parent_externally_modified", "title drifted"))
-    bodies = {_strip_manifest_exact(snap.body)}
+    has_m = (
+        DECOMPOSITION_PLAN_BLOCK_PATTERN.search(normalize_newlines(p.body)) is not None
+    )
+    bodies = _allowed_prose_variants(snap.body, has_m)
     if scope.parent.needs_body_update:
-        bodies.add(_strip_manifest_exact(scope.parent.body))
+        bodies.update(_allowed_prose_variants(scope.parent.body, has_m))
     if _strip_manifest_exact(p.body) not in bodies:
         errs.append(_issue("parent_externally_modified", "body drifted"))
     labels = {frozenset(snap.labels)}

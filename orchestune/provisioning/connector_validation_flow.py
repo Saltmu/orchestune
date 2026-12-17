@@ -6,17 +6,21 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from orchestune.issue_parsing import normalize_newlines
+from orchestune.issue_parsing import (
+    DECOMPOSITION_PLAN_BLOCK_PATTERN,
+    normalize_newlines,
+)
 from orchestune.labels import EPIC_LABEL
 from orchestune.provisioning import connector_envelope as _env
 from orchestune.provisioning.connector_validation import (
     ConnectorValidationFailure,
     ResolvedRelationshipGaps,
     ValidatedConnectorState,
+    _allowed_prose_variants,
     _expected_child_body,
-    _manifest_matches_planned_v2,
     _parse_manifest_blocks,
     _strip_manifest_exact,
+    build_connector_manifest,
     validate_connector_envelopes,
 )
 
@@ -185,14 +189,18 @@ def _check_body_preserved_v2(state: ValidatedConnectorState) -> bool:
     if state.parent is None:
         return False
     snap = state.plan.scope.parent_snapshot
-    base = _strip_manifest_exact(
+    base_raw = (
         snap.body
         if isinstance(snap, _env.ParentSnapshotPresent)
         else state.plan.scope.parent.body
     )
-    allowed = {base}
+    has_m = (
+        DECOMPOSITION_PLAN_BLOCK_PATTERN.search(normalize_newlines(state.parent.body))
+        is not None
+    )
+    allowed = _allowed_prose_variants(base_raw, has_m)
     if state.plan.scope.parent.needs_body_update:
-        allowed.add(_strip_manifest_exact(state.plan.scope.parent.body))
+        allowed.update(_allowed_prose_variants(state.plan.scope.parent.body, has_m))
     return _strip_manifest_exact(state.parent.body) in allowed
 
 
@@ -216,13 +224,14 @@ def _manifest_is_synced_v2(state: ValidatedConnectorState) -> bool:
     parsed, m_errs = _parse_manifest_blocks(
         state.parent.body, "$.observation.parent.body"
     )
-    return (
-        not m_errs
-        and parsed is not None
-        and _manifest_matches_planned_v2(
-            parsed, state.plan.scope, state.resolved_subtask_numbers
-        )
+    if m_errs or parsed is None:
+        return False
+    expected = build_connector_manifest(
+        state.plan.scope,
+        state.resolved_subtask_numbers,
+        parent_issue_number=state.parent.number,
     )
+    return parsed == expected
 
 
 def _verify_classification_v2(
@@ -256,8 +265,10 @@ def verify_connector_envelopes_v2(
             v.codes[0] if v.codes else None,
         )
     body_ok, m_ok = _check_body_preserved_v2(v), _manifest_is_synced_v2(v)
+    p_act = _select_parent_action_v2(v)
     issues = tuple(
         [
+            *([f"parent_mutation_pending:{p_act.kind}"] if p_act is not None else []),
             *(
                 ["parent_body_not_preserved"]
                 if v.parent is not None and not body_ok
