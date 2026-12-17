@@ -555,3 +555,161 @@ def test_cli_reconcile_and_verify_json_outputs(
     verify_payload = json.loads(capsys.readouterr().out)
     assert verify_payload["classification"] == "incomplete"
     assert verify_payload["resume_point"] == "create_subtask:step-1"
+
+
+def test_unapproved_or_blocked_plan_is_rejected_before_actions(tmp_path: Path) -> None:
+    plan_path, template, _, parent = _setup_serial_five_plan(tmp_path)
+    obs = ConnectorObservationSnapshot(
+        observed_repo=_REPO,
+        observed_parent=parent,
+        observation_complete=True,
+    )
+    unapproved = build_connector_provision_preview(
+        plan_path,
+        repo=_REPO,
+        template_path=template,
+        repo_root=tmp_path,
+        parent_issue=_PARENT_NUMBER,
+        observation=obs,
+        approval=ConnectorApprovalOptions(approved=False),
+    )
+    assert unapproved.status == "blocked"
+    res = reconcile_connector_provision(
+        unapproved,
+        ConnectorReconcileObservation(observed_repo=_REPO, observed_parent=parent),
+    )
+    assert res.status == "stopped"
+    assert res.next_action is None
+    assert "plan_not_approved" in res.stop_reasons
+    assert "plan_blocked" in res.stop_reasons
+    assert "approval_required" in res.stop_reasons
+
+
+def test_normalize_and_epic_label_parent_with_snapshot_reaches_complete(
+    tmp_path: Path,
+) -> None:
+    plan_path, template, _, _ = _setup_serial_five_plan(tmp_path)
+    raw_parent = IssueRecord(
+        number=_PARENT_NUMBER,
+        title="Serial Five Fixture",
+        body=_ORIGINAL_PROSE,
+        labels=(),
+        created_at="2026-12-17T00:00:00Z",
+    )
+    snapshot = ParentSnapshot.from_issue(raw_parent)
+    obs = ConnectorObservationSnapshot(
+        observed_repo=_REPO,
+        observed_parent=raw_parent,
+        observation_complete=True,
+    )
+    preview = build_connector_provision_preview(
+        plan_path,
+        repo=_REPO,
+        template_path=template,
+        repo_root=tmp_path,
+        parent_issue=_PARENT_NUMBER,
+        observation=obs,
+        approval=ConnectorApprovalOptions(approved=False),
+    )
+    approved = build_connector_provision_preview(
+        plan_path,
+        repo=_REPO,
+        template_path=template,
+        repo_root=tmp_path,
+        parent_issue=_PARENT_NUMBER,
+        observation=obs,
+        approval=ConnectorApprovalOptions(
+            approved=True, expected_digest=preview.approval_digest
+        ),
+    )
+    assert approved.parent.needs_title_update is True
+    assert approved.parent.needs_body_update is True
+    assert approved.parent.needs_epic_label is True
+
+    @dataclass
+    class _NormHost(_FakeConnectorHost):
+        def execute_action(self, action) -> bool:
+            if action.kind == "normalize_parent":
+                self.parent = IssueRecord(
+                    number=self.parent.number,
+                    title=action.title,
+                    body=action.body,
+                    labels=self.parent.labels,
+                    created_at=self.parent.created_at,
+                )
+                return True
+            if action.kind == "add_parent_label":
+                self.parent = IssueRecord(
+                    number=self.parent.number,
+                    title=self.parent.title,
+                    body=self.parent.body,
+                    labels=tuple(dict.fromkeys([*self.parent.labels, *action.labels])),
+                    created_at=self.parent.created_at,
+                )
+                return True
+            return super().execute_action(action)
+
+    host = _NormHost(parent=raw_parent)
+    final_res = _run_reconcile_loop(approved, host, expected_snapshot=snapshot)
+    assert final_res.status == "complete"
+    assert final_res.next_action is None
+    verify = verify_connector_provision(
+        approved,
+        host.observe(expected_snapshot=snapshot),
+        template_path=template,
+    )
+    assert verify.classification == "complete"
+    assert verify.parent_body_preserved is True
+
+
+def test_verify_ignores_replaced_previous_manifest_block(tmp_path: Path) -> None:
+    plan_path, template, _, _ = _setup_serial_five_plan(tmp_path)
+    old_manifest = (
+        f"{_ORIGINAL_PROSE}\n\n{PARENT_MARKER}\n\n"
+        "<!-- orchestune-decomposition-plan:start -->\n"
+        "```yaml\nplan_format: manifest-v1\ntitle: Serial Five Fixture\nsubtasks: []\n```\n"
+        "<!-- orchestune-decomposition-plan:end -->\n"
+    )
+    parent = IssueRecord(
+        number=_PARENT_NUMBER,
+        title="[EPIC] Serial Five Fixture",
+        body=old_manifest,
+        labels=(EPIC_LABEL,),
+        created_at="2026-12-17T00:00:00Z",
+    )
+    snapshot = ParentSnapshot.from_issue(parent)
+    obs = ConnectorObservationSnapshot(
+        observed_repo=_REPO,
+        observed_parent=parent,
+        observation_complete=True,
+    )
+    preview = build_connector_provision_preview(
+        plan_path,
+        repo=_REPO,
+        template_path=template,
+        repo_root=tmp_path,
+        parent_issue=_PARENT_NUMBER,
+        observation=obs,
+        approval=ConnectorApprovalOptions(approved=False),
+    )
+    approved = build_connector_provision_preview(
+        plan_path,
+        repo=_REPO,
+        template_path=template,
+        repo_root=tmp_path,
+        parent_issue=_PARENT_NUMBER,
+        observation=obs,
+        approval=ConnectorApprovalOptions(
+            approved=True, expected_digest=preview.approval_digest
+        ),
+    )
+    host = _FakeConnectorHost(parent=parent)
+    final_res = _run_reconcile_loop(approved, host, expected_snapshot=snapshot)
+    assert final_res.status == "complete"
+    verify = verify_connector_provision(
+        approved,
+        host.observe(expected_snapshot=snapshot),
+        template_path=template,
+    )
+    assert verify.classification == "complete"
+    assert verify.parent_body_preserved is True

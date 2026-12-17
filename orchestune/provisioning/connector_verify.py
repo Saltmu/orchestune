@@ -8,10 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from orchestune.issue_parsing import (
-    decomposition_plan_from_parent_body,
-    normalize_newlines,
-)
+from orchestune.issue_parsing import decomposition_plan_from_parent_body
 from orchestune.models import IssueRecord
 from orchestune.provisioning.connector_plan import ConnectorProvisionPlan
 from orchestune.provisioning.connector_reconcile import (
@@ -20,6 +17,7 @@ from orchestune.provisioning.connector_reconcile import (
     _check_parent_preconditions,
     _edge_key,
     _match_all_subtasks,
+    _strip_plan_block,
     classify_relationship_gaps,
 )
 from orchestune.provisioning.plan_manifest import is_manifest_plan
@@ -108,13 +106,12 @@ def _check_parent_body_preserved(
     parent = obs.observed_parent
     if parent is None:
         return False
-    expected_prose = normalize_newlines(plan.parent.body).strip()
+    expected_prose = _strip_plan_block(plan.parent.body).strip()
     if obs.expected_parent_snapshot is not None:
-        expected_prose = normalize_newlines(obs.expected_parent_snapshot.body).strip()
+        expected_prose = _strip_plan_block(obs.expected_parent_snapshot.body).strip()
     if not expected_prose:
         return True
-    actual = normalize_newlines(parent.body)
-    return expected_prose in actual
+    return expected_prose in _strip_plan_block(parent.body)
 
 
 def _check_labels(

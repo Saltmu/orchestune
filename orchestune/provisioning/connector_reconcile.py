@@ -347,18 +347,36 @@ def _strip_plan_block(body: str) -> str:
     return norm.split(DECOMPOSITION_PLAN_MARKER, maxsplit=1)[0].rstrip()
 
 
-def _parent_changed_externally(parent: IssueRecord, exp: ParentSnapshot) -> bool:
-    if parent.number != exp.number or parent.title != exp.title:
+def _parent_changed_externally(
+    parent: IssueRecord, exp: ParentSnapshot, plan: ConnectorProvisionPlan
+) -> bool:
+    if parent.number != exp.number:
         return True
-    if _strip_plan_block(parent.body) != _strip_plan_block(exp.body):
+    allowed_titles = {exp.title}
+    if plan.parent.needs_title_update:
+        allowed_titles.add(plan.parent.title)
+    if parent.title not in allowed_titles:
         return True
-    return set(parent.labels) != set(exp.labels)
+    allowed_bodies = {_strip_plan_block(exp.body)}
+    if plan.parent.needs_body_update:
+        allowed_bodies.add(_strip_plan_block(plan.parent.body))
+    if _strip_plan_block(parent.body) not in allowed_bodies:
+        return True
+    allowed_labels = {frozenset(exp.labels)}
+    if plan.parent.needs_epic_label:
+        allowed_labels.add(frozenset({*exp.labels, EPIC_LABEL}))
+    return frozenset(parent.labels) not in allowed_labels
 
 
 def _check_parent_preconditions(
     plan: ConnectorProvisionPlan, obs: ConnectorReconcileObservation
 ) -> list[str]:
     reasons: list[str] = []
+    if not plan.approved:
+        reasons.append("plan_not_approved")
+    if plan.status != "ready":
+        reasons.append("plan_blocked")
+    reasons.extend(plan.blocking_reasons)
     if obs.observed_repo is not None and obs.observed_repo.strip() != plan.repo:
         reasons.append("repo_mismatch")
     if not obs.observation_complete:
@@ -368,7 +386,7 @@ def _check_parent_preconditions(
         exp = obs.expected_parent_snapshot
         if parent is None:
             reasons.append("parent_missing_after_approval")
-        elif _parent_changed_externally(parent, exp):
+        elif _parent_changed_externally(parent, exp, plan):
             reasons.append("parent_externally_modified")
     if (
         plan.parent.issue_number is not None
@@ -594,7 +612,7 @@ def _select_parent_action(
         (plan.parent.needs_title_update and parent.title != plan.parent.title)
         or (
             plan.parent.needs_body_update
-            and normalize_newlines(parent.body) != normalize_newlines(plan.parent.body)
+            and _strip_plan_block(parent.body) != _strip_plan_block(plan.parent.body)
         )
     ):
         return ConnectorNextAction(
