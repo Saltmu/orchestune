@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,16 +30,25 @@ from orchestune.provisioning.rendering import (
 )
 
 
+def index_sub_issues_by_subtask_id(
+    records: Sequence[IssueRecord],
+) -> dict[str, IssueRecord]:
+    """Build a pure ``subtask_id -> IssueRecord`` index from observed child records."""
+    index: dict[str, IssueRecord] = {}
+    for record in records:
+        subtask_id = _subtask_id_from_body(record.body)
+        if subtask_id:
+            index.setdefault(subtask_id, record)
+    return index
+
+
 def _index_sub_issues_by_subtask_id(
     forge: IssueForge, parent_issue_number: int
 ) -> tuple[dict[str, IssueRecord], bool]:
     result = find_children_by_parent(forge, parent_issue_number)
-    index: dict[str, IssueRecord] = {}
-    for record in result.issues:
-        subtask_id = _subtask_id_from_body(record.body)
-        if subtask_id:
-            index.setdefault(subtask_id, record)
-    return index, result.metadata_search_supported
+    return index_sub_issues_by_subtask_id(
+        result.issues
+    ), result.metadata_search_supported
 
 
 def _ensure_reused_issue_is_discoverable(
@@ -178,6 +187,42 @@ def _provision_subtask(
 
 
 @dataclass(frozen=True)
+class SubtaskLinkPlan:
+    """Pure plan for linking a subtask to its parent and dependency Issues."""
+
+    parent_issue_number: int | None
+    subtask_id: str
+    depends_on: tuple[str, ...]
+    resolved_dependencies: tuple[tuple[str, int], ...]
+    unresolved_dependencies: tuple[str, ...]
+
+
+def plan_subtask_relationship_links(
+    parent_issue_number: int | None,
+    subtask_id: str,
+    depends_on: Sequence[str],
+    resolved_numbers: Mapping[str, int] | None = None,
+) -> SubtaskLinkPlan:
+    """Compute parent/dependency relationship link targets without writes."""
+    lookup = resolved_numbers or {}
+    resolved: list[tuple[str, int]] = []
+    unresolved: list[str] = []
+    for dependency_id in depends_on:
+        dep_num = lookup.get(dependency_id)
+        if dep_num is not None:
+            resolved.append((dependency_id, dep_num))
+        else:
+            unresolved.append(dependency_id)
+    return SubtaskLinkPlan(
+        parent_issue_number=parent_issue_number,
+        subtask_id=subtask_id,
+        depends_on=tuple(depends_on),
+        resolved_dependencies=tuple(resolved),
+        unresolved_dependencies=tuple(unresolved),
+    )
+
+
+@dataclass(frozen=True)
 class RelationshipLinkResult:
     parent_linked: bool
     unresolved_dependencies: tuple[str, ...]
@@ -214,20 +259,23 @@ def _link_subtask_relationships(
             f"Warning: failed to link parent #{parent_issue_number} for #{issue_number}; relying on body metadata instead: {error}",
             file=sys.stderr,
         )
-    unresolved: list[str] = []
-    for dependency_id in depends_on:
+    link_plan = plan_subtask_relationship_links(
+        parent_issue_number, "", depends_on, resolved_numbers
+    )
+    unresolved: list[str] = list(link_plan.unresolved_dependencies)
+    for dependency_id, dep_issue_number in link_plan.resolved_dependencies:
         try:
-            forge.set_blocked_by(issue_number, resolved_numbers[dependency_id])
+            forge.set_blocked_by(issue_number, dep_issue_number)
         except unavailable_errors as error:
             unresolved.append(dependency_id)
             print(
-                f"Warning: this forge does not support native blocked_by linking; #{issue_number} relies on body depends_on for {dependency_id} (#{resolved_numbers[dependency_id]}) instead: {error}",
+                f"Warning: this forge does not support native blocked_by linking; #{issue_number} relies on body depends_on for {dependency_id} (#{dep_issue_number}) instead: {error}",
                 file=sys.stderr,
             )
         except ValueError as error:
             unresolved.append(dependency_id)
             print(
-                f"Warning: failed to set blocker {dependency_id} (#{resolved_numbers[dependency_id]}) for #{issue_number}; relying on body depends_on instead: {error}",
+                f"Warning: failed to set blocker {dependency_id} (#{dep_issue_number}) for #{issue_number}; relying on body depends_on instead: {error}",
                 file=sys.stderr,
             )
     return RelationshipLinkResult(parent_linked, tuple(unresolved))

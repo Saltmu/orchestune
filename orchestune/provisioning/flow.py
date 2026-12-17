@@ -48,6 +48,12 @@ from orchestune.provisioning.adoption_preview import (
     verify_adoption_confirm_token,
 )
 from orchestune.provisioning.body_parsing import validate_reversible_subtask
+from orchestune.provisioning.connector_plan import (
+    ConnectorApprovalOptions,
+    ConnectorObservationSnapshot,
+    ConnectorProvisionPlan,
+    build_connector_provision_plan,
+)
 from orchestune.provisioning.parent import (
     _resolve_parent_issue,
     inspect_candidate_parent,
@@ -824,4 +830,37 @@ def provision_issues(
         template,
         resolved_repo_root,
         on_progress,
+    )
+
+
+def build_connector_provision_preview(
+    plan_path: str | Path,
+    *,
+    repo: str,
+    template_path: str | Path = ".github/issue_template.md",
+    repo_root: str | Path | None = None,
+    parent_issue: int | None = None,
+    observation: ConnectorObservationSnapshot | None = None,
+    approval: ConnectorApprovalOptions | None = None,
+) -> ConnectorProvisionPlan:
+    """Prepare context and build a pure machine-readable connector preview."""
+    resolved_repo_root, subtasks, metadata, validated_parent, dag, template = (
+        _prepare_provisioning_context(plan_path, template_path, repo_root, parent_issue)
+    )
+    raw_frontmatter, _ = extract_frontmatter_and_body(
+        Path(plan_path).read_text(encoding="utf-8")
+    )
+    obs = observation or ConnectorObservationSnapshot()
+    if obs.raw_frontmatter is None:
+        obs = dataclasses.replace(obs, raw_frontmatter=raw_frontmatter)
+    return build_connector_provision_plan(
+        repo=repo,
+        subtasks=subtasks,
+        metadata=metadata,
+        dag=dag,
+        template=template,
+        repo_root=resolved_repo_root,
+        validated_parent=validated_parent,
+        observation=obs,
+        approval=approval,
     )
