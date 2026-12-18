@@ -185,6 +185,29 @@ def test_duplicate_top_level_dispatch_profiles_table_rejected() -> None:
         )
 
 
+def test_duplicate_top_level_tables_with_equal_content_still_rejected() -> None:
+    with pytest.raises(ConfigError, match="duplicate"):
+        extract_dispatch_profiles(
+            {
+                "dispatch_profiles": {"a": {"loop": True}},
+                "dispatch-profiles": {"a": {"loop": True}},
+            }
+        )
+
+
+def test_validated_hyphen_table_alias_can_be_reextracted() -> None:
+    # validate_toml_config keeps the raw hyphen key alongside the normalized
+    # underscore key (same table object); re-extracting profiles from the
+    # validated config must not read that alias as a duplicate source table.
+    from orchestune.config_schema import validate_toml_config
+
+    validated = validate_toml_config(
+        {"dispatch-profiles": {"custom": {"loop": True, "max-cycles": 3}}}
+    )
+    profiles = extract_dispatch_profiles(validated)
+    assert profiles["custom"] == DispatchProfile(loop=True, max_cycles=3)
+
+
 @pytest.mark.parametrize(
     "bool_key",
     ["integrate_only", "loop", "bell", "stop_at_final_pr"],

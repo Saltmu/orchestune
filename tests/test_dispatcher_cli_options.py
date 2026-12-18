@@ -877,3 +877,50 @@ class TestDispatchProfileCliAndLoaderIntegration:
             )
         assert exc_no_loop.value.code == 2
         assert "Loop options require --loop" in capsys.readouterr().err
+
+    def test_hyphen_dispatch_profiles_table_loads_through_real_validator(
+        self, tmp_path
+    ):
+        # Regression (#2570 semantic review): with the supported
+        # [dispatch-profiles.<name>] spelling, validate_toml_config keeps both
+        # the raw hyphen key and the normalized underscore key, and the loader
+        # then re-extracted profiles from that validated dict and raised a
+        # duplicate-table ConfigError -- stopping every dispatch startup, with
+        # or without --dispatch-profile. Unlike the tests above, this one must
+        # not stub out validate_toml_config.
+        from orchestune.dispatch.config import loader
+
+        toml_data = {
+            "dispatch-profiles": {
+                "custom": {"loop": True, "max-cycles": 3},
+            }
+        }
+        resolved: list[object] = []
+
+        def load(argv):
+            return loader.load_and_resolve_config(
+                argv,
+                cwd=tmp_path,
+                forge=Mock(),
+                load_config_fn=lambda _root: dict(toml_data),
+                build_target_fn=lambda _cfg: Mock(),
+                resolve_paths_fn=lambda _a, _c: (
+                    tmp_path / "run_state.json",
+                    tmp_path / "worktrees",
+                ),
+                on_dispatch_profile_resolved=lambda name, prof, loop_args: (
+                    resolved.append((name, prof, loop_args))
+                ),
+            )
+
+        load(["-p", "100"])
+        assert resolved[-1][0] is None
+        assert resolved[-1][1] is None
+
+        load(["-p", "100", "--dispatch-profile", "custom"])
+        name, profile, loop_args = resolved[-1]
+        assert name == "custom"
+        assert profile.loop is True
+        assert profile.max_cycles == 3
+        assert loop_args.loop is True
+        assert loop_args.max_cycles == 3
