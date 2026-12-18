@@ -852,13 +852,17 @@ def _retry_fix(step: _Step, resumed: dict[str, Any]) -> SemanticTransitionDecisi
     if op is not None and op.status == SemanticOperationStatus.INDETERMINATE:
         return _escalated_fix_stop(step, "operation_indeterminate", resumed)
     if op is not None and op.status in IN_FLIGHT_OPERATION_STATUSES:
+        progress_reset = (
+            {"last_progress_at": step.now, "last_progress_kind": "retry_resumed"}
+            if _is_progress_capable_fix(step)
+            else {}
+        )
         return step.move(
             _P.FIX_IN_PROGRESS,
             "retry_resumed_in_flight",
             operation_status=op.status,
             attempt_deadline_started_at=step.now,
-            last_progress_at=step.now,
-            last_progress_kind="retry_resumed",
+            **progress_reset,
             **resumed,
         )
     if op is None or op.status == SemanticOperationStatus.FAILED:

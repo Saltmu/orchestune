@@ -466,3 +466,47 @@ def test_retry_resumes_in_flight_fix_with_renewed_idle_window() -> None:
     )
     assert expired.next_phase == P.ESCALATED
     assert expired.reason == "fix_in_progress_idle_timeout"
+
+
+def test_retry_resumes_remote_in_flight_fix_without_switching_to_idle_mode() -> None:
+    op_id = semantic_operation_id(IDENTITY.attempt_id, 1, KIND.FIX, 0, 0)
+    start = NOW
+    limits = SemanticReviewLimits(
+        fix_timeout_seconds=1800,
+        fix_idle_timeout_seconds=600,
+    )
+    state = active(
+        P.ESCALATED,
+        escalated_from=P.FIX_IN_PROGRESS,
+        escalation_reason="fix_in_progress_timeout",
+        operation_id=op_id,
+        operation_kind=KIND.FIX,
+        operation_status=SemanticOperationStatus.RUNNING,
+        fix_input_sha=HEAD,
+        phase_started_at="2026-10-18T11:00:00Z",
+        attempt_started_at="2026-10-18T11:00:00Z",
+    )
+    remote_running = SemanticOperationObservation(
+        op_id,
+        SemanticOperationStatus.RUNNING,
+        input_sha=HEAD,
+        progress_supported=False,
+    )
+    resumed = run(
+        state,
+        now=start,
+        limits=limits,
+        retry_request=retry_req(),
+        operation=remote_running,
+    )
+    assert resumed.next_phase == P.FIX_IN_PROGRESS
+    assert resumed.next_state.last_progress_at is None
+
+    # At 700s (> idle 600s, < wall-clock 1800s): still running under wall-clock policy
+    still_running = run(
+        resumed.next_state,
+        now=start + timedelta(seconds=700),
+        limits=limits,
+        operation=remote_running,
+    )
+    assert still_running.next_phase == P.FIX_IN_PROGRESS
