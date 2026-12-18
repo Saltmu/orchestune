@@ -437,7 +437,7 @@ Both `snake_case` and `kebab-case` keys are accepted inside `[dispatch_profiles.
   - `dispatch_target`: CLI `--dispatch-target` > profile > top-level `dispatch-target` > environment default (`cloud-routine` in GitHub Actions, otherwise `auto`).
   - Loop options (`loop`, `interval`, `max_cycles`, `max_duration_seconds`, `max_consecutive_errors`, `bell`, `stop_at_final_pr`): CLI flags > profile > loop defaults (`interval = 180`).
   - `integrate_only`: enabled if any of CLI `--integrate-only`, profile, or top-level config sets `true`.
-- **`orchestune doctor` integration**: `orchestune doctor --dispatch-profile <name>` resolves and validates `dispatch_target` using the same precedence.
+- **`orchestune doctor` integration**: `orchestune doctor` inspects `orchestune dispatch --dispatch-profile <name>` invocations in workflow files (`.github/workflows/*.yml`) and resolves/validates `dispatch_target` using the same precedence.
 
 ```toml
 # Example 1: Override only `dispatch_target` on built-in `integrate-loop`

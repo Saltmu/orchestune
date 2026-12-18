@@ -437,7 +437,7 @@ orchestune review resolve-bot --target codex-cli --json
   - `dispatch_target`: CLI `--dispatch-target` ＞ プロファイル ＞ トップレベル `dispatch-target` ＞ 環境既定値（GitHub Actions は `cloud-routine`、それ以外は `auto`）。
   - ループ設定（`loop`, `interval`, `max_cycles`, `max_duration_seconds`, `max_consecutive_errors`, `bell`, `stop_at_final_pr`）: CLI フラグ ＞ プロファイル ＞ ループ既定値（`interval = 180`）。
   - `integrate_only`: CLI `--integrate-only` / プロファイル / トップレベルのいずれかが `true` なら有効。
-- **`orchestune doctor` 連携**: `orchestune doctor --dispatch-profile <name>` も同じ優先順位で `dispatch_target` を解決・検証します。
+- **`orchestune doctor` 連携**: `orchestune doctor` はワークフローファイル（`.github/workflows/*.yml`）内の `orchestune dispatch --dispatch-profile <name>` 指定を解析し、同じ優先順位で `dispatch_target` を解決・検証します。
 
 ```toml
 # 例1: 同梱 `integrate-loop` に対し `dispatch_target` のみ上書き
