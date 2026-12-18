@@ -19,6 +19,7 @@ from orchestune.dispatch import pre_scheduling_integration
 from orchestune.dispatch.config.loader import (
     build_arg_parser as build_arg_parser,
 )
+from orchestune.dispatch.config.loader import format_dispatch_profile_log
 from orchestune.dispatch.config.loader import (
     load_and_resolve_config as load_and_resolve_config,
 )
@@ -665,6 +666,7 @@ def _main_with_sink(
 ) -> int:
     rt = runtime or DispatcherRuntime()
     sink.emit("configuration", "started")
+    profile_state: list[Any] = [None, None, parsed]
     try:
         config = (rt.load_and_resolve_config or load_and_resolve_config)(
             cwd=cwd,
@@ -672,23 +674,22 @@ def _main_with_sink(
             build_target_fn=rt.build_dispatch_target or build_dispatch_target,
             resolve_paths_fn=rt.resolve_shared_paths or _resolve_dispatch_shared_paths,
             parsed_args=parsed,
+            on_dispatch_profile_resolved=lambda n, p, la: profile_state.__setitem__(
+                slice(0, 3), [n, p, la]
+            ),
+        )
+        sink.parent_issue = config.parent_issue_number
+        _validate_apply_ci_command(cwd, config, parser)
+        loop_options = resolve_loop_options(
+            profile_state[2], apply=config.apply, report_path=config.report_path
         )
     except (ConfigError, ValueError) as e:
         sink.emit("configuration", "failed")
         _config_error(parser, str(e))
-
-    sink.parent_issue = config.parent_issue_number
-    _validate_apply_ci_command(cwd, config, parser)
-    try:
-        loop_options = resolve_loop_options(
-            parsed, apply=config.apply, report_path=config.report_path
-        )
-    except ConfigError as exc:
-        sink.emit("configuration", "failed")
-        _config_error(parser, str(exc))
-    sink.apply = config.apply
+    if profile_state[0] is not None and profile_state[1] is not None:
+        safe_stderr(format_dispatch_profile_log(profile_state[0], config, loop_options))
+    sink.apply, config.progress = config.apply, sink
     sink.emit("configuration", "completed")
-    config.progress = sink
     rt_kwargs: dict[str, Any] = {"runtime": runtime} if runtime is not None else {}
     try:
         return _dispatch_by_mode(cwd, config, sink, loop_options, rt_kwargs)

@@ -285,7 +285,7 @@ def test_lock_contention_retries_and_success_resets_counter(config, runtime, clo
         )
         == 1
     )
-    assert clock.waits == [60, 60, 60]
+    assert clock.waits == [180, 180, 180]
     assert "consecutive_errors" in runtime.stderr.getvalue()
 
 
@@ -978,3 +978,16 @@ def test_contended_cycle_with_phase_or_report_failure_still_counts_as_error(
     res2 = dispatcher._execute_and_save_with_outcome(config, output)
     assert res2.exit_code == 1
     assert res2.lock_contended is False
+
+
+def test_dispatch_loop_options_default_interval_is_180():
+    from orchestune.dispatch.config.loader import build_arg_parser
+
+    assert DispatchLoopOptions().interval == 180
+    resolved = loop.resolve_loop_options(
+        Namespace(loop=True), apply=True, report_path=None
+    )
+    assert resolved is not None
+    assert resolved.interval == 180
+    help_text = build_arg_parser().format_help()
+    assert "default: 180" in help_text
