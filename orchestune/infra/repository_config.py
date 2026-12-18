@@ -23,7 +23,7 @@ _TOML_LOAD_ERRORS = (
 def _normalize_key_path(path: tuple[str, ...]) -> tuple[str, ...]:
     normalized: list[str] = []
     for idx, seg in enumerate(path):
-        if idx == 1 and normalized[0] == "execution_profiles":
+        if idx == 1 and normalized[0] in ("execution_profiles", "dispatch_profiles"):
             normalized.append(seg)
         else:
             normalized.append(seg.replace("-", "_"))
@@ -178,7 +178,9 @@ def _record_table_sources(
     *,
     _path: tuple[str, ...] = (),
 ) -> None:
-    normalize_aliases = not (len(_path) == 1 and _path[0] == "execution_profiles")
+    normalize_aliases = not (
+        len(_path) == 1 and _path[0] in ("execution_profiles", "dispatch_profiles")
+    )
     for key, val in table.items():
         seg = key.replace("-", "_") if normalize_aliases else key
         current_path = (*_path, seg)
@@ -214,10 +216,13 @@ def _merge_config_tables(
     Schema levels match hyphen/underscore aliases across files so overrides
     replace their base alias cleanly without cross-file collisions (while
     duplicate aliases within a single file remain untouched). Direct children
-    of ``execution_profiles`` are literal profile identifiers and are never
-    alias-collapsed, whereas target and setting keys beneath a profile are.
+    of ``execution_profiles`` and ``dispatch_profiles`` are literal profile
+    identifiers and are never alias-collapsed, whereas target and setting keys
+    beneath a profile are.
     """
-    normalize_aliases = not (len(_path) == 1 and _path[0] == "execution_profiles")
+    normalize_aliases = not (
+        len(_path) == 1 and _path[0] in ("execution_profiles", "dispatch_profiles")
+    )
     merged: dict[str, Any] = dict(base)
     for key, override_val in override.items():
         existing_val: Any = None

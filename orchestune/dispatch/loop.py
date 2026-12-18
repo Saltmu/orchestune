@@ -95,7 +95,7 @@ _EXIT_CODES = {
 
 @dataclass(frozen=True)
 class DispatchLoopOptions:
-    interval: int = 60
+    interval: int = 180
     max_cycles: int | None = None
     max_duration_seconds: int = 28800
     max_consecutive_errors: int = 3
@@ -144,8 +144,8 @@ def resolve_loop_options(
         )
         if (value := getattr(parsed, name, None)) is not None
     }
-    bell = getattr(parsed, "bell", False)
-    stop_at_final_pr = getattr(parsed, "stop_at_final_pr", False)
+    bell = bool(getattr(parsed, "bell", False))
+    stop_at_final_pr = bool(getattr(parsed, "stop_at_final_pr", False))
     if not getattr(parsed, "loop", False):
         if values or bell or stop_at_final_pr:
             raise ConfigError("Loop options require --loop")

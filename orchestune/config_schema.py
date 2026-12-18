@@ -20,6 +20,7 @@ from orchestune.dag.models import (
     extract_dag_ignore_patterns,
     extract_dag_similarity_threshold,
 )
+from orchestune.dispatch_profiles import extract_dispatch_profiles
 from orchestune.execution_profiles import extract_execution_profile_config
 from orchestune.outcome_record import VALID_CHILD_REVIEW_GATE_MODES
 from orchestune.review.rounds import MAX_REVIEW_ROUNDS
@@ -210,6 +211,7 @@ _SEMANTIC_FIX_PROVIDER_CHOICES = frozenset(
 _SEMANTIC_REVIEW_TRIGGER_CHOICES = frozenset({"pr-comment", "dispatch-target"})
 
 _EXECUTION_PROFILE_TABLE_KEYS = frozenset({"execution_profiles", "execution-profiles"})
+_DISPATCH_PROFILE_TABLE_KEYS = frozenset({"dispatch_profiles", "dispatch-profiles"})
 
 # #1560: `[reviewer_by_target]` maps a concrete execution target to the reviewer
 # vendor that `reviewer-bot = "auto"` / `semantic-review-provider = "auto"` asks.
@@ -367,6 +369,13 @@ def _validate_compound_entry(normalized_key: str, raw_key: str, value: Any) -> A
         if not isinstance(value, dict):
             raise config_contracts.ConfigError(f"{raw_key!r} must be a table")
         return value
+    if (
+        raw_key in _DISPATCH_PROFILE_TABLE_KEYS
+        or normalized_key in _DISPATCH_PROFILE_TABLE_KEYS
+    ):
+        if not isinstance(value, dict):
+            raise config_contracts.ConfigError(f"{raw_key!r} must be a table")
+        return value
     if raw_key in _REVIEWER_BY_TARGET_KEYS:
         return _validate_reviewer_by_target(raw_key, value)
     raise config_contracts.ConfigError(f"unknown key {raw_key!r}")
@@ -478,6 +487,8 @@ def validate_toml_config(config_data: dict[str, Any]) -> dict[str, Any]:
         or "default-execution-profile" in config_data
     ):
         extract_execution_profile_config(config_data)
+    if "dispatch_profiles" in config_data or "dispatch-profiles" in config_data:
+        extract_dispatch_profiles(config_data)
     _reject_unresolved_stale_read_gate(validated)
     return validated
 

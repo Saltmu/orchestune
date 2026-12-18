@@ -202,6 +202,7 @@ class TestDispatcherCliSingleResponsibility:
             "bell",
             "stop_at_final_pr",
             "profile",
+            "dispatch_profile",
             "child_review_gate",
             "allow_unsafe_agent_execution",
             "semantic_review_mode",
@@ -499,3 +500,427 @@ class TestMainDispatchTargetAutoDetection:
 
         config = mock_cycle.call_args.args[0]
         assert config.profile == "deep-reasoning"
+
+
+class TestDispatchProfileCliAndLoaderIntegration:
+    """#2561: --dispatch-profile CLI integration, precedence, and integrate_only resolution."""
+
+    @pytest.fixture(autouse=True)
+    def _isolate_workspace(self, tmp_path, monkeypatch):
+        import orchestune.claim.workspace as claim_workspace
+
+        monkeypatch.setattr(
+            claim_workspace, "resolve_checkout_roots", lambda _p: (tmp_path, tmp_path)
+        )
+
+    def test_builtin_integrate_loop_equivalent_to_explicit_flags(
+        self, tmp_path, monkeypatch
+    ):
+        from orchestune.dispatch.config import loader
+        from orchestune.dispatch.loop import DispatchLoopOptions, resolve_loop_options
+        from orchestune.dispatch.targets import build_dispatch_target
+
+        toml_data = {
+            "dispatch_profiles": {
+                "integrate-loop": {"dispatch_target": "codex-cli"},
+            }
+        }
+        monkeypatch.setattr(loader, "validate_toml_config", lambda d: dict(d))
+
+        built_configs: list[object] = []
+
+        def spy_build_target(cfg):
+            built_configs.append(cfg)
+            return build_dispatch_target(cfg)
+
+        profiled_loop_holder: list[object] = []
+        profiled_cfg = loader.load_and_resolve_config(
+            [
+                "-p",
+                "100",
+                "--dispatch-profile",
+                "integrate-loop",
+                "--apply",
+                "--allow-unsafe-agent-execution",
+            ],
+            cwd=tmp_path,
+            forge=Mock(),
+            load_config_fn=lambda _root: dict(toml_data),
+            build_target_fn=spy_build_target,
+            resolve_paths_fn=lambda _a, _c: (
+                tmp_path / "run_state.json",
+                tmp_path / "worktrees",
+            ),
+            on_dispatch_profile_resolved=lambda _name, _prof, loop_args: (
+                profiled_loop_holder.append(loop_args)
+            ),
+        )
+        explicit_parsed = loader.build_arg_parser().parse_args(
+            [
+                "-p",
+                "100",
+                "--apply",
+                "--integrate-only",
+                "--loop",
+                "--dispatch-target",
+                "codex-cli",
+                "--allow-unsafe-agent-execution",
+            ]
+        )
+        explicit_cfg = loader.load_and_resolve_config(
+            cwd=tmp_path,
+            forge=Mock(),
+            load_config_fn=lambda _root: dict(toml_data),
+            build_target_fn=spy_build_target,
+            resolve_paths_fn=lambda _a, _c: (
+                tmp_path / "run_state.json",
+                tmp_path / "worktrees",
+            ),
+            parsed_args=explicit_parsed,
+        )
+
+        assert profiled_cfg.integrate_only is True
+        assert explicit_cfg.integrate_only is True
+        assert profiled_cfg.apply is True
+        assert len(built_configs) == 2
+        assert built_configs[0] == built_configs[1]
+        assert len(profiled_loop_holder) == 1
+        assert (
+            resolve_loop_options(
+                profiled_loop_holder[0], apply=profiled_cfg.apply, report_path=None
+            )
+            == resolve_loop_options(
+                explicit_parsed, apply=explicit_cfg.apply, report_path=None
+            )
+            == DispatchLoopOptions(interval=180)
+        )
+
+    def test_precedence_cli_gt_profile_gt_toml_and_arg_order_independence(
+        self, tmp_path, monkeypatch
+    ):
+        from orchestune.dispatch.config import loader
+        from orchestune.dispatch.loop import DispatchLoopOptions, resolve_loop_options
+
+        toml_data = {
+            "dispatch_target": "local",
+            "default_execution_profile": "deep",
+            "execution_profiles": {
+                "deep": {
+                    "claude-cli": {"model": "claude-sonnet-4-20250514"},
+                    "codex-cli": {"model": "gpt-5.4"},
+                }
+            },
+            "dispatch_profiles": {
+                "custom": {
+                    "dispatch_target": "codex-cli",
+                    "loop": True,
+                    "interval": 120,
+                    "max_cycles": 5,
+                }
+            },
+        }
+        monkeypatch.setattr(loader, "validate_toml_config", lambda d: dict(d))
+
+        cfg_profile = loader.load_and_resolve_config(
+            ["-p", "100", "--dispatch-profile", "custom", "--profile", "deep"],
+            cwd=tmp_path,
+            forge=Mock(),
+            load_config_fn=lambda _root: dict(toml_data),
+            resolve_paths_fn=lambda _a, _c: (
+                tmp_path / "run_state.json",
+                tmp_path / "worktrees",
+            ),
+        )
+        assert getattr(cfg_profile.dispatch_target, "target_name", None) == "codex-cli"
+        assert cfg_profile.profile == "deep"
+
+        for argv in (
+            [
+                "-p",
+                "100",
+                "--dispatch-profile",
+                "custom",
+                "--dispatch-target",
+                "claude-cli",
+                "--interval",
+                "45",
+                "--apply",
+                "--allow-unsafe-agent-execution",
+                "--profile",
+                "deep",
+            ],
+            [
+                "-p",
+                "100",
+                "--interval",
+                "45",
+                "--dispatch-target",
+                "claude-cli",
+                "--profile",
+                "deep",
+                "--apply",
+                "--allow-unsafe-agent-execution",
+                "--dispatch-profile",
+                "custom",
+            ],
+        ):
+            loop_holder: list[object] = []
+            cfg_cli = loader.load_and_resolve_config(
+                argv,
+                cwd=tmp_path,
+                forge=Mock(),
+                load_config_fn=lambda _root: dict(toml_data),
+                resolve_paths_fn=lambda _a, _c: (
+                    tmp_path / "run_state.json",
+                    tmp_path / "worktrees",
+                ),
+                on_dispatch_profile_resolved=(
+                    lambda _n, _p, loop_args, holder=loop_holder: holder.append(
+                        loop_args
+                    )
+                ),
+            )
+            assert getattr(cfg_cli.dispatch_target, "target_name", None) == "claude-cli"
+            assert cfg_cli.profile == "deep"
+            assert resolve_loop_options(
+                loop_holder[0], apply=cfg_cli.apply, report_path=None
+            ) == DispatchLoopOptions(interval=45, max_cycles=5)
+
+    def test_integrate_only_single_resolution_and_conflict(self, tmp_path, monkeypatch):
+        from orchestune.config_contracts import ConfigError
+        from orchestune.dispatch.config import loader
+        from orchestune.dispatch.targets import build_dispatch_target
+
+        monkeypatch.setattr(loader, "validate_toml_config", lambda d: dict(d))
+        built_integrate_only: list[bool] = []
+
+        def spy_build(cfg):
+            built_integrate_only.append(cfg.integrate_only)
+            return build_dispatch_target(cfg)
+
+        cfg_once = loader.load_and_resolve_config(
+            ["-p", "100", "--dispatch-profile", "integrate-once"],
+            cwd=tmp_path,
+            forge=Mock(),
+            load_config_fn=lambda _root: {},
+            build_target_fn=spy_build,
+            resolve_paths_fn=lambda _a, _c: (
+                tmp_path / "run_state.json",
+                tmp_path / "worktrees",
+            ),
+        )
+        assert cfg_once.integrate_only is True
+        assert built_integrate_only[-1] is True
+
+        cfg_or = loader.load_and_resolve_config(
+            ["-p", "100", "--dispatch-profile", "worker-loop"],
+            cwd=tmp_path,
+            forge=Mock(),
+            load_config_fn=lambda _root: {"integrate_only": True},
+            build_target_fn=spy_build,
+            resolve_paths_fn=lambda _a, _c: (
+                tmp_path / "run_state.json",
+                tmp_path / "worktrees",
+            ),
+        )
+        assert cfg_or.integrate_only is True
+        assert built_integrate_only[-1] is True
+
+        conflict_toml = {
+            "integrate_only": True,
+            "dispatch_profiles": {"no-int": {"integrate_only": False}},
+        }
+        with pytest.raises(ConfigError, match="integrate_only"):
+            loader.load_and_resolve_config(
+                [
+                    "-p",
+                    "100",
+                    "--dispatch-profile",
+                    "no-int",
+                    "--integrate-only",
+                ],
+                cwd=tmp_path,
+                forge=Mock(),
+                load_config_fn=lambda _root: dict(conflict_toml),
+                resolve_paths_fn=lambda _a, _c: (
+                    tmp_path / "run_state.json",
+                    tmp_path / "worktrees",
+                ),
+            )
+
+    def test_unknown_dispatch_profile_rejected(self, tmp_path):
+        from orchestune.config_contracts import ConfigError
+        from orchestune.dispatch.config import loader
+
+        with pytest.raises(ConfigError, match="unknown dispatch profile"):
+            loader.load_and_resolve_config(
+                ["-p", "100", "--dispatch-profile", "does-not-exist"],
+                cwd=tmp_path,
+                forge=Mock(),
+                load_config_fn=lambda _root: {},
+            )
+
+    def test_dispatcher_main_with_dispatch_profile_logs_expanded_values(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from orchestune.dispatch import dispatcher
+        from orchestune.dispatch.config import loader, model
+        from orchestune.dispatch.loop import DispatchLoopOptions
+
+        captured: dict[str, object] = {}
+
+        def fake_run_loop(cfg, loop_options, *, run_cycle):
+            captured["config"] = cfg
+            captured["loop_options"] = loop_options
+            return 0
+
+        monkeypatch.setattr(model, "GitHubForge", lambda: Mock())
+        monkeypatch.setattr(dispatcher, "run_dispatch_loop", fake_run_loop)
+        monkeypatch.setattr(loader, "validate_toml_config", lambda d: dict(d))
+
+        rt = DispatcherRuntime(
+            load_config_file=lambda _root: {"ci_command": "true"},
+            resolve_shared_paths=lambda _a, _c: (
+                tmp_path / "run_state.json",
+                tmp_path / "worktrees",
+            ),
+        )
+        code = main(
+            [
+                "-p",
+                "42",
+                "--dispatch-profile",
+                "integrate-loop",
+                "--apply",
+                "--allow-unsafe-agent-execution",
+            ],
+            cwd=tmp_path,
+            runtime=rt,
+        )
+        assert code == 0
+        assert captured["loop_options"] == DispatchLoopOptions(interval=180)
+        assert captured["config"].integrate_only is True
+        err = capsys.readouterr().err
+        assert "integrate-loop" in err
+        assert "integrate_only=True" in err
+        assert "loop=True" in err
+        assert "interval=180" in err
+        assert "allow_unsafe_agent_execution" not in err
+        assert "apply=" not in err
+
+    def test_dispatcher_main_without_dispatch_profile_omits_profile_log(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from orchestune.dispatch import dispatcher
+        from orchestune.dispatch.config import model
+
+        monkeypatch.setattr(model, "GitHubForge", lambda: Mock())
+        monkeypatch.setattr(dispatcher, "run_dispatch_loop", lambda *_a, **_kw: 0)
+        rt = DispatcherRuntime(
+            load_config_file=lambda _root: {"ci_command": "true"},
+            resolve_shared_paths=lambda _a, _c: (
+                tmp_path / "run_state.json",
+                tmp_path / "worktrees",
+            ),
+        )
+        code = main(
+            ["-p", "42", "--apply", "--loop"],
+            cwd=tmp_path,
+            runtime=rt,
+        )
+        assert code == 0
+        assert "dispatch_profile=" not in capsys.readouterr().err
+
+    def test_dispatch_profile_loop_constraints_preserved(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from orchestune.dispatch.config import loader, model
+
+        monkeypatch.setattr(model, "GitHubForge", lambda: Mock())
+        monkeypatch.setattr(loader, "validate_toml_config", lambda d: dict(d))
+        rt = DispatcherRuntime(
+            load_config_file=lambda _root: {
+                "ci_command": "true",
+                "dispatch_profiles": {"bad-no-loop": {"interval": 90}},
+            },
+            resolve_shared_paths=lambda _a, _c: (
+                tmp_path / "run_state.json",
+                tmp_path / "worktrees",
+            ),
+        )
+
+        with pytest.raises(SystemExit) as exc_no_apply:
+            main(
+                ["-p", "42", "--dispatch-profile", "worker-loop"],
+                cwd=tmp_path,
+                runtime=rt,
+            )
+        assert exc_no_apply.value.code == 2
+        assert "--loop requires --apply" in capsys.readouterr().err
+
+        monkeypatch.setenv("ORCHESTUNE_DISPATCH_REPORT_PATH", "out.json")
+        with pytest.raises(SystemExit) as exc_report:
+            main(
+                ["-p", "42", "--dispatch-profile", "integrate-loop", "--apply"],
+                cwd=tmp_path,
+                runtime=rt,
+            )
+        assert exc_report.value.code == 2
+        assert "ORCHESTUNE_DISPATCH_REPORT_PATH" in capsys.readouterr().err
+        monkeypatch.delenv("ORCHESTUNE_DISPATCH_REPORT_PATH")
+
+        with pytest.raises(SystemExit) as exc_no_loop:
+            main(
+                ["-p", "42", "--dispatch-profile", "bad-no-loop", "--apply"],
+                cwd=tmp_path,
+                runtime=rt,
+            )
+        assert exc_no_loop.value.code == 2
+        assert "Loop options require --loop" in capsys.readouterr().err
+
+    def test_hyphen_dispatch_profiles_table_loads_through_real_validator(
+        self, tmp_path
+    ):
+        # Regression (#2570 semantic review): with the supported
+        # [dispatch-profiles.<name>] spelling, validate_toml_config keeps both
+        # the raw hyphen key and the normalized underscore key, and the loader
+        # then re-extracted profiles from that validated dict and raised a
+        # duplicate-table ConfigError -- stopping every dispatch startup, with
+        # or without --dispatch-profile. Unlike the tests above, this one must
+        # not stub out validate_toml_config.
+        from orchestune.dispatch.config import loader
+
+        toml_data = {
+            "dispatch-profiles": {
+                "custom": {"loop": True, "max-cycles": 3},
+            }
+        }
+        resolved: list[object] = []
+
+        def load(argv):
+            return loader.load_and_resolve_config(
+                argv,
+                cwd=tmp_path,
+                forge=Mock(),
+                load_config_fn=lambda _root: dict(toml_data),
+                build_target_fn=lambda _cfg: Mock(),
+                resolve_paths_fn=lambda _a, _c: (
+                    tmp_path / "run_state.json",
+                    tmp_path / "worktrees",
+                ),
+                on_dispatch_profile_resolved=lambda name, prof, loop_args: (
+                    resolved.append((name, prof, loop_args))
+                ),
+            )
+
+        load(["-p", "100"])
+        assert resolved[-1][0] is None
+        assert resolved[-1][1] is None
+
+        load(["-p", "100", "--dispatch-profile", "custom"])
+        name, profile, loop_args = resolved[-1]
+        assert name == "custom"
+        assert profile.loop is True
+        assert profile.max_cycles == 3
+        assert loop_args.loop is True
+        assert loop_args.max_cycles == 3

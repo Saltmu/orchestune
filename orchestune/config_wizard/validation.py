@@ -23,6 +23,7 @@ from orchestune.dispatch.config.schema import (
     validate_toml_config,
 )
 from orchestune.dispatch.execution_profiles import extract_execution_profile_config
+from orchestune.dispatch_profiles import extract_dispatch_profiles
 from orchestune.infra.repository_config import merge_config_tables
 
 _KNOWN_SCALAR_KEYS = frozenset(
@@ -45,6 +46,7 @@ _KNOWN_SCALAR_KEYS = frozenset(
 _KNOWN_COMPOUND_KEYS = frozenset(
     {
         "execution_profiles",
+        "dispatch_profiles",
         "reviewer_by_target",
     }
     | DAG_TOOL_CONFIG_KEYS
@@ -134,6 +136,15 @@ def _collect_candidate_section_errors(data: dict[str, Any]) -> list[str]:
     ):
         try:
             extract_execution_profile_config(data)
+        except ConfigError as exc:
+            if str(exc) not in errors:
+                errors.append(str(exc))
+        except Exception as exc:  # noqa: BLE001 - boundary: expose unexpected profile-validator failures as configuration diagnostics
+            errors.append(f"Profile error: {exc}")
+
+    if any(k in data for k in ("dispatch_profiles", "dispatch-profiles")):
+        try:
+            extract_dispatch_profiles(data)
         except ConfigError as exc:
             if str(exc) not in errors:
                 errors.append(str(exc))
