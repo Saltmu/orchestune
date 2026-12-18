@@ -235,3 +235,33 @@ def test_completion_policy_dispatch_reviewer_and_maintenance_agree_in_linked_wor
     maint_paths_wt = resolve_maintenance_paths()
     assert maint_paths_wt.log_dir == (primary / "wt-logs").resolve()
     assert maint_paths_wt.events_log_path == (primary / "custom-events.jsonl").resolve()
+
+
+def test_linked_worktree_merges_dispatch_profiles_across_layers(
+    tmp_path: Path,
+) -> None:
+    primary, worktree = _create_primary_and_worktree(tmp_path)
+    (primary / "orchestune.toml").write_text(
+        "[dispatch_profiles.custom-run]\n" "max-cycles = 3\n" "loop = true\n",
+        encoding="utf-8",
+    )
+    (worktree / "orchestune.toml").write_text(
+        "[dispatch-profiles.custom-run]\n" "max_cycles = 7\n",
+        encoding="utf-8",
+    )
+
+    loaded = find_and_load_config_with_sources(worktree)
+    validated = validate_toml_config(loaded.config)
+
+    assert validated["dispatch_profiles"]["custom-run"] == {
+        "max_cycles": 7,
+        "loop": True,
+    }
+    assert (
+        loaded.source_for_key("dispatch_profiles", "custom-run", "max-cycles")
+        == "orchestune.toml"
+    )
+    assert (
+        loaded.source_for_key("dispatch_profiles", "custom-run", "loop")
+        == "orchestune.toml"
+    )
