@@ -238,3 +238,59 @@ def test_find_and_load_config_with_sources_clears_overwritten_nested_sources_and
         loaded.source_for_key("execution_profiles", "fast_run", "codex-cli", "model")
         == "orchestune.toml"
     )
+
+
+def test_nested_table_preserves_literal_dispatch_profile_names(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.orchestune.dispatch_profiles.a-b]\n"
+        "max-cycles = 2\n"
+        "[tool.orchestune.dispatch_profiles.a_b]\n"
+        "max-cycles = 3\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "orchestune.toml").write_text(
+        "[dispatch_profiles.A-b]\n" "max-cycles = 4\n",
+        encoding="utf-8",
+    )
+
+    loaded = find_and_load_config_file(tmp_path)
+    profiles = loaded["dispatch_profiles"]
+
+    assert profiles["a-b"] == {"max-cycles": 2}
+    assert profiles["a_b"] == {"max-cycles": 3}
+    assert profiles["A-b"] == {"max-cycles": 4}
+
+
+def test_dispatch_profile_settings_merge_across_layers_and_track_sources(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.orchestune.dispatch_profiles.custom-loop]\n"
+        "max-cycles = 3\n"
+        "loop = true\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "orchestune.toml").write_text(
+        "[dispatch-profiles.custom-loop]\n" "max_cycles = 5\n",
+        encoding="utf-8",
+    )
+
+    loaded = find_and_load_config_with_sources(tmp_path)
+    validated = validate_toml_config(loaded.config)
+    custom = validated["dispatch_profiles"]["custom-loop"]
+
+    assert custom == {"max_cycles": 5, "loop": True}
+    assert (
+        loaded.source_for_key("dispatch_profiles", "custom-loop", "max-cycles")
+        == "orchestune.toml"
+    )
+    assert (
+        loaded.source_for_key("dispatch_profiles", "custom-loop", "max_cycles")
+        == "orchestune.toml"
+    )
+    assert (
+        loaded.source_for_key("dispatch_profiles", "custom-loop", "loop")
+        == "pyproject.toml"
+    )

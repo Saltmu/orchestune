@@ -227,3 +227,93 @@ class TestConfigWizardValidationAdapters:
         ok, errors = validate_candidate_document(invalid_toml)
         assert ok is False
         assert len(errors) >= 1
+
+
+class TestDispatchProfilesSchemaAndWizard:
+    @pytest.mark.parametrize("table_key", ["dispatch_profiles", "dispatch-profiles"])
+    def test_validate_toml_accepts_valid_dispatch_profiles(self, table_key):
+        data = {
+            table_key: {
+                "custom-loop": {
+                    "integrate-only": True,
+                    "loop": True,
+                    "max-cycles": 5,
+                    "dispatch-target": "local",
+                }
+            }
+        }
+        validated = validate_toml_config(data)
+        assert "dispatch_profiles" in validated
+
+    def test_validate_toml_preserves_top_level_apply_compatibility(self):
+        validated = validate_toml_config({"apply": False})
+        assert validated["apply"] is False
+
+    @pytest.mark.parametrize("table_key", ["dispatch_profiles", "dispatch-profiles"])
+    def test_validate_toml_rejects_non_table_dispatch_profiles(self, table_key):
+        with pytest.raises(ConfigError, match="must be a table"):
+            validate_toml_config({table_key: "not-a-table"})
+
+    @pytest.mark.parametrize("apply_val", [True, False])
+    def test_validate_toml_rejects_prohibited_apply_in_profile(self, apply_val):
+        with pytest.raises(ConfigError, match="prohibited"):
+            validate_toml_config(
+                {"dispatch_profiles": {"custom": {"apply": apply_val}}}
+            )
+
+    def test_validate_toml_rejects_duplicate_dispatch_profiles_tables(self):
+        with pytest.raises(ConfigError, match="duplicate"):
+            validate_toml_config(
+                {
+                    "dispatch_profiles": {"a": {"loop": True}},
+                    "dispatch-profiles": {"b": {"loop": False}},
+                }
+            )
+
+    def test_validate_toml_rejects_duplicate_aliased_keys_in_profile(self):
+        with pytest.raises(ConfigError, match="duplicate key"):
+            validate_toml_config(
+                {"dispatch_profiles": {"custom": {"max-cycles": 3, "max_cycles": 5}}}
+            )
+
+    def test_diagnose_existing_document_accepts_valid_dispatch_profiles(self):
+        from orchestune.config_wizard.validation import diagnose_existing_document
+
+        errors = diagnose_existing_document(
+            {
+                "dispatch_profiles": {
+                    "custom": {"loop": True, "max-cycles": 3, "bell": False}
+                }
+            }
+        )
+        assert errors == []
+
+    def test_diagnose_existing_document_rejects_invalid_dispatch_profile(self):
+        from orchestune.config_wizard.validation import diagnose_existing_document
+
+        errors = diagnose_existing_document(
+            {"dispatch_profiles": {"custom": {"apply": False}}}
+        )
+        assert len(errors) >= 1
+        assert any("prohibited" in err for err in errors)
+
+    def test_validate_candidate_document_accepts_dispatch_profiles(self):
+        from orchestune.config_wizard.validation import validate_candidate_document
+
+        ok, errors = validate_candidate_document(
+            "[dispatch_profiles.custom]\n"
+            "loop = true\n"
+            "max-cycles = 4\n"
+            'dispatch-target = "local"\n'
+        )
+        assert ok is True
+        assert errors == []
+
+    def test_validate_candidate_document_rejects_invalid_dispatch_profile(self):
+        from orchestune.config_wizard.validation import validate_candidate_document
+
+        ok, errors = validate_candidate_document(
+            "[dispatch_profiles.custom]\n" "apply = false\n"
+        )
+        assert ok is False
+        assert any("prohibited" in err for err in errors)
