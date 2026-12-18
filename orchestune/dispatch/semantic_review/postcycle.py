@@ -525,6 +525,22 @@ class SemanticReviewCycleRunner:
             state.parent_issue_number, base, children
         )
 
+    @staticmethod
+    def _is_explicit_fix_retry(
+        state: SemanticReviewStateV1, retry_request: Any
+    ) -> bool:
+        return (
+            state.phase == _P.ESCALATED
+            and state.escalated_from == _P.FIX_IN_PROGRESS
+            and state.operation_id is not None
+            and retry_request is not None
+            and retry_request.attempt_id == state.attempt_id
+            and retry_request.head_sha == state.head_sha
+            and retry_request.request_id != state.last_retry_request_id
+            and retry_request.kind == "retry"
+            and not retry_request.reset_limits
+        )
+
     def _observe(self, ctx: _Attempt) -> SemanticTransitionObservation:
         state = ctx.state
         identity = self._current_identity(state)
@@ -538,17 +554,7 @@ class SemanticReviewCycleRunner:
         retry_request = (
             self._evidence.retry_request(ctx) if state.phase == _P.ESCALATED else None
         )
-        explicit_fix_retry = (
-            state.phase == _P.ESCALATED
-            and state.escalated_from == _P.FIX_IN_PROGRESS
-            and state.operation_id is not None
-            and retry_request is not None
-            and retry_request.attempt_id == state.attempt_id
-            and retry_request.head_sha == state.head_sha
-            and retry_request.request_id != state.last_retry_request_id
-            and retry_request.kind == "retry"
-            and not retry_request.reset_limits
-        )
+        explicit_fix_retry = self._is_explicit_fix_retry(state, retry_request)
         if (state.phase in _REVIEW_PHASES or explicit_fix_retry) and state.round > 0:
             ctx.review = self._acquire_review(ctx)
         operation = (

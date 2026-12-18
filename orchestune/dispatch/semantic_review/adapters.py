@@ -588,6 +588,46 @@ class SemanticFixProgressContext:
     log_dir: Path | None = None
 
 
+def _check_poll_deadline(
+    operation_id: str,
+    started_at: datetime | None,
+    timeout_seconds: int | None,
+    now: datetime | None,
+) -> SemanticOperationResult | None:
+    if started_at is None or timeout_seconds is None:
+        return None
+    current_time = now if now is not None else datetime.now(UTC)
+    if current_time >= started_at + timedelta(seconds=timeout_seconds):
+        return SemanticOperationResult(
+            operation_id,
+            SemanticOperationStatus.INDETERMINATE,
+            error_code="operation_timed_out",
+        )
+    return None
+
+
+def _running_fix_result(
+    repository_root: str | Path,
+    operation_id: str,
+    progress_context: SemanticFixProgressContext | None,
+) -> SemanticOperationResult:
+    ctx = progress_context or SemanticFixProgressContext()
+    supported, kind, token, p_err = _probe_local_fix_progress(
+        repository_root,
+        operation_id,
+        worktree_root=ctx.worktree_root,
+        log_dir=ctx.log_dir,
+    )
+    return SemanticOperationResult(
+        operation_id,
+        SemanticOperationStatus.RUNNING,
+        progress_supported=supported,
+        progress_kind=kind,
+        progress_token=token,
+        progress_error=p_err,
+    )
+
+
 def poll_semantic_operation(
     forge: Forge,
     repository_root: str | Path,
@@ -600,14 +640,9 @@ def poll_semantic_operation(
     now: datetime | None = None,
     progress_context: SemanticFixProgressContext | None = None,
 ) -> SemanticOperationResult:
-    if started_at is not None and timeout_seconds is not None:
-        current_time = now if now is not None else datetime.now(UTC)
-        if current_time >= started_at + timedelta(seconds=timeout_seconds):
-            return SemanticOperationResult(
-                operation_id,
-                SemanticOperationStatus.INDETERMINATE,
-                error_code="operation_timed_out",
-            )
+    expired = _check_poll_deadline(operation_id, started_at, timeout_seconds, now)
+    if expired is not None:
+        return expired
     try:
         bodies = _trusted_comment_bodies(forge, forge.list_comments(pr_number))
         result = restore_latest_fix_result(
@@ -620,21 +655,7 @@ def poll_semantic_operation(
             error_code="result_marker_invalid",
         )
     if result is None:
-        ctx = progress_context or SemanticFixProgressContext()
-        supported, kind, token, p_err = _probe_local_fix_progress(
-            repository_root,
-            operation_id,
-            worktree_root=ctx.worktree_root,
-            log_dir=ctx.log_dir,
-        )
-        return SemanticOperationResult(
-            operation_id,
-            SemanticOperationStatus.RUNNING,
-            progress_supported=supported,
-            progress_kind=kind,
-            progress_token=token,
-            progress_error=p_err,
-        )
+        return _running_fix_result(repository_root, operation_id, progress_context)
     if result.status == "failed":
         return SemanticOperationResult(
             operation_id,
