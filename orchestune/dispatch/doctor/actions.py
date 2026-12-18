@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from orchestune.config_contracts import ConfigError
 from orchestune.dispatch.doctor.entrypoints import (
     DispatchEntrypoint,
     JobScan,
@@ -34,6 +35,10 @@ from orchestune.dispatch.targets import (
     ROUTINE_ID_ENV_VAR,
     ROUTINE_TOKEN_ENV_VAR,
     resolve_default_dispatch_target_name,
+)
+from orchestune.dispatch_profiles import (
+    extract_dispatch_profiles,
+    select_dispatch_profile,
 )
 
 STANDARD_GROUP = "orchestune-control-${{ github.repository }}"
@@ -223,6 +228,17 @@ class _Target:
     route: str
 
 
+def _resolve_profile_target(
+    profile_name: str, config: Mapping[str, Any]
+) -> tuple[bool, str | None]:
+    try:
+        profiles = extract_dispatch_profiles(config)
+        selected = select_dispatch_profile(profiles, profile_name)
+    except ConfigError:
+        return False, None
+    return True, selected.dispatch_target if selected is not None else None
+
+
 def _decide_target(entry: DispatchEntrypoint, context: DoctorContext) -> _Target:
     if entry.args_error:
         return _Target("not_checked", None, "unparsable arguments")
@@ -234,9 +250,24 @@ def _decide_target(entry: DispatchEntrypoint, context: DoctorContext) -> _Target
     elif not context.config_valid:
         return _Target("not_checked", None, "config unreadable")
     else:
-        configured = context.config.get("dispatch_target")
-        value = configured if isinstance(configured, str) and configured else None
+        value = None
         route = "config"
+        if entry.dispatch_profile is not None:
+            if entry.profile_is_dynamic:
+                return _Target("not_checked", None, "dispatch-profile is dynamic")
+            ok, profile_target = _resolve_profile_target(
+                entry.dispatch_profile, context.config
+            )
+            if not ok:
+                return _Target(
+                    "not_checked", None, "dispatch-profile invalid or unknown"
+                )
+            if profile_target is not None:
+                value = profile_target
+                route = "dispatch-profile"
+        if value is None:
+            configured = context.config.get("dispatch_target")
+            value = configured if isinstance(configured, str) and configured else None
         if value is None:
             value, route = ACTIONS_DEFAULT_TARGET, "actions-default"
     if value in EXTERNAL_TARGETS:
