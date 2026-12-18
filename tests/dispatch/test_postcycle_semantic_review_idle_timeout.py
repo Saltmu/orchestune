@@ -172,3 +172,68 @@ class TestFixAdoptionAndIdleTimeout:
         world.cycle(minutes=6)
         assert world.state.phase is P.ESCALATED
         assert world.state.escalation_reason == "fix_in_progress_idle_timeout"
+
+    def test_remote_fix_provider_does_not_receive_local_progress_context(
+        self, world: World
+    ) -> None:
+        from dataclasses import replace as dc_replace
+
+        seen_ctx: list[Any] = []
+        world.config = dc_replace(world.config, semantic_fix_provider="cloud-routine")
+        world.seed()
+        world.cycle()
+        world.review()
+        world.cycle()
+        op_id = world.state.operation_id
+        assert op_id is not None
+
+        def _poll(
+            *_a: Any, progress_context: Any = "UNSET", **_k: Any
+        ) -> SemanticOperationResult:
+            seen_ctx.append(progress_context)
+            return SemanticOperationResult(op_id, SemanticOperationStatus.RUNNING)
+
+        world.ops_overrides["poll"] = _poll
+        world.cycle(minutes=5)
+        assert seen_ctx == [None]
+
+    def test_worktree_fingerprint_changes_on_tracked_and_untracked_edits(
+        self, tmp_path: Any
+    ) -> None:
+        import subprocess
+
+        from orchestune.dispatch.semantic_review.adapters import _worktree_fingerprint
+
+        wt = tmp_path / "wt"
+        wt.mkdir()
+        subprocess.run(["git", "init"], cwd=wt, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "config", "user.email", "t@example.com"],
+            cwd=wt,
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.name", "Test"],
+            cwd=wt,
+            check=True,
+            capture_output=True,
+        )
+        f = wt / "a.txt"
+        f.write_text("v1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "a.txt"], cwd=wt, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "commit", "-m", "init"], cwd=wt, check=True, capture_output=True
+        )
+        fp0 = _worktree_fingerprint(wt)
+        f.write_text("v2\n", encoding="utf-8")
+        fp1 = _worktree_fingerprint(wt)
+        f.write_text("v3\n", encoding="utf-8")
+        fp2 = _worktree_fingerprint(wt)
+        assert fp0 != fp1 and fp1 != fp2
+        u = wt / "new.txt"
+        u.write_text("u1\n", encoding="utf-8")
+        fp3 = _worktree_fingerprint(wt)
+        u.write_text("u2\n", encoding="utf-8")
+        fp4 = _worktree_fingerprint(wt)
+        assert fp2 != fp3 and fp3 != fp4

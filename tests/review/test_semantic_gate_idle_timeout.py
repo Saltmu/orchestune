@@ -348,3 +348,42 @@ def test_fix_corrupt_progress_timestamp_and_progress_error_fail_closed() -> None
     d_err = run(ok_state, operation=err_op)
     assert d_err.next_phase == P.ESCALATED
     assert d_err.reason == "progress_probe_failed"
+
+
+def test_fix_completes_past_attempt_timeout_and_refreshes_ci_deadline() -> None:
+    op_id = semantic_operation_id(IDENTITY.attempt_id, 1, KIND.FIX, 0, 0)
+    start = NOW
+    limits = SemanticReviewLimits(
+        fix_timeout_seconds=600,
+        fix_idle_timeout_seconds=600,
+        attempt_timeout_seconds=1200,
+    )
+    state = active(
+        P.FIX_IN_PROGRESS,
+        operation_id=op_id,
+        operation_kind=KIND.FIX,
+        operation_status=SemanticOperationStatus.RUNNING,
+        fix_input_sha=HEAD,
+        phase_started_at="2026-10-18T12:00:00Z",
+        attempt_started_at="2026-10-18T12:00:00Z",
+        last_progress_at="2026-10-18T12:22:00Z",
+        last_progress_token="diff:1",
+    )
+    # Even if completed observation does not re-send progress_supported=True,
+    # last_progress_at preserves eligibility and refreshes attempt_deadline_started_at for CI.
+    completed = SemanticOperationObservation(
+        op_id,
+        SemanticOperationStatus.COMPLETED,
+        output_sha=OTHER,
+        input_sha=HEAD,
+    )
+    d = run(
+        state,
+        now=start + timedelta(seconds=1500),
+        observed_head_sha=OTHER,
+        limits=limits,
+        operation=completed,
+    )
+    assert d.next_phase == P.CI_VERIFICATION
+    assert d.next_state.attempt_deadline_started_at == "2026-10-18T12:25:00Z"
+    assert d.next_state.attempt_started_at == "2026-10-18T12:00:00Z"

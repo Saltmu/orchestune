@@ -703,7 +703,9 @@ def _parse_time(value: str | None) -> datetime | None:
 
 def _is_progress_capable_fix(step: _Step) -> bool:
     op = _current_operation(step)
-    return op is not None and op.progress_supported
+    return (op is not None and op.progress_supported) or (
+        step.state.last_progress_at is not None
+    )
 
 
 def _validate_timestamps(step: _Step) -> tuple[str | None, datetime | None]:
@@ -987,6 +989,11 @@ def _on_fix(step: _Step) -> SemanticTransitionDecision:
         return step.escalate("operation_input_mismatch")
     if op.output_sha is None:
         return step.escalate("operation_output_unknown")
+    deadline_update = (
+        {"attempt_deadline_started_at": step.now}
+        if _is_progress_capable_fix(step)
+        else {}
+    )
     if op.output_sha == s.head_sha:
         if not _review_evidence(step):
             if not step.obs.review_requested:
@@ -998,6 +1005,7 @@ def _on_fix(step: _Step) -> SemanticTransitionDecision:
                     fix_completed=True,
                     read_report_digest=step.obs.read_report_digest,
                     **_EVIDENCE_CLEARED,
+                    **deadline_update,
                 )
             return step.hold("review_evidence_missing")
         return _route_judgments(step)
@@ -1012,6 +1020,7 @@ def _on_fix(step: _Step) -> SemanticTransitionDecision:
         fix_completed=True,
         read_report_digest=step.obs.read_report_digest,
         **_EVIDENCE_CLEARED,
+        **deadline_update,
     )
 
 

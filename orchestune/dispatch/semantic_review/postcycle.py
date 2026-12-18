@@ -111,6 +111,41 @@ from orchestune.review.semantic_gate import (
 
 _P = SemanticReviewPhase
 _POLL_REUSE_PHASES = frozenset({_P.REVIEW_PENDING, _P.FIX_IN_PROGRESS, _P.ESCALATED})
+_LOCAL_PROGRESS_FIX_PROVIDERS = frozenset(
+    {"claude-cli", "codex-cli", "agy-cli", "grok-cli", "local"}
+)
+
+
+def _is_explicit_fix_retry(state: SemanticReviewStateV1, retry_request: Any) -> bool:
+    return (
+        state.phase == _P.ESCALATED
+        and state.escalated_from == _P.FIX_IN_PROGRESS
+        and state.operation_id is not None
+        and retry_request is not None
+        and retry_request.attempt_id == state.attempt_id
+        and retry_request.head_sha == state.head_sha
+        and retry_request.request_id != state.last_retry_request_id
+        and retry_request.kind == "retry"
+        and not retry_request.reset_limits
+    )
+
+
+def _poll_progress_context(
+    config: DispatcherConfig, root: Path
+) -> SemanticFixProgressContext | None:
+    target = getattr(config.dispatch_target, "target_name", None)
+    target_str = target if isinstance(target, str) else "local"
+    fix_provider = (
+        target_str
+        if config.semantic_fix_provider == "auto"
+        else config.semantic_fix_provider
+    )
+    if fix_provider not in _LOCAL_PROGRESS_FIX_PROVIDERS:
+        return None
+    return SemanticFixProgressContext(
+        worktree_root=(root / config.worktree_root).resolve(),
+        log_dir=config.log_dir,
+    )
 
 
 def _should_observe_ci(
@@ -525,22 +560,6 @@ class SemanticReviewCycleRunner:
             state.parent_issue_number, base, children
         )
 
-    @staticmethod
-    def _is_explicit_fix_retry(
-        state: SemanticReviewStateV1, retry_request: Any
-    ) -> bool:
-        return (
-            state.phase == _P.ESCALATED
-            and state.escalated_from == _P.FIX_IN_PROGRESS
-            and state.operation_id is not None
-            and retry_request is not None
-            and retry_request.attempt_id == state.attempt_id
-            and retry_request.head_sha == state.head_sha
-            and retry_request.request_id != state.last_retry_request_id
-            and retry_request.kind == "retry"
-            and not retry_request.reset_limits
-        )
-
     def _observe(self, ctx: _Attempt) -> SemanticTransitionObservation:
         state = ctx.state
         identity = self._current_identity(state)
@@ -554,7 +573,7 @@ class SemanticReviewCycleRunner:
         retry_request = (
             self._evidence.retry_request(ctx) if state.phase == _P.ESCALATED else None
         )
-        explicit_fix_retry = self._is_explicit_fix_retry(state, retry_request)
+        explicit_fix_retry = _is_explicit_fix_retry(state, retry_request)
         if (state.phase in _REVIEW_PHASES or explicit_fix_retry) and state.round > 0:
             ctx.review = self._acquire_review(ctx)
         operation = (
@@ -659,9 +678,8 @@ class SemanticReviewCycleRunner:
         except (TypeError, ValueError):
             param_names = set()
         if "progress_context" in param_names:
-            poll_kwargs["progress_context"] = SemanticFixProgressContext(
-                worktree_root=(self._root / self._config.worktree_root).resolve(),
-                log_dir=self._config.log_dir,
+            poll_kwargs["progress_context"] = _poll_progress_context(
+                self._config, self._root
             )
         result = self._ops.poll(self._forge, self._root, **poll_kwargs)
         output = result.output_sha
