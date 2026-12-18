@@ -70,6 +70,7 @@ else { Write-Warning 'report not created' }
 | `--dispatch-target {local,cloud-routine,codex-cloud,claude-cli,agy-cli,codex-cli,grok-cli,auto}` | 自動選択（非CI: `auto` / GitHub Actions: `cloud-routine`） | エージェントの起動先。未指定時は設定ファイルの値、または実行環境（`GITHUB_ACTIONS`環境変数）から自動選択されます。`auto`はPATH上のローカルCLIを検出します。`local`は後方互換のダミー起動（no-op、テスト・dry-run用途）になります。 |
 | `--max-concurrent <int>` | `2` (設定ファイル未指定時) | 同時に実行（起動）できるサブタスクエージェントの最大数。設定ファイルの値よりもCLI引数が優先されます。 |
 | `--profile <name>` | - | この実行全体で使用するタスクプロファイル（例: `balanced`, `fast-code`, `complex-code`, `deep-reasoning`）をオーバーライドします。タスクメタデータのプロファイルより優先されます。 |
+| `--dispatch-profile <name>` | - | `[dispatch_profiles.<name>]` で定義されたディスパッチ運用プロファイル（同梱: `integrate-loop`, `integrate-once`, `worker-loop`）を適用します。実行プロファイル（`--profile`）とは独立しており併用できます。 |
 | `--child-review-gate {required,off}` | - | 子サブIssueのレビュー合否検証モード（`required` または `off`）。未指定時は設定ファイル（`child-review-gate`）または環境変数（`ORCHESTUNE_CHILD_REVIEW_GATE`）、既定値は `required`。`off` 指定時は検証をスキップし警告を出力。[§2.5](#25-子レビュー証跡ゲートと第2層セマンティックレビューゲート)を参照。 |
 | `--final-acceptance-review {advisory,off}` | - | 最終PRの受け入れレビュー依頼（既定 `advisory`）。Layer 1/2と独立。§4.5参照。 |
 | `--semantic-review-mode {required,advisory,off}` | - | 統合PRの第2層セマンティックレビューモード（`required`、`advisory`、または `off`）。未指定時は設定ファイル（`semantic-review-mode`）または環境変数（`ORCHESTUNE_SEMANTIC_REVIEW_MODE`）、既定値は `required`。`off` でスキップ。[§2.5](#25-子レビュー証跡ゲートと第2層セマンティックレビューゲート)を参照。 |
@@ -124,12 +125,12 @@ orchestune dispatch --apply --loop --allow-unsafe-agent-execution
 orchestune dispatch --apply -p <N> --loop
 ```
 
-#### CLI 専用オプション（`orchestune.toml` 設定不可）
+#### ループ関連オプション（トップレベル `orchestune.toml` 設定不可、`[dispatch_profiles.<name>]` で指定可）
 
 | オプション | デフォルト値 | 説明 |
 | :--- | :--- | :--- |
 | `--loop` | `False` | 親 Issue 完了・上限到達・人間介入待ちまでサイクルを継続実行します。 |
-| `--interval <int>` | - | サイクル間の待機秒数（1以上の整数。既定値 `60`）。 |
+| `--interval <int>` | - | サイクル間の待機秒数（1以上の整数。既定値 `180`）。 |
 | `--max-cycles <int>` | - | 最大実行サイクル数（1以上の整数。既定値 無制限 / `None`）。 |
 | `--max-duration-seconds <int>` | - | 最大実行時間（秒、1以上の整数。既定値 `28800` = 8時間）。 |
 | `--max-consecutive-errors <int>` | - | 連続エラー許容回数（1以上の整数。既定値 `3`）。 |
@@ -138,9 +139,9 @@ orchestune dispatch --apply -p <N> --loop
 
 #### Fail-Closed 制約
 
-- `--loop` は `--apply` 必須です（dry-run 不可）。読み取り専用で監視したい場合は `orchestune status -p <N> --watch` または `orchestune status -p <N> --dispatch-report <path>` を使用してください。
-- `--interval` / `--max-cycles` / `--max-duration-seconds` / `--max-consecutive-errors` / `--bell` / `--stop-at-final-pr` は `--loop` なしでは指定できません。
-- 環境変数 `ORCHESTUNE_DISPATCH_REPORT_PATH` は `--loop` と併用できません。
+- `--loop`（または `--dispatch-profile` で `loop = true` が有効になる場合）は `--apply` 必須です（dry-run 不可）。読み取り専用で監視したい場合は `orchestune status -p <N> --watch` または `orchestune status -p <N> --dispatch-report <path>` を使用してください。
+- `--interval` / `--max-cycles` / `--max-duration-seconds` / `--max-consecutive-errors` / `--bell` / `--stop-at-final-pr` は、`--loop` または `loop = true` のプロファイルなしでは指定できません。
+- 環境変数 `ORCHESTUNE_DISPATCH_REPORT_PATH` は `--loop`（および `loop = true` のプロファイル）と併用できません。
 
 #### 監視・状態確認コマンドとの使い分け
 
@@ -407,6 +408,50 @@ grok-cli   = "codex"
 orchestune review resolve-bot --target codex-cli
 orchestune review resolve-bot --target grok-cli --override skip
 orchestune review resolve-bot --target codex-cli --json
+```
+
+### ディスパッチ運用プロファイル（`--dispatch-profile` / `[dispatch_profiles.*]`）
+
+よく使う運用フラグの組み合わせを `orchestune.toml`（または `pyproject.toml` の `[tool.orchestune.dispatch_profiles.*]`）に名前付きで定義し、`--dispatch-profile <name>` で呼び出せます。自動選択や否定フラグ（`--no-loop` 等）はありません。モデルや推論強度を決めるタスク実行プロファイル（`--profile` / `[execution_profiles.*]`）とは役割が異なり、自由に併用できます。
+
+#### 同梱プロファイル（TOML 未定義でも利用可能）
+
+| プロファイル名 | 同梱設定値 | 補足 |
+| :--- | :--- | :--- |
+| `integrate-loop` | `integrate_only = true`, `loop = true` | 単体では `dispatch_target` を固定しません（トップレベル設定または環境既定値を使用）。 |
+| `integrate-once` | `integrate_only = true` | 単発の統合専用サイクルを実行します。 |
+| `worker-loop` | `loop = true` | 通常のワーカー＋統合サイクルをループ実行します（`--apply` 必須）。 |
+
+#### 許可キー（全9項目）と禁止キー
+
+`[dispatch_profiles.<name>]` では `snake_case` / `kebab-case` のどちらも指定できます（同一テーブル内での重複エイリアスはエラー）。
+
+- **許可キー（9項目）**: `integrate_only`（bool）、`dispatch_target`（str: `local`, `cloud-routine`, `codex-cloud`, `claude-cli`, `agy-cli`, `codex-cli`, `grok-cli`, `auto`）、`loop`（bool）、`interval`（1以上の整数、ループ有効時の既定 `180`）、`max_cycles`（1以上の整数）、`max_duration_seconds`（1以上の整数）、`max_consecutive_errors`（1以上の整数）、`bell`（bool）、`stop_at_final_pr`（bool）。
+- **禁止キー（CLI 専用・Fail-Closed）**: `apply` および `allow_unsafe_agent_execution`（`allow-unsafe-agent-execution`）は安全境界のためプロファイル・TOML への記載を禁止しています（`ConfigError` で停止）。上記9項目以外の未知キーも拒否されます。
+
+#### 項目マージ規則と優先順位
+
+- **項目単位マージ**: 同梱プロファイルと同じ名前を `[dispatch_profiles.<name>]` に書くと、指定した項目だけを上書きマージします。
+- **`integrate_only` の解除禁止**: 同梱プロファイルまたはトップレベル設定で `integrate_only = true` の場合、プロファイル側で `integrate_only = false` を指定して解除することはできません（`ConfigError`）。
+- **優先順位**:
+  - `dispatch_target`: CLI `--dispatch-target` ＞ プロファイル ＞ トップレベル `dispatch-target` ＞ 環境既定値（GitHub Actions は `cloud-routine`、それ以外は `auto`）。
+  - ループ設定（`loop`, `interval`, `max_cycles`, `max_duration_seconds`, `max_consecutive_errors`, `bell`, `stop_at_final_pr`）: CLI フラグ ＞ プロファイル ＞ ループ既定値（`interval = 180`）。
+  - `integrate_only`: CLI `--integrate-only` / プロファイル / トップレベルのいずれかが `true` なら有効。
+- **`orchestune doctor` 連携**: `orchestune doctor --dispatch-profile <name>` も同じ優先順位で `dispatch_target` を解決・検証します。
+
+```toml
+# 例1: 同梱 `integrate-loop` に対し `dispatch_target` のみ上書き
+# （`integrate_only = true` と `loop = true` は維持され、`interval` は既定の 180 秒）
+[dispatch_profiles.integrate-loop]
+dispatch_target = "claude-cli"
+
+# 例2: カスタムプロファイルで `interval = 60` を明示し、既定の 180 秒を上書き
+[dispatch_profiles.fast-worker]
+dispatch_target = "codex-cli"
+loop = true
+interval = 60
+max_cycles = 20
+stop_at_final_pr = true
 ```
 
 ---
