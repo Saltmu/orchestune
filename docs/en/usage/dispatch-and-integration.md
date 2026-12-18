@@ -70,6 +70,7 @@ Routine dispatch execution uses the following major CLI options. Detailed parame
 | `--dispatch-target {local,cloud-routine,codex-cloud,claude-cli,agy-cli,codex-cli,grok-cli,auto}` | auto-selected (non-CI: `auto` / GitHub Actions: `cloud-routine`) | Target environment to launch agents. When unspecified, resolved from configuration file or auto-selected from runtime environment (`GITHUB_ACTIONS`). `auto` detects a local CLI on `PATH`. `local` gives the backward-compatible no-op dummy (for tests/dry-runs). |
 | `--max-concurrent <int>` | `2` (when unset in config) | Maximum number of subtask agents running concurrently. CLI argument overrides configuration file setting. |
 | `--profile <name>` | - | Override the task execution profile (e.g. `balanced`, `fast-code`, `complex-code`, `deep-reasoning`) for this entire run, taking precedence over the profile in task metadata. |
+| `--dispatch-profile <name>` | - | Apply an operational dispatch profile defined under `[dispatch_profiles.<name>]` (built-ins: `integrate-loop`, `integrate-once`, `worker-loop`). Independent of `--profile` and can be combined freely. |
 | `--child-review-gate {required,off}` | - | Child sub-issue review gate mode (`required` or `off`). When omitted, falls back to config file (`child-review-gate`), env var (`ORCHESTUNE_CHILD_REVIEW_GATE`), or default `required`. `off` skips verification with a warning. See [§2.5](#25-child-review-evidence-gate-and-layer-2-semantic-review-gate). |
 | `--final-acceptance-review {advisory,off}` | - | Advisory final-PR acceptance request (default `advisory`); independent of Layer 1/2. See §4.5. |
 | `--semantic-review-mode {required,advisory,off}` | - | Layer-2 integration-PR semantic review mode (`required`, `advisory`, or `off`). When omitted, falls back to config file (`semantic-review-mode`), env var (`ORCHESTUNE_SEMANTIC_REVIEW_MODE`), or default `required`. `off` skips verification. See [§2.5](#25-child-review-evidence-gate-and-layer-2-semantic-review-gate). |
@@ -124,12 +125,12 @@ A mode that automatically continues dispatch cycles in a single command until th
 orchestune dispatch --apply -p <N> --loop
 ```
 
-#### CLI-Only Options (Not Configurable in `orchestune.toml`)
+#### Loop Options (Not Configurable at Top Level in `orchestune.toml`; Configurable in `[dispatch_profiles.<name>]`)
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
 | `--loop` | `False` | Continuously run dispatch cycles until parent completion, limit reached, or human intervention required. |
-| `--interval <int>` | - | Seconds to wait between cycles (integer >= 1; default `60`). |
+| `--interval <int>` | - | Seconds to wait between cycles (integer >= 1; default `180`). |
 | `--max-cycles <int>` | - | Maximum number of cycles to run (integer >= 1; default unlimited / `None`). |
 | `--max-duration-seconds <int>` | - | Maximum runtime in seconds (integer >= 1; default `28800` = 8 hours). |
 | `--max-consecutive-errors <int>` | - | Maximum consecutive cycle errors allowed (integer >= 1; default `3`). |
@@ -138,9 +139,9 @@ orchestune dispatch --apply -p <N> --loop
 
 #### Fail-Closed Constraints
 
-- `--loop` requires `--apply` (dry-run is not allowed). For read-only monitoring, use `orchestune status -p <N> --watch` or `orchestune status -p <N> --dispatch-report <path>`.
-- `--interval`, `--max-cycles`, `--max-duration-seconds`, `--max-consecutive-errors`, `--bell`, and `--stop-at-final-pr` cannot be used without `--loop`.
-- The `ORCHESTUNE_DISPATCH_REPORT_PATH` environment variable cannot be used with `--loop`.
+- `--loop` (or a `--dispatch-profile` with `loop = true`) requires `--apply` (dry-run is not allowed). For read-only monitoring, use `orchestune status -p <N> --watch` or `orchestune status -p <N> --dispatch-report <path>`.
+- `--interval`, `--max-cycles`, `--max-duration-seconds`, `--max-consecutive-errors`, `--bell`, and `--stop-at-final-pr` cannot be used without `--loop` or a profile with `loop = true`.
+- The `ORCHESTUNE_DISPATCH_REPORT_PATH` environment variable cannot be used with `--loop` (or a profile with `loop = true`).
 
 #### Monitoring & Status Commands
 
@@ -407,6 +408,50 @@ The first interactive review bot is chosen with this read-only command. It does 
 orchestune review resolve-bot --target codex-cli
 orchestune review resolve-bot --target grok-cli --override skip
 orchestune review resolve-bot --target codex-cli --json
+```
+
+### Dispatch Operational Profiles (`--dispatch-profile` / `[dispatch_profiles.*]`)
+
+Bundle commonly used operational flags under `[dispatch_profiles.<name>]` in `orchestune.toml` (or `[tool.orchestune.dispatch_profiles.*]` in `pyproject.toml`) and invoke them with `--dispatch-profile <name>`. There is no automatic profile selection and no negation flags (such as `--no-loop`). Operational dispatch profiles are independent of task execution profiles (`--profile` / `[execution_profiles.*]`, which select model and `reasoning_effort`) and can be combined freely.
+
+#### Built-In Profiles (Available Without TOML Definitions)
+
+| Profile Name | Built-In Values | Notes |
+| :--- | :--- | :--- |
+| `integrate-loop` | `integrate_only = true`, `loop = true` | Alone does not pin `dispatch_target` (falls back to top-level config or environment default). |
+| `integrate-once` | `integrate_only = true` | Runs a single integration-only cycle. |
+| `worker-loop` | `loop = true` | Runs normal worker + integration cycles in a loop (requires `--apply`). |
+
+#### Allowed Keys (9 Total) and Prohibited Keys
+
+Both `snake_case` and `kebab-case` keys are accepted inside `[dispatch_profiles.<name>]` (duplicate aliases in the same table are rejected).
+
+- **Allowed keys (9)**: `integrate_only` (bool), `dispatch_target` (str: `local`, `cloud-routine`, `codex-cloud`, `claude-cli`, `agy-cli`, `codex-cli`, `grok-cli`, `auto`), `loop` (bool), `interval` (integer >= 1; default `180` when loop is active), `max_cycles` (integer >= 1), `max_duration_seconds` (integer >= 1), `max_consecutive_errors` (integer >= 1), `bell` (bool), and `stop_at_final_pr` (bool).
+- **Prohibited keys (CLI-only, fail-closed)**: `apply` and `allow_unsafe_agent_execution` (`allow-unsafe-agent-execution`) are prohibited in profiles and TOML for safety (`ConfigError`). Unknown keys outside the 9 allowed keys are also rejected.
+
+#### Field-Level Merge Rules and Precedence
+
+- **Field-level merge**: Defining `[dispatch_profiles.<name>]` with the same name as a built-in profile merges only the specified fields onto that built-in profile.
+- **No disabling `integrate_only`**: When a built-in profile or top-level configuration sets `integrate_only = true`, a profile cannot override it to `false` (`ConfigError`).
+- **Precedence**:
+  - `dispatch_target`: CLI `--dispatch-target` > profile > top-level `dispatch-target` > environment default (`cloud-routine` in GitHub Actions, otherwise `auto`).
+  - Loop options (`loop`, `interval`, `max_cycles`, `max_duration_seconds`, `max_consecutive_errors`, `bell`, `stop_at_final_pr`): CLI flags > profile > loop defaults (`interval = 180`).
+  - `integrate_only`: enabled if any of CLI `--integrate-only`, profile, or top-level config sets `true`.
+- **`orchestune doctor` integration**: `orchestune doctor` inspects `orchestune dispatch --dispatch-profile <name>` invocations in workflow files (`.github/workflows/*.yml`) and resolves/validates `dispatch_target` using the same precedence.
+
+```toml
+# Example 1: Override only `dispatch_target` on built-in `integrate-loop`
+# (preserves `integrate_only = true` and `loop = true`; keeps the 180s interval default)
+[dispatch_profiles.integrate-loop]
+dispatch_target = "claude-cli"
+
+# Example 2: Custom profile explicitly setting `interval = 60` to override the 180s default
+[dispatch_profiles.fast-worker]
+dispatch_target = "codex-cli"
+loop = true
+interval = 60
+max_cycles = 20
+stop_at_final_pr = true
 ```
 
 ---

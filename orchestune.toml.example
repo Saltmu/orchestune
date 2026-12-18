@@ -235,6 +235,48 @@ model = "gpt-5.6-sol"
 reasoning_effort = "high"
 
 # -----------------------------------------------------------------------------
+# Dispatch operational profiles (optional)
+# -----------------------------------------------------------------------------
+# Bundle routine CLI operational flags under `[dispatch_profiles.<name>]` and
+# select one with `orchestune dispatch --dispatch-profile <name>`.
+# (Distinct from `--profile` / `[execution_profiles.*]`, which select model and
+# reasoning_effort per task.)
+#
+# Built-in profiles (available without TOML definitions):
+# - integrate-loop: integrate_only = true, loop = true (dispatch_target unset)
+# - integrate-once: integrate_only = true
+# - worker-loop:    loop = true
+#
+# Allowed keys (9 total; snake_case or kebab-case, no duplicate aliases):
+# - integrate_only (bool), dispatch_target (str), loop (bool),
+#   interval (int >= 1, default 180 when loop is active),
+#   max_cycles (int >= 1), max_duration_seconds (int >= 1),
+#   max_consecutive_errors (int >= 1), bell (bool), stop_at_final_pr (bool)
+#
+# Prohibited keys (fail-closed ConfigError; CLI-only for safety):
+# - apply, allow_unsafe_agent_execution (and allow-unsafe-agent-execution)
+#
+# Merge & precedence rules:
+# - Defining a built-in name merges fields onto that built-in profile.
+# - Built-in `integrate_only = true` (or top-level `integrate-only = true`)
+#   cannot be overridden to `false`.
+# - `dispatch_target`: CLI `--dispatch-target` > profile > top-level > env default.
+# - Loop options: CLI flags > profile > loop defaults (interval = 180).
+#
+# Example 1: Override only `dispatch_target` on built-in `integrate-loop`
+# (preserves `integrate_only = true` and `loop = true`; uses 180s interval):
+# [dispatch_profiles.integrate-loop]
+# dispatch_target = "claude-cli"
+#
+# Example 2: Custom profile overriding the 180s default with `interval = 60`:
+# [dispatch_profiles.fast-worker]
+# dispatch_target = "codex-cli"
+# loop = true
+# interval = 60
+# max_cycles = 20
+# stop_at_final_pr = true
+
+# -----------------------------------------------------------------------------
 # Reviewer per execution target (optional)
 # -----------------------------------------------------------------------------
 # With `reviewer-bot = "auto"` (and `semantic-review-provider = "auto"`), the
@@ -248,3 +290,4 @@ reasoning_effort = "high"
 # agy-cli = "claude"
 # claude-cli = "codex"
 # grok-cli = "codex"
+
