@@ -427,7 +427,7 @@ orchestune review resolve-bot --target codex-cli --json
 `[dispatch_profiles.<name>]` では `snake_case` / `kebab-case` のどちらも指定できます（同一テーブル内での重複エイリアスはエラー）。
 
 - **許可キー（9項目）**: `integrate_only`（bool）、`dispatch_target`（str: `local`, `cloud-routine`, `codex-cloud`, `claude-cli`, `agy-cli`, `codex-cli`, `grok-cli`, `auto`）、`loop`（bool）、`interval`（1以上の整数、ループ有効時の既定 `180`）、`max_cycles`（1以上の整数）、`max_duration_seconds`（1以上の整数）、`max_consecutive_errors`（1以上の整数）、`bell`（bool）、`stop_at_final_pr`（bool）。
-- **禁止キー（CLI 専用・Fail-Closed）**: `apply` および `allow_unsafe_agent_execution`（`allow-unsafe-agent-execution`）は安全境界のためプロファイル・TOML への記載を禁止しています（`ConfigError` で停止）。上記9項目以外の未知キーも拒否されます。
+- **禁止キー（CLI 専用・Fail-Closed）**: `apply` および `allow_unsafe_agent_execution`（`allow-unsafe-agent-execution`）は安全境界のためプロファイル内への記載を禁止しています（`ConfigError` で停止）。`allow_unsafe_agent_execution` はトップレベル TOML への記載も禁止です。一方、トップレベルの `apply` は既存設定との互換性のため受理されますが、実行許可としては使われません（`--apply` の指定が別途必要です）。上記9項目以外の未知キーも拒否されます。
 
 #### 項目マージ規則と優先順位
 

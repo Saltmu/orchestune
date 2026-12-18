@@ -427,7 +427,7 @@ Bundle commonly used operational flags under `[dispatch_profiles.<name>]` in `or
 Both `snake_case` and `kebab-case` keys are accepted inside `[dispatch_profiles.<name>]` (duplicate aliases in the same table are rejected).
 
 - **Allowed keys (9)**: `integrate_only` (bool), `dispatch_target` (str: `local`, `cloud-routine`, `codex-cloud`, `claude-cli`, `agy-cli`, `codex-cli`, `grok-cli`, `auto`), `loop` (bool), `interval` (integer >= 1; default `180` when loop is active), `max_cycles` (integer >= 1), `max_duration_seconds` (integer >= 1), `max_consecutive_errors` (integer >= 1), `bell` (bool), and `stop_at_final_pr` (bool).
-- **Prohibited keys (CLI-only, fail-closed)**: `apply` and `allow_unsafe_agent_execution` (`allow-unsafe-agent-execution`) are prohibited in profiles and TOML for safety (`ConfigError`). Unknown keys outside the 9 allowed keys are also rejected.
+- **Prohibited keys (CLI-only, fail-closed)**: `apply` and `allow_unsafe_agent_execution` (`allow-unsafe-agent-execution`) are prohibited inside profiles for safety (`ConfigError`). `allow_unsafe_agent_execution` is also prohibited at the top level of the TOML file. A top-level `apply`, however, is accepted for compatibility with existing configurations but is not used as execution permission (`--apply` must still be passed explicitly). Unknown keys outside the 9 allowed keys are also rejected.
 
 #### Field-Level Merge Rules and Precedence
 
