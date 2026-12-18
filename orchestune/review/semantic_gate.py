@@ -584,7 +584,7 @@ def evaluate_semantic_review_transition(
     if expired is not None:
         return step.escalate(expired)
     decision = _PHASE_HANDLERS[state.phase](step)
-    if decision.next_state == state or (
+    if (decision.next_state == state and not decision.requires_fix_promotion) or (
         state.phase == _P.FIX_IN_PROGRESS and decision.reason == "operation_missing"
     ):
         if state.phase == _P.FIX_IN_PROGRESS and _is_progress_capable_fix(step):

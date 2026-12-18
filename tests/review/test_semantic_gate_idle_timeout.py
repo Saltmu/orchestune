@@ -387,3 +387,33 @@ def test_fix_completes_past_attempt_timeout_and_refreshes_ci_deadline() -> None:
     assert d.next_phase == P.CI_VERIFICATION
     assert d.next_state.attempt_deadline_started_at == "2026-10-18T12:25:00Z"
     assert d.next_state.attempt_started_at == "2026-10-18T12:00:00Z"
+
+
+def test_fix_awaiting_promotion_at_idle_deadline_is_preserved() -> None:
+    op_id = semantic_operation_id(IDENTITY.attempt_id, 1, KIND.FIX, 0, 0)
+    start = NOW
+    state = active(
+        P.FIX_IN_PROGRESS,
+        operation_id=op_id,
+        operation_kind=KIND.FIX,
+        operation_status=SemanticOperationStatus.RUNNING,
+        fix_input_sha=HEAD,
+        phase_started_at="2026-10-18T12:00:00Z",
+        attempt_started_at="2026-10-18T12:00:00Z",
+    )
+    completed = SemanticOperationObservation(
+        op_id,
+        SemanticOperationStatus.COMPLETED,
+        output_sha=OTHER,
+        input_sha=HEAD,
+        progress_supported=True,
+    )
+    d = run(
+        state,
+        now=start + timedelta(seconds=600),
+        observed_head_sha=HEAD,
+        operation=completed,
+    )
+    assert d.next_phase == P.FIX_IN_PROGRESS
+    assert d.requires_fix_promotion
+    assert d.reason == "awaiting_fix_promotion"
