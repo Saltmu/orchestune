@@ -285,7 +285,7 @@ def test_lock_contention_retries_and_success_resets_counter(config, runtime, clo
         )
         == 1
     )
-    assert clock.waits == [60, 60, 60]
+    assert clock.waits == [180, 180, 180]
     assert "consecutive_errors" in runtime.stderr.getvalue()
 
 
@@ -978,3 +978,148 @@ def test_contended_cycle_with_phase_or_report_failure_still_counts_as_error(
     res2 = dispatcher._execute_and_save_with_outcome(config, output)
     assert res2.exit_code == 1
     assert res2.lock_contended is False
+
+
+def test_dispatch_loop_options_default_interval_is_180():
+    from orchestune.dispatch.config.loader import build_arg_parser
+
+    assert DispatchLoopOptions().interval == 180
+    resolved = loop.resolve_loop_options(
+        Namespace(loop=True), apply=True, report_path=None
+    )
+    assert resolved is not None
+    assert resolved.interval == 180
+    help_text = build_arg_parser().format_help()
+    assert "default: 180" in help_text
+
+
+def test_dispatcher_main_with_dispatch_profile_logs_expanded_values(
+    tmp_path, monkeypatch, capsys
+):
+    import orchestune.claim.workspace as claim_workspace
+    from orchestune.dispatch.config import loader, model
+
+    captured: dict[str, object] = {}
+
+    def fake_run_loop(cfg, loop_options, *, run_cycle):
+        captured["config"] = cfg
+        captured["loop_options"] = loop_options
+        return 0
+
+    monkeypatch.setattr(
+        claim_workspace, "resolve_checkout_roots", lambda _p: (tmp_path, tmp_path)
+    )
+    monkeypatch.setattr(model, "GitHubForge", lambda: Mock())
+    monkeypatch.setattr(dispatcher, "run_dispatch_loop", fake_run_loop)
+    monkeypatch.setattr(loader, "validate_toml_config", lambda d: dict(d))
+
+    rt = dispatcher.DispatcherRuntime(
+        load_config_file=lambda _root: {"ci_command": "true"},
+        resolve_shared_paths=lambda _a, _c: (
+            tmp_path / "run_state.json",
+            tmp_path / "worktrees",
+        ),
+    )
+    code = dispatcher.main(
+        [
+            "-p",
+            "42",
+            "--dispatch-profile",
+            "integrate-loop",
+            "--apply",
+            "--allow-unsafe-agent-execution",
+        ],
+        cwd=tmp_path,
+        runtime=rt,
+    )
+    assert code == 0
+    assert captured["loop_options"] == DispatchLoopOptions(interval=180)
+    assert captured["config"].integrate_only is True
+    err = capsys.readouterr().err
+    assert "integrate-loop" in err
+    assert "integrate_only=True" in err
+    assert "loop=True" in err
+    assert "interval=180" in err
+    assert "allow_unsafe_agent_execution" not in err
+    assert "apply=" not in err
+
+
+def test_dispatcher_main_without_dispatch_profile_omits_profile_log(
+    tmp_path, monkeypatch, capsys
+):
+    import orchestune.claim.workspace as claim_workspace
+    from orchestune.dispatch.config import model
+
+    monkeypatch.setattr(
+        claim_workspace, "resolve_checkout_roots", lambda _p: (tmp_path, tmp_path)
+    )
+    monkeypatch.setattr(model, "GitHubForge", lambda: Mock())
+    monkeypatch.setattr(dispatcher, "run_dispatch_loop", lambda *_a, **_kw: 0)
+    rt = dispatcher.DispatcherRuntime(
+        load_config_file=lambda _root: {"ci_command": "true"},
+        resolve_shared_paths=lambda _a, _c: (
+            tmp_path / "run_state.json",
+            tmp_path / "worktrees",
+        ),
+    )
+    code = dispatcher.main(
+        ["-p", "42", "--apply", "--loop"],
+        cwd=tmp_path,
+        runtime=rt,
+    )
+    assert code == 0
+    err = capsys.readouterr().err
+    assert "dispatch_profile=" not in err
+
+
+def test_dispatch_profile_loop_constraints_preserved(tmp_path, monkeypatch, capsys):
+    import orchestune.claim.workspace as claim_workspace
+    from orchestune.dispatch.config import loader, model
+
+    monkeypatch.setattr(
+        claim_workspace, "resolve_checkout_roots", lambda _p: (tmp_path, tmp_path)
+    )
+    monkeypatch.setattr(model, "GitHubForge", lambda: Mock())
+    monkeypatch.setattr(loader, "validate_toml_config", lambda d: dict(d))
+    rt = dispatcher.DispatcherRuntime(
+        load_config_file=lambda _root: {
+            "ci_command": "true",
+            "dispatch_profiles": {"bad-no-loop": {"interval": 90}},
+        },
+        resolve_shared_paths=lambda _a, _c: (
+            tmp_path / "run_state.json",
+            tmp_path / "worktrees",
+        ),
+    )
+
+    # 1. profile loop=True without --apply -> rejected
+    with pytest.raises(SystemExit) as exc_no_apply:
+        dispatcher.main(
+            ["-p", "42", "--dispatch-profile", "worker-loop"],
+            cwd=tmp_path,
+            runtime=rt,
+        )
+    assert exc_no_apply.value.code == 2
+    assert "--loop requires --apply" in capsys.readouterr().err
+
+    # 2. profile loop=True with ORCHESTUNE_DISPATCH_REPORT_PATH -> rejected
+    monkeypatch.setenv("ORCHESTUNE_DISPATCH_REPORT_PATH", "out.json")
+    with pytest.raises(SystemExit) as exc_report:
+        dispatcher.main(
+            ["-p", "42", "--dispatch-profile", "integrate-loop", "--apply"],
+            cwd=tmp_path,
+            runtime=rt,
+        )
+    assert exc_report.value.code == 2
+    assert "ORCHESTUNE_DISPATCH_REPORT_PATH" in capsys.readouterr().err
+    monkeypatch.delenv("ORCHESTUNE_DISPATCH_REPORT_PATH")
+
+    # 3. profile interval=90 without loop=True -> rejected
+    with pytest.raises(SystemExit) as exc_no_loop:
+        dispatcher.main(
+            ["-p", "42", "--dispatch-profile", "bad-no-loop", "--apply"],
+            cwd=tmp_path,
+            runtime=rt,
+        )
+    assert exc_no_loop.value.code == 2
+    assert "Loop options require --loop" in capsys.readouterr().err

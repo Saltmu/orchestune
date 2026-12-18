@@ -54,6 +54,11 @@ from orchestune.dispatch.targets import (
     build_dispatch_target,
     resolve_default_dispatch_target_name,
 )
+from orchestune.dispatch_profiles import (
+    DispatchProfile,
+    extract_dispatch_profiles,
+    select_dispatch_profile,
+)
 from orchestune.forge import Forge
 from orchestune.infra.apply_mode import add_apply_switch
 from orchestune.infra.git_cli import run_git
@@ -77,6 +82,7 @@ class DispatchCliArgs(Protocol):
     max_concurrent: int | None
     allow_unsafe_agent_execution: bool
     profile: str | None
+    dispatch_profile: str | None
     child_review_gate: str | None
     semantic_review_mode: str | None
     final_acceptance_review: str | None
@@ -222,6 +228,15 @@ def _add_core_cli_arguments(parser: argparse.ArgumentParser) -> None:
             "(TOML value, or 2 when omitted)."
         ),
     )
+    parser.add_argument(
+        "--dispatch-profile",
+        type=str,
+        default=None,
+        help=(
+            "Operational dispatch profile name from [dispatch_profiles.<name>] "
+            "(built-ins: integrate-loop, integrate-once, worker-loop)."
+        ),
+    )
 
 
 def _add_execution_cli_arguments(parser: argparse.ArgumentParser) -> None:
@@ -297,7 +312,7 @@ def _add_loop_cli_arguments(parser: argparse.ArgumentParser) -> None:
         help="Repeat apply cycles until a stop condition is reached.",
     )
     for option, help_text in (
-        ("--interval", "Seconds between cycles (default: 60)."),
+        ("--interval", "Seconds between cycles (default: 180)."),
         ("--max-cycles", "Maximum number of cycles."),
         ("--max-duration-seconds", "Maximum runtime in seconds (default: 28800)."),
         (
@@ -492,27 +507,84 @@ def _resolve_cloud_settings(
     return routine_id, routine_token, codex_cloud_env
 
 
+def _resolve_integrate_only(
+    args: DispatchCliArgs,
+    toml_data: TomlTable,
+    dispatch_profile: DispatchProfile | None,
+) -> bool:
+    toml_integrate_only = bool(toml_data.get("integrate_only", False))
+    profile_integrate_only = (
+        dispatch_profile.integrate_only if dispatch_profile is not None else None
+    )
+    if toml_integrate_only and profile_integrate_only is False:
+        raise config_contracts.ConfigError(
+            "dispatch profile cannot set integrate_only=false when top-level integrate_only=true"
+        )
+    cli_integrate_only = bool(getattr(args, "integrate_only", False))
+    return cli_integrate_only or (profile_integrate_only is True) or toml_integrate_only
+
+
+def resolve_loop_cli_args(
+    args: DispatchCliArgs,
+    dispatch_profile: DispatchProfile | None,
+) -> argparse.Namespace:
+    """Merge CLI loop flags with the selected dispatch profile (CLI > profile)."""
+    profile_loop = dispatch_profile.loop if dispatch_profile is not None else None
+    profile_bell = dispatch_profile.bell if dispatch_profile is not None else None
+    profile_stop_at_final_pr = (
+        dispatch_profile.stop_at_final_pr if dispatch_profile is not None else None
+    )
+
+    def _pick_int(name: str) -> int | None:
+        cli_val = getattr(args, name, None)
+        if cli_val is not None:
+            return cast(int, cli_val)
+        if dispatch_profile is not None:
+            return cast(int | None, getattr(dispatch_profile, name, None))
+        return None
+
+    return argparse.Namespace(
+        loop=bool(getattr(args, "loop", False)) or (profile_loop is True),
+        interval=_pick_int("interval"),
+        max_cycles=_pick_int("max_cycles"),
+        max_duration_seconds=_pick_int("max_duration_seconds"),
+        max_consecutive_errors=_pick_int("max_consecutive_errors"),
+        bell=bool(getattr(args, "bell", False)) or (profile_bell is True),
+        stop_at_final_pr=bool(getattr(args, "stop_at_final_pr", False))
+        or (profile_stop_at_final_pr is True),
+    )
+
+
 def _resolve_and_build_target(
     args: DispatchCliArgs,
     toml_data: TomlTable,
     paths: ResolvedPaths,
-    routine_id: str | None,
-    routine_token: str | None,
-    codex_cloud_env: str | None,
+    cloud_settings: tuple[str | None, str | None, str | None],
     execution_profile_config: ExecutionProfileConfig,
     build_target_fn: Callable[[TargetBuildConfig], object] | None = None,
     installed_review_vendors: frozenset[str] | None = None,
+    *,
+    dispatch_profile: DispatchProfile | None = None,
+    integrate_only: bool | None = None,
 ) -> DispatchTarget | None:
     if build_target_fn is None:
         build_target_fn = build_dispatch_target
-    configured_target = args.dispatch_target or _optional_text(
-        toml_data.get("dispatch_target")
+    routine_id, routine_token, codex_cloud_env = cloud_settings
+    profile_target = (
+        dispatch_profile.dispatch_target if dispatch_profile is not None else None
+    )
+    configured_target = (
+        args.dispatch_target
+        or profile_target
+        or _optional_text(toml_data.get("dispatch_target"))
     )
     dispatch_target_name = configured_target or resolve_default_dispatch_target_name(
         os.environ
     )
-    integrate_only = bool(getattr(args, "integrate_only", False)) or bool(
-        toml_data.get("integrate_only")
+    effective_integrate_only = (
+        _resolve_integrate_only(args, toml_data, dispatch_profile)
+        if integrate_only is None
+        else integrate_only
     )
     dispatch_target = cast(
         DispatchTarget | None,
@@ -526,7 +598,7 @@ def _resolve_and_build_target(
                 codex_cloud_env=codex_cloud_env,
                 allow_unsafe_agent_execution=bool(args.allow_unsafe_agent_execution),
                 preview_only=not bool(args.apply),
-                integrate_only=integrate_only,
+                integrate_only=effective_integrate_only,
                 reviewer_bot=cast(
                     ReviewerBotSetting, toml_data.get("reviewer_bot", "auto")
                 ),
@@ -681,6 +753,7 @@ def _assemble_dispatcher_config(
     forge: Forge | None = None,
     *,
     parent_queue: ParentQueueConfig | None = None,
+    integrate_only: bool | None = None,
 ) -> DispatcherConfig:
     ci_raw = toml_data.get("ci_command")
     ci_cmd = parse_ci_command(ci_raw) if ci_raw is not None else None
@@ -707,7 +780,12 @@ def _assemble_dispatcher_config(
     }
     if args.max_concurrent is not None:
         config_kwargs["max_concurrent"] = args.max_concurrent
-    if getattr(args, "integrate_only", False):
+    effective_integrate_only = (
+        bool(getattr(args, "integrate_only", False))
+        if integrate_only is None
+        else integrate_only
+    )
+    if effective_integrate_only:
         config_kwargs["integrate_only"] = True
     typed = cast(DispatcherConfigInputs, config_kwargs)
     if forge is None:
@@ -781,17 +859,28 @@ def load_and_resolve_config(
     resolve_paths_fn: Callable[[PathOverrides, Path | None], tuple[Path, Path]]
     | None = None,
     parsed_args: DispatchCliArgs | None = None,
+    on_dispatch_profile_resolved: Callable[
+        [str | None, DispatchProfile | None, argparse.Namespace], None
+    ]
+    | None = None,
 ) -> DispatcherConfig:
     """End-to-end config resolution: CLI parsing -> TOML validation -> DispatcherConfig."""
     args = _dispatch_cli_args(cli_args, parsed_args)
     target_cwd = cwd or Path.cwd()
     primary_root, toml_data = _load_validated_toml(target_cwd, load_config_fn)
 
+    dispatch_profile_name = _optional_text(getattr(args, "dispatch_profile", None))
+    dispatch_profiles = extract_dispatch_profiles(toml_data)
+    selected_dispatch_profile = select_dispatch_profile(
+        dispatch_profiles, dispatch_profile_name
+    )
+    integrate_only = _resolve_integrate_only(args, toml_data, selected_dispatch_profile)
+
     parent_issue, parent_queue = _resolve_parent_and_queue(args, target_cwd)
     paths = _resolve_paths(
         toml_data, primary_root, target_cwd, resolve_paths_fn=resolve_paths_fn
     )
-    routine_id, routine_token, codex_cloud_env = _resolve_cloud_settings(toml_data)
+    cloud_settings = _resolve_cloud_settings(toml_data)
     exec_profile_cfg = extract_execution_profile_config(toml_data)
 
     installed_review_vendors = frozenset(
@@ -801,12 +890,12 @@ def load_and_resolve_config(
         args,
         toml_data,
         paths,
-        routine_id,
-        routine_token,
-        codex_cloud_env,
+        cloud_settings,
         exec_profile_cfg,
         build_target_fn=build_target_fn,
         installed_review_vendors=installed_review_vendors,
+        dispatch_profile=selected_dispatch_profile,
+        integrate_only=integrate_only,
     )
     config = _assemble_dispatcher_config(
         args,
@@ -817,8 +906,15 @@ def load_and_resolve_config(
         exec_profile_cfg,
         forge=forge,
         parent_queue=parent_queue,
+        integrate_only=integrate_only,
     )
     _finalize_loaded_config(config, target_cwd, installed_review_vendors)
+    if on_dispatch_profile_resolved is not None:
+        on_dispatch_profile_resolved(
+            dispatch_profile_name,
+            selected_dispatch_profile,
+            resolve_loop_cli_args(args, selected_dispatch_profile),
+        )
     return config
 
 

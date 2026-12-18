@@ -31,6 +31,7 @@ from orchestune.dispatch.cycle.run import (
 )
 from orchestune.dispatch.loop import (
     CycleExecutionOutcome,
+    DispatchLoopOptions,
     resolve_loop_options,
     run_dispatch_loop,
     select_parent_report,
@@ -79,6 +80,8 @@ from orchestune.dispatch.result import PhaseResult, PhaseStatus
 from orchestune.dispatch.targets import (
     build_dispatch_target as build_dispatch_target,  # compatibility patch surface
 )
+from orchestune.dispatch_profiles import DispatchProfile
+from orchestune.execution_profiles import extract_target_name
 from orchestune.forge import ForgeAuthError
 from orchestune.infra.process_utils import (
     FileLockContentionError,
@@ -655,6 +658,31 @@ def _validate_apply_ci_command(
             )
 
 
+def _log_dispatch_profile_resolution(
+    profile_name: str,
+    config: DispatcherConfig,
+    loop_options: DispatchLoopOptions | None,
+) -> None:
+    target_name = extract_target_name(config.dispatch_target)
+    parts = [
+        f"integrate_only={config.integrate_only}",
+        f"dispatch_target={target_name}",
+        f"loop={loop_options is not None}",
+    ]
+    if loop_options is not None:
+        parts.extend(
+            [
+                f"interval={loop_options.interval}",
+                f"max_cycles={loop_options.max_cycles}",
+                f"max_duration_seconds={loop_options.max_duration_seconds}",
+                f"max_consecutive_errors={loop_options.max_consecutive_errors}",
+                f"bell={loop_options.bell}",
+                f"stop_at_final_pr={loop_options.stop_at_final_pr}",
+            ]
+        )
+    safe_stderr(f"dispatch_profile={profile_name!r} resolved: {' '.join(parts)}")
+
+
 def _main_with_sink(
     cwd: Path | None,
     sink: DispatchProgressSink,
@@ -665,6 +693,20 @@ def _main_with_sink(
 ) -> int:
     rt = runtime or DispatcherRuntime()
     sink.emit("configuration", "started")
+    resolved_profile_name: str | None = None
+    resolved_profile: DispatchProfile | None = None
+    resolved_loop_args: Any = parsed
+
+    def _capture_dispatch_profile(
+        profile_name: str | None,
+        profile: DispatchProfile | None,
+        effective_loop_args: Any,
+    ) -> None:
+        nonlocal resolved_profile_name, resolved_profile, resolved_loop_args
+        resolved_profile_name = profile_name
+        resolved_profile = profile
+        resolved_loop_args = effective_loop_args
+
     try:
         config = (rt.load_and_resolve_config or load_and_resolve_config)(
             cwd=cwd,
@@ -672,6 +714,7 @@ def _main_with_sink(
             build_target_fn=rt.build_dispatch_target or build_dispatch_target,
             resolve_paths_fn=rt.resolve_shared_paths or _resolve_dispatch_shared_paths,
             parsed_args=parsed,
+            on_dispatch_profile_resolved=_capture_dispatch_profile,
         )
     except (ConfigError, ValueError) as e:
         sink.emit("configuration", "failed")
@@ -681,11 +724,13 @@ def _main_with_sink(
     _validate_apply_ci_command(cwd, config, parser)
     try:
         loop_options = resolve_loop_options(
-            parsed, apply=config.apply, report_path=config.report_path
+            resolved_loop_args, apply=config.apply, report_path=config.report_path
         )
     except ConfigError as exc:
         sink.emit("configuration", "failed")
         _config_error(parser, str(exc))
+    if resolved_profile_name is not None and resolved_profile is not None:
+        _log_dispatch_profile_resolution(resolved_profile_name, config, loop_options)
     sink.apply = config.apply
     sink.emit("configuration", "completed")
     config.progress = sink
