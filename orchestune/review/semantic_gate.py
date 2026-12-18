@@ -857,6 +857,8 @@ def _retry_fix(step: _Step, resumed: dict[str, Any]) -> SemanticTransitionDecisi
             "retry_resumed_in_flight",
             operation_status=op.status,
             attempt_deadline_started_at=step.now,
+            last_progress_at=step.now,
+            last_progress_kind="retry_resumed",
             **resumed,
         )
     if op is None or op.status == SemanticOperationStatus.FAILED:

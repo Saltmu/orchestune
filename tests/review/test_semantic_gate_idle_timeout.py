@@ -417,3 +417,52 @@ def test_fix_awaiting_promotion_at_idle_deadline_is_preserved() -> None:
     assert d.next_phase == P.FIX_IN_PROGRESS
     assert d.requires_fix_promotion
     assert d.reason == "awaiting_fix_promotion"
+
+
+def test_retry_resumes_in_flight_fix_with_renewed_idle_window() -> None:
+    op_id = semantic_operation_id(IDENTITY.attempt_id, 1, KIND.FIX, 0, 0)
+    start = NOW
+    state = active(
+        P.ESCALATED,
+        escalated_from=P.FIX_IN_PROGRESS,
+        escalation_reason="fix_in_progress_idle_timeout",
+        operation_id=op_id,
+        operation_kind=KIND.FIX,
+        operation_status=SemanticOperationStatus.RUNNING,
+        fix_input_sha=HEAD,
+        phase_started_at="2026-10-18T11:30:00Z",
+        attempt_started_at="2026-10-18T11:30:00Z",
+        last_progress_at="2026-10-18T11:40:00Z",
+        last_progress_token="log:100",
+    )
+    running_same_tok = SemanticOperationObservation(
+        op_id,
+        SemanticOperationStatus.RUNNING,
+        input_sha=HEAD,
+        progress_supported=True,
+        progress_kind="log_output",
+        progress_token="log:100",
+    )
+    resumed = run(
+        state, now=start, retry_request=retry_req(), operation=running_same_tok
+    )
+    assert resumed.next_phase == P.FIX_IN_PROGRESS
+    assert not resumed.requires_fix_dispatch
+    assert resumed.next_state.last_progress_at == "2026-10-18T12:00:00Z"
+    assert resumed.next_state.last_progress_token == "log:100"
+
+    # Next poll 60s later with the same token stays in FIX_IN_PROGRESS (fresh 600s window)
+    next_poll = run(
+        resumed.next_state,
+        now=start + timedelta(seconds=60),
+        operation=running_same_tok,
+    )
+    assert next_poll.next_phase == P.FIX_IN_PROGRESS
+    # After 600s without a new token, it times out again
+    expired = run(
+        resumed.next_state,
+        now=start + timedelta(seconds=600),
+        operation=running_same_tok,
+    )
+    assert expired.next_phase == P.ESCALATED
+    assert expired.reason == "fix_in_progress_idle_timeout"
