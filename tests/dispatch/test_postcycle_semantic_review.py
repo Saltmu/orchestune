@@ -941,6 +941,157 @@ class TestInvalidationOverrideAndRetry:
         world.review("fresh review")
         assert world.cycle()["next_phase"] == "fix_in_progress"
 
+    def test_manual_fix_after_timeout_retry_adopts_and_runs_ci(
+        self, world: World
+    ) -> None:
+        world.seed()
+        world.cycle()
+        world.review()
+        world.cycle()
+        op_id = world.state.operation_id
+        assert op_id is not None
+        dispatched_before = len(world.dispatched)
+        # Timeout escalates FIX_IN_PROGRESS -> ESCALATED (even past attempt_timeout)
+        world.cycle(minutes=60 * 7)
+        assert world.state.phase is P.ESCALATED
+        assert world.state.escalated_from is P.FIX_IN_PROGRESS
+        # Human pushes manual fix to semantic-fix branch and posts judgment + result + retry
+        world.finish_job(output=FIXED)
+        req = SemanticReviewRetryV1(ATTEMPT, HEAD, "req-manual", "retry", "manual fix")
+        world.post(PR, format_semantic_review_retry_marker(req), "alice")
+        report = world.cycle()
+        assert _phases(report) == ("escalated", "ci_verification")
+        assert len(world.dispatched) == dispatched_before  # 0 new reservations
+        assert world.pr_head == FIXED
+        assert world.state.head_sha == FIXED
+        assert world.state.operation_id == op_id
+        assert world.state.last_retry_request_id == "req-manual"
+        # CI runs on the promoted output SHA
+        world.ci_result = "success"
+        report2 = world.cycle()
+        assert _phases(report2) == ("ci_verification", "review_pending")
+
+    def test_manual_fix_adoption_recovers_after_promotion_crash_without_double_promote(
+        self, world: World
+    ) -> None:
+        world.seed()
+        world.cycle()
+        world.review()
+        world.cycle()
+        world.cycle(minutes=90)
+        assert world.state.phase is P.ESCALATED
+        world.finish_job(output=FIXED)
+        world.pr_head = FIXED  # promoted, then state save was lost
+        promoted: list[str] = []
+
+        def _record_promote(*_a: Any, **_k: Any) -> PushResult:
+            promoted.append("x")
+            return PushResult(PushStatus.PUSHED, world.claim)
+
+        world.claim_overrides["promote"] = _record_promote
+        req = SemanticReviewRetryV1(ATTEMPT, HEAD, "req-crash", "retry", "manual fix")
+        world.post(PR, format_semantic_review_retry_marker(req), "alice")
+        report = world.cycle()
+        assert _phases(report) == ("escalated", "ci_verification")
+        assert len(promoted) == 0
+        assert len(world.dispatched) == 1
+
+    def test_retry_rejects_old_generation_and_invalid_artifacts(
+        self, world: World
+    ) -> None:
+        world.seed()
+        world.cycle()
+        world.review()
+        world.cycle()
+        old_op = world.state.operation_id
+        assert old_op is not None
+        world.cycle(minutes=90)
+        assert world.state.phase is P.ESCALATED
+        # Post result for wrong/old operation_id
+        wrong_result = SemanticFixResultV1(
+            ATTEMPT, "wrong-op-id", HEAD, FIXED, 999, "completed"
+        )
+        world.post(PR, format_semantic_fix_result_marker(wrong_result))
+        # Poll returns INDETERMINATE (e.g. ref mismatch / fetch failure)
+        world.ops_overrides["poll"] = lambda *a, **k: SemanticOperationResult(
+            old_op,
+            SemanticOperationStatus.INDETERMINATE,
+            input_sha=HEAD,
+            error_code="artifact_mismatch",
+        )
+        req = SemanticReviewRetryV1(ATTEMPT, HEAD, "req-bad", "retry", "check")
+        world.post(PR, format_semantic_review_retry_marker(req), "alice")
+        world.cycle()
+        assert world.state.phase is P.ESCALATED
+        assert world.pr_head == HEAD
+        assert len(world.dispatched) == 1  # no new reservation
+
+    def test_failed_operation_retry_read_twice_reserves_once(
+        self, world: World
+    ) -> None:
+        world.seed()
+        world.cycle()
+        world.review()
+        world.cycle()
+        op_id = world.state.operation_id
+        assert op_id is not None
+        world.cycle(minutes=90)
+        assert world.state.phase is P.ESCALATED
+        world.ops_overrides["poll"] = lambda *a, operation_id, **k: (
+            SemanticOperationResult(
+                operation_id,
+                SemanticOperationStatus.FAILED,
+                input_sha=HEAD,
+                error_code="fix_failed",
+            )
+            if operation_id == op_id
+            else SemanticOperationResult(operation_id, SemanticOperationStatus.RUNNING)
+        )
+        req = SemanticReviewRetryV1(ATTEMPT, HEAD, "req-fail", "retry", "retry failed")
+        world.post(PR, format_semantic_review_retry_marker(req), "alice")
+        world.cycle()
+        assert world.state.phase is P.FIX_IN_PROGRESS
+        assert len(world.dispatched) == 2  # 1 initial + 1 new generation
+        # Re-evaluating while in flight does not reserve again
+        world.cycle()
+        assert len(world.dispatched) == 2
+
+    def test_fix_idle_timeout_extends_on_new_progress_and_persists_across_restart(
+        self, world: World
+    ) -> None:
+        world.seed()
+        world.cycle()
+        world.review()
+        world.cycle()
+        op_id = world.state.operation_id
+        assert op_id is not None
+        token = "log:100"
+        world.ops_overrides["poll"] = lambda *a, **k: SemanticOperationResult(
+            op_id,
+            SemanticOperationStatus.RUNNING,
+            input_sha=HEAD,
+            progress_supported=True,
+            progress_kind="log_output",
+            progress_token=token,
+        )
+        # Advance 9 minutes (540s < 600s) and observe progress
+        world.cycle(minutes=9)
+        assert world.state.phase is P.FIX_IN_PROGRESS
+        assert world.state.last_progress_token == "log:100"
+        progress_at = world.state.last_progress_at
+        assert progress_at is not None
+
+        # Advance another 5 minutes with the SAME token: still alive (300s < 600s),
+        # and last_progress_at is NOT extended on re-read/restart
+        world.cycle(minutes=5)
+        assert world.state.phase is P.FIX_IN_PROGRESS
+        assert world.state.last_progress_at == progress_at
+
+        # Advance another 6 minutes (total 11m since last_progress_at >= 600s) with same token -> escalates
+        world.cycle(minutes=6)
+        assert world.state.phase is P.ESCALATED
+        assert world.state.escalation_reason == "fix_in_progress_idle_timeout"
+
 
 class TestPostcycleWiring:
     def test_pending_status_is_success_and_settings_propagate(

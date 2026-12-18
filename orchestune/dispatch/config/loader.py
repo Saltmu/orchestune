@@ -117,6 +117,7 @@ class SemanticConfigInputs(TypedDict, total=False):
     semantic_review_auto_retry: bool
     semantic_review_retry_backoff_seconds: int
     semantic_fix_timeout_seconds: int
+    semantic_fix_idle_timeout_seconds: int
     semantic_ci_timeout_seconds: int
     semantic_attempt_timeout_seconds: int
 
@@ -724,6 +725,7 @@ def _extract_semantic_config_kwargs(
         "semantic_review_auto_retry",
         "semantic_review_retry_backoff_seconds",
         "semantic_fix_timeout_seconds",
+        "semantic_fix_idle_timeout_seconds",
         "semantic_ci_timeout_seconds",
         "semantic_attempt_timeout_seconds",
     )

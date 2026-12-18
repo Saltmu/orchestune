@@ -11,6 +11,7 @@ same post-cycle.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -24,6 +25,7 @@ from orchestune.branch_naming import (
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.semantic_review.ack import AckAction, AckAssessment
 from orchestune.dispatch.semantic_review.adapters import (
+    SemanticFixProgressContext,
     SemanticReviewPreflightResult,
 )
 from orchestune.dispatch.semantic_review.ci import (
@@ -533,13 +535,29 @@ class SemanticReviewCycleRunner:
                 state, identity, ctx.pr.head_sha
             ),
         )
-        if state.phase in _REVIEW_PHASES and state.round > 0:
+        retry_request = (
+            self._evidence.retry_request(ctx) if state.phase == _P.ESCALATED else None
+        )
+        explicit_fix_retry = (
+            state.phase == _P.ESCALATED
+            and state.escalated_from == _P.FIX_IN_PROGRESS
+            and state.operation_id is not None
+            and retry_request is not None
+            and retry_request.attempt_id == state.attempt_id
+            and retry_request.head_sha == state.head_sha
+            and retry_request.request_id != state.last_retry_request_id
+            and retry_request.kind == "retry"
+            and not retry_request.reset_limits
+        )
+        if (state.phase in _REVIEW_PHASES or explicit_fix_retry) and state.round > 0:
             ctx.review = self._acquire_review(ctx)
-        operation = self._poll(ctx) if self._needs_poll(state) else None
+        operation = (
+            self._poll(ctx) if (self._needs_poll(state) or explicit_fix_retry) else None
+        )
         judgments = None
-        if state.operation_id and state.phase in (
-            _P.FIX_IN_PROGRESS,
-            _P.CI_VERIFICATION,
+        if state.operation_id and (
+            state.phase in (_P.FIX_IN_PROGRESS, _P.CI_VERIFICATION)
+            or explicit_fix_retry
         ):
             judgments = self._evidence.judgments(ctx)
         obs = SemanticTransitionObservation(
@@ -549,9 +567,7 @@ class SemanticReviewCycleRunner:
             mode=self._mode,
             limits=self._config.semantic_review_limits,
             override=ctx.override,
-            retry_request=self._evidence.retry_request(ctx)
-            if state.phase == _P.ESCALATED
-            else None,
+            retry_request=retry_request,
             review_complete=ctx.review.complete,
             reviewed_sha=state.head_sha if ctx.review.complete else None,
             review_requested=bool(ctx.review.requests),
@@ -627,13 +643,21 @@ class SemanticReviewCycleRunner:
     def _poll(self, ctx: _Attempt) -> SemanticOperationObservation:
         state = ctx.state
         assert state.operation_id is not None
-        result = self._ops.poll(
-            self._forge,
-            self._root,
-            pr_number=ctx.pr.pr_number,
-            attempt_id=state.attempt_id,
-            operation_id=state.operation_id,
-        )
+        poll_kwargs: dict[str, Any] = {
+            "pr_number": ctx.pr.pr_number,
+            "attempt_id": state.attempt_id,
+            "operation_id": state.operation_id,
+        }
+        try:
+            param_names: set[str] = set(inspect.signature(self._ops.poll).parameters)
+        except (TypeError, ValueError):
+            param_names = set()
+        if "progress_context" in param_names:
+            poll_kwargs["progress_context"] = SemanticFixProgressContext(
+                worktree_root=(self._root / self._config.worktree_root).resolve(),
+                log_dir=self._config.log_dir,
+            )
+        result = self._ops.poll(self._forge, self._root, **poll_kwargs)
         output = result.output_sha
         if result.status == SemanticOperationStatus.COMPLETED and output is None:
             output = result.input_sha  # a judgment-only result changed nothing
@@ -645,7 +669,14 @@ class SemanticReviewCycleRunner:
                 state.operation_id, state.provider_handle
             )
         return SemanticOperationObservation(
-            state.operation_id, result.status, output, result.input_sha
+            state.operation_id,
+            result.status,
+            output,
+            result.input_sha,
+            progress_supported=getattr(result, "progress_supported", False),
+            progress_kind=getattr(result, "progress_kind", None),
+            progress_token=getattr(result, "progress_token", None),
+            progress_error=getattr(result, "progress_error", None),
         )
 
     # -- decision -----------------------------------------------------------

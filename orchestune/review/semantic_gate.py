@@ -253,6 +253,7 @@ class SemanticReviewLimits:
     max_fix_retries: int = 2
     review_timeout_seconds: int = 3600
     fix_timeout_seconds: int = 3600
+    fix_idle_timeout_seconds: int = 600
     ci_timeout_seconds: int = 3600
     attempt_timeout_seconds: int = 6 * 3600
 
@@ -287,6 +288,10 @@ class SemanticOperationObservation:
     status: SemanticOperationStatus
     output_sha: str | None = None
     input_sha: str | None = None
+    progress_supported: bool = False
+    progress_kind: str | None = None
+    progress_token: str | None = None
+    progress_error: str | None = None
 
     @classmethod
     def from_fix_result(
@@ -361,6 +366,9 @@ _FRESH_REVIEW: Mapping[str, Any] = {
     "fix_input_sha": None,
     "fix_output_sha": None,
     "fix_completed": False,
+    "last_progress_at": None,
+    "last_progress_kind": None,
+    "last_progress_token": None,
 }
 _PHASE_TIMEOUTS: Mapping[SemanticReviewPhase, str] = {
     _P.REVIEW_PENDING: "review_timeout_seconds",
@@ -469,6 +477,9 @@ class _Step:
             fix_input_sha=s.head_sha,
             fix_output_sha=None,
             fix_completed=False,
+            last_progress_at=None,
+            last_progress_kind=None,
+            last_progress_token=None,
             **changes,
         )
 
@@ -576,6 +587,8 @@ def evaluate_semantic_review_transition(
     if decision.next_state == state or (
         state.phase == _P.FIX_IN_PROGRESS and decision.reason == "operation_missing"
     ):
+        if state.phase == _P.FIX_IN_PROGRESS and _is_progress_capable_fix(step):
+            return _evaluate_fix_progress_or_idle(step, decision)
         phase_expired = _phase_expired(step)
         if phase_expired is not None:
             return step.escalate(phase_expired)
@@ -655,8 +668,22 @@ def _current_operation(step: _Step) -> SemanticOperationObservation | None:
     return op
 
 
+def _has_plain_fix_retry(step: _Step) -> bool:
+    s, req = step.state, step.obs.retry_request
+    return (
+        s.phase == _P.ESCALATED
+        and s.escalated_from == _P.FIX_IN_PROGRESS
+        and req is not None
+        and req.attempt_id == s.attempt_id
+        and req.head_sha == s.head_sha
+        and req.request_id != s.last_retry_request_id
+        and req.kind == "retry"
+        and not req.reset_limits
+    )
+
+
 def _completed_output(step: _Step) -> str | None:
-    if step.state.phase != _P.FIX_IN_PROGRESS:
+    if step.state.phase != _P.FIX_IN_PROGRESS and not _has_plain_fix_retry(step):
         return None
     op = _current_operation(step)
     if op is None or op.status != SemanticOperationStatus.COMPLETED:
@@ -674,23 +701,72 @@ def _parse_time(value: str | None) -> datetime | None:
     return parsed if parsed.tzinfo is not None else None
 
 
+def _is_progress_capable_fix(step: _Step) -> bool:
+    op = _current_operation(step)
+    return op is not None and op.progress_supported
+
+
+def _validate_timestamps(step: _Step) -> tuple[str | None, datetime | None]:
+    """Validate persisted timestamps; missing/unparsable fail closed."""
+    s = step.state
+    started = _parse_time(s.attempt_started_at)
+    deadline_start = (
+        _parse_time(s.attempt_deadline_started_at)
+        if s.attempt_deadline_started_at is not None
+        else started
+    )
+    if s.phase == _P.NOT_STARTED:
+        if s.attempt_started_at is not None and started is None:
+            return "attempt_started_at_invalid", None
+    else:
+        if started is None or (
+            s.attempt_deadline_started_at is not None and deadline_start is None
+        ):
+            return "attempt_started_at_invalid", None
+        if _parse_time(s.phase_started_at) is None:
+            return "phase_started_at_invalid", None
+    if s.last_progress_at is not None and _parse_time(s.last_progress_at) is None:
+        return "last_progress_at_invalid", None
+    return None, deadline_start
+
+
 def _structural_expired(step: _Step) -> str | None:
     """Timestamp validity and attempt-level timeout; missing/unparsable fail closed."""
     s, obs = step.state, step.obs
-    started = _parse_time(s.attempt_started_at)
-    if s.phase == _P.NOT_STARTED:
-        if s.attempt_started_at is not None and started is None:
-            return "attempt_started_at_invalid"
-    else:
-        if started is None:
-            return "attempt_started_at_invalid"
-        if _parse_time(s.phase_started_at) is None:
-            return "phase_started_at_invalid"
-    if started is not None and (
-        (obs.now - started).total_seconds() >= obs.limits.attempt_timeout_seconds
+    ts_error, deadline_start = _validate_timestamps(step)
+    if ts_error is not None:
+        return ts_error
+    if s.phase == _P.FIX_IN_PROGRESS and _is_progress_capable_fix(step):
+        return None
+    if deadline_start is not None and (
+        (obs.now - deadline_start).total_seconds() >= obs.limits.attempt_timeout_seconds
     ):
         return "attempt_timeout"
     return None
+
+
+def _evaluate_fix_progress_or_idle(
+    step: _Step, decision: SemanticTransitionDecision
+) -> SemanticTransitionDecision:
+    s, obs = step.state, step.obs
+    op = _current_operation(step)
+    assert op is not None
+    if op.progress_error:
+        return step.escalate(op.progress_error)
+    if op.progress_token is not None and op.progress_token != s.last_progress_token:
+        return step.move(
+            _P.FIX_IN_PROGRESS,
+            "fix_progress_observed",
+            last_progress_at=step.now,
+            last_progress_kind=op.progress_kind,
+            last_progress_token=op.progress_token,
+        )
+    anchor = _parse_time(s.last_progress_at) or _parse_time(s.phase_started_at)
+    if anchor is None:
+        return step.escalate("phase_started_at_invalid")
+    if (obs.now - anchor).total_seconds() >= obs.limits.fix_idle_timeout_seconds:
+        return step.escalate("fix_in_progress_idle_timeout")
+    return decision
 
 
 def _phase_expired(step: _Step) -> str | None:
@@ -705,6 +781,90 @@ def _phase_expired(step: _Step) -> str | None:
     if (obs.now - phase_started).total_seconds() >= phase_limit:
         return f"{s.phase.value}_timeout"
     return None
+
+
+def _escalated_fix_stop(
+    step: _Step, reason: str, resumed: Mapping[str, Any]
+) -> SemanticTransitionDecision:
+    return step.move(
+        _P.ESCALATED,
+        reason,
+        escalated_from=_P.FIX_IN_PROGRESS,
+        last_retry_request_id=resumed["last_retry_request_id"],
+        restart_count=resumed["restart_count"],
+    )
+
+
+def _adopt_completed_fix_on_retry(
+    step: _Step, op: SemanticOperationObservation, resumed: dict[str, Any]
+) -> SemanticTransitionDecision:
+    s = step.state
+    if s.operation_kind is None:
+        return _escalated_fix_stop(step, "operation_missing", resumed)
+    expected_input = s.fix_input_sha or s.head_sha
+    if op.input_sha is not None and op.input_sha != expected_input:
+        return _escalated_fix_stop(step, "operation_input_mismatch", resumed)
+    if op.output_sha is None:
+        return _escalated_fix_stop(step, "operation_output_unknown", resumed)
+    verdict = step.obs.judgments
+    if verdict is None:
+        return _escalated_fix_stop(step, "judgments_missing", resumed)
+    if not verdict.valid:
+        return _escalated_fix_stop(step, verdict.reason, resumed)
+    if verdict.round != s.round:
+        return _escalated_fix_stop(step, "judgments_round_mismatch", resumed)
+    resumed_with_deadline = {**resumed, "attempt_deadline_started_at": step.now}
+    if op.output_sha == s.head_sha:
+        resumed_step = _Step(
+            replace(s, phase=_P.FIX_IN_PROGRESS, **resumed_with_deadline),
+            step.obs,
+        )
+        decision = _on_fix(resumed_step)
+        final = replace(decision.next_state, state_revision=s.state_revision + 1)
+        return replace(decision, next_state=final)
+    if step.obs.observed_head_sha != op.output_sha:
+        return step.hold("awaiting_fix_promotion", promotion=True)
+    return step.move(
+        _P.CI_VERIFICATION,
+        "head_changed_by_operation",
+        head_sha=op.output_sha,
+        operation_status=SemanticOperationStatus.COMPLETED,
+        fix_output_sha=op.output_sha,
+        fix_completed=True,
+        read_report_digest=step.obs.read_report_digest,
+        **_EVIDENCE_CLEARED,
+        **resumed_with_deadline,
+    )
+
+
+def _retry_fix(step: _Step, resumed: dict[str, Any]) -> SemanticTransitionDecision:
+    s = step.state
+    if s.operation_id is None:
+        return step.reserve(
+            "retry_requested",
+            retry=s.fix_retries,
+            attempt_deadline_started_at=step.now,
+            **resumed,
+        )
+    op = _current_operation(step)
+    if op is not None and op.status == SemanticOperationStatus.INDETERMINATE:
+        return _escalated_fix_stop(step, "operation_indeterminate", resumed)
+    if op is not None and op.status in IN_FLIGHT_OPERATION_STATUSES:
+        return step.move(
+            _P.FIX_IN_PROGRESS,
+            "retry_resumed_in_flight",
+            operation_status=op.status,
+            attempt_deadline_started_at=step.now,
+            **resumed,
+        )
+    if op is None or op.status == SemanticOperationStatus.FAILED:
+        return step.reserve(
+            "retry_requested",
+            retry=s.fix_retries,
+            attempt_deadline_started_at=step.now,
+            **resumed,
+        )
+    return _adopt_completed_fix_on_retry(step, op, resumed)
 
 
 def _on_escalated(step: _Step) -> SemanticTransitionDecision:
@@ -730,7 +890,10 @@ def _on_escalated(step: _Step) -> SemanticTransitionDecision:
         "attempt_started_at": s.attempt_started_at or step.now,
     }
     if request.reset_limits:
-        resumed |= {"attempt_started_at": step.now}
+        resumed |= {
+            "attempt_started_at": step.now,
+            "attempt_deadline_started_at": step.now,
+        }
         return step.move(
             _P.REVIEW_PENDING,
             "limits_reset",
@@ -754,7 +917,7 @@ def _on_escalated(step: _Step) -> SemanticTransitionDecision:
     if phase is None or phase not in _RETRYABLE_PHASES:
         return step.hold("retry_phase_unknown")
     if phase == _P.FIX_IN_PROGRESS:
-        return step.reserve("retry_requested", retry=s.fix_retries, **resumed)
+        return _retry_fix(step, resumed)
     if phase == _P.NOT_STARTED:
         resumed["attempt_started_at"] = s.attempt_started_at
     if phase == _P.SKIPPED_BY_HUMAN:

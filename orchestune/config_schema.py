@@ -141,6 +141,7 @@ POSITIVE_INT_KEYS = frozenset(
         "semantic_review_timeout_seconds",
         "semantic_review_ack_timeout_seconds",
         "semantic_fix_timeout_seconds",
+        "semantic_fix_idle_timeout_seconds",
         "semantic_ci_timeout_seconds",
         "semantic_attempt_timeout_seconds",
         "remote_lease_ttl_seconds",

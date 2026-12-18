@@ -285,8 +285,12 @@ class SemanticReviewStateV1:
     state_revision: int = 0
     claim_generation: int = 0
     attempt_started_at: str | None = None
+    attempt_deadline_started_at: str | None = None
     phase_started_at: str | None = None
     round_started_at: str | None = None
+    last_progress_at: str | None = None
+    last_progress_kind: str | None = None
+    last_progress_token: str | None = None
     reviewed_sha: str | None = None
     review_source_digest: str | None = None
     operation_id: str | None = None

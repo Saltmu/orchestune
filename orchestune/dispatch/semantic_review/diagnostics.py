@@ -87,6 +87,8 @@ class ReviewDiagnostics:
     ack_action: str
     escalation_reason: str | None
     escalated_from: str | None
+    fix_timeout_mode: str = "wall_clock"
+    fix_timeout_seconds: int = 1800
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -116,6 +118,7 @@ class ReviewDiagnostics:
             f" (ack deadline {self.ack_timeout_seconds}s,"
             f" review timeout {self.review_timeout_seconds}s,"
             f" auto retry {'on' if self.auto_retry else 'off'})",
+            f"fix timeout: {self.fix_timeout_mode} ({self.fix_timeout_seconds}s)",
             f"stop reason: {self.escalation_reason or 'none'}"
             + (f" (from {self.escalated_from})" if self.escalated_from else ""),
         ]
@@ -151,9 +154,10 @@ def build_review_diagnostics(
     (comment id, creation time), oldest first.
     """
     target = getattr(config.dispatch_target, "target_name", None)
+    target_str = target if isinstance(target, str) else "local"
     resolution = describe_reviewer(
         config.semantic_review_provider,
-        target if isinstance(target, str) else "local",
+        target_str,
         config.reviewer_by_target,
         config.installed_review_vendors,
     )
@@ -166,6 +170,24 @@ def build_review_diagnostics(
         backoff_seconds=config.semantic_review_retry_backoff_seconds,
     )
     last = requests[-1] if requests else None
+    fix_provider = (
+        target_str
+        if config.semantic_fix_provider == "auto"
+        else config.semantic_fix_provider
+    )
+    progress_capable = fix_provider in {
+        "claude-cli",
+        "codex-cli",
+        "agy-cli",
+        "grok-cli",
+        "local",
+    }
+    fix_mode = "idle" if progress_capable else "wall_clock"
+    fix_seconds = (
+        config.semantic_fix_idle_timeout_seconds
+        if progress_capable
+        else config.semantic_fix_timeout_seconds
+    )
     return (
         ReviewDiagnostics(
             parent_issue_number=state.parent_issue_number,
@@ -187,6 +209,8 @@ def build_review_diagnostics(
             ack_action=ack.action.value,
             escalation_reason=state.escalation_reason,
             escalated_from=state.escalated_from.value if state.escalated_from else None,
+            fix_timeout_mode=fix_mode,
+            fix_timeout_seconds=fix_seconds,
         ),
         ack,
     )
