@@ -90,6 +90,7 @@ class TestSemanticReviewConfiguration:
         assert config.semantic_review_limits.max_fix_retries == 2
         assert config.semantic_review_limits.review_timeout_seconds == 1800
         assert config.semantic_review_limits.fix_timeout_seconds == 1800
+        assert config.semantic_review_limits.fix_idle_timeout_seconds == 600
         assert config.semantic_review_limits.ci_timeout_seconds == 1800
         assert config.semantic_review_limits.attempt_timeout_seconds == 7200
 

@@ -174,6 +174,10 @@ BOUNDED_RECOVERY_TERMINALS = {
         "dispatch/semantic_review/adapters.py",
         "apply_human_review_escalation",
     ),
+    "semantic_fix_idle_timeout_seconds": (
+        "dispatch/semantic_review/adapters.py",
+        "apply_human_review_escalation",
+    ),
     "semantic_ci_timeout_seconds": (
         "dispatch/semantic_review/adapters.py",
         "apply_human_review_escalation",

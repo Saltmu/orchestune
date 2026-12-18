@@ -118,6 +118,7 @@ semantic-review-ack-timeout-seconds = 600     # no reviewer activity this long -
 # semantic-review-auto-retry = false          # opt in: repeat an unacknowledged request once
 # semantic-review-retry-backoff-seconds = 300 # wait after the ack deadline before that repeat
 semantic-fix-timeout-seconds = 1800
+semantic-fix-idle-timeout-seconds = 600
 semantic-ci-timeout-seconds = 1800
 semantic-attempt-timeout-seconds = 7200
 

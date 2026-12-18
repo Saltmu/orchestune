@@ -26,6 +26,7 @@ from orchestune.infra.git_cli import (
     fetch_remote_branch,
     is_ancestor_commit,
     resolve_commit_sha,
+    run_git,
 )
 from orchestune.integrator.semantic_claim import probe_claim_backend
 from orchestune.issue_notice import post_notice_if_changed
@@ -80,6 +81,10 @@ class SemanticOperationResult:
     output_sha: str | None = None
     completed: bool = False
     error_code: str | None = None
+    progress_supported: bool = False
+    progress_kind: str | None = None
+    progress_token: str | None = None
+    progress_error: str | None = None
 
 
 def _redact(value: object) -> str:
@@ -522,6 +527,166 @@ def _verify_remote_fix_artifact(
     )
 
 
+def _worktree_fingerprint(wt_path: Path) -> str | None:
+    status_res = run_git(["status", "--porcelain"], cwd=wt_path, check=False)
+    head_res = run_git(["rev-parse", "HEAD"], cwd=wt_path, check=False)
+    if status_res.returncode != 0 or head_res.returncode != 0:
+        return None
+    diff_res = run_git(["diff", "--no-ext-diff"], cwd=wt_path, check=False)
+    cached_res = run_git(
+        ["diff", "--cached", "--no-ext-diff"], cwd=wt_path, check=False
+    )
+    hasher = hashlib.sha256()
+    for part in (
+        head_res.stdout.strip(),
+        status_res.stdout,
+        diff_res.stdout,
+        cached_res.stdout,
+    ):
+        hasher.update(part.encode())
+        hasher.update(b"\0")
+    for line in status_res.stdout.splitlines():
+        if line.startswith("?? "):
+            rel = line[3:].strip().strip('"')
+            target = wt_path / rel
+            if target.is_file():
+                hasher.update(rel.encode() + b"\0" + target.read_bytes() + b"\0")
+    return hasher.hexdigest()[:16]
+
+
+def _probe_local_fix_progress(
+    repository_root: str | Path,
+    operation_id: str,
+    *,
+    worktree_root: Path | None,
+    log_dir: Path | None,
+) -> tuple[bool, str | None, str | None, str | None]:
+    """Observe local fix progress without storing raw logs.
+
+    Returns ``(progress_supported, progress_kind, progress_token, progress_error)``.
+    """
+    if worktree_root is None and log_dir is None:
+        return False, None, None, None
+    parts: list[str] = []
+    kinds: list[str] = []
+    try:
+        if log_dir is not None:
+            log_path = log_dir / f"semantic-fix-{operation_id}.log"
+            if log_path.exists():
+                size = log_path.stat().st_size
+                if size > 0:
+                    kinds.append("log_output")
+                    parts.append(f"log:{size}")
+        if worktree_root is not None:
+            wt_path = worktree_root / f"semantic-fix-{operation_id}"
+            if wt_path.exists():
+                digest = _worktree_fingerprint(wt_path)
+                if digest is not None:
+                    kinds.append("worktree_diff")
+                    parts.append(f"diff:{digest}")
+        branch = semantic_fix_output_branch(operation_id)
+        ls_res = run_git(
+            ["ls-remote", "origin", f"refs/heads/{branch}"],
+            cwd=Path(repository_root),
+            check=False,
+        )
+        if ls_res.returncode == 0 and ls_res.stdout.strip():
+            ref_sha = ls_res.stdout.strip().split()[0].lower()
+            kinds.append("fix_ref")
+            parts.append(f"ref:{ref_sha}")
+    except Exception as error:  # noqa: BLE001 - boundary: fail closed on probe error
+        return True, None, None, f"progress_probe_failed:{type(error).__name__}"
+    if not parts:
+        return True, None, None, None
+    return True, "+".join(kinds), "|".join(parts), None
+
+
+@dataclass(frozen=True)
+class SemanticFixProgressContext:
+    """Optional local paths for probing semantic-fix progress."""
+
+    worktree_root: Path | None = None
+    log_dir: Path | None = None
+
+
+def _check_poll_deadline(
+    operation_id: str,
+    started_at: datetime | None,
+    timeout_seconds: int | None,
+    now: datetime | None,
+) -> SemanticOperationResult | None:
+    if started_at is None or timeout_seconds is None:
+        return None
+    current_time = now if now is not None else datetime.now(UTC)
+    if current_time >= started_at + timedelta(seconds=timeout_seconds):
+        return SemanticOperationResult(
+            operation_id,
+            SemanticOperationStatus.INDETERMINATE,
+            error_code="operation_timed_out",
+        )
+    return None
+
+
+def _running_fix_result(
+    repository_root: str | Path,
+    operation_id: str,
+    progress_context: SemanticFixProgressContext | None,
+) -> SemanticOperationResult:
+    ctx = progress_context or SemanticFixProgressContext()
+    supported, kind, token, p_err = _probe_local_fix_progress(
+        repository_root,
+        operation_id,
+        worktree_root=ctx.worktree_root,
+        log_dir=ctx.log_dir,
+    )
+    return SemanticOperationResult(
+        operation_id,
+        SemanticOperationStatus.RUNNING,
+        progress_supported=supported,
+        progress_kind=kind,
+        progress_token=token,
+        progress_error=p_err,
+    )
+
+
+def _completed_fix_result(
+    repository_root: str | Path,
+    operation_id: str,
+    result: Any,
+    supported: bool,
+) -> SemanticOperationResult:
+    if result.status == "failed":
+        return SemanticOperationResult(
+            operation_id,
+            SemanticOperationStatus.FAILED,
+            input_sha=result.input_sha,
+            error_code="fix_failed",
+            progress_supported=supported,
+        )
+    if result.output_sha is None:
+        return SemanticOperationResult(
+            operation_id,
+            SemanticOperationStatus.COMPLETED,
+            input_sha=result.input_sha,
+            completed=True,
+            progress_supported=supported,
+        )
+    verified = _verify_remote_fix_artifact(repository_root, operation_id, result)
+    if not supported:
+        return verified
+    return SemanticOperationResult(
+        verified.operation_id,
+        verified.status,
+        provider_handle=verified.provider_handle,
+        trigger_comment_id=verified.trigger_comment_id,
+        input_sha=verified.input_sha,
+        output_sha=verified.output_sha,
+        completed=verified.completed,
+        error_code=verified.error_code,
+        progress_supported=True,
+    )
+
+
 def poll_semantic_operation(
     forge: Forge,
     repository_root: str | Path,
@@ -532,15 +697,12 @@ def poll_semantic_operation(
     started_at: datetime | None = None,
     timeout_seconds: int | None = None,
     now: datetime | None = None,
+    progress_context: SemanticFixProgressContext | None = None,
 ) -> SemanticOperationResult:
-    if started_at is not None and timeout_seconds is not None:
-        current_time = now if now is not None else datetime.now(UTC)
-        if current_time >= started_at + timedelta(seconds=timeout_seconds):
-            return SemanticOperationResult(
-                operation_id,
-                SemanticOperationStatus.INDETERMINATE,
-                error_code="operation_timed_out",
-            )
+    expired = _check_poll_deadline(operation_id, started_at, timeout_seconds, now)
+    if expired is not None:
+        return expired
+    supported = progress_context is not None
     try:
         bodies = _trusted_comment_bodies(forge, forge.list_comments(pr_number))
         result = restore_latest_fix_result(
@@ -551,24 +713,11 @@ def poll_semantic_operation(
             operation_id,
             SemanticOperationStatus.INDETERMINATE,
             error_code="result_marker_invalid",
+            progress_supported=supported,
         )
     if result is None:
-        return SemanticOperationResult(operation_id, SemanticOperationStatus.RUNNING)
-    if result.status == "failed":
-        return SemanticOperationResult(
-            operation_id,
-            SemanticOperationStatus.FAILED,
-            input_sha=result.input_sha,
-            error_code="fix_failed",
-        )
-    if result.output_sha is None:
-        return SemanticOperationResult(
-            operation_id,
-            SemanticOperationStatus.COMPLETED,
-            input_sha=result.input_sha,
-            completed=True,
-        )
-    return _verify_remote_fix_artifact(repository_root, operation_id, result)
+        return _running_fix_result(repository_root, operation_id, progress_context)
+    return _completed_fix_result(repository_root, operation_id, result, supported)
 
 
 def escalate_semantic_review_to_human(

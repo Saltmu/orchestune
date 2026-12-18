@@ -211,6 +211,7 @@ class DispatcherConfig:
     semantic_review_auto_retry: bool = False
     semantic_review_retry_backoff_seconds: int = 300
     semantic_fix_timeout_seconds: int = 1800
+    semantic_fix_idle_timeout_seconds: int = 600
     semantic_ci_timeout_seconds: int = 1800
     semantic_attempt_timeout_seconds: int = 7200
     # #820: Integratorの依存準備・CI・親Issue単位の統合サイクル・期限後の後始末・
@@ -301,6 +302,7 @@ class DispatcherConfig:
             max_fix_retries=self.max_semantic_fix_retries,
             review_timeout_seconds=self.semantic_review_timeout_seconds,
             fix_timeout_seconds=self.semantic_fix_timeout_seconds,
+            fix_idle_timeout_seconds=self.semantic_fix_idle_timeout_seconds,
             ci_timeout_seconds=self.semantic_ci_timeout_seconds,
             attempt_timeout_seconds=self.semantic_attempt_timeout_seconds,
         )
@@ -331,6 +333,7 @@ class DispatcherConfig:
             "semantic_review_ack_timeout_seconds",
             "semantic_review_retry_backoff_seconds",
             "semantic_fix_timeout_seconds",
+            "semantic_fix_idle_timeout_seconds",
             "semantic_ci_timeout_seconds",
             "semantic_attempt_timeout_seconds",
         ):
