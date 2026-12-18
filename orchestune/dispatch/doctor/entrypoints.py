@@ -67,6 +67,8 @@ class DispatchEntrypoint:
     target_is_dynamic: bool
     background: bool
     args_error: str | None
+    dispatch_profile: str | None = None
+    profile_is_dynamic: bool = False
 
 
 @dataclass(frozen=True)
@@ -233,19 +235,31 @@ def _is_orchestune(token: str) -> bool:
     return _basename(token) in {"orchestune", "orchestune.exe"}
 
 
-def _interpret_dispatch(args: list[str]) -> tuple[bool, str | None, bool, str | None]:
+def _interpret_dispatch(
+    args: list[str],
+) -> tuple[bool, str | None, bool, str | None, bool, str | None]:
     try:
         ns, unknown = _PARSER.parse_known_args(args)
     except _ArgsError as exc:
-        return True, None, False, str(exc)
+        return True, None, False, None, False, str(exc)
     target = ns.dispatch_target
     dynamic = isinstance(target, str) and _is_dynamic(target)
+    raw_profile = getattr(ns, "dispatch_profile", None)
+    dispatch_profile = raw_profile if isinstance(raw_profile, str) else None
+    profile_dynamic = dispatch_profile is not None and _is_dynamic(dispatch_profile)
     error: str | None = None
     if unknown:
         error = f"unrecognized arguments: {' '.join(unknown)}"
     elif isinstance(target, str) and not dynamic and target not in _TARGET_CHOICES:
         error = f"invalid --dispatch-target: {target}"
-    return ns.apply or error is not None, target, dynamic, error
+    return (
+        ns.apply or error is not None,
+        target,
+        dynamic,
+        dispatch_profile,
+        profile_dynamic,
+        error,
+    )
 
 
 def _is_recover_apply(arg: str) -> bool:
@@ -341,13 +355,24 @@ def _scan_line(
             acc.control.append(ControlEntrypoint(location, _clip(line), control_kind))
             continue
         via: EntrypointVia = kind  # type: ignore[assignment]
-        apply, target, dynamic, error = _interpret_dispatch(args)
+        apply, target, dynamic, dispatch_profile, profile_dynamic, error = (
+            _interpret_dispatch(args)
+        )
         detached = (
             background or has_disown or any(t in _BACKGROUND_WORDS for t in segment)
         )
         acc.dispatch.append(
             DispatchEntrypoint(
-                location, _clip(line), via, apply, target, dynamic, detached, error
+                location,
+                _clip(line),
+                via,
+                apply,
+                target,
+                dynamic,
+                detached,
+                error,
+                dispatch_profile,
+                profile_dynamic,
             )
         )
 

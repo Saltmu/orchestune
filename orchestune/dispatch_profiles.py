@@ -136,9 +136,14 @@ def _extract_raw_dispatch_profiles_table(toml_data: Mapping[str, Any]) -> Any:
     has_underscore = "dispatch_profiles" in toml_data
     has_hyphen = "dispatch-profiles" in toml_data
     if has_underscore and has_hyphen:
-        raise ConfigError(
-            "duplicate 'dispatch_profiles' and 'dispatch-profiles' tables in configuration"
-        )
+        # validate_toml_config() retains the raw hyphen key as an alias of the
+        # normalized underscore key, pointing at the very same table object.
+        # That validator-generated alias is one source table, not a duplicate;
+        # two distinct tables (even with equal content) remain an error.
+        if toml_data["dispatch_profiles"] is not toml_data["dispatch-profiles"]:
+            raise ConfigError(
+                "duplicate 'dispatch_profiles' and 'dispatch-profiles' tables in configuration"
+            )
     if has_underscore:
         return toml_data["dispatch_profiles"]
     if has_hyphen:

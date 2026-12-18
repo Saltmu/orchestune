@@ -246,3 +246,165 @@ def test_scan_is_pure(monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", boom)
     monkeypatch.setattr(builtins, "open", boom)
     assert len(_scan("orchestune dispatch").dispatch) == 1
+
+
+@pytest.fixture
+def with_dispatch_profile_parser(monkeypatch):
+    import orchestune.dispatch.doctor.entrypoints as entrypoints
+
+    parser, _ = entrypoints._build_dispatch_parser()
+    if not any(a.dest == "dispatch_profile" for a in parser._actions):
+        parser.add_argument("--dispatch-profile", default=None)
+    monkeypatch.setattr(entrypoints, "_PARSER", parser)
+
+
+@pytest.mark.parametrize(
+    ("run", "expected_profile"),
+    [
+        (
+            "orchestune dispatch --apply --dispatch-profile integrate-loop",
+            "integrate-loop",
+        ),
+        (
+            "orchestune dispatch --apply --dispatch-profile=integrate-loop",
+            "integrate-loop",
+        ),
+        (
+            "orchestune dispatch --apply --profile high --dispatch-profile worker-loop",
+            "worker-loop",
+        ),
+    ],
+)
+def test_dispatch_profile_parsing_and_profile_coexistence(
+    with_dispatch_profile_parser, run: str, expected_profile: str
+) -> None:
+    entry = _scan(run).dispatch[0]
+    assert entry.dispatch_profile == expected_profile
+    assert entry.profile_is_dynamic is False
+    assert entry.args_error is None
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        'orchestune dispatch --apply --dispatch-profile "$PROF"',
+        "orchestune dispatch --apply --dispatch-profile=${{ inputs.profile }}",
+    ],
+)
+def test_dynamic_dispatch_profile(with_dispatch_profile_parser, run: str) -> None:
+    entry = _scan(run).dispatch[0]
+    assert entry.profile_is_dynamic is True
+    assert entry.args_error is None
+
+
+def _actions_checks(
+    command: str,
+    *,
+    config: dict | None = None,
+    config_valid: bool = True,
+    step_env: dict | None = None,
+):
+    from orchestune.dispatch.doctor.actions import run_actions_checks
+    from orchestune.dispatch.doctor.models import DoctorContext, WorkflowFile
+
+    step: dict = {"run": command}
+    if step_env is not None:
+        step["env"] = step_env
+    doc = {
+        "concurrency": {
+            "group": "orchestune-control-${{ github.repository }}",
+            "cancel-in-progress": False,
+        },
+        "jobs": {"ctl": {"runs-on": "ubuntu-latest", "steps": [step]}},
+    }
+    ctx = DoctorContext(
+        "actions",
+        (WorkflowFile(".github/workflows/ctl.yml", doc, None),),
+        (),
+        config or {},
+        config_valid,
+    )
+    return {d.code.rsplit(".", 1)[1]: d for d in run_actions_checks(ctx)}
+
+
+def test_dispatch_profile_local_target_is_error_in_actions(
+    with_dispatch_profile_parser,
+) -> None:
+    res = _actions_checks(
+        "orchestune dispatch --apply --dispatch-profile local-prof",
+        config={
+            "dispatch_target": "cloud-routine",
+            "dispatch_profiles": {"local-prof": {"dispatch_target": "local"}},
+        },
+    )
+    assert res["target"].status == "error"
+    assert res["credentials"].status == "not_checked"
+
+
+def test_dispatch_profile_external_target_drives_credentials(
+    with_dispatch_profile_parser,
+) -> None:
+    cfg = {"dispatch_profiles": {"codex-prof": {"dispatch_target": "codex-cloud"}}}
+    missing = _actions_checks(
+        "orchestune dispatch --apply --dispatch-profile codex-prof",
+        config=cfg,
+    )
+    assert missing["target"].status == "ok"
+    assert missing["credentials"].status == "error"
+    assert any(
+        "ORCHESTUNE_CODEX_CLOUD_ENV" in line for line in missing["credentials"].evidence
+    )
+
+    present = _actions_checks(
+        "orchestune dispatch --apply --dispatch-profile codex-prof",
+        config=cfg,
+        step_env={"ORCHESTUNE_CODEX_CLOUD_ENV": "env-1"},
+    )
+    assert present["target"].status == "ok"
+    assert present["credentials"].status == "ok"
+
+
+def test_dispatch_profile_without_target_falls_back_to_config_and_default(
+    with_dispatch_profile_parser,
+) -> None:
+    from_cfg = _actions_checks(
+        "orchestune dispatch --apply --dispatch-profile integrate-loop",
+        config={"dispatch_target": "local"},
+    )
+    assert from_cfg["target"].status == "error"
+
+    from_default = _actions_checks(
+        "orchestune dispatch --apply --dispatch-profile integrate-loop",
+        config={},
+    )
+    assert from_default["target"].status == "ok"
+
+
+def test_explicit_target_wins_over_static_and_dynamic_dispatch_profile(
+    with_dispatch_profile_parser,
+) -> None:
+    over_static = _actions_checks(
+        "orchestune dispatch --apply --dispatch-target cloud-routine --dispatch-profile local-prof",
+        config={"dispatch_profiles": {"local-prof": {"dispatch_target": "local"}}},
+    )
+    assert over_static["target"].status == "ok"
+
+    over_dynamic = _actions_checks(
+        'orchestune dispatch --apply --dispatch-target cloud-routine --dispatch-profile "$PROF"',
+    )
+    assert over_dynamic["target"].status == "ok"
+
+
+@pytest.mark.parametrize(
+    ("command", "config", "config_valid"),
+    [
+        ('orchestune dispatch --apply --dispatch-profile "$PROF"', {}, True),
+        ("orchestune dispatch --apply --dispatch-profile missing-prof", {}, True),
+        ("orchestune dispatch --apply --dispatch-profile integrate-loop", {}, False),
+    ],
+)
+def test_unresolved_dispatch_profile_is_not_checked(
+    with_dispatch_profile_parser, command: str, config: dict, config_valid: bool
+) -> None:
+    res = _actions_checks(command, config=config, config_valid=config_valid)
+    assert res["target"].status == "not_checked"
