@@ -235,21 +235,6 @@ model = "gpt-5.6-sol"
 reasoning_effort = "high"
 
 # -----------------------------------------------------------------------------
-# Reviewer per execution target (optional)
-# -----------------------------------------------------------------------------
-# With `reviewer-bot = "auto"` (and `semantic-review-provider = "auto"`), the
-# reviewer vendor follows the resolved execution target. The built-in
-# cross-vendor defaults are claude-cli/cloud-routine -> codex and
-# codex-cli/codex-cloud/agy-cli/grok-cli -> claude; `local` has no default.
-# Entries here replace the default of that target only. An explicit
-# `reviewer-bot = "claude"` / "codex" still wins for every target.
-# Keys are target names written verbatim; values are "claude" or "codex".
-# [reviewer_by_target]
-# agy-cli = "claude"
-# claude-cli = "codex"
-# grok-cli = "codex"
-
-# -----------------------------------------------------------------------------
 # Dispatch operational profiles (optional)
 # -----------------------------------------------------------------------------
 # Bundle routine CLI operational flags under `[dispatch_profiles.<name>]` and
@@ -290,4 +275,19 @@ reasoning_effort = "high"
 # interval = 60
 # max_cycles = 20
 # stop_at_final_pr = true
+
+# -----------------------------------------------------------------------------
+# Reviewer per execution target (optional)
+# -----------------------------------------------------------------------------
+# With `reviewer-bot = "auto"` (and `semantic-review-provider = "auto"`), the
+# reviewer vendor follows the resolved execution target. The built-in
+# cross-vendor defaults are claude-cli/cloud-routine -> codex and
+# codex-cli/codex-cloud/agy-cli/grok-cli -> claude; `local` has no default.
+# Entries here replace the default of that target only. An explicit
+# `reviewer-bot = "claude"` / "codex" still wins for every target.
+# Keys are target names written verbatim; values are "claude" or "codex".
+# [reviewer_by_target]
+# agy-cli = "claude"
+# claude-cli = "codex"
+# grok-cli = "codex"
 
