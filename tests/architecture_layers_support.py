@@ -101,6 +101,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "config_wizard",
             "config_schema",
             "context.compose",
+            "dispatch_profiles",
             "execution_profiles",
             "config_wizard.document",
             "config_wizard.ci_candidates",
