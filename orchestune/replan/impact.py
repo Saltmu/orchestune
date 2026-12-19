@@ -8,6 +8,7 @@ from typing import Protocol
 
 from orchestune.dag.contracts import is_contract_writer
 from orchestune.dag.models import SubTask
+from orchestune.labels import StatusLabel
 from orchestune.replan.impact_models import (
     ClaimObservation,
     EdgeDiff,
@@ -23,10 +24,11 @@ from orchestune.replan.models import ReplanPlan
 
 _PROTECTED_LABELS = frozenset(
     {
-        "status:in-progress",
-        "status:done",
-        "status:review-ready",
-        "status:blocked-human-review",
+        StatusLabel.IN_PROGRESS,
+        StatusLabel.DONE,
+        StatusLabel.BLOCKED_HUMAN_REVIEW,
+        StatusLabel.EXTERNAL_LOCK,
+        StatusLabel.MANUAL_MERGE_REQUIRED,
     }
 )
 
