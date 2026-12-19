@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shlex
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -431,7 +432,7 @@ class LocalTrialWorkspace(TrialWorkspace):
             raise TrialError("no_changes", "No changes to commit")
         self._check_index_staged(impl, state, snap)
         target_paths = self._collect_commit_targets(snap, allowed_paths)
-        self._verify_git_user(impl)
+        self.verify_commit_identity(impl)
 
         self._stage_commit_paths(impl, target_paths)
         tree_sha = self._run(["write-tree"], cwd=impl).stdout.strip().lower()
@@ -518,15 +519,50 @@ class LocalTrialWorkspace(TrialWorkspace):
             target_paths.add(c.path)
         return target_paths
 
-    def _verify_git_user(self, impl: str) -> None:
-        name = self._run(["config", "user.name"], cwd=impl, check=False).stdout.strip()
-        email = self._run(
-            ["config", "user.email"], cwd=impl, check=False
-        ).stdout.strip()
-        if not name or not email:
+    @staticmethod
+    def _quote_repo_path_for_hint(cwd: str) -> str:
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in cwd):
+            return "<repo>"
+        if os.name == "nt":
+            return "'" + cwd.replace("'", "''") + "'"
+        return shlex.quote(cwd)
+
+    @classmethod
+    def _format_missing_identity_message(cls, cwd: str, missing: list[str]) -> str:
+        repo_arg = cls._quote_repo_path_for_hint(cwd)
+        examples = {
+            "user.name": f"  git -C {repo_arg} config --local user.name 'Your Name'",
+            "user.email": (
+                f"  git -C {repo_arg} config --local user.email 'you@example.com'"
+            ),
+        }
+        lines = [
+            "git user.name and user.email must be configured.",
+            f"Missing: {', '.join(missing)}.",
+            "Configure the repository with your own name and email:",
+            *(examples[key] for key in missing),
+            "Then retry the operation.",
+        ]
+        return "\n".join(lines)
+
+    def verify_commit_identity(self, cwd: str) -> None:
+        missing: list[str] = []
+        for key in ("user.name", "user.email"):
+            res = self._run(["config", key], cwd=cwd, check=False)
+            if res.returncode == 0:
+                if not res.stdout.strip():
+                    missing.append(key)
+            elif res.returncode == 1:
+                missing.append(key)
+            else:
+                raise TrialError(
+                    "repository_invalid",
+                    f"Failed to read git config {key} (exit code {res.returncode})",
+                )
+        if missing:
             raise TrialError(
                 "commit_identity_missing",
-                "git user.name and user.email must be configured",
+                self._format_missing_identity_message(cwd, missing),
             )
 
     def _validate_write_paths(self, write_paths: tuple[str, ...]) -> set[str]:
