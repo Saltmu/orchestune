@@ -23,6 +23,7 @@ from orchestune.dispatch.remote_lock_contracts import (
     DispatchLockRecord,
     DispatchLockResult,
     DispatchLockStatus,
+    ExecutionIdentity,
     UnsetType,
     format_utc_iso8601,
     lock_ref_for_parent,
@@ -43,6 +44,113 @@ _GIT_IO_ERRORS = (RemoteRefReadError, subprocess.CalledProcessError, OSError)
 
 def _sanitize_token(raw: str) -> str:
     return "-".join(raw.strip().split())
+
+
+def _read_trimmed_text_file(path: Path) -> str | None:
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value or None
+
+
+def read_process_start_id(pid: int) -> str | None:
+    """Return kernel process start time token from `/proc/<pid>/stat`, or None."""
+    try:
+        stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    close_paren = stat_text.rfind(")")
+    if close_paren == -1:
+        return None
+    fields = stat_text[close_paren + 2 :].split()
+    # Field 22 in /proc/<pid>/stat is index 19 after comm (field 2) + ')'.
+    if len(fields) <= 19:
+        return None
+    token = fields[19].strip()
+    return token or None
+
+
+def collect_execution_identity() -> ExecutionIdentity | None:
+    """Collect OS-backed node/boot/namespace/process identity; never uses hostname."""
+    node_id = _read_trimmed_text_file(
+        Path("/etc/machine-id")
+    ) or _read_trimmed_text_file(Path("/var/lib/dbus/machine-id"))
+    boot_id = _read_trimmed_text_file(Path("/proc/sys/kernel/random/boot_id"))
+    try:
+        pid_namespace = os.readlink("/proc/self/ns/pid").strip() or None
+    except OSError:
+        pid_namespace = None
+    pid = os.getpid()
+    process_start_id = read_process_start_id(pid)
+    if not any((node_id, boot_id, pid_namespace, process_start_id)):
+        return None
+    return ExecutionIdentity(
+        node_id=node_id,
+        boot_id=boot_id,
+        pid_namespace=pid_namespace,
+        pid=pid,
+        process_start_id=process_start_id,
+    )
+
+
+def _check_pid_liveness(
+    holder: ExecutionIdentity,
+    *,
+    is_pid_alive: Callable[[int], bool] | None,
+    read_start_id: Callable[[int], str | None] | None,
+) -> tuple[bool, str]:
+    pid = holder.pid
+    if pid is None:
+        return (False, "missing_pid")
+    if is_pid_alive is not None:
+        if not is_pid_alive(pid):
+            return (True, "pid_gone")
+    else:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return (True, "pid_gone")
+        except PermissionError:
+            return (False, "permission_denied")
+        except OSError:
+            return (False, "probe_failed")
+    if holder.process_start_id is not None:
+        reader = read_start_id if read_start_id is not None else read_process_start_id
+        current_start = reader(pid)
+        if current_start is None:
+            return (False, "start_id_unreadable")
+        if current_start != holder.process_start_id:
+            return (True, "pid_reused")
+    return (False, "holder_alive")
+
+
+def evaluate_holder_liveness(
+    existing: DispatchLockRecord,
+    local: ExecutionIdentity | None,
+    *,
+    is_pid_alive: Callable[[int], bool] | None = None,
+    read_start_id: Callable[[int], str | None] | None = None,
+) -> tuple[bool, str]:
+    """Return `(can_take_over, reason)` using fail-closed OS identity checks."""
+    holder = existing.execution_identity
+    if holder is None or local is None:
+        return (False, "missing_execution_identity")
+    if not holder.node_id or not local.node_id:
+        return (False, "missing_node_id")
+    if holder.node_id != local.node_id:
+        return (False, "different_node")
+    if not holder.boot_id or not local.boot_id:
+        return (False, "missing_boot_id")
+    if holder.boot_id != local.boot_id:
+        return (True, "node_rebooted")
+    if not holder.pid_namespace or not local.pid_namespace:
+        return (False, "missing_pid_namespace")
+    if holder.pid_namespace != local.pid_namespace:
+        return (False, "different_pid_namespace")
+    return _check_pid_liveness(
+        holder, is_pid_alive=is_pid_alive, read_start_id=read_start_id
+    )
 
 
 def default_holder_id() -> str:
@@ -85,25 +193,70 @@ def _map_push_failure(status: str) -> DispatchLockStatus:
 _MAX_READ_ATTEMPTS = 3
 
 
+def _validate_lock_scope_and_parent(
+    current_sha: str,
+    record: DispatchLockRecord,
+    *,
+    expected_scope: str | None,
+    expected_parent_issue_number: int | None | UnsetType,
+) -> tuple[str, None, DispatchLockStatus, str] | None:
+    if expected_scope is not None and record.scope != expected_scope:
+        return (
+            current_sha,
+            None,
+            DispatchLockStatus.CORRUPT,
+            f"dispatch lock scope mismatch: expected {expected_scope!r}, got {record.scope!r}",
+        )
+    if (
+        not isinstance(expected_parent_issue_number, UnsetType)
+        and record.parent_issue_number != expected_parent_issue_number
+    ):
+        return (
+            current_sha,
+            None,
+            DispatchLockStatus.CORRUPT,
+            f"dispatch lock parent mismatch: expected {expected_parent_issue_number!r}, got {record.parent_issue_number!r}",
+        )
+    return None
+
+
+def _parse_and_validate_lock(
+    current_sha: str,
+    text: str,
+    *,
+    expected_scope: str | None,
+    expected_parent_issue_number: int | None | UnsetType,
+) -> tuple[
+    str | None, DispatchLockRecord | None, DispatchLockStatus | None, str | None
+]:
+    try:
+        record = DispatchLockRecord.from_json_text(text)
+    except ValueError as exc:
+        return (current_sha, None, DispatchLockStatus.CORRUPT, str(exc))
+    mismatch = _validate_lock_scope_and_parent(
+        current_sha,
+        record,
+        expected_scope=expected_scope,
+        expected_parent_issue_number=expected_parent_issue_number,
+    )
+    return mismatch if mismatch is not None else (current_sha, record, None, None)
+
+
 def _read_remote_lock(
     repository_root: str | Path,
     ref: str,
     *,
     remote: str,
+    expected_scope: str | None = None,
+    expected_parent_issue_number: int | None | UnsetType = _UNSET,
 ) -> tuple[
     str | None, DispatchLockRecord | None, DispatchLockStatus | None, str | None
 ]:
-    """Read `(commit_sha, record, error_status, detail)` for `ref`.
-
-    Retries bounded times when the remote tip moves between `list_remote_refs`
-    and `fetch_remote_ref_blob` (parentless lock commits are not fetched once
-    superseded by a concurrent takeover).
-    """
+    """Read `(commit_sha, record, error_status, detail)` for `ref`."""
     try:
         current_sha = list_remote_refs(repository_root, ref, remote=remote).get(ref)
     except _GIT_IO_ERRORS as exc:
         return (None, None, DispatchLockStatus.FAILED, str(exc))
-
     for attempt in range(_MAX_READ_ATTEMPTS):
         if current_sha is None:
             return (None, None, None, None)
@@ -128,12 +281,12 @@ def _read_remote_lock(
                 return (current_sha, None, DispatchLockStatus.FAILED, str(exc))
             current_sha = next_sha
             continue
-        try:
-            record = DispatchLockRecord.from_json_text(text)
-        except ValueError as exc:
-            return (current_sha, None, DispatchLockStatus.CORRUPT, str(exc))
-        return (current_sha, record, None, None)
-
+        return _parse_and_validate_lock(
+            current_sha,
+            text,
+            expected_scope=expected_scope,
+            expected_parent_issue_number=expected_parent_issue_number,
+        )
     return (None, None, None, None)
 
 
@@ -225,9 +378,15 @@ def _build_candidate_record(
     holder_id: str | None,
     lock_id: str | None,
     current_now: datetime,
+    execution_identity: ExecutionIdentity | None | UnsetType = _UNSET,
 ) -> DispatchLockRecord:
     now_iso = format_utc_iso8601(current_now)
     expires_iso = format_utc_iso8601(current_now + timedelta(seconds=ttl_seconds))
+    resolved_identity = (
+        collect_execution_identity()
+        if isinstance(execution_identity, UnsetType)
+        else execution_identity
+    )
     return DispatchLockRecord(
         schema_version=DISPATCH_LOCK_SCHEMA_VERSION,
         lock_id=lock_id if lock_id is not None else str(uuid.uuid4()),
@@ -239,6 +398,55 @@ def _build_candidate_record(
         expires_at=expires_iso,
         ttl_seconds=ttl_seconds,
         scope=scope,
+        execution_identity=resolved_identity,
+    )
+
+
+def _acquire_dispatch_lock_core(
+    repository_root: str | Path,
+    *,
+    ref: str,
+    candidate: DispatchLockRecord,
+    expected_parent: int | None | UnsetType,
+    current_now: datetime,
+    remote: str,
+    is_pid_alive: Callable[[int], bool] | None = None,
+    read_start_id: Callable[[int], str | None] | None = None,
+) -> DispatchLockResult:
+    current_sha, existing, read_error, error_detail = _read_remote_lock(
+        repository_root,
+        ref,
+        remote=remote,
+        expected_scope=candidate.scope,
+        expected_parent_issue_number=expected_parent,
+    )
+    if read_error is not None:
+        return DispatchLockResult(
+            status=read_error, ref=ref, commit_sha=current_sha, detail=error_detail
+        )
+    if existing is not None and not existing.is_expired(now=current_now):
+        can_take_over, _reason = evaluate_holder_liveness(
+            existing,
+            candidate.execution_identity,
+            is_pid_alive=is_pid_alive,
+            read_start_id=read_start_id,
+        )
+        if not can_take_over:
+            return DispatchLockResult(
+                status=DispatchLockStatus.CONFLICT,
+                ref=ref,
+                commit_sha=current_sha,
+                record=existing,
+                detail=f"dispatch lock held by {existing.holder_id} until {existing.expires_at}",
+                remaining_seconds=existing.remaining_seconds(now=current_now),
+            )
+    return _push_acquire_candidate(
+        repository_root,
+        ref=ref,
+        candidate=candidate,
+        expected_sha=current_sha,
+        current_now=current_now,
+        remote=remote,
     )
 
 
@@ -254,7 +462,7 @@ def acquire_dispatch_lock(
     now: datetime | None = None,
     remote: str = "origin",
 ) -> DispatchLockResult:
-    """Atomically acquire or take over an expired Dispatcher remote lock."""
+    """Atomically acquire or take over an expired or proven-dead Dispatcher remote lock."""
     current_now = require_aware_utc(now)
     ref = _resolve_lock_ref(scope, parent_issue_number)
     candidate = _build_candidate_record(
@@ -266,29 +474,14 @@ def acquire_dispatch_lock(
         lock_id=lock_id,
         current_now=current_now,
     )
-
-    current_sha, existing, read_error, error_detail = _read_remote_lock(
-        repository_root, ref, remote=remote
+    expected_parent: int | None | UnsetType = (
+        parent_issue_number if scope == "parent" else _UNSET
     )
-    if read_error is not None:
-        return DispatchLockResult(
-            status=read_error, ref=ref, commit_sha=current_sha, detail=error_detail
-        )
-    if existing is not None and not existing.is_expired(now=current_now):
-        return DispatchLockResult(
-            status=DispatchLockStatus.CONFLICT,
-            ref=ref,
-            commit_sha=current_sha,
-            record=existing,
-            detail=f"dispatch lock held by {existing.holder_id} until {existing.expires_at}",
-            remaining_seconds=existing.remaining_seconds(now=current_now),
-        )
-
-    return _push_acquire_candidate(
+    return _acquire_dispatch_lock_core(
         repository_root,
         ref=ref,
         candidate=candidate,
-        expected_sha=current_sha,
+        expected_parent=expected_parent,
         current_now=current_now,
         remote=remote,
     )
@@ -486,7 +679,7 @@ def inspect_active_queue_lock(
     current_now = require_aware_utc(now)
     ref = lock_ref_for_queue()
     current_sha, existing, read_error, error_detail = _read_remote_lock(
-        repository_root, ref, remote=remote
+        repository_root, ref, remote=remote, expected_scope="queue"
     )
     if read_error is not None:
         return DispatchLockResult(

@@ -481,6 +481,8 @@ def batch_delete_remote_branches_if_match(
 
 def verify_already_integrated(ctx: IntegrationContext) -> bool:
     """`ctx.merged_tasks`の全ブランチが実際に`base_branch`へ含まれているか検証する。"""
+    if not ctx.merged_tasks:
+        return False
     base_branch_name = ctx.base_branch.removeprefix("origin/")
     task_by_subtask_id = {
         task.subtask_id: task for task in ctx.active_done_tasks if task.subtask_id

@@ -29,6 +29,7 @@ from orchestune.integrator.attempt_state import (
     _state_binding_error,
     _state_bodies,
     build_attempt_identity,
+    classify_binding_error,
     format_remote_ci_state_marker,
     restore_latest_remote_ci_state,
     select_attempt_children,
@@ -132,6 +133,60 @@ def restore_attempt(forge: Forge, trust: TrustContext, parent: int, pr) -> OpenA
         state_error=error,
         remote_ci_state=remote_ci_state if error is None else None,
     )
+
+
+def restore_attempt_for_recovery(
+    forge: Forge, trust: TrustContext, parent: int, pr
+) -> tuple[OpenAttempt, SemanticReviewStateV1 | None, str | None]:
+    """Restore an attempt for trusted invalidation recovery only.
+
+    Normal reuse and finalization MUST keep using ``restore_attempt``, which
+    clears ``state`` on any binding mismatch. This helper additionally returns
+    the verified prior ``SemanticReviewStateV1`` only when the sole binding
+    mismatch is ``head_moved`` (repository, parent, PR, base/head ref,
+    attempt_id, trusted author, and revision all validated).
+    """
+    comments = forge.list_comments(pr.number)
+    trusted = trusted_state_authors(forge, trust)
+    remote_ci_state: RemoteCiAttemptStateV1 | None = None
+    recovered_state: SemanticReviewStateV1 | None = None
+    mismatch_kind: str | None = None
+    try:
+        bodies = _state_bodies(comments, trust, trusted)
+        state = restore_latest_semantic_review_state(bodies)
+        error = "trusted semantic review state is missing" if state is None else None
+        if state is not None:
+            error = _state_binding_error(
+                state, pr.number, parent, pr.head_ref, pr.head_sha
+            )
+            mismatch_kind = classify_binding_error(error)
+            if mismatch_kind == "head_moved":
+                recovered_state = state
+        else:
+            remote_ci_state = restore_latest_remote_ci_state(bodies)
+            if remote_ci_state is not None:
+                error = _remote_state_binding_error(
+                    remote_ci_state, pr.number, parent, pr.head_ref, pr.head_sha
+                )
+        override = (
+            _restore_override(forge, comments, trust, state)
+            if state is not None and error is None
+            else None
+        )
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        state, override, remote_ci_state, error = None, None, None, str(exc)
+        recovered_state, mismatch_kind = None, "other"
+    attempt = OpenAttempt(
+        pr.number,
+        pr.head_ref,
+        pr.base_ref,
+        pr.head_sha,
+        state=state if error is None else None,
+        override=override,
+        state_error=error,
+        remote_ci_state=remote_ci_state if error is None else None,
+    )
+    return attempt, recovered_state, mismatch_kind
 
 
 def find_open_attempts(forge: Forge, parent_issue_number: int) -> list[OpenAttempt]:

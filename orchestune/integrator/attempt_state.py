@@ -228,6 +228,24 @@ def _restore_override(
     return None
 
 
+IDENTITY_MISMATCH_ERROR = "semantic state attempt identity does not match the PR branch"
+PR_PARENT_MISMATCH_ERROR = "semantic state PR or parent binding does not match"
+HEAD_MOVED_ERROR = "semantic state head does not match the PR head"
+
+
+def classify_binding_error(error: str | None) -> str | None:
+    """Classify a `_state_binding_error` message for recovery routing."""
+    if error is None:
+        return None
+    if error == HEAD_MOVED_ERROR:
+        return "head_moved"
+    if error == IDENTITY_MISMATCH_ERROR:
+        return "identity_mismatch"
+    if error == PR_PARENT_MISMATCH_ERROR:
+        return "pr_parent_mismatch"
+    return "other"
+
+
 def _state_binding_error(
     state: SemanticReviewStateV1, pr_number: int, parent: int, branch: str, head: str
 ) -> str | None:
@@ -235,11 +253,11 @@ def _state_binding_error(
         state.parent_issue_number, state.base_sha, state.child_sources
     )
     if state.attempt_id != identity.attempt_id or branch != identity.temp_branch:
-        return "semantic state attempt identity does not match the PR branch"
+        return IDENTITY_MISMATCH_ERROR
     if state.pr_number != pr_number or state.parent_issue_number != parent:
-        return "semantic state PR or parent binding does not match"
+        return PR_PARENT_MISMATCH_ERROR
     if head and state.head_sha != head:
-        return "semantic state head does not match the PR head"
+        return HEAD_MOVED_ERROR
     return None
 
 
@@ -342,9 +360,14 @@ def build_attempt_identity(
     parent_issue_number: int,
     base_sha: str,
     child_sources: Sequence[ChildSourceRef],
+    *,
+    predecessor_invalidation_key: str | None = None,
 ) -> IntegrationAttemptIdentity:
     return IntegrationAttemptIdentity.create(
-        parent_issue_number, base_sha, child_sources
+        parent_issue_number,
+        base_sha,
+        child_sources,
+        predecessor_invalidation_key=predecessor_invalidation_key,
     )
 
 

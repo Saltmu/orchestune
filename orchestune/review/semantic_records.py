@@ -146,6 +146,35 @@ def _child_key(child: ChildSourceRef) -> tuple[int, str, str]:
     return child.key()
 
 
+def compute_invalidation_key(
+    *,
+    attempt_id: str,
+    pr_number: int,
+    old_head_sha: str,
+    observed_head_sha: str,
+    state_revision: int,
+    reason: str,
+) -> str:
+    """Return a deterministic SHA-256 key identifying a confirmed invalidation."""
+    _require_text(attempt_id, "attempt_id")
+    _require_int(pr_number, "pr_number", minimum=1)
+    _require_text(old_head_sha, "old_head_sha")
+    _require_text(observed_head_sha, "observed_head_sha")
+    _require_int(state_revision, "state_revision", minimum=0)
+    _require_text(reason, "reason")
+    payload = {
+        "attempt_id": attempt_id.strip(),
+        "pr_number": pr_number,
+        "old_head_sha": old_head_sha.strip(),
+        "observed_head_sha": observed_head_sha.strip(),
+        "state_revision": state_revision,
+        "reason": reason.strip(),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
 @dataclass(frozen=True)
 class IntegrationAttemptIdentity:
     """Deterministic identity of one (parent, base, child-set) integration."""
@@ -154,6 +183,7 @@ class IntegrationAttemptIdentity:
     base_sha: str
     child_sources: tuple[ChildSourceRef, ...]
     attempt_id: str
+    predecessor_invalidation_key: str | None = None
 
     @classmethod
     def create(
@@ -161,20 +191,34 @@ class IntegrationAttemptIdentity:
         parent_issue_number: int,
         base_sha: str,
         child_sources: Sequence[ChildSourceRef | tuple[int, str, str]],
+        *,
+        predecessor_invalidation_key: str | None = None,
     ) -> IntegrationAttemptIdentity:
         _require_int(parent_issue_number, "parent_issue_number", minimum=1)
         if not isinstance(base_sha, str) or not base_sha.strip():
             raise ValueError("base_sha must be a nonempty string")
+        pred_key: str | None = None
+        if predecessor_invalidation_key is not None:
+            if (
+                not isinstance(predecessor_invalidation_key, str)
+                or not predecessor_invalidation_key.strip()
+            ):
+                raise ValueError(
+                    "predecessor_invalidation_key must be a nonempty string"
+                )
+            pred_key = predecessor_invalidation_key.strip()
         children = normalize_child_sources(child_sources)
-        payload = {
+        payload: dict[str, object] = {
             "parent_issue_number": parent_issue_number,
             "base_sha": base_sha.strip(),
             "child_sources": [list(child.key()) for child in children],
         }
+        if pred_key is not None:
+            payload["predecessor_invalidation_key"] = pred_key
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
-        return cls(parent_issue_number, base_sha.strip(), children, digest)
+        return cls(parent_issue_number, base_sha.strip(), children, digest, pred_key)
 
     @property
     def temp_branch(self) -> str:
