@@ -396,109 +396,151 @@ def _classify_removed(
     )
 
 
+def _pair_item(
+    task_id: str,
+    old_num: int | None,
+    classification: ImpactClassification,
+    code: str,
+    message: str,
+    prs: tuple[int, ...],
+    req_diff: RequirementDiff,
+    prop: tuple[str, ...] = (),
+    reval: tuple[str, ...] = (),
+) -> ImpactItem:
+    return ImpactItem(
+        old_id=task_id,
+        new_id=task_id,
+        old_issue_number=old_num,
+        new_issue_number=None,
+        classification=classification,
+        reason_code=code,
+        reason_message=message,
+        evidence_pr_numbers=prs,
+        requirement_diff=req_diff,
+        propagated_from_ids=prop,
+        revalidate_targets=reval,
+    )
+
+
+def _classify_changed_existing(
+    task_id: str,
+    old_num: int | None,
+    prs: tuple[int, ...],
+    req_diff: RequirementDiff,
+    changes: list[tuple[str, str, str]],
+    prop: tuple[str, ...],
+    reval: tuple[str, ...],
+    ctx: _AnalysisContext,
+) -> ImpactItem:
+    old_obs = ctx.old_obs_by_id.get(task_id)
+    review = ImpactClassification.NEEDS_REVIEW
+    if ctx.evidence_missing or (old_num is not None and old_obs is None):
+        return _pair_item(
+            task_id,
+            old_num,
+            review,
+            "missing_observation_evidence",
+            "Issue, PR, or claim evidence is missing for modification check",
+            prs,
+            req_diff,
+            reval=reval,
+        )
+    if _is_protected(old_num, old_obs, ctx.prs_by_issue, ctx.claims_by_issue):
+        return _pair_item(
+            task_id,
+            old_num,
+            review,
+            "protected_work_would_be_modified",
+            "Modifying subtask conflicts with active or merged work",
+            prs,
+            req_diff,
+            reval=reval,
+        )
+    names = ", ".join(name for name, _, _ in changes)
+    return _pair_item(
+        task_id,
+        old_num,
+        ImpactClassification.MODIFY,
+        "subtask_spec_changed",
+        f"Subtask specification changed: {names}",
+        prs,
+        req_diff,
+        prop,
+        reval,
+    )
+
+
+def _existing_keep_item(
+    task_id: str,
+    old_num: int | None,
+    prs: tuple[int, ...],
+    req_diff: RequirementDiff,
+    prop: tuple[str, ...],
+    reval: tuple[str, ...],
+) -> ImpactItem:
+    if prop:
+        return _pair_item(
+            task_id,
+            old_num,
+            ImpactClassification.KEEP,
+            "propagated_revalidation",
+            "Subtask unchanged; revalidate due to upstream contract or dependency change",
+            prs,
+            req_diff,
+            prop,
+            reval,
+        )
+    return _pair_item(
+        task_id,
+        old_num,
+        ImpactClassification.KEEP,
+        "unchanged",
+        "Subtask unchanged; existing outcome retained",
+        prs,
+        req_diff,
+    )
+
+
 def _classify_existing(
     task_id: str,
     old_task: SubTask,
     new_task: SubTask,
     ctx: _AnalysisContext,
-    evidence_prs: tuple[int, ...],
+    prs: tuple[int, ...],
 ) -> ImpactItem:
     old_num = ctx.id_to_issue.get(task_id)
     changes = ctx.changes_by_id.get(task_id, [])
     prop = tuple(sorted(ctx.propagated.get(task_id, ())))
     req_diff = _build_subtask_diff(task_id, old_task, new_task, changes)
     reval = _revalidate_targets_for(new_task)
+    review = ImpactClassification.NEEDS_REVIEW
     if task_id in ctx.contradictory_ids:
-        return ImpactItem(
-            task_id,
+        return _pair_item(
             task_id,
             old_num,
-            None,
-            ImpactClassification.NEEDS_REVIEW,
+            review,
             "contradictory_mapping",
             "Old subtask ID and Issue number mapping is contradictory",
-            evidence_prs,
+            prs,
             req_diff,
         )
     pr_issue = _pr_review_reason(old_num, old_task, ctx.prs_by_issue)
     if pr_issue is not None:
-        return ImpactItem(
-            task_id,
+        return _pair_item(
             task_id,
             old_num,
-            None,
-            ImpactClassification.NEEDS_REVIEW,
+            review,
             pr_issue[0],
             pr_issue[1],
-            evidence_prs,
+            prs,
             req_diff,
-            revalidate_targets=reval,
+            reval=reval,
         )
     if changes:
-        protected = _is_protected(
-            old_num,
-            ctx.old_obs_by_id.get(task_id),
-            ctx.prs_by_issue,
-            ctx.claims_by_issue,
+        return _classify_changed_existing(
+            task_id, old_num, prs, req_diff, changes, prop, reval, ctx
         )
-        if ctx.evidence_missing or (
-            old_num is not None and ctx.old_obs_by_id.get(task_id) is None
-        ):
-            return ImpactItem(
-                task_id,
-                task_id,
-                old_num,
-                None,
-                ImpactClassification.NEEDS_REVIEW,
-                "missing_observation_evidence",
-                "Issue, PR, or claim evidence is missing for modification check",
-                evidence_prs,
-                req_diff,
-                revalidate_targets=reval,
-            )
-        if protected:
-            return ImpactItem(
-                task_id,
-                task_id,
-                old_num,
-                None,
-                ImpactClassification.NEEDS_REVIEW,
-                "protected_work_would_be_modified",
-                "Modifying subtask conflicts with active or merged work",
-                evidence_prs,
-                req_diff,
-                revalidate_targets=reval,
-            )
-        names = ", ".join(name for name, _, _ in changes)
-        return ImpactItem(
-            task_id,
-            task_id,
-            old_num,
-            None,
-            ImpactClassification.MODIFY,
-            "subtask_spec_changed",
-            f"Subtask specification changed: {names}",
-            evidence_prs,
-            req_diff,
-            prop,
-            reval,
-        )
-    is_prop = bool(prop)
-    return ImpactItem(
-        task_id,
-        task_id,
-        old_num,
-        None,
-        ImpactClassification.KEEP,
-        "propagated_revalidation" if is_prop else "unchanged",
-        "Subtask unchanged; revalidate due to upstream contract or dependency change"
-        if is_prop
-        else "Subtask unchanged; existing outcome retained",
-        evidence_prs,
-        req_diff,
-        prop,
-        reval if is_prop else (),
-    )
+    return _existing_keep_item(task_id, old_num, prs, req_diff, prop, reval)
 
 
 def _classify_subtask(task_id: str, ctx: _AnalysisContext) -> ImpactItem:
@@ -532,10 +574,7 @@ def _classify_subtask(task_id: str, ctx: _AnalysisContext) -> ImpactItem:
                 prs,
             )
         protected = _is_protected(
-            old_num,
-            old_obs,
-            ctx.prs_by_issue,
-            ctx.claims_by_issue,
+            old_num, old_obs, ctx.prs_by_issue, ctx.claims_by_issue
         )
         return _classify_removed(
             task_id,
@@ -582,17 +621,12 @@ def _build_parent_diff(
     )
 
 
-def build_impact_report(
+def _prepare_analysis_context(
     new_plan: ReplanPlan,
-    snapshot: ImpactEvidenceSnapshot,
-    *,
-    old_plan: ReplanPlan | None = None,
-) -> ImpactReport:
-    """Build a deterministic 5-way impact-analysis report for a proposed replan."""
-    evidence = snapshot.impact_evidence
-    blockers = {f"observation_error:{err}" for err in evidence.observation_errors}
-    if old_plan is None:
-        blockers.add(evidence.old_plan_missing_reason or "missing_old_plan")
+    old_plan: ReplanPlan | None,
+    evidence: ImpactEvidence,
+    blockers: set[str],
+) -> tuple[_AnalysisContext, EdgeDiff]:
     new_tasks = _index_tasks(new_plan, generation="new", blockers=blockers)
     old_tasks = (
         _index_tasks(old_plan, generation="old", blockers=blockers)
@@ -629,8 +663,27 @@ def build_impact_report(
         ),
         changes_by_id,
     )
+    edge_diff = EdgeDiff(
+        tuple(sorted(new_edges - old_edges)), tuple(sorted(old_edges - new_edges))
+    )
+    return ctx, edge_diff
+
+
+def build_impact_report(
+    new_plan: ReplanPlan,
+    snapshot: ImpactEvidenceSnapshot,
+    *,
+    old_plan: ReplanPlan | None = None,
+) -> ImpactReport:
+    """Build a deterministic 5-way impact-analysis report for a proposed replan."""
+    evidence = snapshot.impact_evidence
+    blockers = {f"observation_error:{err}" for err in evidence.observation_errors}
+    if old_plan is None:
+        blockers.add(evidence.old_plan_missing_reason or "missing_old_plan")
+    ctx, edge_diff = _prepare_analysis_context(new_plan, old_plan, evidence, blockers)
     items = tuple(
-        _classify_subtask(tid, ctx) for tid in sorted(set(old_tasks) | set(new_tasks))
+        _classify_subtask(tid, ctx)
+        for tid in sorted(set(ctx.old_tasks) | set(ctx.new_tasks))
     )
     parent_diff = _build_parent_diff(
         new_plan, evidence, has_old_plan=old_plan is not None
@@ -642,9 +695,7 @@ def build_impact_report(
     return ImpactReport(
         items=items,
         parent_requirement_diff=parent_diff,
-        edge_diff=EdgeDiff(
-            tuple(sorted(new_edges - old_edges)), tuple(sorted(old_edges - new_edges))
-        ),
+        edge_diff=edge_diff,
         revalidate_targets=tuple(
             sorted({t for i in items for t in i.revalidate_targets})
         ),
