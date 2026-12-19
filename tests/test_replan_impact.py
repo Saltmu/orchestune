@@ -667,3 +667,51 @@ def test_snapshot_conflicts_and_missing_evidence_block_report() -> None:
         in missing_ev_report.blocking_reasons
     )
     assert "snapshot_conflict:detached_missing" in missing_ev_report.blocking_reasons
+
+
+def test_adopted_issue_identity_change_needs_review() -> None:
+    # Regression for PR #2595 Round 2 P2: changing only the adopted
+    # issue_number must not be treated as an unchanged keep.
+    from dataclasses import replace
+
+    old_task = replace(_task("a"), issue_number=10, issue_source="adopted")
+    new_task = replace(_task("a"), issue_number=20, issue_source="adopted")
+    evidence = ImpactEvidence(
+        old_subtasks=(OldSubtaskObservation("a", 10, "OPEN", ("status:queued",)),),
+        old_id_to_issue_number=(("a", 10),),
+        prs=(),
+        claims=(),
+    )
+    report = build_impact_report(
+        _plan(new_task), _StubSnapshot(evidence), old_plan=_plan(old_task)
+    )
+    item = report.items[0]
+    assert item.classification is ImpactClassification.NEEDS_REVIEW
+    assert item.reason_code == "adopted_issue_identity_changed"
+    assert item.old_issue_number == 10
+
+
+def test_recorded_old_issue_number_requires_observation_evidence() -> None:
+    # Regression for PR #2595 Round 2 P2: an old task with a recorded
+    # issue_number but no mapping/observation must fail closed on
+    # removal and modification instead of retiring/modifying blind.
+    from dataclasses import replace
+
+    old_task = replace(_task("a"), issue_number=10, issue_source="adopted")
+    evidence = ImpactEvidence(old_subtasks=(), old_id_to_issue_number=(), prs=(), claims=())
+
+    removed = build_impact_report(
+        _plan(), _StubSnapshot(evidence), old_plan=_plan(old_task)
+    )
+    assert removed.items[0].classification is ImpactClassification.NEEDS_REVIEW
+    assert removed.items[0].reason_code == "missing_observation_evidence"
+    assert removed.items[0].old_issue_number == 10
+
+    modified = build_impact_report(
+        _plan(_task("a", description="changed")),
+        _StubSnapshot(evidence),
+        old_plan=_plan(old_task),
+    )
+    assert modified.items[0].classification is ImpactClassification.NEEDS_REVIEW
+    assert modified.items[0].reason_code == "missing_observation_evidence"
+    assert modified.items[0].old_issue_number == 10

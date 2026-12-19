@@ -87,10 +87,19 @@ def _index_tasks(
 
 
 def _index_id_mapping(
-    evidence: ImpactEvidence, blockers: set[str]
+    evidence: ImpactEvidence,
+    blockers: set[str],
+    old_tasks: dict[str, SubTask] | None = None,
 ) -> tuple[dict[str, int], set[str]]:
     by_id: dict[str, set[int]] = defaultdict(set)
     by_issue: dict[int, set[str]] = defaultdict(set)
+    # Reconcile with Issue numbers recorded in the old plan itself: a
+    # provisioned task must not look unprovisioned just because its
+    # mapping/observation is missing from the evidence.
+    for task in (old_tasks or {}).values():
+        if task.issue_number is not None:
+            by_id[task.id].add(task.issue_number)
+            by_issue[task.issue_number].add(task.id)
     for subtask_id, issue_number in evidence.old_id_to_issue_number:
         by_id[subtask_id].add(issue_number)
         by_issue[issue_number].add(subtask_id)
@@ -536,6 +545,19 @@ def _classify_existing(
             req_diff,
             reval=reval,
         )
+    if new_task.issue_number is not None and new_task.issue_number != old_num:
+        return _pair_item(
+            task_id,
+            old_num,
+            review,
+            "adopted_issue_identity_changed",
+            "Proposed subtask points at a different Issue than the old "
+            f"subtask (old={old_num}, new={new_task.issue_number}); "
+            "identity change requires review",
+            prs,
+            req_diff,
+            reval=reval,
+        )
     if changes:
         return _classify_changed_existing(
             task_id, old_num, prs, req_diff, changes, prop, reval, ctx
@@ -633,7 +655,7 @@ def _prepare_analysis_context(
         if old_plan is not None
         else {}
     )
-    id_to_issue, contradictory_ids = _index_id_mapping(evidence, blockers)
+    id_to_issue, contradictory_ids = _index_id_mapping(evidence, blockers, old_tasks)
     new_edges = _collect_edges_and_validate(
         new_tasks, generation="new", blockers=blockers
     )
