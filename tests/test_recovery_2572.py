@@ -189,43 +189,49 @@ def test_evaluate_holder_liveness_matrix(
 
 @pytest.mark.integration
 def test_acquire_takeover_dead_holder_cas_and_old_owner_rejected(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo_a, repo_b = _init_bare_and_two_clones(tmp_path)
     ident = _identity()
+    monkeypatch.setattr(
+        "orchestune.dispatch.remote_lock.collect_execution_identity", lambda: ident
+    )
+    monkeypatch.setattr(
+        "orchestune.dispatch.remote_lock.read_process_start_id",
+        lambda _pid: ident.process_start_id,
+    )
     first = acquire_dispatch_lock(
         repo_a,
         parent_issue_number=2572,
         mode="single",
         lock_id="lock-old",
         now=_BASE_TIME,
-        execution_identity=ident,
     )
     assert first.status is DispatchLockStatus.ACQUIRED
     assert first.record is not None and first.commit_sha is not None
 
     # Live holder blocks takeover before TTL expiry.
+    monkeypatch.setattr("os.kill", lambda _pid, _sig: None)
     contend = acquire_dispatch_lock(
         repo_b,
         parent_issue_number=2572,
         mode="single",
         lock_id="lock-blocked",
         now=_BASE_TIME + timedelta(seconds=10),
-        execution_identity=ident,
-        is_pid_alive=lambda _pid: True,
-        read_start_id=lambda _pid: ident.process_start_id,
     )
     assert contend.status is DispatchLockStatus.CONFLICT
 
     # Dead holder allows atomic CAS takeover before TTL expiry.
+    def _dead(_pid: int, _sig: int) -> None:
+        raise ProcessLookupError(_pid, "dead")
+
+    monkeypatch.setattr("os.kill", _dead)
     taken = acquire_dispatch_lock(
         repo_b,
         parent_issue_number=2572,
         mode="single",
         lock_id="lock-new",
         now=_BASE_TIME + timedelta(seconds=10),
-        execution_identity=ident,
-        is_pid_alive=lambda _pid: False,
     )
     assert taken.status is DispatchLockStatus.ACQUIRED
     assert taken.commit_sha != first.commit_sha
@@ -248,16 +254,25 @@ def test_acquire_takeover_dead_holder_cas_and_old_owner_rejected(
 
 
 @pytest.mark.integration
-def test_concurrent_dead_holder_takeover_single_winner(tmp_path: Path) -> None:
+def test_concurrent_dead_holder_takeover_single_winner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo_a, repo_b = _init_bare_and_two_clones(tmp_path)
     ident = _identity()
+    monkeypatch.setattr(
+        "orchestune.dispatch.remote_lock.collect_execution_identity", lambda: ident
+    )
+
+    def _dead(_pid: int, _sig: int) -> None:
+        raise ProcessLookupError(_pid, "dead")
+
+    monkeypatch.setattr("os.kill", _dead)
     first = acquire_dispatch_lock(
         repo_a,
         parent_issue_number=2572,
         mode="single",
         lock_id="lock-dead",
         now=_BASE_TIME,
-        execution_identity=ident,
     )
     assert first.status is DispatchLockStatus.ACQUIRED
 
@@ -271,8 +286,6 @@ def test_concurrent_dead_holder_takeover_single_winner(tmp_path: Path) -> None:
             mode="single",
             lock_id=lock_id,
             now=_BASE_TIME + timedelta(seconds=5),
-            execution_identity=ident,
-            is_pid_alive=lambda _pid: False,
         )
         return res.status
 

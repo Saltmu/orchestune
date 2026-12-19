@@ -42,6 +42,9 @@ from orchestune.dispatch.postcycle import (
     _process_parent_completion,
 )
 from orchestune.dispatch.pre_scheduling_integration import (
+    _INTEGRATOR_MUTATION_KEYS as _INTEGRATOR_MUTATION_KEYS,
+)
+from orchestune.dispatch.pre_scheduling_integration import (
     _decide_semantic_review_enabled as _decide_semantic_review_enabled,
 )
 from orchestune.dispatch.queue import run_auto_epic_queue, run_explicit_epic_queue
@@ -361,19 +364,6 @@ def _integration_boundary_changed_state(
     return False
 
 
-_INTEGRATOR_MUTATION_KEYS = (
-    "retried_closed_issues",
-    "retried_deleted_branches",
-    "closed_issues",
-    "deleted_branches",
-    "merged_tasks",
-    "failed_tasks",
-    "newly_included",
-    "escalated_issues",
-    "recovered_merged_children",
-    "merged_recovery_changed",
-)
-
 _NON_MUTATING_INTEGRATOR_STATUSES = frozenset(
     {
         IntegrationStatus.NO_DONE_TASKS,
@@ -384,9 +374,9 @@ _NON_MUTATING_INTEGRATOR_STATUSES = frozenset(
 
 
 def _integrator_entry_changed_state(entry: dict[str, Any]) -> bool:
-    if entry.get("status") not in _NON_MUTATING_INTEGRATOR_STATUSES:
-        return True
-    if entry.get("semantic_review_dispatched"):
+    if entry.get("status") not in _NON_MUTATING_INTEGRATOR_STATUSES or entry.get(
+        "semantic_review_dispatched"
+    ):
         return True
     return any(bool(entry.get(key)) for key in _INTEGRATOR_MUTATION_KEYS)
 

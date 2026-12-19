@@ -49,6 +49,19 @@ _INTEGRATOR_SUCCESS_STATUSES = {
     IntegrationStatus.REMOTE_CI_PENDING,
 }
 
+_INTEGRATOR_MUTATION_KEYS = (
+    "retried_closed_issues",
+    "retried_deleted_branches",
+    "closed_issues",
+    "deleted_branches",
+    "merged_tasks",
+    "failed_tasks",
+    "newly_included",
+    "escalated_issues",
+    "recovered_merged_children",
+    "merged_recovery_changed",
+)
+
 _INTEGRATOR_HUMAN_REVIEW_STATUSES = {
     IntegrationStatus.EXECUTION_CLEANUP_FAILED,
     IntegrationStatus.EXECUTION_RETRY_EXHAUSTED,

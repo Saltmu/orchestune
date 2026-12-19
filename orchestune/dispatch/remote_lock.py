@@ -193,6 +193,55 @@ def _map_push_failure(status: str) -> DispatchLockStatus:
 _MAX_READ_ATTEMPTS = 3
 
 
+def _validate_lock_scope_and_parent(
+    current_sha: str,
+    record: DispatchLockRecord,
+    *,
+    expected_scope: str | None,
+    expected_parent_issue_number: int | None | UnsetType,
+) -> tuple[str, None, DispatchLockStatus, str] | None:
+    if expected_scope is not None and record.scope != expected_scope:
+        return (
+            current_sha,
+            None,
+            DispatchLockStatus.CORRUPT,
+            f"dispatch lock scope mismatch: expected {expected_scope!r}, got {record.scope!r}",
+        )
+    if (
+        not isinstance(expected_parent_issue_number, UnsetType)
+        and record.parent_issue_number != expected_parent_issue_number
+    ):
+        return (
+            current_sha,
+            None,
+            DispatchLockStatus.CORRUPT,
+            f"dispatch lock parent mismatch: expected {expected_parent_issue_number!r}, got {record.parent_issue_number!r}",
+        )
+    return None
+
+
+def _parse_and_validate_lock(
+    current_sha: str,
+    text: str,
+    *,
+    expected_scope: str | None,
+    expected_parent_issue_number: int | None | UnsetType,
+) -> tuple[
+    str | None, DispatchLockRecord | None, DispatchLockStatus | None, str | None
+]:
+    try:
+        record = DispatchLockRecord.from_json_text(text)
+    except ValueError as exc:
+        return (current_sha, None, DispatchLockStatus.CORRUPT, str(exc))
+    mismatch = _validate_lock_scope_and_parent(
+        current_sha,
+        record,
+        expected_scope=expected_scope,
+        expected_parent_issue_number=expected_parent_issue_number,
+    )
+    return mismatch if mismatch is not None else (current_sha, record, None, None)
+
+
 def _read_remote_lock(
     repository_root: str | Path,
     ref: str,
@@ -203,17 +252,11 @@ def _read_remote_lock(
 ) -> tuple[
     str | None, DispatchLockRecord | None, DispatchLockStatus | None, str | None
 ]:
-    """Read `(commit_sha, record, error_status, detail)` for `ref`.
-
-    Retries bounded times when the remote tip moves between `list_remote_refs`
-    and `fetch_remote_ref_blob` (parentless lock commits are not fetched once
-    superseded by a concurrent takeover).
-    """
+    """Read `(commit_sha, record, error_status, detail)` for `ref`."""
     try:
         current_sha = list_remote_refs(repository_root, ref, remote=remote).get(ref)
     except _GIT_IO_ERRORS as exc:
         return (None, None, DispatchLockStatus.FAILED, str(exc))
-
     for attempt in range(_MAX_READ_ATTEMPTS):
         if current_sha is None:
             return (None, None, None, None)
@@ -238,29 +281,12 @@ def _read_remote_lock(
                 return (current_sha, None, DispatchLockStatus.FAILED, str(exc))
             current_sha = next_sha
             continue
-        try:
-            record = DispatchLockRecord.from_json_text(text)
-        except ValueError as exc:
-            return (current_sha, None, DispatchLockStatus.CORRUPT, str(exc))
-        if expected_scope is not None and record.scope != expected_scope:
-            return (
-                current_sha,
-                None,
-                DispatchLockStatus.CORRUPT,
-                f"dispatch lock scope mismatch: expected {expected_scope!r}, got {record.scope!r}",
-            )
-        if (
-            not isinstance(expected_parent_issue_number, UnsetType)
-            and record.parent_issue_number != expected_parent_issue_number
-        ):
-            return (
-                current_sha,
-                None,
-                DispatchLockStatus.CORRUPT,
-                f"dispatch lock parent mismatch: expected {expected_parent_issue_number!r}, got {record.parent_issue_number!r}",
-            )
-        return (current_sha, record, None, None)
-
+        return _parse_and_validate_lock(
+            current_sha,
+            text,
+            expected_scope=expected_scope,
+            expected_parent_issue_number=expected_parent_issue_number,
+        )
     return (None, None, None, None)
 
 
@@ -376,43 +402,22 @@ def _build_candidate_record(
     )
 
 
-def acquire_dispatch_lock(  # noqa: PLR0913 - keyword-only public lock acquisition signature
+def _acquire_dispatch_lock_core(
     repository_root: str | Path,
     *,
-    parent_issue_number: int | None = None,
-    scope: str = "parent",
-    mode: str,
-    ttl_seconds: int = DEFAULT_DISPATCH_LOCK_TTL_SECONDS,
-    holder_id: str | None = None,
-    lock_id: str | None = None,
-    now: datetime | None = None,
-    remote: str = "origin",
-    execution_identity: ExecutionIdentity | None | UnsetType = _UNSET,
+    ref: str,
+    candidate: DispatchLockRecord,
+    expected_parent: int | None | UnsetType,
+    current_now: datetime,
+    remote: str,
     is_pid_alive: Callable[[int], bool] | None = None,
     read_start_id: Callable[[int], str | None] | None = None,
 ) -> DispatchLockResult:
-    """Atomically acquire or take over an expired or proven-dead Dispatcher remote lock."""
-    current_now = require_aware_utc(now)
-    ref = _resolve_lock_ref(scope, parent_issue_number)
-    candidate = _build_candidate_record(
-        parent_issue_number=parent_issue_number,
-        scope=scope,
-        mode=mode,
-        ttl_seconds=ttl_seconds,
-        holder_id=holder_id,
-        lock_id=lock_id,
-        current_now=current_now,
-        execution_identity=execution_identity,
-    )
-
-    expected_parent: int | None | UnsetType = (
-        parent_issue_number if scope == "parent" else _UNSET
-    )
     current_sha, existing, read_error, error_detail = _read_remote_lock(
         repository_root,
         ref,
         remote=remote,
-        expected_scope=scope,
+        expected_scope=candidate.scope,
         expected_parent_issue_number=expected_parent,
     )
     if read_error is not None:
@@ -435,12 +440,48 @@ def acquire_dispatch_lock(  # noqa: PLR0913 - keyword-only public lock acquisiti
                 detail=f"dispatch lock held by {existing.holder_id} until {existing.expires_at}",
                 remaining_seconds=existing.remaining_seconds(now=current_now),
             )
-
     return _push_acquire_candidate(
         repository_root,
         ref=ref,
         candidate=candidate,
         expected_sha=current_sha,
+        current_now=current_now,
+        remote=remote,
+    )
+
+
+def acquire_dispatch_lock(
+    repository_root: str | Path,
+    *,
+    parent_issue_number: int | None = None,
+    scope: str = "parent",
+    mode: str,
+    ttl_seconds: int = DEFAULT_DISPATCH_LOCK_TTL_SECONDS,
+    holder_id: str | None = None,
+    lock_id: str | None = None,
+    now: datetime | None = None,
+    remote: str = "origin",
+) -> DispatchLockResult:
+    """Atomically acquire or take over an expired or proven-dead Dispatcher remote lock."""
+    current_now = require_aware_utc(now)
+    ref = _resolve_lock_ref(scope, parent_issue_number)
+    candidate = _build_candidate_record(
+        parent_issue_number=parent_issue_number,
+        scope=scope,
+        mode=mode,
+        ttl_seconds=ttl_seconds,
+        holder_id=holder_id,
+        lock_id=lock_id,
+        current_now=current_now,
+    )
+    expected_parent: int | None | UnsetType = (
+        parent_issue_number if scope == "parent" else _UNSET
+    )
+    return _acquire_dispatch_lock_core(
+        repository_root,
+        ref=ref,
+        candidate=candidate,
+        expected_parent=expected_parent,
         current_now=current_now,
         remote=remote,
     )
