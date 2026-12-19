@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from orchestune.dag.models import SubTask
@@ -347,6 +347,17 @@ def _as_text_tuple(value: object) -> tuple[str, ...]:
     return ()
 
 
+def _parse_old_writes_shared_contract(
+    entry: dict[object, object],
+) -> tuple[bool, bool, str | None]:
+    raw = entry.get("writes_shared_contract")
+    if raw is None:
+        return False, False, None
+    if isinstance(raw, bool):
+        return raw, True, None
+    return False, False, f"invalid_writes_shared_contract:{entry['id']}"
+
+
 def _build_old_subtask(
     entry: dict[object, object],
     by_number: dict[int, IssueRecord],
@@ -361,6 +372,8 @@ def _build_old_subtask(
         error = f"missing_old_issue:{issue_num}"
     else:
         error = parse_err
+    writes_sc, writes_sc_explicit, wsc_err = _parse_old_writes_shared_contract(entry)
+    error = wsc_err or error
     contract = entry.get("shared_contract")
     exec_profile = (
         entry.get("execution_profile")
@@ -387,7 +400,8 @@ def _build_old_subtask(
             entry.get("verification_plan") or parsed.get("verification_plan")
         ),
         shared_contract=str(contract) if contract is not None else None,
-        writes_shared_contract=bool(entry.get("writes_shared_contract", False)),
+        writes_shared_contract=writes_sc,
+        writes_shared_contract_explicit=writes_sc_explicit,
         issue_number=issue_num if isinstance(issue_num, int) else None,
         execution_profile=str(exec_profile) if exec_profile is not None else None,
     )
@@ -663,6 +677,22 @@ def _optional_evidence(
     )
 
 
+def _with_conflict_errors(
+    evidence: ImpactEvidence | None, conflicts: tuple[str, ...]
+) -> ImpactEvidence | None:
+    if evidence is None or not conflicts:
+        return evidence
+    existing = set(evidence.observation_errors)
+    trimmed = tuple(
+        c.strip() for c in conflicts if c.strip() and c.strip() not in existing
+    )
+    if not trimmed:
+        return evidence
+    return replace(
+        evidence, observation_errors=(*evidence.observation_errors, *trimmed)
+    )
+
+
 def collect_replan_snapshot(
     forge: ReplanSnapshotForge,
     parent_issue_number: int,
@@ -693,6 +723,7 @@ def collect_replan_snapshot(
         claim_reader,
         subtask_template,
     )
+    all_conflicts = (*base_conflicts, *ev_conflicts)
     ret_comments, parent_comments = _collect_comments(
         forge, parent_issue_number, candidates
     )
@@ -703,7 +734,7 @@ def collect_replan_snapshot(
         old_issues,
         children,
         _merged_closing_numbers(merged, old_numbers),
-        tuple([*base_conflicts, *ev_conflicts]),
+        all_conflicts,
         ret_comments,
         parent_comments,
         parent_requirements_fingerprint=_requirements_fingerprint(
@@ -711,7 +742,7 @@ def collect_replan_snapshot(
         ),
         open_prs=open_prs,
         active_claims=claims,
-        impact_evidence=ev,
+        impact_evidence=_with_conflict_errors(ev, all_conflicts),
         old_plan=old_plan,
     )
 

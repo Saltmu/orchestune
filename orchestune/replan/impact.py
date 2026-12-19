@@ -37,7 +37,7 @@ class ImpactEvidenceSnapshot(Protocol):
     """Read-only snapshot surface exposing aggregated ImpactEvidence."""
 
     @property
-    def impact_evidence(self) -> ImpactEvidence: ...
+    def impact_evidence(self) -> ImpactEvidence | None: ...
 
 
 @dataclass(frozen=True)
@@ -677,7 +677,14 @@ def build_impact_report(
 ) -> ImpactReport:
     """Build a deterministic 5-way impact-analysis report for a proposed replan."""
     evidence = snapshot.impact_evidence
-    blockers = {f"observation_error:{err}" for err in evidence.observation_errors}
+    if evidence is None:
+        evidence = ImpactEvidence(observation_errors=("missing_impact_evidence",))
+    raw_errors = set(evidence.observation_errors)
+    blockers = {f"observation_error:{err}" for err in raw_errors}
+    for conflict in getattr(snapshot, "conflicts", ()):
+        if isinstance(conflict, str) and (trimmed := conflict.strip()):
+            if trimmed not in raw_errors:
+                blockers.add(f"snapshot_conflict:{trimmed}")
     if old_plan is None:
         blockers.add(evidence.old_plan_missing_reason or "missing_old_plan")
     ctx, edge_diff = _prepare_analysis_context(new_plan, old_plan, evidence, blockers)

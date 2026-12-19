@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import pytest
 
+from orchestune.dag.contracts import is_contract_writer
+from orchestune.dag.parsing import parse_subtask
 from orchestune.models import IssueRecord, PrRecord
-from orchestune.replan.impact_models import ClaimObservation
+from orchestune.replan.impact import build_impact_report
+from orchestune.replan.impact_models import ClaimObservation, ImpactClassification
+from orchestune.replan.models import ReplanPlan
 from orchestune.replan.snapshot import collect_replan_snapshot
 
 
@@ -595,3 +600,228 @@ def test_reconstructed_old_subtask_preserves_all_semantic_fields() -> None:
     assert task.proposed_changes == ("ch1",)
     assert task.verification_plan == ("vp1",)
     assert task.execution_profile == "fast"
+
+
+def test_snapshot_identity_conflict_propagates_to_impact_report_blockers() -> None:
+    # Regression for PR #2595 Round 1 P2: snapshot identity conflicts must be
+    # preserved as impact-report blockers so removing a conflicted subtask fails closed.
+    body = (
+        "## Acceptance Criteria\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n- id: a\n  acceptance_criteria: [r]\n  issue_number: 10\n```\n"
+    )
+    child_10 = _issue(10, "## Footprint\n```yaml\nsubtask_id: other\n```\n")
+    snap = collect_replan_snapshot(
+        EvidenceFakeForge(_issue(693, body), [child_10], [], []),
+        693,
+        before_parent_body=body,
+        claim_reader=_StaticClaimReader(()),
+    )
+    assert any("declares subtask_id 'other'" in c for c in snap.conflicts)
+    assert snap.impact_evidence is not None
+    assert any(
+        "declares subtask_id 'other'" in err
+        for err in snap.impact_evidence.observation_errors
+    )
+
+    new_plan = ReplanPlan(
+        title="remove-a",
+        parent_issue_number=693,
+        parent_issue_source="adopted",
+        subtasks=(),
+    )
+    report = build_impact_report(new_plan, snap, old_plan=snap.old_plan)
+    assert report.applicable is False
+    assert any("declares subtask_id 'other'" in r for r in report.blocking_reasons)
+
+
+def test_reconstructed_old_subtask_preserves_explicit_writes_shared_contract() -> None:
+    # Regression for PR #2595 Round 1 P2: explicit writes_shared_contract: false on
+    # a hotspot footprint must preserve writes_shared_contract_explicit=True so
+    # unchanged tasks match dag.parsing.parse_subtask and stay KEEP.
+    body = (
+        "## Acceptance Criteria\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n"
+        "- id: done-reader\n"
+        "  description: read registry\n"
+        "  footprint: [src/registry.py]\n"
+        "  acceptance_criteria: [ac1]\n"
+        "  shared_contract: api\n"
+        "  writes_shared_contract: false\n"
+        "  issue_number: 10\n"
+        "- id: queued-reader\n"
+        "  description: queued read registry\n"
+        "  footprint: [src/registry.py]\n"
+        "  acceptance_criteria: [ac2]\n"
+        "  shared_contract: api\n"
+        "  writes_shared_contract: false\n"
+        "  issue_number: 11\n"
+        "- id: consumer\n"
+        "  description: consume api\n"
+        "  footprint: [src/consumer.py]\n"
+        "  depends_on: [queued-reader]\n"
+        "  acceptance_criteria: [ac3]\n"
+        "  shared_contract: api\n"
+        "  issue_number: 12\n"
+        "- id: inferred-writer\n"
+        "  description: omitted flag on hotspot\n"
+        "  footprint: [src/registry.py]\n"
+        "  acceptance_criteria: [ac4]\n"
+        "  shared_contract: api\n"
+        "  issue_number: 13\n"
+        "- id: explicit-writer\n"
+        "  description: explicit true\n"
+        "  footprint: [src/plain.py]\n"
+        "  acceptance_criteria: [ac5]\n"
+        "  shared_contract: api\n"
+        "  writes_shared_contract: true\n"
+        "  issue_number: 14\n"
+        "```\n"
+    )
+    children = [
+        IssueRecord(
+            10,
+            "Issue 10",
+            "## Footprint\n```yaml\nsubtask_id: done-reader\n```\n",
+            ("status:done",),
+            "2026-01-01",
+            "CLOSED",
+        ),
+        IssueRecord(
+            11,
+            "Issue 11",
+            "## Footprint\n```yaml\nsubtask_id: queued-reader\n```\n",
+            ("status:queued",),
+            "2026-01-01",
+            "OPEN",
+        ),
+        IssueRecord(
+            12,
+            "Issue 12",
+            "## Footprint\n```yaml\nsubtask_id: consumer\n```\n",
+            ("status:done",),
+            "2026-01-01",
+            "CLOSED",
+        ),
+        IssueRecord(
+            13,
+            "Issue 13",
+            "## Footprint\n```yaml\nsubtask_id: inferred-writer\n```\n",
+            ("status:queued",),
+            "2026-01-01",
+            "OPEN",
+        ),
+        IssueRecord(
+            14,
+            "Issue 14",
+            "## Footprint\n```yaml\nsubtask_id: explicit-writer\n```\n",
+            ("status:queued",),
+            "2026-01-01",
+            "OPEN",
+        ),
+    ]
+    snap = collect_replan_snapshot(
+        EvidenceFakeForge(_issue(693, body), children, [], []),
+        693,
+        before_parent_body=body,
+        claim_reader=_StaticClaimReader(()),
+    )
+    assert snap.old_plan is not None
+    old_by_id = {task.id: task for task in snap.old_plan.subtasks}
+    assert old_by_id["done-reader"].writes_shared_contract is False
+    assert old_by_id["done-reader"].writes_shared_contract_explicit is True
+    assert is_contract_writer(old_by_id["done-reader"]) is False
+    assert old_by_id["inferred-writer"].writes_shared_contract is False
+    assert old_by_id["inferred-writer"].writes_shared_contract_explicit is False
+    assert is_contract_writer(old_by_id["inferred-writer"]) is True
+    assert old_by_id["explicit-writer"].writes_shared_contract is True
+    assert old_by_id["explicit-writer"].writes_shared_contract_explicit is True
+    assert is_contract_writer(old_by_id["explicit-writer"]) is True
+
+    proposed_raw: list[dict[str, Any]] = [
+        {
+            "id": "done-reader",
+            "description": "read registry",
+            "footprint": ["src/registry.py"],
+            "acceptance_criteria": ["ac1"],
+            "shared_contract": "api",
+            "writes_shared_contract": False,
+        },
+        {
+            "id": "queued-reader",
+            "description": "queued read registry",
+            "footprint": ["src/registry.py"],
+            "acceptance_criteria": ["ac2"],
+            "shared_contract": "api",
+            "writes_shared_contract": False,
+        },
+        {
+            "id": "consumer",
+            "description": "consume api",
+            "footprint": ["src/consumer.py"],
+            "depends_on": ["queued-reader"],
+            "acceptance_criteria": ["ac3"],
+            "shared_contract": "api",
+        },
+        {
+            "id": "inferred-writer",
+            "description": "omitted flag on hotspot",
+            "footprint": ["src/registry.py"],
+            "acceptance_criteria": ["ac4"],
+            "shared_contract": "api",
+        },
+        {
+            "id": "explicit-writer",
+            "description": "explicit true",
+            "footprint": ["src/plain.py"],
+            "acceptance_criteria": ["ac5"],
+            "shared_contract": "api",
+            "writes_shared_contract": True,
+        },
+    ]
+    new_plan = ReplanPlan(
+        title="same",
+        parent_issue_number=693,
+        parent_issue_source="adopted",
+        subtasks=tuple(parse_subtask(item) for item in proposed_raw),
+    )
+    report = build_impact_report(new_plan, snap, old_plan=snap.old_plan)
+    assert report.applicable is True
+    by_id = {item.new_id: item for item in report.items}
+    assert by_id["done-reader"].classification is ImpactClassification.KEEP
+    assert by_id["queued-reader"].classification is ImpactClassification.KEEP
+    assert by_id["consumer"].classification is ImpactClassification.KEEP
+    assert by_id["consumer"].propagated_from_ids == ()
+    assert by_id["inferred-writer"].classification is ImpactClassification.KEEP
+    assert by_id["explicit-writer"].classification is ImpactClassification.KEEP
+
+
+def test_reconstructed_old_subtask_rejects_non_bool_writes_shared_contract() -> None:
+    body = (
+        "## Acceptance Criteria\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n"
+        "- id: bad-flag\n"
+        "  acceptance_criteria: [ac1]\n"
+        "  writes_shared_contract: 'false'\n"
+        "  issue_number: 10\n"
+        "```\n"
+    )
+    child_10 = _issue(10, "## Footprint\n```yaml\nsubtask_id: bad-flag\n```\n")
+    snap = collect_replan_snapshot(
+        EvidenceFakeForge(_issue(693, body), [child_10], [], []),
+        693,
+        before_parent_body=body,
+        claim_reader=_StaticClaimReader(()),
+    )
+    assert snap.old_plan is None
+    assert snap.impact_evidence is not None
+    assert (
+        snap.impact_evidence.old_plan_missing_reason
+        == "invalid_writes_shared_contract:bad-flag"
+    )
+    assert "invalid_writes_shared_contract:bad-flag" in snap.conflicts

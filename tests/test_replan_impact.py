@@ -620,3 +620,50 @@ def test_effective_contract_writer_switch_is_detected_and_propagated() -> None:
     assert by_id["consumer"].classification is ImpactClassification.KEEP
     assert "switch" in by_id["consumer"].propagated_from_ids
     assert "tests/test_consumer.py" in by_id["consumer"].revalidate_targets
+
+
+def test_snapshot_conflicts_and_missing_evidence_block_report() -> None:
+    @dataclass(frozen=True)
+    class _ConflictSnapshot:
+        impact_evidence: ImpactEvidence | None
+        conflicts: tuple[str, ...] = ()
+
+    evidence = ImpactEvidence(
+        old_subtasks=(OldSubtaskObservation("a", 10, "OPEN", ("status:queued",)),),
+        old_id_to_issue_number=(("a", 10),),
+        prs=(),
+        claims=(),
+        observation_errors=("already_in_evidence",),
+    )
+    conflict_report = build_impact_report(
+        _plan(),
+        _ConflictSnapshot(
+            impact_evidence=evidence,
+            conflicts=(
+                "already_in_evidence",
+                "old Issue #10 declares subtask_id 'other', expected 'a'",
+            ),
+        ),
+        old_plan=_plan(_task("a")),
+    )
+    assert conflict_report.applicable is False
+    assert "observation_error:already_in_evidence" in conflict_report.blocking_reasons
+    assert (
+        "snapshot_conflict:already_in_evidence" not in conflict_report.blocking_reasons
+    )
+    assert (
+        "snapshot_conflict:old Issue #10 declares subtask_id 'other', expected 'a'"
+        in conflict_report.blocking_reasons
+    )
+
+    missing_ev_report = build_impact_report(
+        _plan(_task("a")),
+        _ConflictSnapshot(impact_evidence=None, conflicts=("detached_missing",)),
+        old_plan=_plan(_task("a")),
+    )
+    assert missing_ev_report.applicable is False
+    assert (
+        "observation_error:missing_impact_evidence"
+        in missing_ev_report.blocking_reasons
+    )
+    assert "snapshot_conflict:detached_missing" in missing_ev_report.blocking_reasons
