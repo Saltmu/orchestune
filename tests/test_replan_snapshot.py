@@ -462,3 +462,72 @@ def test_additional_merged_pr_changes_state_fingerprint() -> None:
     )
     assert snap1.merged_closing_issue_numbers == snap2.merged_closing_issue_numbers
     assert snap1.state_fingerprint() != snap2.state_fingerprint()
+
+
+def test_old_subtask_observation_preserves_blocked_by_dependencies() -> None:
+    # Regression for PR #2593 Round 3 P2: native dependencies in IssueRecord.blocked_by
+    # must be preserved in OldSubtaskObservation.dependency_issue_numbers.
+    body = (
+        "## Acceptance Criteria\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n- id: old-a\n  acceptance_criteria: [r]\n  issue_number: 10\n```\n"
+    )
+    child_10 = IssueRecord(
+        10,
+        "Issue 10",
+        "## Footprint\n```yaml\nsubtask_id: old-a\n```\n",
+        (),
+        "2026-01-01",
+        "OPEN",
+        blocked_by=(8, 7),
+    )
+    snap = collect_replan_snapshot(
+        EvidenceFakeForge(_issue(693, body), [child_10], [], []),
+        693,
+        before_parent_body=body,
+        claim_reader=_StaticClaimReader(()),
+    )
+    assert snap.impact_evidence is not None
+    assert snap.impact_evidence.old_subtasks[0].dependency_issue_numbers == (7, 8)
+
+
+def test_diverged_before_manifest_reports_conflict_and_scopes_to_before_plan() -> None:
+    # Regression for PR #2593 Round 3 P2: when before_parent_body lists old-a/#10
+    # and current parent lists new-b/#11, snapshot must record conflict and keep
+    # old-a/#10 in evidence scope (including PRs/claims for #10).
+    before_body = (
+        "## Acceptance Criteria\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n- id: old-a\n  acceptance_criteria: [r]\n  issue_number: 10\n```\n"
+    )
+    current_body = (
+        "## Acceptance Criteria\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n- id: new-b\n  acceptance_criteria: [r]\n  issue_number: 11\n```\n"
+    )
+    pr_10 = PrRecord(
+        50,
+        "task/issue-10-old-a",
+        ("a.py",),
+        closes_issue_numbers=(10,),
+        state="OPEN",
+        head_sha="sha-10",
+    )
+    snap = collect_replan_snapshot(
+        EvidenceFakeForge(
+            _issue(693, current_body),
+            [_issue(11, "## Footprint\n```yaml\nsubtask_id: new-b\n```\n")],
+            [pr_10],
+            [],
+        ),
+        693,
+        before_parent_body=before_body,
+        claim_reader=_StaticClaimReader(()),
+    )
+    assert "before_parent_manifest_mismatch" in snap.conflicts
+    assert snap.impact_evidence is not None
+    assert snap.impact_evidence.old_id_to_issue_number == (("old-a", 10),)
+    assert [pr.pr_number for pr in snap.open_prs] == [50]

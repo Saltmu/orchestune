@@ -438,6 +438,7 @@ def _build_old_subtask_observations(
             status_labels=tuple(
                 label for label in issue.labels if label.startswith(STATUS_LABEL_PREFIX)
             ),
+            dependency_issue_numbers=tuple(sorted(set(issue.blocked_by))),
         )
         for c in candidates
         if (issue := by_number.get(c.issue_number)) is not None
@@ -457,6 +458,41 @@ def _check_before_parent_number(
             f"before_parent_issue_number {old_plan.parent_issue_number} != {parent_number}"
         )
     return result
+
+
+def _before_manifest_candidates(before_body: str) -> tuple[RetirementCandidate, ...]:
+    raw_plan = decomposition_plan_from_parent_body(before_body)
+    if raw_plan is None or not isinstance(raw_plan.get("subtasks"), list):
+        return ()
+    found: list[RetirementCandidate] = []
+    for entry in raw_plan["subtasks"]:
+        if (
+            isinstance(entry, dict)
+            and isinstance(entry.get("id"), str)
+            and isinstance(entry.get("issue_number"), int)
+            and not isinstance(entry.get("issue_number"), bool)
+            and entry["issue_number"] > 0
+        ):
+            found.append(RetirementCandidate(entry["id"], entry["issue_number"]))
+    return tuple(sorted(found, key=lambda item: (item.subtask_id, item.issue_number)))
+
+
+def _resolve_evidence_scope(
+    before_parent_body: str,
+    candidates: tuple[RetirementCandidate, ...],
+    target_numbers: tuple[int, ...],
+) -> tuple[tuple[RetirementCandidate, ...], tuple[int, ...], list[str]]:
+    before_cands = _before_manifest_candidates(before_parent_body)
+    conflicts: list[str] = []
+    if before_cands and {(c.subtask_id, c.issue_number) for c in before_cands} != {
+        (c.subtask_id, c.issue_number) for c in candidates
+    }:
+        conflicts.append("before_parent_manifest_mismatch")
+    scope_cands = before_cands or candidates
+    scope_numbers = tuple(
+        sorted(set(target_numbers) | {c.issue_number for c in scope_cands})
+    )
+    return scope_cands, scope_numbers, conflicts
 
 
 def _collect_impact_evidence(
@@ -486,10 +522,14 @@ def _collect_impact_evidence(
         )
         if not ok
     ]
-    open_obs, all_pr_obs, pr_conflicts = _collect_pr_observations(
-        forge, merged_prs, set(target_numbers)
+    scope_cands, scope_numbers, scope_conflicts = _resolve_evidence_scope(
+        before_parent_body, candidates, target_numbers
     )
-    claims, errors, claim_conflicts = _collect_claims(claim_reader, target_numbers)
+    conflicts.extend(scope_conflicts)
+    open_obs, all_pr_obs, pr_conflicts = _collect_pr_observations(
+        forge, merged_prs, set(scope_numbers)
+    )
+    claims, errors, claim_conflicts = _collect_claims(claim_reader, scope_numbers)
     old_plan, missing_reason = _reconstruct_old_plan(
         before_parent_body, old_issues, subtask_template
     )
@@ -501,8 +541,8 @@ def _collect_impact_evidence(
     evidence = ImpactEvidence(
         before_reqs,
         after_reqs,
-        _build_old_subtask_observations(candidates, old_issues),
-        tuple((c.subtask_id, c.issue_number) for c in candidates),
+        _build_old_subtask_observations(scope_cands, old_issues),
+        tuple((c.subtask_id, c.issue_number) for c in scope_cands),
         all_pr_obs,
         claims,
         tuple(errors),
