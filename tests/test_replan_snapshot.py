@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import pytest
 
 from orchestune.models import IssueRecord, PrRecord
+from orchestune.replan.impact_models import ClaimObservation
 from orchestune.replan.snapshot import collect_replan_snapshot
 
 
@@ -127,3 +128,233 @@ def test_snapshot_accepts_empty_and_null_tier(tier_yaml):
         .issue_number
         == 10
     )
+
+
+@dataclass
+class EvidenceFakeForge:
+    parent: IssueRecord
+    children: list[IssueRecord]
+    open_prs: list[PrRecord]
+    merged_prs: list[PrRecord]
+    extra_issues: dict[int, IssueRecord] | None = None
+
+    def get_issue(self, number: int) -> IssueRecord | None:
+        if number == self.parent.number:
+            return self.parent
+        return (self.extra_issues or {}).get(number)
+
+    def list_sub_issues(self, number: int) -> list[IssueRecord]:
+        assert number == self.parent.number
+        return self.children
+
+    def list_prs(self, state: str = "open", **_: object) -> list[PrRecord]:
+        if state == "open":
+            return self.open_prs
+        if state == "merged":
+            return self.merged_prs
+        raise AssertionError(f"unexpected PR state: {state}")
+
+
+class _StaticClaimReader:
+    def __init__(self, claims: tuple[ClaimObservation, ...]) -> None:
+        self._claims = claims
+
+    def read_claims(
+        self, issue_numbers: tuple[int, ...]
+    ) -> tuple[ClaimObservation, ...]:
+        allowed = set(issue_numbers)
+        return tuple(c for c in self._claims if c.issue_number in allowed)
+
+
+class _FailingClaimReader:
+    def read_claims(
+        self, issue_numbers: tuple[int, ...]
+    ) -> tuple[ClaimObservation, ...]:
+        raise RuntimeError("lease store unavailable")
+
+
+def test_impact_evidence_collects_open_pr_heads_claims_and_ignores_unrelated_prs() -> (
+    None
+):
+    from orchestune.replan.impact_models import ClaimObservation
+
+    before_body = (
+        "## 受入条件\n- [x] Excel import\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n- id: old-a\n  description: excel parser\n  issue_number: 10\n```\n"
+    )
+    after_body = (
+        "## 受入条件\n- [x] Excel import\n- [ ] CSV import\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n- id: old-a\n  description: excel parser\n  issue_number: 10\n```\n"
+    )
+    child_10 = _issue(
+        10, "## Footprint\n```yaml\nsubtask_id: old-a\nfootprint: [src/a.py]\n```\n"
+    )
+    pr_target = PrRecord(
+        50,
+        "task/issue-10-old-a",
+        ("src/a.py",),
+        closes_issue_numbers=(10,),
+        state="OPEN",
+        head_sha="sha-1",
+    )
+    pr_unrelated = PrRecord(
+        99,
+        "task/issue-999-other",
+        ("other.py",),
+        closes_issue_numbers=(999,),
+        state="OPEN",
+        head_sha="sha-other",
+    )
+    claim_1 = ClaimObservation(10, "lease", "c-1", "worker-a", "claimed", 1)
+    forge = EvidenceFakeForge(
+        _issue(693, after_body),
+        [child_10],
+        [pr_unrelated, pr_target],
+        [],
+    )
+
+    snap1 = collect_replan_snapshot(
+        forge,
+        693,
+        before_parent_body=before_body,
+        claim_reader=_StaticClaimReader((claim_1,)),
+    )
+    assert snap1.impact_evidence is not None
+    assert snap1.impact_evidence.parent_before_requirements == ("- [x] Excel import",)
+    assert snap1.impact_evidence.parent_after_requirements == (
+        "- [x] Excel import",
+        "- [ ] CSV import",
+    )
+    assert len(snap1.open_prs) == 1
+    assert snap1.open_prs[0].head_sha == "sha-1"
+    assert snap1.active_claims == (claim_1,)
+    assert snap1.old_plan is not None
+    assert snap1.old_plan.subtasks[0].id == "old-a"
+    assert snap1.conflicts == ()
+
+    # Unrelated PR change must NOT change state_fingerprint
+    pr_unrelated_updated = PrRecord(
+        99,
+        "task/issue-999-other",
+        ("other.py",),
+        closes_issue_numbers=(999,),
+        state="OPEN",
+        head_sha="sha-other-2",
+    )
+    snap_unrelated = collect_replan_snapshot(
+        EvidenceFakeForge(
+            _issue(693, after_body), [child_10], [pr_target, pr_unrelated_updated], []
+        ),
+        693,
+        before_parent_body=before_body,
+        claim_reader=_StaticClaimReader((claim_1,)),
+    )
+    assert snap_unrelated.state_fingerprint() == snap1.state_fingerprint()
+
+    # Target PR HEAD change MUST change state_fingerprint
+    pr_target_updated = PrRecord(
+        50,
+        "task/issue-10-old-a",
+        ("src/a.py",),
+        closes_issue_numbers=(10,),
+        state="OPEN",
+        head_sha="sha-2",
+    )
+    snap_pr_changed = collect_replan_snapshot(
+        EvidenceFakeForge(_issue(693, after_body), [child_10], [pr_target_updated], []),
+        693,
+        before_parent_body=before_body,
+        claim_reader=_StaticClaimReader((claim_1,)),
+    )
+    assert snap_pr_changed.state_fingerprint() != snap1.state_fingerprint()
+
+    # Claim owner change MUST change state_fingerprint
+    claim_2 = ClaimObservation(10, "lease", "c-1", "worker-b", "claimed", 2)
+    snap_claim_changed = collect_replan_snapshot(
+        forge,
+        693,
+        before_parent_body=before_body,
+        claim_reader=_StaticClaimReader((claim_2,)),
+    )
+    assert snap_claim_changed.state_fingerprint() != snap1.state_fingerprint()
+
+    # Parent requirement change MUST change state_fingerprint
+    after_body_2 = after_body.replace("- [ ] CSV import", "- [ ] JSON import")
+    snap_req_changed = collect_replan_snapshot(
+        EvidenceFakeForge(_issue(693, after_body_2), [child_10], [pr_target], []),
+        693,
+        before_parent_body=before_body,
+        claim_reader=_StaticClaimReader((claim_1,)),
+    )
+    assert snap_req_changed.state_fingerprint() != snap1.state_fingerprint()
+
+
+def test_missing_or_failing_claim_reader_and_missing_pr_head_fail_closed() -> None:
+    body = (
+        "## 受入条件\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n- id: old-a\n  issue_number: 10\n```\n"
+    )
+    pr_no_head = PrRecord(
+        50,
+        "task/issue-10-old-a",
+        ("src/a.py",),
+        closes_issue_numbers=(10,),
+        state="OPEN",
+        head_sha="",
+    )
+    forge = EvidenceFakeForge(
+        _issue(693, body),
+        [],
+        [pr_no_head],
+        [],
+        extra_issues={
+            10: _issue(10, "## Footprint\n```yaml\nsubtask_id: old-a\n```\n")
+        },
+    )
+
+    # No claim_reader -> claims=None (NOT ()) and conflict recorded
+    snap_missing = collect_replan_snapshot(forge, 693, before_parent_body=body)
+    assert snap_missing.impact_evidence is not None
+    assert snap_missing.impact_evidence.claims is None
+    assert "claim_reader_missing" in snap_missing.impact_evidence.observation_errors
+    assert any("missing head_sha" in c for c in snap_missing.conflicts)
+    # Detached old issue #10 was fetched via get_issue
+    assert [i.number for i in snap_missing.old_issues] == [10]
+
+    # Failing claim_reader -> claims=None (NOT ()) and conflict recorded
+    snap_failed = collect_replan_snapshot(
+        forge, 693, before_parent_body=body, claim_reader=_FailingClaimReader()
+    )
+    assert snap_failed.impact_evidence is not None
+    assert snap_failed.impact_evidence.claims is None
+    assert any(
+        err.startswith("claim_read_failed:")
+        for err in snap_failed.impact_evidence.observation_errors
+    )
+
+
+def test_empty_claim_reader_distinguishes_confirmed_empty_from_missing() -> None:
+    body = (
+        "## Acceptance Criteria\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n- id: old-a\n  issue_number: 10\n```\n"
+    )
+    forge = EvidenceFakeForge(
+        _issue(693, body),
+        [_issue(10, "## Footprint\n```yaml\nsubtask_id: old-a\n```\n")],
+        [],
+        [],
+    )
+    snap = collect_replan_snapshot(
+        forge, 693, before_parent_body=body, claim_reader=_StaticClaimReader(())
+    )
+    assert snap.impact_evidence is not None
+    assert snap.impact_evidence.claims == ()
+    assert snap.impact_evidence.prs == ()
