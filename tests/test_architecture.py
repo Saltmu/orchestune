@@ -461,7 +461,12 @@ def _pure_contract_violations(contract_modules: set[str]) -> list[str]:
 
 
 def test_replan_shared_contract_has_no_forge_or_process_dependencies() -> None:
-    assert _pure_contract_violations({"replan.models", "replan.plan"}) == []
+    assert (
+        _pure_contract_violations(
+            {"replan.impact_models", "replan.models", "replan.plan"}
+        )
+        == []
+    )
 
 
 def test_status_machine_is_pure_and_independent_of_forge_and_process_code() -> None:

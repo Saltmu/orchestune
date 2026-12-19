@@ -501,6 +501,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "pr_freshness",
             "provisioning",
             "replan",
+            "replan.impact_models",
             "replan.models",
             "remediation",
             "remediation.models",
