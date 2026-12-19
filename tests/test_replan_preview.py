@@ -583,3 +583,96 @@ def test_replan_recovery_record_roundtrip_and_mismatch_rejection() -> None:
             preserved_subtask_ids={"keep-a"},
             child_issues=(_issue(10), _issue(22, body="no marker")),
         )
+
+
+def test_parse_replan_recovery_block_handles_brace_backticks_in_json_string() -> None:
+    from orchestune.replan.audit import (
+        build_replan_recovery_record,
+        parse_replan_recovery_block,
+        render_replan_recovery_block,
+    )
+
+    old_plan = ReplanPlan("old", 693, "adopted", (_subtask("keep-a", issue_number=10),))
+    new_plan = ReplanPlan(
+        "new",
+        693,
+        "adopted",
+        (
+            _subtask("keep-a", issue_number=10),
+            _subtask(
+                "add-c", acceptance_criteria=("Example: } ``` still inside string",)
+            ),
+        ),
+    )
+    snap = _impact_snapshot(
+        old_plan=old_plan,
+        old_issues=(_issue(10, labels=("status:queued",)),),
+    )
+    preview = build_replan_preview(new_plan, snap)
+    assert preview.impact_report is not None
+    record = build_replan_recovery_record(
+        old_plan_fingerprint="fp-old-1",
+        new_plan_revision=preview.plan_revision,
+        resolved={"keep-a": 10, "add-c": 22},
+        impact_report=preview.impact_report,
+    )
+
+    rendered = render_replan_recovery_block(record)
+    assert parse_replan_recovery_block(f"Parent body\n\n{rendered}\n") == record
+
+
+def test_verify_replan_recovery_rejects_mismatched_or_missing_preserved_issue() -> None:
+    import pytest
+
+    from orchestune.replan.audit import (
+        build_replan_recovery_record,
+        verify_replan_recovery,
+    )
+    from orchestune.replan.models import PlanGeneration
+
+    old_plan = ReplanPlan("old", 693, "adopted", (_subtask("keep-a", issue_number=10),))
+    new_plan = ReplanPlan(
+        "new",
+        693,
+        "adopted",
+        (_subtask("keep-a", issue_number=10), _subtask("add-c")),
+    )
+    snap = _impact_snapshot(
+        old_plan=old_plan,
+        old_issues=(_issue(10, labels=("status:queued",)),),
+    )
+    preview = build_replan_preview(new_plan, snap)
+    assert preview.impact_report is not None
+    add_marker = PlanGeneration(preview.plan_revision, "add-c").marker
+
+    wrong_preserved = build_replan_recovery_record(
+        old_plan_fingerprint="fp-old-1",
+        new_plan_revision=preview.plan_revision,
+        resolved={"keep-a": 99, "add-c": 22},
+        impact_report=preview.impact_report,
+    )
+    with pytest.raises(ValueError, match="KEEP"):
+        verify_replan_recovery(
+            wrong_preserved,
+            expected_old_plan_fingerprint="fp-old-1",
+            expected_new_plan_revision=preview.plan_revision,
+            current_manifest={"keep-a": 99, "add-c": 22},
+            preserved_subtask_ids={"keep-a"},
+            child_issues=(_issue(99), _issue(22, body=add_marker)),
+        )
+
+    valid = build_replan_recovery_record(
+        old_plan_fingerprint="fp-old-1",
+        new_plan_revision=preview.plan_revision,
+        resolved={"keep-a": 10, "add-c": 22},
+        impact_report=preview.impact_report,
+    )
+    with pytest.raises(ValueError, match="child_issues"):
+        verify_replan_recovery(
+            valid,
+            expected_old_plan_fingerprint="fp-old-1",
+            expected_new_plan_revision=preview.plan_revision,
+            current_manifest={"keep-a": 10, "add-c": 22},
+            preserved_subtask_ids={"keep-a"},
+            child_issues=(_issue(22, body=add_marker),),
+        )

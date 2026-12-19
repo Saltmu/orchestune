@@ -22,10 +22,10 @@ from orchestune.replan.models import PlanGeneration, PlanRevision, ReplacementRe
 
 REPLAN_RECOVERY_SCHEMA_VERSION = "replan-recovery-v1"
 REPLAN_RECOVERY_MARKER = "<!-- orchestune:replan-recovery -->"
-_RECOVERY_BLOCK_RE = re.compile(
-    r"<!--\s*orchestune:replan-recovery\s*-->\s*```json\s*(\{.*?\})\s*```",
-    re.DOTALL,
+_RECOVERY_OPEN_RE = re.compile(
+    r"<!--\s*orchestune:replan-recovery\s*-->\s*```json\s*",
 )
+_RECOVERY_CLOSE_RE = re.compile(r"\s*\n```(?:\s|$)")
 _NA = "該当なし"
 
 
@@ -431,13 +431,15 @@ def parse_replan_recovery_block(body: str) -> ReplanRecoveryRecord | None:
 
     if REPLAN_RECOVERY_MARKER not in body:
         return None
-    match = _RECOVERY_BLOCK_RE.search(body)
+    match = _RECOVERY_OPEN_RE.search(body)
     if match is None:
         raise ValueError("replan recovery marker is present without a valid JSON block")
     try:
-        payload = json.loads(match.group(1))
+        payload, end_idx = json.JSONDecoder().raw_decode(body, match.end())
     except json.JSONDecodeError as exc:
         raise ValueError("replan recovery JSON block is invalid") from exc
+    if _RECOVERY_CLOSE_RE.match(body, end_idx) is None:
+        raise ValueError("replan recovery JSON block is missing its closing fence")
     return ReplanRecoveryRecord.from_dict(payload)
 
 
@@ -450,7 +452,7 @@ def verify_replan_recovery(
     preserved_subtask_ids: set[str] | frozenset[str],
     child_issues: Sequence[IssueRecord],
 ) -> None:
-    """Validate recovery metadata and non-preserved generation markers for audit backfill."""
+    """Validate recovery metadata, preserved identities, and generation markers."""
 
     if record.schema_version != REPLAN_RECOVERY_SCHEMA_VERSION:
         raise ValueError("recovery schema_version mismatch")
@@ -464,8 +466,24 @@ def verify_replan_recovery(
         raise ValueError(
             "recovery resolved_issue_numbers do not match current manifest"
         )
+    keep_by_id = {
+        item.new_id: item.old_issue_number
+        for item in record.impact_report.items
+        if item.classification is ImpactClassification.KEEP and item.new_id is not None
+    }
+    child_numbers = {issue.number for issue in child_issues}
     for subtask_id, issue_number in sorted(recorded_map.items()):
         if subtask_id in preserved_subtask_ids:
+            if keep_by_id.get(subtask_id) != issue_number:
+                raise ValueError(
+                    f"preserved subtask '{subtask_id}' Issue #{issue_number} "
+                    "does not match KEEP item in impact report"
+                )
+            if issue_number not in child_numbers:
+                raise ValueError(
+                    f"preserved subtask '{subtask_id}' Issue #{issue_number} "
+                    "is absent from child_issues"
+                )
             continue
         generation = PlanGeneration(expected_rev, subtask_id)
         matches = [
