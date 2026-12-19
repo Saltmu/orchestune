@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from orchestune.infra.local_agent import LocalAgentRunner
+from orchestune.infra.local_process_env import build_local_process_env
 from orchestune.infra.managed_process import (
     ManagedProcessSpec,
     ProcessRunner,
@@ -652,6 +653,7 @@ def _execute_ci(state: TrialState, deps: TrialDependencies) -> TrialState:
     spec = ManagedProcessSpec(
         args=list(ci_argv),
         cwd=state.workspace.implementation_path,
+        env=build_local_process_env(),
         timeout_seconds=900,
         stage=f"trial:ci:{state.trial_id}",
         tail_bytes=1048576,

@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from orchestune.infra.json_state import write_json_atomic
+from orchestune.infra.local_process_env import build_local_process_env
 from orchestune.infra.managed_process import (
     ManagedProcessResult,
     ManagedProcessSpec,
@@ -171,6 +172,7 @@ class LocalAgentRunner:
         spec = ManagedProcessSpec(
             args=cmd,
             cwd=inp.cwd,
+            env=build_local_process_env(),
             stage=f"trial:{inp.kind}:{inp.attempt_id}",
             timeout_seconds=AGENT_TIMEOUT_SECONDS,
             tail_bytes=PROCESS_TAIL_BYTES,
