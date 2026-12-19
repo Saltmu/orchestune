@@ -359,6 +359,8 @@ def start_trial(request: StartRequest, deps: TrialDependencies) -> TrialView:
     trial_id = deps.new_id()
     state, _ = _init_state(request, deps, agent, trial_id, preferred_ci)
 
+    deps.workspace.verify_commit_identity(state.repository.source_root)
+
     with deps.store.lock():
         deps.workspace.ensure_storage_ignored(state.repository)
         deps.store.save(state, expected_revision=None)

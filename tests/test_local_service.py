@@ -243,6 +243,13 @@ class FakeWorkspace:
         self.head_sha = "a" * 40
         self.changes: tuple[Any, ...] = ()
         self.is_included = False
+        self.verified_identity_cwds: list[str] = []
+        self.identity_error: TrialError | None = None
+
+    def verify_commit_identity(self, cwd: str) -> None:
+        self.verified_identity_cwds.append(cwd)
+        if self.identity_error is not None:
+            raise self.identity_error
 
     def storage_roots(self, repo: str) -> tuple[str, str]:
         return (str(self.root / ".orchestune"), str(self.root))
