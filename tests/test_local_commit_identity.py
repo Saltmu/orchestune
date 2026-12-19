@@ -519,8 +519,15 @@ class TestCliAndE2EIdentityError:
         codex = bin_dir / "codex"
         codex.write_text(_FAKE_AGENT_SCRIPT, encoding="utf-8")
         codex.chmod(0o755)
+        if sys.platform == "win32":
+            (bin_dir / "codex.cmd").write_text(
+                f'@"{sys.executable}" "{codex}" %*\n', encoding="utf-8"
+            )
+        ci_cmd_str = shlex.join([Path(sys.executable).as_posix(), "test.py"])
         env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
-        env["FAKE_CODEX_CI_CMD"] = json.dumps([sys.executable, "test.py"])
+        env["FAKE_CODEX_CI_CMD"] = json.dumps(
+            [Path(sys.executable).as_posix(), "test.py"]
+        )
 
         repo = tmp_path / "my repo"
         _init_repo_without_identity(repo, env)
@@ -539,12 +546,13 @@ class TestCliAndE2EIdentityError:
                 "--agent",
                 "codex",
                 "--ci-command",
-                f"{sys.executable} test.py",
+                ci_cmd_str,
                 "--json",
             ],
             env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
         )
         assert res.returncode == 1
         payload = json.loads(res.stdout)
@@ -570,12 +578,13 @@ class TestCliAndE2EIdentityError:
                 "--agent",
                 "codex",
                 "--ci-command",
-                f"{sys.executable} test.py",
+                ci_cmd_str,
                 "--json",
             ],
             env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
         )
         assert res_ok.returncode == 0, res_ok.stderr + res_ok.stdout
         ok_payload = json.loads(res_ok.stdout)
