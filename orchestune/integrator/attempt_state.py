@@ -22,6 +22,7 @@ from orchestune.review.semantic_gate import (
     normalize_child_sources,
     restore_latest_human_override,
 )
+from orchestune.review.semantic_records import compute_invalidation_key
 
 _WRITE_PERMISSIONS = frozenset({"admin", "maintain", "write"})
 _HUMAN_OVERRIDE_MARKER = "orchestune:semantic-review-override:v1"
@@ -244,6 +245,51 @@ def classify_binding_error(error: str | None) -> str | None:
     if error == PR_PARENT_MISMATCH_ERROR:
         return "pr_parent_mismatch"
     return "other"
+
+
+def classify_attempt_recovery(attempt: OpenAttempt) -> str:
+    """Classify one open attempt for shared preflight/prepare recovery routing."""
+    if attempt.state_error:
+        return classify_binding_error(attempt.state_error) or "other"
+    if attempt.state is None and attempt.remote_ci_state is not None:
+        return "remote_ci_only"
+    if (
+        attempt.state is not None
+        and attempt.state.phase is SemanticReviewPhase.INVALIDATED
+    ):
+        return "invalidated"
+    return "active"
+
+
+def derive_successor_identity(
+    predecessor_state: SemanticReviewStateV1,
+    *,
+    observed_head_sha: str,
+    reason: str,
+    base_sha: str | None = None,
+    child_sources: Sequence[ChildSourceRef] | None = None,
+) -> IntegrationAttemptIdentity:
+    """Derive a deterministic successor identity from a confirmed INVALIDATED state."""
+    if predecessor_state.phase is not SemanticReviewPhase.INVALIDATED:
+        raise ValueError(
+            "successor identity requires a confirmed INVALIDATED predecessor state"
+        )
+    if predecessor_state.pr_number is None or predecessor_state.pr_number < 1:
+        raise ValueError("predecessor state must be bound to a valid PR number")
+    inv_key = compute_invalidation_key(
+        attempt_id=predecessor_state.attempt_id,
+        pr_number=predecessor_state.pr_number,
+        old_head_sha=predecessor_state.head_sha,
+        observed_head_sha=observed_head_sha,
+        state_revision=predecessor_state.state_revision,
+        reason=reason,
+    )
+    return IntegrationAttemptIdentity.create(
+        predecessor_state.parent_issue_number,
+        base_sha if base_sha is not None else predecessor_state.base_sha,
+        child_sources if child_sources is not None else predecessor_state.child_sources,
+        predecessor_invalidation_key=inv_key,
+    )
 
 
 def _state_binding_error(
