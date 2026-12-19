@@ -312,16 +312,20 @@ def _collect_claims(
 
 def _parse_issue_override(
     issue: IssueRecord | None, template: str | None
-) -> dict[str, object]:
+) -> tuple[dict[str, object], str | None]:
     if issue is None:
-        return {}
+        return {}, None
     try:
         if template is not None:
-            return dict(parse_subtask_issue_body(template, issue.title, issue.body))
-        return dict(parse_adopted_subtask_issue_body(issue.title, issue.body))
+            return dict(
+                parse_subtask_issue_body(template, issue.title, issue.body)
+            ), None
+        return dict(parse_adopted_subtask_issue_body(issue.title, issue.body)), None
     except ValueError:
         fp = parse_footprint_block(issue.body)
-        return dict(fp) if isinstance(fp, dict) else {}
+        return (
+            dict(fp) if isinstance(fp, dict) else {}
+        ), f"subtask_body_parse_failed:{issue.number}"
 
 
 def _as_text_tuple(value: object) -> tuple[str, ...]:
@@ -334,12 +338,13 @@ def _build_old_subtask(
     entry: dict[object, object],
     by_number: dict[int, IssueRecord],
     template: str | None,
-) -> SubTask:
+) -> tuple[SubTask, str | None]:
     issue_num = entry.get("issue_number")
     issue = by_number.get(issue_num) if isinstance(issue_num, int) else None
-    parsed = _parse_issue_override(issue, template)
+    parsed, parse_err = _parse_issue_override(issue, template)
+    error = None if "acceptance_criteria" in entry else parse_err
     contract = entry.get("shared_contract")
-    return SubTask(
+    subtask = SubTask(
         id=str(entry["id"]),
         description=str(entry.get("description") or parsed.get("description", "")),
         footprint=_as_text_tuple(entry.get("footprint") or parsed.get("footprint")),
@@ -355,6 +360,7 @@ def _build_old_subtask(
         writes_shared_contract=bool(entry.get("writes_shared_contract", False)),
         issue_number=issue_num if isinstance(issue_num, int) else None,
     )
+    return subtask, error
 
 
 def _reconstruct_old_plan(
@@ -370,7 +376,10 @@ def _reconstruct_old_plan(
     for entry in raw_plan["subtasks"]:
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
             return None, "invalid_before_parent_subtask"
-        subtasks.append(_build_old_subtask(entry, by_number, template))
+        subtask, error = _build_old_subtask(entry, by_number, template)
+        if error is not None:
+            return None, error
+        subtasks.append(subtask)
     parent_num = raw_plan.get("parent_issue_number")
     source = raw_plan.get("parent_issue_source")
     return (
@@ -387,16 +396,17 @@ def _reconstruct_old_plan(
 def _collect_pr_observations(
     forge: ReplanSnapshotForge, merged_prs: list[PrRecord], target_set: set[int]
 ) -> tuple[tuple[PrObservation, ...], tuple[PrObservation, ...], list[str]]:
+    del merged_prs
     open_obs: list[PrObservation] = []
     all_obs: list[PrObservation] = []
     conflicts: list[str] = []
-    for pr in forge.list_prs(state="open"):
+    for pr in forge.list_prs(state="open", include_files=True, paginate_files=True):
         obs, pr_conflicts = _to_pr_observation(pr, target_set)
         if obs is not None:
             open_obs.append(obs)
             all_obs.append(obs)
             conflicts.extend(pr_conflicts)
-    for pr in merged_prs:
+    for pr in forge.list_prs(state="merged", include_files=True, paginate_files=True):
         obs, pr_conflicts = _to_pr_observation(pr, target_set)
         if obs is not None:
             all_obs.append(obs)

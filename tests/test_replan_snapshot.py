@@ -147,7 +147,10 @@ class EvidenceFakeForge:
         assert number == self.parent.number
         return self.children
 
-    def list_prs(self, state: str = "open", **_: object) -> list[PrRecord]:
+    def list_prs(self, state: str = "open", **kwargs: object) -> list[PrRecord]:
+        recorded: list[tuple[str, dict[str, object]]] = getattr(self, "last_kwargs", [])
+        recorded.append((state, dict(kwargs)))
+        self.last_kwargs = recorded
         if state == "open":
             return self.open_prs
         if state == "merged":
@@ -176,19 +179,19 @@ class _FailingClaimReader:
 def test_impact_evidence_collects_open_pr_heads_claims_and_ignores_unrelated_prs() -> (
     None
 ):
-    from orchestune.replan.impact_models import ClaimObservation
-
     before_body = (
         "## 受入条件\n- [x] Excel import\n\n"
         "<!-- orchestune:decomposition-plan -->\n```yaml\n"
         "parent_issue_number: 693\n"
-        "subtasks:\n- id: old-a\n  description: excel parser\n  issue_number: 10\n```\n"
+        "subtasks:\n- id: old-a\n  description: excel parser\n"
+        "  acceptance_criteria: [parse xlsx]\n  issue_number: 10\n```\n"
     )
     after_body = (
         "## 受入条件\n- [x] Excel import\n- [ ] CSV import\n\n"
         "<!-- orchestune:decomposition-plan -->\n```yaml\n"
         "parent_issue_number: 693\n"
-        "subtasks:\n- id: old-a\n  description: excel parser\n  issue_number: 10\n```\n"
+        "subtasks:\n- id: old-a\n  description: excel parser\n"
+        "  acceptance_criteria: [parse xlsx]\n  issue_number: 10\n```\n"
     )
     child_10 = _issue(
         10, "## Footprint\n```yaml\nsubtask_id: old-a\nfootprint: [src/a.py]\n```\n"
@@ -222,6 +225,12 @@ def test_impact_evidence_collects_open_pr_heads_claims_and_ignores_unrelated_prs
         693,
         before_parent_body=before_body,
         claim_reader=_StaticClaimReader((claim_1,)),
+    )
+    assert ("open", {"include_files": True, "paginate_files": True}) in (
+        forge.last_kwargs
+    )
+    assert ("merged", {"include_files": True, "paginate_files": True}) in (
+        forge.last_kwargs
     )
     assert snap1.impact_evidence is not None
     assert snap1.impact_evidence.parent_before_requirements == ("- [x] Excel import",)
@@ -358,3 +367,35 @@ def test_empty_claim_reader_distinguishes_confirmed_empty_from_missing() -> None
     assert snap.impact_evidence is not None
     assert snap.impact_evidence.claims == ()
     assert snap.impact_evidence.prs == ()
+
+
+def test_unparseable_child_body_preserves_missing_old_plan_reason() -> None:
+    # Regression for PR #2593 P2: manifest omits acceptance_criteria and child body
+    # cannot be parsed without a matching template/adoption marker.
+    body = (
+        "## Acceptance Criteria\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n- id: old-a\n  issue_number: 10\n```\n"
+    )
+    forge = EvidenceFakeForge(
+        _issue(693, body),
+        [
+            _issue(
+                10,
+                "## Acceptance Criteria\n- [ ] keep this\n\n"
+                "## Footprint\n```yaml\nsubtask_id: old-a\n```\n",
+            )
+        ],
+        [],
+        [],
+    )
+    snap = collect_replan_snapshot(
+        forge, 693, before_parent_body=body, claim_reader=_StaticClaimReader(())
+    )
+    assert snap.old_plan is None
+    assert snap.impact_evidence is not None
+    assert (
+        snap.impact_evidence.old_plan_missing_reason == "subtask_body_parse_failed:10"
+    )
+    assert "subtask_body_parse_failed:10" in snap.conflicts
