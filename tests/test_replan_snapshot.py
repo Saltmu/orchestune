@@ -917,3 +917,35 @@ def test_closed_unmerged_pr_reaches_impact_evidence() -> None:
     )
     assert report.items[0].classification is ImpactClassification.NEEDS_REVIEW
     assert report.items[0].reason_code == "pr_changed_files_outside_footprint"
+
+
+def test_closed_pr_with_100_files_is_incomplete_observation() -> None:
+    # Regression for PR #2595 Round 4 P2: forge paginates files only for
+    # open PRs, so a closed PR returning 100 paths may be truncated.
+    body = (
+        "## Acceptance Criteria\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n- id: a\n  footprint: [src/a.py]\n"
+        "  acceptance_criteria: [r]\n  issue_number: 10\n```\n"
+    )
+    child = _issue(10, "## Footprint\n```yaml\nsubtask_id: a\n```\n")
+    forge = EvidenceFakeForge(_issue(693, body), [child], [], [])
+    forge.closed_prs = [  # type: ignore[attr-defined]
+        PrRecord(
+            99,
+            "task/issue-10-a",
+            tuple(f"src/f{i}.py" for i in range(100)),
+            state="CLOSED",
+            closes_issue_numbers=(10,),
+        )
+    ]
+    snap = collect_replan_snapshot(
+        forge,
+        693,
+        before_parent_body=body,
+        claim_reader=_StaticClaimReader(()),
+    )
+    assert snap.impact_evidence is not None
+    assert snap.impact_evidence.prs is not None
+    assert snap.impact_evidence.prs[0].complete is False

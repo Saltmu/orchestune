@@ -287,8 +287,10 @@ def _to_pr_observation(
     head_sha = pr.head_sha.strip() or None
     if is_open and head_sha is None:
         conflicts.append(f"open PR #{pr.number} is missing head_sha")
+    # Forge paginates changed files only for open PRs; a non-open PR
+    # returning 100 paths may be truncated at the first page.
     maybe_truncated_merged = (
-        pr.state.lower() == "merged" and len(pr.changed_files) >= 100
+        pr.state.lower() in {"merged", "closed"} and len(pr.changed_files) >= 100
     )
     complete = (
         not pr.is_files_truncated
