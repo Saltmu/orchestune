@@ -6,6 +6,7 @@ from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from typing import Protocol
 
+from orchestune.dag.contracts import is_contract_writer
 from orchestune.dag.models import SubTask
 from orchestune.replan.impact_models import (
     ClaimObservation,
@@ -205,15 +206,17 @@ def _writer_change_seeds(
     seed_ids: set[str] = set()
     for task_id in set(old_tasks) | set(new_tasks):
         old, new = old_tasks.get(task_id), new_tasks.get(task_id)
+        old_writer = old is not None and is_contract_writer(old)
+        new_writer = new is not None and is_contract_writer(new)
         is_writer_changed = (
             (
                 old is not None
                 and new is not None
                 and task_id in changed_ids
-                and (old.writes_shared_contract or new.writes_shared_contract)
+                and (old_writer or new_writer)
             )
-            or (old is not None and new is None and old.writes_shared_contract)
-            or (new is not None and old is None and new.writes_shared_contract)
+            or (old is not None and new is None and old_writer)
+            or (new is not None and old is None and new_writer)
         )
         if is_writer_changed:
             seed_ids.add(task_id)

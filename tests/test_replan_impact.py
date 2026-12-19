@@ -528,3 +528,42 @@ def test_removed_task_checks_closed_pr_completeness_and_footprint() -> None:
     assert by_id["incomp"].reason_code == "incomplete_pr_observation"
     assert by_id["drift"].classification is ImpactClassification.NEEDS_REVIEW
     assert by_id["drift"].reason_code == "pr_changed_files_outside_footprint"
+
+
+def test_inferred_contract_writer_propagates_to_consumer() -> None:
+    # Regression for PR #2591 Round 3 P2: writes_shared_contract omitted (False, explicit=False)
+    # with footprint src/registry.py must still be treated as a contract writer via
+    # orchestune.dag.contracts.is_contract_writer.
+    old_writer = _task(
+        "writer",
+        footprint=("src/registry.py",),
+        shared_contract="api",
+        writes_shared_contract=False,
+    )
+    new_writer = _task(
+        "writer",
+        footprint=("src/registry.py",),
+        shared_contract="api",
+        writes_shared_contract=False,
+        description="registry v2",
+    )
+    consumer = _task("consumer", depends_on=("writer",), shared_contract="api")
+    evidence = ImpactEvidence(
+        old_subtasks=(
+            OldSubtaskObservation("writer", 1, "OPEN", ("status:queued",)),
+            OldSubtaskObservation("consumer", 2, "CLOSED", ("status:done",)),
+        ),
+        old_id_to_issue_number=(("writer", 1), ("consumer", 2)),
+        prs=(),
+        claims=(),
+    )
+    report = build_impact_report(
+        _plan(new_writer, consumer),
+        _StubSnapshot(evidence),
+        old_plan=_plan(old_writer, consumer),
+    )
+    by_id = {item.new_id: item for item in report.items}
+    assert by_id["writer"].classification is ImpactClassification.MODIFY
+    assert by_id["consumer"].classification is ImpactClassification.KEEP
+    assert "writer" in by_id["consumer"].propagated_from_ids
+    assert "tests/test_consumer.py" in by_id["consumer"].revalidate_targets
