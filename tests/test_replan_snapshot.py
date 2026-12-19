@@ -160,6 +160,8 @@ class EvidenceFakeForge:
             return self.open_prs
         if state == "merged":
             return self.merged_prs
+        if state == "closed":
+            return getattr(self, "closed_prs", [])
         raise AssertionError(f"unexpected PR state: {state}")
 
 
@@ -825,3 +827,93 @@ def test_reconstructed_old_subtask_rejects_non_bool_writes_shared_contract() -> 
         == "invalid_writes_shared_contract:bad-flag"
     )
     assert "invalid_writes_shared_contract:bad-flag" in snap.conflicts
+
+
+def test_reconstructed_overview_placeholder_normalizes_to_empty() -> None:
+    # Regression for PR #2595 Round 3 P2: rendered empty overview
+    # placeholder must not invent an overview change.
+    body = (
+        "## Acceptance Criteria\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n- id: a\n  overview: 特になし\n"
+        "  acceptance_criteria: [r]\n  issue_number: 10\n```\n"
+    )
+    child = _issue(10, "## Footprint\n```yaml\nsubtask_id: a\n```\n")
+    snap = collect_replan_snapshot(
+        EvidenceFakeForge(_issue(693, body), [child], [], []),
+        693,
+        before_parent_body=body,
+        claim_reader=_StaticClaimReader(()),
+    )
+    assert snap.old_plan is not None
+    assert snap.old_plan.subtasks[0].overview == ""
+
+
+def test_reconstructed_depends_on_mismatch_fails_closed() -> None:
+    # Regression for PR #2595 Round 3 P2: manifest vs child-body
+    # depends_on disagreement must not be silently hidden.
+    body = (
+        "## Acceptance Criteria\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n"
+        "- id: a\n  acceptance_criteria: [r]\n  issue_number: 10\n"
+        "- id: b\n  depends_on: [a]\n  acceptance_criteria: [r]\n"
+        "  issue_number: 11\n```\n"
+    )
+    child_a = _issue(10, "## Footprint\n```yaml\nsubtask_id: a\n```\n")
+    child_b = _issue(11, "## Footprint\n```yaml\nsubtask_id: b\ndepends_on: [c]\n```\n")
+    snap = collect_replan_snapshot(
+        EvidenceFakeForge(_issue(693, body), [child_a, child_b], [], []),
+        693,
+        before_parent_body=body,
+        claim_reader=_StaticClaimReader(()),
+    )
+    assert snap.old_plan is None
+    assert snap.impact_evidence is not None
+    assert snap.impact_evidence.old_plan_missing_reason is not None
+    assert "depends_on" in snap.impact_evidence.old_plan_missing_reason
+
+
+def test_closed_unmerged_pr_reaches_impact_evidence() -> None:
+    # Regression for PR #2595 Round 3 P2: closed unmerged PRs must be
+    # collected so completeness/footprint checks apply to them.
+    body = (
+        "## Acceptance Criteria\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n- id: a\n  footprint: [src/a.py]\n"
+        "  acceptance_criteria: [r]\n  issue_number: 10\n```\n"
+    )
+    child = _issue(10, "## Footprint\n```yaml\nsubtask_id: a\n```\n")
+    forge = EvidenceFakeForge(_issue(693, body), [child], [], [])
+    forge.closed_prs = [  # type: ignore[attr-defined]
+        PrRecord(
+            99,
+            "task/issue-10-a",
+            ("src/elsewhere.py",),
+            state="CLOSED",
+            closes_issue_numbers=(10,),
+        )
+    ]
+    snap = collect_replan_snapshot(
+        forge,
+        693,
+        before_parent_body=body,
+        claim_reader=_StaticClaimReader(()),
+    )
+    assert snap.impact_evidence is not None
+    assert [pr.pr_number for pr in snap.impact_evidence.prs or ()] == [99]
+    report = build_impact_report(
+        ReplanPlan(
+            title="remove-a",
+            parent_issue_number=693,
+            parent_issue_source="adopted",
+            subtasks=(),
+        ),
+        snap,
+        old_plan=snap.old_plan,
+    )
+    assert report.items[0].classification is ImpactClassification.NEEDS_REVIEW
+    assert report.items[0].reason_code == "pr_changed_files_outside_footprint"

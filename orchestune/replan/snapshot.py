@@ -358,6 +358,21 @@ def _parse_old_writes_shared_contract(
     return False, False, f"invalid_writes_shared_contract:{entry['id']}"
 
 
+def _reconcile_old_entry(
+    entry: dict[object, object], parsed: dict[str, object]
+) -> tuple[str, str | None]:
+    error = None
+    if "depends_on" in entry and "depends_on" in parsed:
+        if set(_as_text_tuple(entry.get("depends_on"))) != set(
+            _as_text_tuple(parsed.get("depends_on"))
+        ):
+            error = f"depends_on_mismatch:{entry['id']}"
+    overview = str(entry.get("overview") or parsed.get("overview", ""))
+    if overview.strip() == "特になし":
+        overview = ""
+    return overview, error
+
+
 def _build_old_subtask(
     entry: dict[object, object],
     by_number: dict[int, IssueRecord],
@@ -374,6 +389,8 @@ def _build_old_subtask(
         error = parse_err
     writes_sc, writes_sc_explicit, wsc_err = _parse_old_writes_shared_contract(entry)
     error = wsc_err or error
+    overview, reconcile_err = _reconcile_old_entry(entry, parsed)
+    error = error or reconcile_err
     contract = entry.get("shared_contract")
     exec_profile = (
         entry.get("execution_profile")
@@ -389,7 +406,7 @@ def _build_old_subtask(
         risk=bool(entry.get("risk", False)),
         risk_reasons=_as_text_tuple(entry.get("risk_reasons")),
         priority=str(entry.get("priority", "medium")),
-        overview=str(entry.get("overview") or parsed.get("overview", "")),
+        overview=overview,
         acceptance_criteria=_as_text_tuple(
             entry.get("acceptance_criteria") or parsed.get("acceptance_criteria")
         ),
@@ -451,11 +468,17 @@ def _collect_pr_observations(
             open_obs.append(obs)
             all_obs.append(obs)
             conflicts.extend(pr_conflicts)
-    for pr in forge.list_prs(state="merged", include_files=True, paginate_files=True):
-        obs, pr_conflicts = _to_pr_observation(pr, target_set)
-        if obs is not None:
-            all_obs.append(obs)
-            conflicts.extend(pr_conflicts)
+    seen = {obs.pr_number for obs in all_obs}
+    for state in ("merged", "closed"):
+        prs = forge.list_prs(state=state, include_files=True, paginate_files=True)
+        for pr in prs:
+            if pr.number in seen:
+                continue
+            obs, pr_conflicts = _to_pr_observation(pr, target_set)
+            if obs is not None:
+                seen.add(pr.number)
+                all_obs.append(obs)
+                conflicts.extend(pr_conflicts)
     return tuple(open_obs), tuple(all_obs), conflicts
 
 
