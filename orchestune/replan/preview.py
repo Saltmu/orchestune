@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from orchestune import STATUS_LABEL_PREFIX, StatusLabel
 from orchestune.dag.models import SubTask
@@ -425,6 +425,31 @@ def _impact_decisions(
     return tuple(decisions)
 
 
+def _plan_without_verified_generation_writebacks(
+    new_plan: ReplanPlan,
+    generations: tuple[PlanGeneration, ...],
+    children: tuple[IssueRecord, ...],
+) -> ReplanPlan:
+    """Ignore issue_number writebacks that match a unique new-generation marker."""
+
+    gen_by_id = {gen.subtask_id: gen for gen in generations}
+    adjusted: list[SubTask] = []
+    changed = False
+    for subtask in new_plan.subtasks:
+        if subtask.issue_number is not None:
+            matches = [
+                issue
+                for issue in children
+                if gen_by_id[subtask.id].matches_body(issue.body)
+            ]
+            if len(matches) == 1 and matches[0].number == subtask.issue_number:
+                adjusted.append(replace(subtask, issue_number=None))
+                changed = True
+                continue
+        adjusted.append(subtask)
+    return replace(new_plan, subtasks=tuple(adjusted)) if changed else new_plan
+
+
 def build_replan_preview(
     new_plan: ReplanPlan, snapshot: ReplanSnapshot
 ) -> ReplanPreview:
@@ -433,8 +458,15 @@ def build_replan_preview(
     revision = compute_plan_revision(new_plan)
     generations = _generations(new_plan, revision)
     if snapshot.impact_evidence is not None:
-        report = build_impact_report(new_plan, snapshot, old_plan=snapshot.old_plan)
-        decisions = _impact_decisions(new_plan, snapshot, revision, generations, report)
+        analysis_plan = _plan_without_verified_generation_writebacks(
+            new_plan, generations, snapshot.child_issues
+        )
+        report = build_impact_report(
+            analysis_plan, snapshot, old_plan=snapshot.old_plan
+        )
+        decisions = _impact_decisions(
+            analysis_plan, snapshot, revision, generations, report
+        )
         return ReplanPreview(
             revision,
             generations,

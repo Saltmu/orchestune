@@ -744,3 +744,47 @@ def test_verify_replan_recovery_rejects_omitted_new_subtask() -> None:
             preserved_subtask_ids={"keep-a"},
             child_issues=(_issue(10),),
         )
+
+
+def test_impact_preview_reuses_verified_generation_writeback_and_rejects_unmarked_substitution() -> (
+    None
+):
+    from dataclasses import replace as dc_replace
+
+    from orchestune.replan.models import PlanGeneration
+
+    old_plan = ReplanPlan(
+        "old", 693, "adopted", (_subtask("mod-a", description="old", issue_number=10),)
+    )
+    new_plan = ReplanPlan(
+        "new", 693, "adopted", (_subtask("mod-a", description="new"),)
+    )
+    revision = compute_plan_revision(new_plan)
+    gen_marker = PlanGeneration(revision, "mod-a").marker
+    written_back = ReplanPlan(
+        "new",
+        693,
+        "adopted",
+        (_subtask("mod-a", description="new", issue_number=20),),
+    )
+
+    old_issue = _issue(10, labels=("status:queued",))
+    replacement = _issue(20, labels=("status:queued",), body=gen_marker)
+    snap = _impact_snapshot(old_plan=old_plan, old_issues=(old_issue,))
+    snap_with_child = dc_replace(snap, child_issues=(old_issue, replacement))
+
+    preview = build_replan_preview(written_back, snap_with_child)
+    assert [(d.action, d.subject, d.issue_number) for d in preview.decisions] == [
+        ("reuse", "mod-a", 20),
+        ("retire", "mod-a", 10),
+    ]
+
+    # Unrelated Issue substitution without the matching generation marker stays manual-review.
+    unmarked = ReplanPlan(
+        "new",
+        693,
+        "adopted",
+        (_subtask("mod-a", description="new", issue_number=99),),
+    )
+    unmarked_preview = build_replan_preview(unmarked, snap_with_child)
+    assert [d.action for d in unmarked_preview.decisions] == ["manual-review"]
