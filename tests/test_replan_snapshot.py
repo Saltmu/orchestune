@@ -531,3 +531,67 @@ def test_diverged_before_manifest_reports_conflict_and_scopes_to_before_plan() -
     assert snap.impact_evidence is not None
     assert snap.impact_evidence.old_id_to_issue_number == (("old-a", 10),)
     assert [pr.pr_number for pr in snap.open_prs] == [50]
+
+
+def test_merged_pr_with_100_files_is_marked_incomplete() -> None:
+    # Regression for PR #2593 Round 4 P2: forge only paginates open PRs,
+    # so merged PRs with >= 100 files must not be marked complete.
+    body = (
+        "## Acceptance Criteria\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n- id: old-a\n  acceptance_criteria: [r]\n  issue_number: 10\n```\n"
+    )
+    child_10 = _issue(10, "## Footprint\n```yaml\nsubtask_id: old-a\n```\n")
+    big_merged = PrRecord(
+        105,
+        "task/issue-10-big",
+        tuple(f"f{i}.py" for i in range(100)),
+        closes_issue_numbers=(10,),
+        state="MERGED",
+        merge_commit_oid="oid-big",
+        is_files_truncated=False,
+    )
+    snap = collect_replan_snapshot(
+        EvidenceFakeForge(_issue(693, body), [child_10], [], [big_merged]),
+        693,
+        before_parent_body=body,
+        claim_reader=_StaticClaimReader(()),
+    )
+    assert snap.impact_evidence is not None
+    assert snap.impact_evidence.prs is not None
+    assert snap.impact_evidence.prs[0].complete is False
+    assert "PR #105 observation is incomplete" in snap.conflicts
+
+
+def test_reconstructed_old_subtask_preserves_all_semantic_fields() -> None:
+    # Regression for PR #2593 Round 4 P2: overview, proposed_changes,
+    # verification_plan, and execution_profile must be preserved.
+    body = (
+        "## Acceptance Criteria\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n"
+        "- id: old-a\n"
+        "  description: desc\n"
+        "  overview: ov\n"
+        "  acceptance_criteria: [ac1]\n"
+        "  proposed_changes: [ch1]\n"
+        "  verification_plan: [vp1]\n"
+        "  execution_profile: fast\n"
+        "  issue_number: 10\n"
+        "```\n"
+    )
+    child_10 = _issue(10, "## Footprint\n```yaml\nsubtask_id: old-a\n```\n")
+    snap = collect_replan_snapshot(
+        EvidenceFakeForge(_issue(693, body), [child_10], [], []),
+        693,
+        before_parent_body=body,
+        claim_reader=_StaticClaimReader(()),
+    )
+    assert snap.old_plan is not None
+    task = snap.old_plan.subtasks[0]
+    assert task.overview == "ov"
+    assert task.proposed_changes == ("ch1",)
+    assert task.verification_plan == ("vp1",)
+    assert task.execution_profile == "fast"

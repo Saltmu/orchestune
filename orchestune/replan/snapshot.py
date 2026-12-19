@@ -287,7 +287,14 @@ def _to_pr_observation(
     head_sha = pr.head_sha.strip() or None
     if is_open and head_sha is None:
         conflicts.append(f"open PR #{pr.number} is missing head_sha")
-    complete = not pr.is_files_truncated and pr.closing_references_known
+    maybe_truncated_merged = (
+        pr.state.lower() == "merged" and len(pr.changed_files) >= 100
+    )
+    complete = (
+        not pr.is_files_truncated
+        and pr.closing_references_known
+        and not maybe_truncated_merged
+    )
     if not complete:
         conflicts.append(f"PR #{pr.number} observation is incomplete")
     obs = PrObservation(
@@ -355,6 +362,11 @@ def _build_old_subtask(
     else:
         error = parse_err
     contract = entry.get("shared_contract")
+    exec_profile = (
+        entry.get("execution_profile")
+        if "execution_profile" in entry
+        else parsed.get("execution_profile")
+    )
     subtask = SubTask(
         id=str(entry["id"]),
         description=str(entry.get("description") or parsed.get("description", "")),
@@ -364,12 +376,20 @@ def _build_old_subtask(
         risk=bool(entry.get("risk", False)),
         risk_reasons=_as_text_tuple(entry.get("risk_reasons")),
         priority=str(entry.get("priority", "medium")),
+        overview=str(entry.get("overview") or parsed.get("overview", "")),
         acceptance_criteria=_as_text_tuple(
             entry.get("acceptance_criteria") or parsed.get("acceptance_criteria")
+        ),
+        proposed_changes=_as_text_tuple(
+            entry.get("proposed_changes") or parsed.get("proposed_changes")
+        ),
+        verification_plan=_as_text_tuple(
+            entry.get("verification_plan") or parsed.get("verification_plan")
         ),
         shared_contract=str(contract) if contract is not None else None,
         writes_shared_contract=bool(entry.get("writes_shared_contract", False)),
         issue_number=issue_num if isinstance(issue_num, int) else None,
+        execution_profile=str(exec_profile) if exec_profile is not None else None,
     )
     return subtask, error
 
@@ -495,6 +515,22 @@ def _resolve_evidence_scope(
     return scope_cands, scope_numbers, conflicts
 
 
+def _extract_both_requirements(
+    before_parent_body: str, parent_body: str
+) -> tuple[tuple[str, ...], tuple[str, ...], list[str]]:
+    before_reqs, before_ok = _extract_parent_requirements(before_parent_body)
+    after_reqs, after_ok = _extract_parent_requirements(parent_body)
+    conflicts = [
+        name
+        for name, ok in (
+            ("before_parent_requirements_heading_missing", before_ok),
+            ("after_parent_requirements_heading_missing", after_ok),
+        )
+        if not ok
+    ]
+    return before_reqs, after_reqs, conflicts
+
+
 def _collect_impact_evidence(
     forge: ReplanSnapshotForge,
     parent: IssueRecord,
@@ -512,16 +548,9 @@ def _collect_impact_evidence(
     tuple[ClaimObservation, ...],
     list[str],
 ]:
-    before_reqs, before_ok = _extract_parent_requirements(before_parent_body)
-    after_reqs, after_ok = _extract_parent_requirements(parent.body)
-    conflicts = [
-        name
-        for name, ok in (
-            ("before_parent_requirements_heading_missing", before_ok),
-            ("after_parent_requirements_heading_missing", after_ok),
-        )
-        if not ok
-    ]
+    before_reqs, after_reqs, conflicts = _extract_both_requirements(
+        before_parent_body, parent.body
+    )
     scope_cands, scope_numbers, scope_conflicts = _resolve_evidence_scope(
         before_parent_body, candidates, target_numbers
     )
