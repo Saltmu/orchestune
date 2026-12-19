@@ -399,3 +399,66 @@ def test_unparseable_child_body_preserves_missing_old_plan_reason() -> None:
         snap.impact_evidence.old_plan_missing_reason == "subtask_body_parse_failed:10"
     )
     assert "subtask_body_parse_failed:10" in snap.conflicts
+
+
+def test_missing_old_child_marks_old_plan_incomplete() -> None:
+    # Regression for PR #2593 Round 2 P2: manifest omits acceptance_criteria and
+    # child #10 cannot be fetched.
+    body = (
+        "## Acceptance Criteria\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n- id: old-a\n  issue_number: 10\n```\n"
+    )
+    snap = collect_replan_snapshot(
+        EvidenceFakeForge(_issue(693, body), [], [], []),
+        693,
+        before_parent_body=body,
+        claim_reader=_StaticClaimReader(()),
+    )
+    assert snap.old_plan is None
+    assert snap.impact_evidence is not None
+    assert snap.impact_evidence.old_plan_missing_reason == "missing_old_issue:10"
+    assert "missing_old_issue:10" in snap.conflicts
+
+
+def test_additional_merged_pr_changes_state_fingerprint() -> None:
+    # Regression for PR #2593 Round 2 P2: second merged PR for the same closed
+    # old Issue must invalidate state_fingerprint even though merged_closing is unchanged.
+    body = (
+        "## Acceptance Criteria\n- [ ] req\n\n"
+        "<!-- orchestune:decomposition-plan -->\n```yaml\n"
+        "parent_issue_number: 693\n"
+        "subtasks:\n- id: old-a\n  acceptance_criteria: [r]\n  issue_number: 10\n```\n"
+    )
+    child_10 = _issue(10, "## Footprint\n```yaml\nsubtask_id: old-a\n```\n")
+    pr1 = PrRecord(
+        101,
+        "task/issue-10-a",
+        ("a.py",),
+        closes_issue_numbers=(10,),
+        state="MERGED",
+        merge_commit_oid="oid-1",
+    )
+    pr2 = PrRecord(
+        102,
+        "task/issue-10-b",
+        ("b.py",),
+        closes_issue_numbers=(10,),
+        state="MERGED",
+        merge_commit_oid="oid-2",
+    )
+    snap1 = collect_replan_snapshot(
+        EvidenceFakeForge(_issue(693, body), [child_10], [], [pr1]),
+        693,
+        before_parent_body=body,
+        claim_reader=_StaticClaimReader(()),
+    )
+    snap2 = collect_replan_snapshot(
+        EvidenceFakeForge(_issue(693, body), [child_10], [], [pr1, pr2]),
+        693,
+        before_parent_body=body,
+        claim_reader=_StaticClaimReader(()),
+    )
+    assert snap1.merged_closing_issue_numbers == snap2.merged_closing_issue_numbers
+    assert snap1.state_fingerprint() != snap2.state_fingerprint()

@@ -215,6 +215,12 @@ class ReplanSnapshot:
             ],
             "merged_closing": self.merged_closing_issue_numbers,
             "open_prs": [pr.to_dict() for pr in self.open_prs],
+            "evidence_prs": (
+                [pr.to_dict() for pr in self.impact_evidence.prs]
+                if self.impact_evidence is not None
+                and self.impact_evidence.prs is not None
+                else []
+            ),
             "active_claims": [claim.to_dict() for claim in self.active_claims],
             "conflicts": self.conflicts,
             "retirement_comments": self.retirement_comments,
@@ -342,7 +348,12 @@ def _build_old_subtask(
     issue_num = entry.get("issue_number")
     issue = by_number.get(issue_num) if isinstance(issue_num, int) else None
     parsed, parse_err = _parse_issue_override(issue, template)
-    error = None if "acceptance_criteria" in entry else parse_err
+    if "acceptance_criteria" in entry:
+        error: str | None = None
+    elif issue is None and isinstance(issue_num, int):
+        error = f"missing_old_issue:{issue_num}"
+    else:
+        error = parse_err
     contract = entry.get("shared_contract")
     subtask = SubTask(
         id=str(entry["id"]),
