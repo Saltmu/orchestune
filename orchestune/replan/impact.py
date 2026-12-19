@@ -86,11 +86,14 @@ def _index_tasks(
 def _index_id_mapping(
     evidence: ImpactEvidence, blockers: set[str]
 ) -> tuple[dict[str, int], set[str]]:
-    by_id: dict[str, list[int]] = defaultdict(list)
-    by_issue: dict[int, list[str]] = defaultdict(list)
+    by_id: dict[str, set[int]] = defaultdict(set)
+    by_issue: dict[int, set[str]] = defaultdict(set)
     for subtask_id, issue_number in evidence.old_id_to_issue_number:
-        by_id[subtask_id].append(issue_number)
-        by_issue[issue_number].append(subtask_id)
+        by_id[subtask_id].add(issue_number)
+        by_issue[issue_number].add(subtask_id)
+    for obs in evidence.old_subtasks:
+        by_id[obs.subtask_id].add(obs.issue_number)
+        by_issue[obs.issue_number].add(obs.subtask_id)
 
     contradictory: set[str] = set()
     resolved: dict[str, int] = {}
@@ -99,7 +102,7 @@ def _index_id_mapping(
             blockers.add(f"contradictory_mapping:id:{subtask_id}")
             contradictory.add(subtask_id)
         else:
-            resolved[subtask_id] = numbers[0]
+            resolved[subtask_id] = next(iter(numbers))
     for issue_number, ids in by_issue.items():
         if len(ids) > 1:
             blockers.add(f"contradictory_mapping:issue:{issue_number}")
@@ -233,16 +236,7 @@ def _compute_propagation(
     for src, dst in union_edges:
         downstream[src].add(dst)
 
-    propagated_from: dict[str, set[str]] = defaultdict(set)
-    for seed in sorted(seed_ids):
-        visited, queue = {seed}, deque([seed])
-        while queue:
-            current = queue.popleft()
-            for nxt in sorted(downstream.get(current, ())):
-                propagated_from[nxt].add(seed)
-                if nxt not in visited:
-                    visited.add(nxt)
-                    queue.append(nxt)
+    contract_consumers: set[str] = set()
     if changed_contracts:
         for task_id in (set(old_tasks) | set(new_tasks)) - seed_ids:
             old, new = old_tasks.get(task_id), new_tasks.get(task_id)
@@ -255,7 +249,21 @@ def _compute_propagation(
                 if c
             }
             if contracts & changed_contracts:
-                propagated_from[task_id].update(seed_ids)
+                contract_consumers.add(task_id)
+
+    propagated_from: dict[str, set[str]] = defaultdict(set)
+    for seed in sorted(seed_ids):
+        visited = {seed} | contract_consumers
+        for consumer in contract_consumers:
+            propagated_from[consumer].add(seed)
+        queue = deque(sorted(visited))
+        while queue:
+            current = queue.popleft()
+            for nxt in sorted(downstream.get(current, ())):
+                propagated_from[nxt].add(seed)
+                if nxt not in visited:
+                    visited.add(nxt)
+                    queue.append(nxt)
     return propagated_from
 
 

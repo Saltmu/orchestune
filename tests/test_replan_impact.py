@@ -399,3 +399,70 @@ def test_duplicate_ids_and_contradictory_mapping_block() -> None:
     assert "duplicate_subtask_id:new:dup" in report.blocking_reasons
     assert "contradictory_mapping:id:dup" in report.blocking_reasons
     assert "observation_error:rate_limited" in report.blocking_reasons
+
+
+def test_mapping_mismatch_against_old_subtasks_blocks_and_protects() -> None:
+    # Regression for PR #2591 P2: old_id_to_issue_number says a->10,
+    # old_subtasks observes a->20 with a merged PR on #20.
+    report = build_impact_report(
+        _plan(),
+        _StubSnapshot(
+            ImpactEvidence(
+                old_subtasks=(
+                    OldSubtaskObservation("a", 20, "OPEN", ("status:queued",)),
+                ),
+                old_id_to_issue_number=(("a", 10),),
+                prs=(
+                    PrObservation(
+                        pr_number=99,
+                        state="merged",
+                        linked_issue_numbers=(20,),
+                        complete=True,
+                    ),
+                ),
+                claims=(),
+            )
+        ),
+        old_plan=_plan(_task("a")),
+    )
+    assert report.applicable is False
+    assert "contradictory_mapping:id:a" in report.blocking_reasons
+    assert report.items[0].classification is ImpactClassification.NEEDS_REVIEW
+
+
+def test_contract_matched_consumer_without_edge_propagates_to_its_dependents() -> None:
+    # Regression for PR #2591 P2: writer a (contract c) changes;
+    # consumer b also uses contract c with NO edge a->b;
+    # task d depends on b -> both b and d must be revalidated.
+    old_a = _task("a", shared_contract="c", writes_shared_contract=True)
+    new_a = _task(
+        "a",
+        shared_contract="c",
+        writes_shared_contract=True,
+        description="contract v2",
+    )
+    b = _task("b", shared_contract="c")
+    d = _task("d", depends_on=("b",))
+
+    evidence = ImpactEvidence(
+        old_subtasks=(
+            OldSubtaskObservation("a", 1, "OPEN", ("status:queued",)),
+            OldSubtaskObservation("b", 2, "CLOSED", ("status:done",)),
+            OldSubtaskObservation("d", 3, "CLOSED", ("status:done",)),
+        ),
+        old_id_to_issue_number=(("a", 1), ("b", 2), ("d", 3)),
+        prs=(),
+        claims=(),
+    )
+    report = build_impact_report(
+        _plan(new_a, b, d),
+        _StubSnapshot(evidence),
+        old_plan=_plan(old_a, b, d),
+    )
+    by_id = {item.new_id: item for item in report.items}
+    assert by_id["b"].classification is ImpactClassification.KEEP
+    assert "a" in by_id["b"].propagated_from_ids
+    assert "tests/test_b.py" in by_id["b"].revalidate_targets
+    assert by_id["d"].classification is ImpactClassification.KEEP
+    assert "a" in by_id["d"].propagated_from_ids
+    assert "tests/test_d.py" in by_id["d"].revalidate_targets
