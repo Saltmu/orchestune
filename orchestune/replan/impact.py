@@ -510,6 +510,30 @@ def _existing_keep_item(
     )
 
 
+def _identity_change_item(
+    task_id: str,
+    old_num: int | None,
+    new_task: SubTask,
+    prs: tuple[int, ...],
+    req_diff: RequirementDiff,
+    reval: tuple[str, ...],
+) -> ImpactItem | None:
+    if new_task.issue_number is None or new_task.issue_number == old_num:
+        return None
+    return _pair_item(
+        task_id,
+        old_num,
+        ImpactClassification.NEEDS_REVIEW,
+        "adopted_issue_identity_changed",
+        "Proposed subtask points at a different Issue than the old "
+        f"subtask (old={old_num}, new={new_task.issue_number}); "
+        "identity change requires review",
+        prs,
+        req_diff,
+        reval=reval,
+    )
+
+
 def _classify_existing(
     task_id: str,
     old_task: SubTask,
@@ -545,19 +569,9 @@ def _classify_existing(
             req_diff,
             reval=reval,
         )
-    if new_task.issue_number is not None and new_task.issue_number != old_num:
-        return _pair_item(
-            task_id,
-            old_num,
-            review,
-            "adopted_issue_identity_changed",
-            "Proposed subtask points at a different Issue than the old "
-            f"subtask (old={old_num}, new={new_task.issue_number}); "
-            "identity change requires review",
-            prs,
-            req_diff,
-            reval=reval,
-        )
+    identity = _identity_change_item(task_id, old_num, new_task, prs, req_diff, reval)
+    if identity is not None:
+        return identity
     if changes:
         return _classify_changed_existing(
             task_id, old_num, prs, req_diff, changes, prop, reval, ctx
