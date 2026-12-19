@@ -295,6 +295,49 @@ def _impact_old_decision(
     )
 
 
+def _completed_retirement_recovery_decision(
+    item: ImpactItem,
+    snapshot: ReplanSnapshot,
+    revision: PlanRevision,
+    gen_by_id: dict[str, PlanGeneration],
+    old_by_number: dict[int, IssueRecord],
+    candidate_by_id: dict[str, int],
+) -> list[PreviewDecision] | None:
+    if item.reason_code not in {
+        "protected_work_would_be_discarded",
+        "protected_work_would_be_modified",
+    }:
+        return None
+    old_num = item.old_issue_number
+    if old_num is None and item.old_id is not None:
+        old_num = candidate_by_id.get(item.old_id)
+    if old_num is None or _active_work_protection_reason(snapshot, old_num) is not None:
+        return None
+    issue = old_by_number.get(old_num)
+    if issue is None or issue.state.upper() == "OPEN":
+        return None
+    labels = {label for label in issue.labels if label.startswith(STATUS_LABEL_PREFIX)}
+    if labels != {StatusLabel.NOT_NEEDED}:
+        return None
+    subject = item.old_id or item.new_id or "unknown"
+    closed = _closed_retirement_decision(
+        issue,
+        StatusLabel.NOT_NEEDED,
+        subject,
+        revision,
+        snapshot.comments_for(old_num),
+    )
+    if closed.action != "no-op":
+        return None
+    out: list[PreviewDecision] = []
+    if item.new_id is not None and item.new_id in gen_by_id:
+        out.append(
+            _new_generation_decision(gen_by_id[item.new_id], snapshot.child_issues)
+        )
+    out.append(closed)
+    return out
+
+
 def _decisions_for_item(
     item: ImpactItem,
     ctx: tuple[
@@ -340,6 +383,11 @@ def _decisions_for_item(
                 item, snapshot, old_by_number, candidate_by_id, revision
             )
         ]
+    recovered = _completed_retirement_recovery_decision(
+        item, snapshot, revision, gen_by_id, old_by_number, candidate_by_id
+    )
+    if recovered is not None:
+        return recovered
     subject = item.new_id or item.old_id or "unknown"
     return [
         PreviewDecision(

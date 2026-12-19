@@ -676,3 +676,71 @@ def test_verify_replan_recovery_rejects_mismatched_or_missing_preserved_issue() 
             preserved_subtask_ids={"keep-a"},
             child_issues=(_issue(22, body=add_marker),),
         )
+
+
+def test_impact_preview_recognizes_completed_matching_retirement_as_no_op() -> None:
+    from orchestune.replan.impact_models import ClaimObservation
+
+    old_plan = ReplanPlan("old", 693, "adopted", (_subtask("drop-a", issue_number=10),))
+    new_plan = ReplanPlan("new", 693, "adopted", (_subtask("add-b"),))
+    revision = compute_plan_revision(new_plan)
+    marker = f"<!-- orchestune:replan-retirement plan_revision={revision} -->"
+    retired = _issue(10, labels=("status:not-needed",), state="CLOSED", body=marker)
+
+    snap = _impact_snapshot(old_plan=old_plan, old_issues=(retired,))
+    preview = build_replan_preview(new_plan, snap)
+    assert [(d.action, d.subject, d.issue_number) for d in preview.decisions] == [
+        ("create", "add-b", None),
+        ("no-op", "drop-a", 10),
+    ]
+
+    # Active claim still blocks recovery no-op.
+    claimed_snap = _impact_snapshot(
+        old_plan=old_plan,
+        old_issues=(retired,),
+        claims=(ClaimObservation(10, "local", "claim-1", "agent-1", "implement", 1),),
+    )
+    claimed_preview = build_replan_preview(new_plan, claimed_snap)
+    assert any(
+        d.action == "manual-review" and d.subject == "drop-a"
+        for d in claimed_preview.decisions
+    )
+
+
+def test_verify_replan_recovery_rejects_omitted_new_subtask() -> None:
+    import pytest
+
+    from orchestune.replan.audit import (
+        build_replan_recovery_record,
+        verify_replan_recovery,
+    )
+
+    old_plan = ReplanPlan("old", 693, "adopted", (_subtask("keep-a", issue_number=10),))
+    new_plan = ReplanPlan(
+        "new",
+        693,
+        "adopted",
+        (_subtask("keep-a", issue_number=10), _subtask("add-b")),
+    )
+    snap = _impact_snapshot(
+        old_plan=old_plan,
+        old_issues=(_issue(10, labels=("status:queued",)),),
+    )
+    preview = build_replan_preview(new_plan, snap)
+    assert preview.impact_report is not None
+
+    incomplete = build_replan_recovery_record(
+        old_plan_fingerprint="fp-old-1",
+        new_plan_revision=preview.plan_revision,
+        resolved={"keep-a": 10},
+        impact_report=preview.impact_report,
+    )
+    with pytest.raises(ValueError, match="new_id"):
+        verify_replan_recovery(
+            incomplete,
+            expected_old_plan_fingerprint="fp-old-1",
+            expected_new_plan_revision=preview.plan_revision,
+            current_manifest={"keep-a": 10},
+            preserved_subtask_ids={"keep-a"},
+            child_issues=(_issue(10),),
+        )

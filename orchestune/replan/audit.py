@@ -466,6 +466,13 @@ def verify_replan_recovery(
         raise ValueError(
             "recovery resolved_issue_numbers do not match current manifest"
         )
+    expected_new_ids = {
+        item.new_id for item in record.impact_report.items if item.new_id is not None
+    }
+    if set(recorded_map) != expected_new_ids:
+        raise ValueError(
+            "recovery resolved_issue_numbers do not cover impact report new_id values"
+        )
     keep_by_id = {
         item.new_id: item.old_issue_number
         for item in record.impact_report.items
