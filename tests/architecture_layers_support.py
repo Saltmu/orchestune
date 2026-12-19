@@ -350,6 +350,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "provisioning.retry",
             "provisioning.subtasks",
             "replan.audit",
+            "replan.impact",
             "replan.operations",
             "replan.plan",
             "replan.preview",
