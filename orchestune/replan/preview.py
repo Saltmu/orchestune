@@ -7,8 +7,15 @@ import json
 from dataclasses import dataclass
 
 from orchestune import STATUS_LABEL_PREFIX, StatusLabel
+from orchestune.dag.models import SubTask
 from orchestune.models import IssueRecord
 from orchestune.replan.audit import retirement_marker
+from orchestune.replan.impact import build_impact_report
+from orchestune.replan.impact_models import (
+    ImpactClassification,
+    ImpactItem,
+    ImpactReport,
+)
 from orchestune.replan.models import PlanGeneration, PlanRevision, ReplanPlan
 from orchestune.replan.plan import compute_plan_revision
 from orchestune.replan.snapshot import ReplanSnapshot
@@ -30,15 +37,45 @@ class ReplanPreview:
     generations: tuple[PlanGeneration, ...]
     decisions: tuple[PreviewDecision, ...]
     preview_token: str
+    impact_report: ImpactReport | None = None
 
 
 def compute_preview_token(
-    plan_revision: PlanRevision | str, snapshot: ReplanSnapshot
+    plan_revision: PlanRevision | str,
+    snapshot: ReplanSnapshot,
+    *,
+    impact_report: ImpactReport | None = None,
+    decisions: tuple[PreviewDecision, ...] | None = None,
 ) -> str:
     """Hash every observed input so changed GitHub state invalidates confirmation."""
 
     revision = PlanRevision(str(plan_revision))
-    payload = {"plan_revision": str(revision), "snapshot": snapshot.state_fingerprint()}
+    if impact_report is None and decisions is None:
+        payload: dict[str, object] = {
+            "plan_revision": str(revision),
+            "snapshot": snapshot.state_fingerprint(),
+        }
+    else:
+        payload = {
+            "mode": "impact",
+            "contract_version": (
+                impact_report.schema_version if impact_report is not None else None
+            ),
+            "plan_revision": str(revision),
+            "snapshot": snapshot.state_fingerprint(),
+            "impact_report": (
+                impact_report.to_dict() if impact_report is not None else None
+            ),
+            "decisions": [
+                {
+                    "action": item.action,
+                    "subject": item.subject,
+                    "reason": item.reason,
+                    "issue_number": item.issue_number,
+                }
+                for item in (decisions or ())
+            ],
+        }
     encoded = json.dumps(
         payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
@@ -139,6 +176,31 @@ def _is_recoverable_retirement(
     )
 
 
+def _active_work_protection_reason(
+    snapshot: ReplanSnapshot, issue_number: int
+) -> str | None:
+    if issue_number in snapshot.merged_closing_issue_numbers:
+        return "a merged PR closes the old Issue"
+    ev = snapshot.impact_evidence
+    ev_prs = ev.prs if ev is not None and ev.prs is not None else ()
+    if any(
+        pr.state.lower() == "merged" and issue_number in pr.linked_issue_numbers
+        for pr in ev_prs
+    ):
+        return "a merged PR references the old Issue"
+    ev_claims = ev.claims if ev is not None and ev.claims is not None else ()
+    if any(c.issue_number == issue_number for c in snapshot.active_claims) or any(
+        c.issue_number == issue_number for c in ev_claims
+    ):
+        return "an active claim protects the old Issue"
+    if any(
+        pr.state.lower() == "open" and issue_number in pr.linked_issue_numbers
+        for pr in (*snapshot.open_prs, *ev_prs)
+    ):
+        return "an open PR protects the old Issue"
+    return None
+
+
 def _old_generation_decision(
     snapshot: ReplanSnapshot,
     issue: IssueRecord | None,
@@ -155,13 +217,9 @@ def _old_generation_decision(
         )
     labels = {label for label in issue.labels if label.startswith(STATUS_LABEL_PREFIX)}
     comments = snapshot.comments_for(issue_number)
-    if issue_number in snapshot.merged_closing_issue_numbers:
-        return PreviewDecision(
-            "manual-review",
-            subtask_id,
-            "a merged PR closes the old Issue",
-            issue_number,
-        )
+    protection = _active_work_protection_reason(snapshot, issue_number)
+    if protection is not None:
+        return PreviewDecision("manual-review", subtask_id, protection, issue_number)
     if _is_recoverable_retirement(snapshot, issue, issue_number, revision, labels):
         return PreviewDecision(
             "retire",
@@ -184,19 +242,166 @@ def _old_generation_decision(
     return _open_retirement_decision(issue, status, subtask_id)
 
 
+def _keep_decision(
+    item: ImpactItem,
+    new_task: SubTask | None,
+    item_by_new_id: dict[str, ImpactItem],
+    old_by_number: dict[int, IssueRecord],
+) -> PreviewDecision:
+    subject = item.new_id or item.old_id or "unknown"
+    if item.old_issue_number is None:
+        return PreviewDecision(
+            "conflict", subject, "preserved subtask is missing its old Issue number"
+        )
+    if item.old_issue_number not in old_by_number:
+        return PreviewDecision(
+            "conflict",
+            subject,
+            "preserved subtask old Issue is absent from the parent children",
+            item.old_issue_number,
+        )
+    for dep_id in new_task.depends_on if new_task is not None else ():
+        dep_item = item_by_new_id.get(dep_id)
+        if dep_item is None or dep_item.classification is not ImpactClassification.KEEP:
+            return PreviewDecision(
+                "manual-review",
+                subject,
+                f"preserved subtask depends on '{dep_id}' whose Issue target may "
+                "change and requires link review",
+                item.old_issue_number,
+            )
+    return PreviewDecision(
+        "preserve", subject, item.reason_message, item.old_issue_number
+    )
+
+
+def _impact_old_decision(
+    item: ImpactItem,
+    snapshot: ReplanSnapshot,
+    old_by_number: dict[int, IssueRecord],
+    candidate_by_id: dict[str, int],
+    revision: PlanRevision,
+) -> PreviewDecision:
+    subject = item.old_id or item.new_id or "unknown"
+    old_num = item.old_issue_number
+    if old_num is None and item.old_id is not None:
+        old_num = candidate_by_id.get(item.old_id)
+    if old_num is None:
+        return PreviewDecision(
+            "conflict", subject, "old subtask is missing its Issue number"
+        )
+    return _old_generation_decision(
+        snapshot, old_by_number.get(old_num), subject, old_num, revision
+    )
+
+
+def _decisions_for_item(
+    item: ImpactItem,
+    ctx: tuple[
+        ReplanSnapshot,
+        PlanRevision,
+        dict[str, PlanGeneration],
+        dict[str, SubTask],
+        dict[int, IssueRecord],
+        dict[str, int],
+        dict[str, ImpactItem],
+    ],
+) -> list[PreviewDecision]:
+    (
+        snapshot,
+        revision,
+        gen_by_id,
+        new_task_by_id,
+        old_by_number,
+        candidate_by_id,
+        item_by_new_id,
+    ) = ctx
+    cls = item.classification
+    if cls is ImpactClassification.KEEP:
+        task = new_task_by_id.get(item.new_id) if item.new_id is not None else None
+        return [_keep_decision(item, task, item_by_new_id, old_by_number)]
+    if cls is ImpactClassification.ADD and item.new_id is not None:
+        return [_new_generation_decision(gen_by_id[item.new_id], snapshot.child_issues)]
+    if cls is ImpactClassification.MODIFY:
+        out: list[PreviewDecision] = []
+        if item.new_id is not None:
+            out.append(
+                _new_generation_decision(gen_by_id[item.new_id], snapshot.child_issues)
+            )
+        out.append(
+            _impact_old_decision(
+                item, snapshot, old_by_number, candidate_by_id, revision
+            )
+        )
+        return out
+    if cls is ImpactClassification.RETIRE_CANDIDATE:
+        return [
+            _impact_old_decision(
+                item, snapshot, old_by_number, candidate_by_id, revision
+            )
+        ]
+    subject = item.new_id or item.old_id or "unknown"
+    return [
+        PreviewDecision(
+            "manual-review", subject, item.reason_message, item.old_issue_number
+        )
+    ]
+
+
+def _impact_decisions(
+    new_plan: ReplanPlan,
+    snapshot: ReplanSnapshot,
+    revision: PlanRevision,
+    generations: tuple[PlanGeneration, ...],
+    report: ImpactReport,
+) -> tuple[PreviewDecision, ...]:
+    ctx = (
+        snapshot,
+        revision,
+        {gen.subtask_id: gen for gen in generations},
+        {task.id: task for task in new_plan.subtasks},
+        {issue.number: issue for issue in snapshot.old_issues},
+        {c.subtask_id: c.issue_number for c in snapshot.retirement_candidates},
+        {item.new_id: item for item in report.items if item.new_id is not None},
+    )
+    decisions: list[PreviewDecision] = []
+    for item in report.items:
+        decisions.extend(_decisions_for_item(item, ctx))
+    decisions.extend(
+        PreviewDecision("conflict", "snapshot", reason) for reason in snapshot.conflicts
+    )
+    decisions.extend(
+        PreviewDecision("conflict", "impact", reason)
+        for reason in report.blocking_reasons
+    )
+    return tuple(decisions)
+
+
 def build_replan_preview(
     new_plan: ReplanPlan, snapshot: ReplanSnapshot
 ) -> ReplanPreview:
-    """Classify only generation creation/reuse and old-generation retirement."""
+    """Classify generation creation/reuse, preservation, and old-generation retirement."""
 
     revision = compute_plan_revision(new_plan)
     generations = _generations(new_plan, revision)
+    if snapshot.impact_evidence is not None:
+        report = build_impact_report(new_plan, snapshot, old_plan=snapshot.old_plan)
+        decisions = _impact_decisions(new_plan, snapshot, revision, generations, report)
+        return ReplanPreview(
+            revision,
+            generations,
+            decisions,
+            compute_preview_token(
+                revision, snapshot, impact_report=report, decisions=decisions
+            ),
+            impact_report=report,
+        )
     old_by_number = {issue.number: issue for issue in snapshot.old_issues}
-    decisions = [
+    legacy_decisions = [
         _new_generation_decision(generation, snapshot.child_issues)
         for generation in generations
     ]
-    decisions.extend(
+    legacy_decisions.extend(
         _old_generation_decision(
             snapshot,
             old_by_number.get(candidate.issue_number),
@@ -206,13 +411,13 @@ def build_replan_preview(
         )
         for candidate in snapshot.retirement_candidates
     )
-    decisions.extend(
+    legacy_decisions.extend(
         PreviewDecision("conflict", "snapshot", reason) for reason in snapshot.conflicts
     )
     return ReplanPreview(
         revision,
         generations,
-        tuple(decisions),
+        tuple(legacy_decisions),
         compute_preview_token(revision, snapshot),
     )
 
