@@ -698,7 +698,9 @@ def test_recorded_old_issue_number_requires_observation_evidence() -> None:
     from dataclasses import replace
 
     old_task = replace(_task("a"), issue_number=10, issue_source="adopted")
-    evidence = ImpactEvidence(old_subtasks=(), old_id_to_issue_number=(), prs=(), claims=())
+    evidence = ImpactEvidence(
+        old_subtasks=(), old_id_to_issue_number=(), prs=(), claims=()
+    )
 
     removed = build_impact_report(
         _plan(), _StubSnapshot(evidence), old_plan=_plan(old_task)
