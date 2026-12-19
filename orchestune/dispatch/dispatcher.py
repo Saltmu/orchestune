@@ -370,6 +370,8 @@ _INTEGRATOR_MUTATION_KEYS = (
     "failed_tasks",
     "newly_included",
     "escalated_issues",
+    "recovered_merged_children",
+    "merged_recovery_changed",
 )
 
 _NON_MUTATING_INTEGRATOR_STATUSES = frozenset(

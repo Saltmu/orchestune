@@ -133,6 +133,8 @@ class AttemptView:
     state_error: str | None
     escalation_reason: str | None
     needs_attention: bool
+    head_sha: str | None = None
+    attempt_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -477,12 +479,15 @@ def _view(attempt: OpenAttempt) -> AttemptView:
     state = attempt.state
     phase = None if state is None else state.phase.value
     reason = None if state is None else state.escalation_reason
+    attempt_id = None if state is None else state.attempt_id
     return AttemptView(
         attempt.pr_number,
         phase,
         attempt.state_error,
         reason,
         _needs_attention(attempt),
+        head_sha=attempt.head_sha or None,
+        attempt_id=attempt_id,
     )
 
 
@@ -616,10 +621,25 @@ def _blocked_action(
     )
 
 
+def _format_review_action_description(view: AttemptView) -> str:
+    details: list[str] = []
+    if view.attempt_id:
+        details.append(f"attempt={view.attempt_id[:12]}")
+    if view.head_sha:
+        details.append(f"sha={view.head_sha[:12]}")
+    if view.state_error:
+        details.append(f"停止理由={view.state_error}")
+    elif view.escalation_reason:
+        details.append(f"停止理由={view.escalation_reason}")
+    if not details:
+        return f"PR #{view.pr_number} のレビュー状態を確認してください。"
+    return f"PR #{view.pr_number}（{', '.join(details)}）のレビュー状態と証跡を確認してください。"
+
+
 def _review_actions(attempts: AttemptRollup) -> tuple[GuidanceAction, ...]:
     return tuple(
         GuidanceAction(
-            description=f"PR #{view.pr_number} のレビュー状態を確認してください。",
+            description=_format_review_action_description(view),
             argv=("orchestune", "review", "status", "--pr", str(view.pr_number)),
         )
         for view in attempts.views

@@ -936,12 +936,12 @@ class SemanticReviewCycleRunner:
             )
         if decision.requires_review_trigger:
             self._effects.post_trigger(ctx, nxt)
+        if nxt != ctx.state:
+            nxt = self._effects.save(ctx, nxt)
         if nxt.phase == _P.INVALIDATED:
             self._lease.revalidate(ctx)
             self._claims.delete_fix_branches(self._root, nxt.attempt_id)
             self._effects.cleanup_fix_worktree(nxt.operation_id, nxt.provider_handle)
-        if nxt != ctx.state:
-            nxt = self._effects.save(ctx, nxt)
         if decision.requires_fix_dispatch:
             nxt = self._effects.dispatch_fix(ctx, nxt)
         if nxt.phase == _P.SKIPPED_BY_HUMAN and ctx.state.phase != nxt.phase:

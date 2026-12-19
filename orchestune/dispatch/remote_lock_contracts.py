@@ -105,6 +105,67 @@ def _parse_lock_timestamp(raw: Any, field_name: str) -> datetime:
     return parsed.astimezone(UTC)
 
 
+_EXECUTION_IDENTITY_KEYS = frozenset(
+    {
+        "node_id",
+        "boot_id",
+        "pid_namespace",
+        "pid",
+        "process_start_id",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionIdentity:
+    """Optional host/process identity for fail-closed dead-holder detection."""
+
+    node_id: str | None = None
+    boot_id: str | None = None
+    pid_namespace: str | None = None
+    pid: int | None = None
+    process_start_id: str | None = None
+
+    def __post_init__(self) -> None:
+        for field_name in ("node_id", "boot_id", "pid_namespace", "process_start_id"):
+            value = getattr(self, field_name)
+            if value is not None:
+                _require_text(value, f"execution_identity.{field_name}")
+        if self.pid is not None:
+            _require_min_int(self.pid, minimum=1, field_name="execution_identity.pid")
+
+    def to_json_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable dict containing only populated fields."""
+        payload: dict[str, Any] = {}
+        for field_name in (
+            "node_id",
+            "boot_id",
+            "pid_namespace",
+            "pid",
+            "process_start_id",
+        ):
+            value = getattr(self, field_name)
+            if value is not None:
+                payload[field_name] = value
+        return payload
+
+    @classmethod
+    def from_json_dict(cls, data: Any) -> ExecutionIdentity:
+        """Parse and strictly validate an `ExecutionIdentity` mapping."""
+        if not isinstance(data, dict):
+            raise ValueError("execution_identity must be an object")
+        unknown = set(data.keys()) - _EXECUTION_IDENTITY_KEYS
+        if unknown:
+            raise ValueError(f"unknown execution_identity keys: {sorted(unknown)}")
+        return cls(
+            node_id=data.get("node_id"),
+            boot_id=data.get("boot_id"),
+            pid_namespace=data.get("pid_namespace"),
+            pid=data.get("pid"),
+            process_start_id=data.get("process_start_id"),
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class DispatchLockRecord:
     """Validated Dispatcher remote lock payload stored as `dispatch-lock.json`."""
@@ -119,6 +180,7 @@ class DispatchLockRecord:
     expires_at: str
     ttl_seconds: int
     scope: str = "parent"
+    execution_identity: ExecutionIdentity | None = None
 
     def __post_init__(self) -> None:
         self._validate_identity_and_scope()
@@ -184,6 +246,8 @@ class DispatchLockRecord:
         }
         if self.scope != "parent":
             payload["scope"] = self.scope
+        if self.execution_identity is not None:
+            payload["execution_identity"] = self.execution_identity.to_json_dict()
         return payload
 
     def to_canonical_json(self) -> str:
@@ -204,6 +268,12 @@ class DispatchLockRecord:
         missing = _REQUIRED_RECORD_KEYS - data.keys()
         if missing:
             raise ValueError(f"missing required dispatch lock keys: {sorted(missing)}")
+        raw_identity = data.get("execution_identity")
+        execution_identity = (
+            ExecutionIdentity.from_json_dict(raw_identity)
+            if raw_identity is not None
+            else None
+        )
         return cls(
             schema_version=data["schema_version"],
             lock_id=data["lock_id"],
@@ -215,6 +285,7 @@ class DispatchLockRecord:
             expires_at=data["expires_at"],
             ttl_seconds=data["ttl_seconds"],
             scope=data.get("scope", "parent"),
+            execution_identity=execution_identity,
         )
 
     def is_expired(self, *, now: datetime | None = None) -> bool:
@@ -266,6 +337,7 @@ class DispatchLockRecord:
             expires_at=expires_iso,
             ttl_seconds=next_ttl,
             scope=self.scope,
+            execution_identity=self.execution_identity,
         )
 
 
