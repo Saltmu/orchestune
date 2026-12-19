@@ -466,3 +466,65 @@ def test_contract_matched_consumer_without_edge_propagates_to_its_dependents() -
     assert by_id["d"].classification is ImpactClassification.KEEP
     assert "a" in by_id["d"].propagated_from_ids
     assert "tests/test_d.py" in by_id["d"].revalidate_targets
+
+
+def test_missing_issue_observation_forces_needs_review_for_modify_and_retire() -> None:
+    # Regression for PR #2591 Round 2 P2: id_to_issue has mapping, prs=(), claims=(),
+    # but old_subtasks omits the Issue observation.
+    evidence = ImpactEvidence(
+        old_subtasks=(),
+        old_id_to_issue_number=(("mod", 10), ("rem", 11)),
+        prs=(),
+        claims=(),
+    )
+    report = build_impact_report(
+        _plan(_task("mod", description="changed")),
+        _StubSnapshot(evidence),
+        old_plan=_plan(_task("mod"), _task("rem")),
+    )
+    by_id = {item.old_id: item for item in report.items}
+    assert report.applicable is False
+    assert by_id["mod"].classification is ImpactClassification.NEEDS_REVIEW
+    assert by_id["mod"].reason_code == "missing_observation_evidence"
+    assert by_id["rem"].classification is ImpactClassification.NEEDS_REVIEW
+    assert by_id["rem"].reason_code == "missing_observation_evidence"
+
+
+def test_removed_task_checks_closed_pr_completeness_and_footprint() -> None:
+    # Regression for PR #2591 Round 2 P2: closed, unmerged PR on removed task
+    # must still undergo completeness and footprint checks.
+    evidence = ImpactEvidence(
+        old_subtasks=(
+            OldSubtaskObservation("incomp", 40, "OPEN", ("status:queued",)),
+            OldSubtaskObservation("drift", 41, "OPEN", ("status:queued",)),
+        ),
+        old_id_to_issue_number=(("incomp", 40), ("drift", 41)),
+        prs=(
+            PrObservation(
+                pr_number=70,
+                state="closed",
+                linked_issue_numbers=(40,),
+                changed_files=("src/incomp.py",),
+                complete=False,
+            ),
+            PrObservation(
+                pr_number=71,
+                state="closed",
+                linked_issue_numbers=(41,),
+                changed_files=("src/drift.py", "src/extra.py"),
+                complete=True,
+            ),
+        ),
+        claims=(),
+    )
+    report = build_impact_report(
+        _plan(),
+        _StubSnapshot(evidence),
+        old_plan=_plan(_task("incomp"), _task("drift")),
+    )
+    by_id = {item.old_id: item for item in report.items}
+    assert report.applicable is False
+    assert by_id["incomp"].classification is ImpactClassification.NEEDS_REVIEW
+    assert by_id["incomp"].reason_code == "incomplete_pr_observation"
+    assert by_id["drift"].classification is ImpactClassification.NEEDS_REVIEW
+    assert by_id["drift"].reason_code == "pr_changed_files_outside_footprint"

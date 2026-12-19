@@ -431,7 +431,9 @@ def _classify_existing(
             ctx.prs_by_issue,
             ctx.claims_by_issue,
         )
-        if ctx.evidence_missing:
+        if ctx.evidence_missing or (
+            old_num is not None and ctx.old_obs_by_id.get(task_id) is None
+        ):
             return ImpactItem(
                 task_id,
                 task_id,
@@ -439,7 +441,7 @@ def _classify_existing(
                 None,
                 ImpactClassification.NEEDS_REVIEW,
                 "missing_observation_evidence",
-                "PR or claim evidence is missing for modification check",
+                "Issue, PR, or claim evidence is missing for modification check",
                 evidence_prs,
                 req_diff,
                 revalidate_targets=reval,
@@ -506,9 +508,22 @@ def _classify_subtask(task_id: str, ctx: _AnalysisContext) -> ImpactItem:
         )
     )
     if new_task is None:
+        old_obs = ctx.old_obs_by_id.get(task_id)
+        pr_issue = _pr_review_reason(old_num, old_task, ctx.prs_by_issue)
+        if pr_issue is not None:
+            return ImpactItem(
+                task_id,
+                None,
+                old_num,
+                None,
+                ImpactClassification.NEEDS_REVIEW,
+                pr_issue[0],
+                pr_issue[1],
+                prs,
+            )
         protected = _is_protected(
             old_num,
-            ctx.old_obs_by_id.get(task_id),
+            old_obs,
             ctx.prs_by_issue,
             ctx.claims_by_issue,
         )
@@ -516,7 +531,7 @@ def _classify_subtask(task_id: str, ctx: _AnalysisContext) -> ImpactItem:
             task_id,
             old_num,
             prs,
-            missing=ctx.evidence_missing,
+            missing=ctx.evidence_missing or (old_num is not None and old_obs is None),
             protected=protected,
             contradictory=task_id in ctx.contradictory_ids,
         )
