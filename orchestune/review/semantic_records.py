@@ -80,6 +80,20 @@ IN_FLIGHT_OPERATION_STATUSES = frozenset(
     }
 )
 
+CONFIRMED_TERMINAL_OPERATION_STATUSES = frozenset(
+    {
+        SemanticOperationStatus.COMPLETED,
+        SemanticOperationStatus.FAILED,
+    }
+)
+
+
+def is_operation_confirmed_settled(status: object) -> bool:
+    """Return True only for explicitly confirmed terminal operation statuses."""
+    return isinstance(status, SemanticOperationStatus) and (
+        status in CONFIRMED_TERMINAL_OPERATION_STATUSES
+    )
+
 
 _STATE_MARKER = "orchestune:semantic-review-state:v1"
 

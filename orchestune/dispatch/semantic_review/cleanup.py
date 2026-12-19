@@ -24,6 +24,7 @@ from orchestune.integrator.attempt_cleanup import (
     RemoteRefPorts,
 )
 from orchestune.review.semantic_gate import SemanticReviewStateV1
+from orchestune.review.semantic_records import is_operation_confirmed_settled
 
 #: Poll answer for a finished job whose output branch can no longer be fetched.
 _ARTIFACT_GONE = "artifact_pending"
@@ -50,7 +51,7 @@ def _settler(
             raise
         except Exception:  # noqa: BLE001 - boundary: an unknown poll result is not settled
             return False
-        if result.status not in UNSETTLED_OPERATION_STATUSES:
+        if is_operation_confirmed_settled(result.status):
             return True
         # A trusted terminal result marker with its output branch already gone
         # (the runner deletes fix branches when it saves INVALIDATED) polls as
