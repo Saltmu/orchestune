@@ -567,3 +567,56 @@ def test_inferred_contract_writer_propagates_to_consumer() -> None:
     assert by_id["consumer"].classification is ImpactClassification.KEEP
     assert "writer" in by_id["consumer"].propagated_from_ids
     assert "tests/test_consumer.py" in by_id["consumer"].revalidate_targets
+
+
+def test_effective_contract_writer_switch_is_detected_and_propagated() -> None:
+    # Regression for PR #2591 Round 4 P2: writes_shared_contract stays False,
+    # but writes_shared_contract_explicit flips True -> False so is_contract_writer
+    # flips False -> True.
+    old_task = SubTask(
+        id="switch",
+        description="registry",
+        footprint=("src/registry.py",),
+        symbols=(),
+        depends_on=(),
+        risk=False,
+        risk_reasons=(),
+        verification_plan=("tests/test_switch.py",),
+        shared_contract="api",
+        writes_shared_contract=False,
+        writes_shared_contract_explicit=True,
+    )
+    new_task = SubTask(
+        id="switch",
+        description="registry",
+        footprint=("src/registry.py",),
+        symbols=(),
+        depends_on=(),
+        risk=False,
+        risk_reasons=(),
+        verification_plan=("tests/test_switch.py",),
+        shared_contract="api",
+        writes_shared_contract=False,
+        writes_shared_contract_explicit=False,
+    )
+    consumer = _task("consumer", depends_on=("switch",), shared_contract="api")
+    evidence = ImpactEvidence(
+        old_subtasks=(
+            OldSubtaskObservation("switch", 1, "OPEN", ("status:queued",)),
+            OldSubtaskObservation("consumer", 2, "CLOSED", ("status:done",)),
+        ),
+        old_id_to_issue_number=(("switch", 1), ("consumer", 2)),
+        prs=(),
+        claims=(),
+    )
+    report = build_impact_report(
+        _plan(new_task, consumer),
+        _StubSnapshot(evidence),
+        old_plan=_plan(old_task, consumer),
+    )
+    by_id = {item.new_id: item for item in report.items}
+    assert by_id["switch"].classification is ImpactClassification.MODIFY
+    assert "is_contract_writer" in by_id["switch"].reason_message
+    assert by_id["consumer"].classification is ImpactClassification.KEEP
+    assert "switch" in by_id["consumer"].propagated_from_ids
+    assert "tests/test_consumer.py" in by_id["consumer"].revalidate_targets

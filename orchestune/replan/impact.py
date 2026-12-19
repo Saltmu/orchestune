@@ -177,6 +177,11 @@ def _changed_fields(old: SubTask, new: SubTask) -> list[tuple[str, str, str]]:
             old.writes_shared_contract,
             new.writes_shared_contract,
         ),
+        (
+            "is_contract_writer",
+            is_contract_writer(old),
+            is_contract_writer(new),
+        ),
         ("execution_profile", old.execution_profile, new.execution_profile),
     ]
     return [(n, repr(b), repr(a)) for n, b, a in checks if b != a]
