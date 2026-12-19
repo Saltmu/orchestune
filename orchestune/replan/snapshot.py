@@ -711,7 +711,6 @@ def collect_replan_snapshot(
         forge, candidates, children, fetch_detached=before_parent_body is not None
     )
     merged = forge.list_prs(state="merged")
-    old_numbers = {item.issue_number for item in candidates}
     ev, old_plan, open_prs, claims, ev_conflicts = _optional_evidence(
         forge,
         parent,
@@ -733,7 +732,7 @@ def collect_replan_snapshot(
         candidates,
         old_issues,
         children,
-        _merged_closing_numbers(merged, old_numbers),
+        _merged_closing_numbers(merged, {c.issue_number for c in candidates}),
         all_conflicts,
         ret_comments,
         parent_comments,
