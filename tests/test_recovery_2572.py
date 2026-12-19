@@ -191,14 +191,13 @@ def test_evaluate_holder_liveness_matrix(
 def test_acquire_takeover_dead_holder_cas_and_old_owner_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from orchestune.dispatch import remote_lock
+
     repo_a, repo_b = _init_bare_and_two_clones(tmp_path)
     ident = _identity()
+    monkeypatch.setattr(remote_lock, "collect_execution_identity", lambda: ident)
     monkeypatch.setattr(
-        "orchestune.dispatch.remote_lock.collect_execution_identity", lambda: ident
-    )
-    monkeypatch.setattr(
-        "orchestune.dispatch.remote_lock.read_process_start_id",
-        lambda _pid: ident.process_start_id,
+        remote_lock, "read_process_start_id", lambda _pid: ident.process_start_id
     )
     first = acquire_dispatch_lock(
         repo_a,
@@ -211,7 +210,7 @@ def test_acquire_takeover_dead_holder_cas_and_old_owner_rejected(
     assert first.record is not None and first.commit_sha is not None
 
     # Live holder blocks takeover before TTL expiry.
-    monkeypatch.setattr("os.kill", lambda _pid, _sig: None)
+    monkeypatch.setattr(remote_lock.os, "kill", lambda _pid, _sig: None)
     contend = acquire_dispatch_lock(
         repo_b,
         parent_issue_number=2572,
@@ -225,7 +224,7 @@ def test_acquire_takeover_dead_holder_cas_and_old_owner_rejected(
     def _dead(_pid: int, _sig: int) -> None:
         raise ProcessLookupError(_pid, "dead")
 
-    monkeypatch.setattr("os.kill", _dead)
+    monkeypatch.setattr(remote_lock.os, "kill", _dead)
     taken = acquire_dispatch_lock(
         repo_b,
         parent_issue_number=2572,
@@ -257,16 +256,16 @@ def test_acquire_takeover_dead_holder_cas_and_old_owner_rejected(
 def test_concurrent_dead_holder_takeover_single_winner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from orchestune.dispatch import remote_lock
+
     repo_a, repo_b = _init_bare_and_two_clones(tmp_path)
     ident = _identity()
-    monkeypatch.setattr(
-        "orchestune.dispatch.remote_lock.collect_execution_identity", lambda: ident
-    )
+    monkeypatch.setattr(remote_lock, "collect_execution_identity", lambda: ident)
 
     def _dead(_pid: int, _sig: int) -> None:
         raise ProcessLookupError(_pid, "dead")
 
-    monkeypatch.setattr("os.kill", _dead)
+    monkeypatch.setattr(remote_lock.os, "kill", _dead)
     first = acquire_dispatch_lock(
         repo_a,
         parent_issue_number=2572,
