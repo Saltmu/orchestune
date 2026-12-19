@@ -443,6 +443,36 @@ def parse_replan_recovery_block(body: str) -> ReplanRecoveryRecord | None:
     return ReplanRecoveryRecord.from_dict(payload)
 
 
+def _verify_recovery_child(
+    subtask_id: str,
+    issue_number: int,
+    expected_rev: PlanRevision,
+    preserved_subtask_ids: set[str] | frozenset[str],
+    keep_by_id: Mapping[str, int | None],
+    child_issues: Sequence[IssueRecord],
+    child_numbers: set[int],
+) -> None:
+    if subtask_id in preserved_subtask_ids:
+        if keep_by_id.get(subtask_id) != issue_number:
+            raise ValueError(
+                f"preserved subtask '{subtask_id}' Issue #{issue_number} "
+                "does not match KEEP item in impact report"
+            )
+        if issue_number not in child_numbers:
+            raise ValueError(
+                f"preserved subtask '{subtask_id}' Issue #{issue_number} "
+                "is absent from child_issues"
+            )
+        return
+    generation = PlanGeneration(expected_rev, subtask_id)
+    matches = [issue for issue in child_issues if generation.matches_body(issue.body)]
+    if len(matches) != 1 or matches[0].number != issue_number:
+        raise ValueError(
+            f"generation marker mismatch for subtask '{subtask_id}' "
+            f"(expected #{issue_number})"
+        )
+
+
 def verify_replan_recovery(
     record: ReplanRecoveryRecord,
     *,
@@ -480,27 +510,15 @@ def verify_replan_recovery(
     }
     child_numbers = {issue.number for issue in child_issues}
     for subtask_id, issue_number in sorted(recorded_map.items()):
-        if subtask_id in preserved_subtask_ids:
-            if keep_by_id.get(subtask_id) != issue_number:
-                raise ValueError(
-                    f"preserved subtask '{subtask_id}' Issue #{issue_number} "
-                    "does not match KEEP item in impact report"
-                )
-            if issue_number not in child_numbers:
-                raise ValueError(
-                    f"preserved subtask '{subtask_id}' Issue #{issue_number} "
-                    "is absent from child_issues"
-                )
-            continue
-        generation = PlanGeneration(expected_rev, subtask_id)
-        matches = [
-            issue for issue in child_issues if generation.matches_body(issue.body)
-        ]
-        if len(matches) != 1 or matches[0].number != issue_number:
-            raise ValueError(
-                f"generation marker mismatch for subtask '{subtask_id}' "
-                f"(expected #{issue_number})"
-            )
+        _verify_recovery_child(
+            subtask_id,
+            issue_number,
+            expected_rev,
+            preserved_subtask_ids,
+            keep_by_id,
+            child_issues,
+            child_numbers,
+        )
 
 
 __all__ = [

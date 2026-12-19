@@ -338,53 +338,49 @@ def _completed_retirement_recovery_decision(
     return out
 
 
-def _decisions_for_item(
-    item: ImpactItem,
-    ctx: tuple[
-        ReplanSnapshot,
-        PlanRevision,
-        dict[str, PlanGeneration],
-        dict[str, SubTask],
-        dict[int, IssueRecord],
-        dict[str, int],
-        dict[str, ImpactItem],
-    ],
-) -> list[PreviewDecision]:
-    (
-        snapshot,
-        revision,
-        gen_by_id,
-        new_task_by_id,
-        old_by_number,
-        candidate_by_id,
-        item_by_new_id,
-    ) = ctx
+@dataclass(frozen=True)
+class _ImpactContext:
+    snapshot: ReplanSnapshot
+    revision: PlanRevision
+    gen_by_id: dict[str, PlanGeneration]
+    new_task_by_id: dict[str, SubTask]
+    old_by_number: dict[int, IssueRecord]
+    candidate_by_id: dict[str, int]
+    item_by_new_id: dict[str, ImpactItem]
+
+
+def _new_decision(item: ImpactItem, ctx: _ImpactContext) -> PreviewDecision:
+    assert item.new_id is not None
+    return _new_generation_decision(
+        ctx.gen_by_id[item.new_id], ctx.snapshot.child_issues
+    )
+
+
+def _old_decision(item: ImpactItem, ctx: _ImpactContext) -> PreviewDecision:
+    return _impact_old_decision(
+        item, ctx.snapshot, ctx.old_by_number, ctx.candidate_by_id, ctx.revision
+    )
+
+
+def _decisions_for_item(item: ImpactItem, ctx: _ImpactContext) -> list[PreviewDecision]:
     cls = item.classification
     if cls is ImpactClassification.KEEP:
-        task = new_task_by_id.get(item.new_id) if item.new_id is not None else None
-        return [_keep_decision(item, task, item_by_new_id, old_by_number)]
+        task = ctx.new_task_by_id.get(item.new_id) if item.new_id is not None else None
+        return [_keep_decision(item, task, ctx.item_by_new_id, ctx.old_by_number)]
     if cls is ImpactClassification.ADD and item.new_id is not None:
-        return [_new_generation_decision(gen_by_id[item.new_id], snapshot.child_issues)]
+        return [_new_decision(item, ctx)]
     if cls is ImpactClassification.MODIFY:
-        out: list[PreviewDecision] = []
-        if item.new_id is not None:
-            out.append(
-                _new_generation_decision(gen_by_id[item.new_id], snapshot.child_issues)
-            )
-        out.append(
-            _impact_old_decision(
-                item, snapshot, old_by_number, candidate_by_id, revision
-            )
-        )
-        return out
+        out = [_new_decision(item, ctx)] if item.new_id is not None else []
+        return [*out, _old_decision(item, ctx)]
     if cls is ImpactClassification.RETIRE_CANDIDATE:
-        return [
-            _impact_old_decision(
-                item, snapshot, old_by_number, candidate_by_id, revision
-            )
-        ]
+        return [_old_decision(item, ctx)]
     recovered = _completed_retirement_recovery_decision(
-        item, snapshot, revision, gen_by_id, old_by_number, candidate_by_id
+        item,
+        ctx.snapshot,
+        ctx.revision,
+        ctx.gen_by_id,
+        ctx.old_by_number,
+        ctx.candidate_by_id,
     )
     if recovered is not None:
         return recovered
@@ -403,14 +399,18 @@ def _impact_decisions(
     generations: tuple[PlanGeneration, ...],
     report: ImpactReport,
 ) -> tuple[PreviewDecision, ...]:
-    ctx = (
-        snapshot,
-        revision,
-        {gen.subtask_id: gen for gen in generations},
-        {task.id: task for task in new_plan.subtasks},
-        {issue.number: issue for issue in snapshot.old_issues},
-        {c.subtask_id: c.issue_number for c in snapshot.retirement_candidates},
-        {item.new_id: item for item in report.items if item.new_id is not None},
+    ctx = _ImpactContext(
+        snapshot=snapshot,
+        revision=revision,
+        gen_by_id={gen.subtask_id: gen for gen in generations},
+        new_task_by_id={task.id: task for task in new_plan.subtasks},
+        old_by_number={issue.number: issue for issue in snapshot.old_issues},
+        candidate_by_id={
+            c.subtask_id: c.issue_number for c in snapshot.retirement_candidates
+        },
+        item_by_new_id={
+            item.new_id: item for item in report.items if item.new_id is not None
+        },
     )
     decisions: list[PreviewDecision] = []
     for item in report.items:
