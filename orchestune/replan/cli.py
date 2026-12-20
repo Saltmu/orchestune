@@ -14,6 +14,7 @@ from orchestune.replan.apply import (
     _parent_number,
     apply_replan,
     observe_replan,
+    unrecovered_impact_issues,
 )
 from orchestune.replan.impact_models import (
     ImpactClassification,
@@ -176,8 +177,7 @@ def _print_preview(preview: ReplanPreview, parent_issue: int) -> None:
 def _is_unsafe(preview: ReplanPreview) -> bool:
     if any(item.action in {"manual-review", "conflict"} for item in preview.decisions):
         return True
-    report = getattr(preview, "impact_report", None)
-    return bool(report is not None and not report.applicable)
+    return bool(unrecovered_impact_issues(preview))
 
 
 def _refusal(args: argparse.Namespace, preview: ReplanPreview) -> int | None:

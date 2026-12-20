@@ -446,7 +446,7 @@ def _verified_switched_recovery(
         record = parse_replan_recovery_block(snapshot.parent_issue.body)
     except ValueError:
         return None
-    if record is None or not record.impact_report.applicable:
+    if record is None or not _recovery_report_safe(record.impact_report):
         return None
     preserved = {
         i.new_id
@@ -600,20 +600,54 @@ def _already_active_generation(
     ) == project_plan_manifest(_projected_plan_data(plan_path, decisions))
 
 
+_RECOVERABLE_RETIREMENT_CODES = frozenset(
+    {"protected_work_would_be_discarded", "protected_work_would_be_modified"}
+)
+
+
+def _recovery_report_safe(report: ImpactReport) -> bool:
+    if report.blocking_reasons:
+        return False
+    return all(
+        item.classification is not ImpactClassification.NEEDS_REVIEW
+        or item.reason_code in _RECOVERABLE_RETIREMENT_CODES
+        for item in report.items
+    )
+
+
+def unrecovered_impact_issues(preview: ReplanPreview) -> list[str]:
+    """Return blocking impact-report issues not reconciled as verified retirement no-ops."""
+
+    report = getattr(preview, "impact_report", None)
+    if report is None or report.applicable:
+        return []
+    issues = [f"impact: {reason}" for reason in report.blocking_reasons]
+    for item in report.items:
+        if item.classification is not ImpactClassification.NEEDS_REVIEW:
+            continue
+        subject = item.old_id or item.new_id or "unknown"
+        if item.reason_code in _RECOVERABLE_RETIREMENT_CODES and any(
+            d.action == "no-op"
+            and d.subject == subject
+            and (
+                item.old_issue_number is None or d.issue_number == item.old_issue_number
+            )
+            for d in preview.decisions
+        ):
+            continue
+        issues.append(
+            f"{item.new_id or item.old_id or 'unknown'}: {item.reason_message}"
+        )
+    return issues
+
+
 def _assert_safe(preview: ReplanPreview) -> None:
     unsafe = [
         f"{d.subject}: {d.reason}"
         for d in preview.decisions
         if d.action in {"manual-review", "conflict"}
     ]
-    report = preview.impact_report
-    if report is not None and not report.applicable:
-        unsafe.extend(f"impact: {reason}" for reason in report.blocking_reasons)
-        unsafe.extend(
-            f"{i.new_id or i.old_id or 'unknown'}: {i.reason_message}"
-            for i in report.items
-            if i.classification is ImpactClassification.NEEDS_REVIEW
-        )
+    unsafe.extend(unrecovered_impact_issues(preview))
     if unsafe:
         detail = "; ".join(dict.fromkeys(unsafe))
         raise ValueError(f"replan cannot be applied automatically: {detail}")

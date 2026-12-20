@@ -637,9 +637,13 @@ def test_impact_apply_aborts_on_mid_flight_drift(
     )
 
 
-def test_impact_retry_idempotency_and_audit_only_recovery(tmp_path: Path) -> None:
+def test_impact_retry_idempotency_and_audit_only_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from typing import Any
 
+    import orchestune.replan.apply as replan_apply
+    import orchestune.replan.cli as replan_cli
     from tests.test_replan_apply import (
         StaticClaimReader,
         _impact_token,
@@ -648,6 +652,8 @@ def test_impact_retry_idempotency_and_audit_only_recovery(tmp_path: Path) -> Non
 
     forge, plan_path, before_path, template = _setup_impact_case(tmp_path)
     reader = StaticClaimReader()
+    monkeypatch.setattr(replan_cli, "GitHubForge", lambda: forge)
+    monkeypatch.setattr(replan_apply, "build_repo_claim_reader", lambda *a, **k: reader)
     kw: dict[str, Any] = {
         "forge": forge,
         "template_path": template,
@@ -655,12 +661,27 @@ def test_impact_retry_idempotency_and_audit_only_recovery(tmp_path: Path) -> Non
         "before_parent_path": before_path,
         "claim_reader": reader,
     }
-    tok1 = _impact_token(forge, plan_path, before_path, template, reader)
-    forge.fail_after = "create:100"
-    with pytest.raises(RuntimeError, match="simulated crash"):
-        apply_replan(plan_path, tok1, **kw)
-    with pytest.raises(ValueError, match="preview token"):
-        apply_replan(plan_path, tok1, **kw)
+    for crash_op in ("create:100", "close:11", "detach:11"):
+        tok = _impact_token(forge, plan_path, before_path, template, reader)
+        forge.fail_after = crash_op
+        with pytest.raises(RuntimeError, match="simulated crash"):
+            apply_replan(plan_path, tok, **kw)
+        with pytest.raises(ValueError, match="preview token"):
+            apply_replan(plan_path, tok, **kw)
+        # Re-preview via CLI must succeed (exit 0) for verified retirement recovery
+        assert (
+            main(
+                [
+                    "--plan",
+                    str(plan_path),
+                    "--before-parent",
+                    str(before_path),
+                    "--template",
+                    str(template),
+                ]
+            )
+            == 0
+        )
 
     tok2 = _impact_token(forge, plan_path, before_path, template, reader)
     forge.fail_after = "parent-body"
