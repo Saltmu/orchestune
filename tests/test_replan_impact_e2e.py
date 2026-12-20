@@ -745,6 +745,9 @@ def test_stale_approval_token_is_rejected_on_single_dimension_drift(
     elif drift_kind == "pr_head":
         env.forge.prs = [
             _pr(599, 12, "open", "orchestune/integration-test.py", head_sha="2222222")
+            if pr.number == 599
+            else pr
+            for pr in env.forge.prs
         ]
 
     expected_bytes = env.plan_path.read_bytes()
