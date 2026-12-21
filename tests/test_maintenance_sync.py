@@ -16,8 +16,20 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from orchestune.cli import main
+from orchestune.infra.gcs_upload import GcsRequestError, fetch_access_token
 
 pytestmark = pytest.mark.integration
+
+_PROXY_ENV_KEYS = (
+    "HTTPS_PROXY",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+)
 
 
 @pytest.fixture
@@ -32,6 +44,7 @@ def sync_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "ORCHESTUNE_TELEMETRY_BUCKET_URI",
         "ORCHESTUNE_TELEMETRY_KEY_PATH",
         "ORCHESTUNE_TELEMETRY_SOURCE",
+        *_PROXY_ENV_KEYS,
     ):
         monkeypatch.delenv(key, raising=False)
     (tmp_path / "run_state.json").write_bytes(b'{"keep":true}')
@@ -147,25 +160,55 @@ class _GoogleEndpoint:
     def __init__(self) -> None:
         self.requests: list[tuple[str, str, dict[str, str], bytes]] = []
         self.upload_statuses: list[int] = []
+        self.connections: list[_Connection] = []
+        self.tunnel_error: Exception | None = None
 
-    def connect(self, host: str, *, timeout: int) -> _Connection:
+    def connect(
+        self, host: str, port: int | None = None, *, timeout: int
+    ) -> _Connection:
         assert timeout > 0
-        return _Connection(self, host)
+        connection = _Connection(self, host, port, timeout)
+        self.connections.append(connection)
+        return connection
 
 
 class _Connection:
-    def __init__(self, endpoint: _GoogleEndpoint, host: str) -> None:
+    def __init__(
+        self,
+        endpoint: _GoogleEndpoint,
+        host: str,
+        port: int | None,
+        timeout: int,
+    ) -> None:
         self.endpoint = endpoint
         self.host = host
+        self.port = port
+        self.timeout = timeout
+        self.tunnel: tuple[str, int | None, dict[str, str] | None] | None = None
+        self.closed = False
+
+    @property
+    def target_host(self) -> str:
+        return self.tunnel[0] if self.tunnel is not None else self.host
+
+    def set_tunnel(
+        self,
+        host: str,
+        port: int | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self.tunnel = (host, port, headers)
+        if self.endpoint.tunnel_error is not None:
+            raise self.endpoint.tunnel_error
 
     def request(
         self, method: str, path: str, *, body: bytes, headers: dict[str, str]
     ) -> None:
         assert method == "POST"
-        self.endpoint.requests.append((self.host, path, headers, body))
+        self.endpoint.requests.append((self.target_host, path, headers, body))
 
     def getresponse(self) -> _Response:
-        if self.host == "oauth2.googleapis.com":
+        if self.target_host == "oauth2.googleapis.com":
             return _Response(200, b'{"access_token":"test-token"}')
         status = self.endpoint.upload_statuses.pop(0)
         if status == 0:
@@ -173,7 +216,7 @@ class _Connection:
         return _Response(status)
 
     def close(self) -> None:
-        pass
+        self.closed = True
 
 
 def _configure_key(root: Path, monkeypatch: pytest.MonkeyPatch) -> rsa.RSAPrivateKey:
@@ -287,6 +330,8 @@ def test_apply_and_resume_use_the_same_create_only_object(
     assert _invoke(monkeypatch, "--apply") == (0 if first_status == 200 else 1)
     _assert_token_request(google.requests[0], key)
     _assert_upload(google.requests[1])
+    assert all(conn.tunnel is None for conn in google.connections)
+    assert all(conn.closed for conn in google.connections)
     (checkpoint,) = (sync_repo / ".orchestune" / "telemetry-sync").glob("*.json")
     if first_status != 200:
         assert json.loads(checkpoint.read_bytes())["sent"] == []
@@ -322,3 +367,240 @@ def test_partial_config_and_bad_key(
     assert "service-account key" in error
     assert "do-not-export" not in error
     assert not list((sync_repo / ".orchestune" / "telemetry-sync").glob("*.json"))
+
+
+@pytest.mark.parametrize(
+    ("env_key", "proxy_url", "expected_host", "expected_port"),
+    [
+        ("HTTPS_PROXY", "http://proxy.example:8080", "proxy.example", 8080),
+        ("https_proxy", "http://proxy.example:8080", "proxy.example", 8080),
+        ("HTTPS_PROXY", "http://proxy.example", "proxy.example", 80),
+        ("HTTPS_PROXY", "http://[::1]:8443", "::1", 8443),
+    ],
+)
+def test_https_proxy_tunnels_oauth_and_gcs(
+    sync_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    env_key: str,
+    proxy_url: str,
+    expected_host: str,
+    expected_port: int,
+) -> None:
+    _write_inputs(sync_repo)
+    key = _configure_key(sync_repo, monkeypatch)
+    monkeypatch.setenv(env_key, proxy_url)
+    google = _GoogleEndpoint()
+    google.upload_statuses = [200]
+    monkeypatch.setattr(http.client, "HTTPSConnection", google.connect)
+
+    assert _invoke(monkeypatch, "--apply") == 0
+    _assert_token_request(google.requests[0], key)
+    _assert_upload(google.requests[1])
+    assert [(c.host, c.port, c.tunnel) for c in google.connections] == [
+        (expected_host, expected_port, ("oauth2.googleapis.com", 443, None)),
+        (expected_host, expected_port, ("storage.googleapis.com", 443, None)),
+    ]
+    assert all(c.closed for c in google.connections)
+
+
+def test_https_proxy_basic_auth_sets_proxy_authorization_only_on_tunnel(
+    sync_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_inputs(sync_repo)
+    key = _configure_key(sync_repo, monkeypatch)
+    monkeypatch.setenv(
+        "HTTPS_PROXY", "http://dummy-user%40dom:p%3Assword@proxy.example:8080"
+    )
+    google = _GoogleEndpoint()
+    google.upload_statuses = [200]
+    monkeypatch.setattr(http.client, "HTTPSConnection", google.connect)
+
+    assert _invoke(monkeypatch, "--apply") == 0
+    _assert_token_request(google.requests[0], key)
+    _assert_upload(google.requests[1])
+    expected_token = base64.b64encode(b"dummy-user@dom:p:ssword").decode("ascii")
+    expected_headers = {"Proxy-Authorization": f"Basic {expected_token}"}
+    assert [(c.host, c.port, c.tunnel) for c in google.connections] == [
+        ("proxy.example", 8080, ("oauth2.googleapis.com", 443, expected_headers)),
+        ("proxy.example", 8080, ("storage.googleapis.com", 443, expected_headers)),
+    ]
+    assert all("Proxy-Authorization" not in req[2] for req in google.requests)
+
+
+@pytest.mark.parametrize(
+    ("env_key", "no_proxy", "expected_tunnels"),
+    [
+        ("NO_PROXY", "oauth2.googleapis.com", [False, True]),
+        ("no_proxy", "storage.googleapis.com", [True, False]),
+        ("NO_PROXY", ".googleapis.com", [False, False]),
+        ("NO_PROXY", "*", [False, False]),
+    ],
+)
+def test_no_proxy_bypasses_matching_hosts(
+    sync_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    env_key: str,
+    no_proxy: str,
+    expected_tunnels: list[bool],
+) -> None:
+    _write_inputs(sync_repo)
+    _configure_key(sync_repo, monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:8080")
+    monkeypatch.setenv(env_key, no_proxy)
+    google = _GoogleEndpoint()
+    google.upload_statuses = [200]
+    monkeypatch.setattr(http.client, "HTTPSConnection", google.connect)
+
+    assert _invoke(monkeypatch, "--apply") == 0
+    assert [c.tunnel is not None for c in google.connections] == expected_tunnels
+
+
+def test_http_and_all_proxy_do_not_affect_https_requests(
+    sync_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_inputs(sync_repo)
+    _configure_key(sync_repo, monkeypatch)
+    monkeypatch.setenv("HTTP_PROXY", "http://http-proxy.example:8080")
+    monkeypatch.setenv("ALL_PROXY", "http://all-proxy.example:8080")
+    google = _GoogleEndpoint()
+    google.upload_statuses = [200]
+    monkeypatch.setattr(http.client, "HTTPSConnection", google.connect)
+
+    assert _invoke(monkeypatch, "--apply") == 0
+    assert [c.host for c in google.connections] == [
+        "oauth2.googleapis.com",
+        "storage.googleapis.com",
+    ]
+    assert all(c.tunnel is None for c in google.connections)
+
+
+def test_proxy_case_precedence_matches_stdlib(
+    sync_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_inputs(sync_repo)
+    _configure_key(sync_repo, monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", "http://upper.example:8080")
+    monkeypatch.setenv("https_proxy", "http://lower.example:8081")
+    google = _GoogleEndpoint()
+    google.upload_statuses = [200]
+    monkeypatch.setattr(http.client, "HTTPSConnection", google.connect)
+
+    assert _invoke(monkeypatch, "--apply") == 0
+    assert [(c.host, c.port) for c in google.connections] == [
+        ("lower.example", 8081),
+        ("lower.example", 8081),
+    ]
+
+
+@pytest.mark.parametrize(
+    "bad_proxy",
+    [
+        "proxy.example:8080",
+        "http://",
+        "http://:8080",
+        "http://proxy.example:",
+        "http://proxy.example:abc",
+        "http://proxy.example:0",
+        "http://proxy.example:65536",
+        "https://dummy-user:dummy-pass@proxy.example:8443",
+        "socks5://dummy-user:dummy-pass@proxy.example:1080",
+        "http://proxy.example/path",
+        "http://proxy.example?x=1",
+        "http://proxy.example?",
+        "http://proxy.example#fragment",
+        "http://proxy.example#",
+        "http://[invalid",
+        "http://proxy.example:8080\n",
+        "   ",
+    ],
+)
+def test_invalid_proxy_url_fails_closed_without_leak(
+    sync_repo: Path, monkeypatch: pytest.MonkeyPatch, bad_proxy: str
+) -> None:
+    _configure_key(sync_repo, monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", bad_proxy)
+    google = _GoogleEndpoint()
+    monkeypatch.setattr(http.client, "HTTPSConnection", google.connect)
+
+    with pytest.raises(GcsRequestError) as exc_info:
+        fetch_access_token(sync_repo / "test-account.json")
+
+    assert str(exc_info.value) == "Invalid or unsupported HTTPS proxy configuration"
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__suppress_context__ is True
+    for secret in ("dummy-user", "dummy-pass", bad_proxy.strip()):
+        if secret:
+            assert secret not in str(exc_info.value)
+    assert google.connections == []
+
+
+def test_invalid_proxy_url_is_not_masked_by_no_proxy(
+    sync_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure_key(sync_repo, monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", "socks5://proxy.example:1080")
+    monkeypatch.setenv("NO_PROXY", "*")
+    google = _GoogleEndpoint()
+    monkeypatch.setattr(http.client, "HTTPSConnection", google.connect)
+
+    with pytest.raises(GcsRequestError, match="Invalid or unsupported HTTPS proxy"):
+        fetch_access_token(sync_repo / "test-account.json")
+    assert google.connections == []
+
+
+def test_proxy_connect_failure_fails_closed_without_secret_leak(
+    sync_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _write_inputs(sync_repo)
+    _configure_key(sync_repo, monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", "http://dummy-user:dummy-pass@proxy.example:8080")
+    google = _GoogleEndpoint()
+    google.tunnel_error = OSError("CONNECT denied for dummy-user:dummy-pass")
+    monkeypatch.setattr(http.client, "HTTPSConnection", google.connect)
+
+    assert _invoke(monkeypatch, "--apply") == 1
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err + caplog.text
+    for secret in ("dummy-user", "dummy-pass", "proxy.example"):
+        assert secret not in combined
+    assert len(google.connections) == 1
+    assert google.connections[0].host == "proxy.example"
+    assert google.connections[0].closed is True
+
+
+def test_proxy_upload_disconnect_resumes_through_proxy(
+    sync_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_inputs(sync_repo)
+    _configure_key(sync_repo, monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:8080")
+    google = _GoogleEndpoint()
+    google.upload_statuses = [0, 412]
+    monkeypatch.setattr(http.client, "HTTPSConnection", google.connect)
+
+    assert _invoke(monkeypatch, "--apply") == 1
+    assert _invoke(monkeypatch, "--apply") == 0
+    assert google.requests[3] == google.requests[1]
+    assert all(c.host == "proxy.example" and c.port == 8080 for c in google.connections)
+    assert [c.tunnel[0] for c in google.connections if c.tunnel is not None] == [
+        "oauth2.googleapis.com",
+        "storage.googleapis.com",
+        "oauth2.googleapis.com",
+        "storage.googleapis.com",
+    ]
+
+
+def test_preview_skips_invalid_proxy_validation(
+    sync_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_inputs(sync_repo)
+    (sync_repo / "orchestune.toml").write_text(
+        'telemetry-bucket-uri = "gs://test-bucket"\n'
+        'telemetry-key-path = "missing.json"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HTTPS_PROXY", "socks5://invalid-proxy:1080")
+    assert _invoke(monkeypatch) == 0
