@@ -264,6 +264,7 @@ def _show_status(
         return
     lines = [
         *diagnostics.lines(),
+        *diagnostics.recovery_guidance,
         *(f"resume: {c}" for c in diagnostics.resume_commands),
     ]
     out.emit(out.text_block("\n".join(lines)))

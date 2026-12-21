@@ -949,7 +949,12 @@ class SemanticReviewCycleRunner:
         if nxt.phase == _P.ESCALATED and not self._effects.escalation_recorded(nxt):
             self._lease.revalidate(ctx)
             reason = nxt.escalation_reason or "escalated"
-            guidance = self._ack_guidance(ctx, nxt) if reason == _ACK_REASON else ""
+            if reason == _ACK_REASON:
+                guidance = self._ack_guidance(ctx, nxt)
+            elif reason == "invalidation_unconfirmed":
+                guidance = "\n\n" + self._diagnose(ctx, nxt, ctx.review)[0].guidance()
+            else:
+                guidance = ""
             self._effects.escalate(ctx, nxt, guidance)
         return nxt
 

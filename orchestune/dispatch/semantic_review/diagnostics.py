@@ -6,6 +6,7 @@ escalation notice, so a stopped attempt can be understood from the notice alone.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -19,8 +20,21 @@ from orchestune.dispatch.reviewer import (
 )
 from orchestune.dispatch.semantic_review.ack import AckAssessment, assess_review_ack
 from orchestune.review.semantic_gate import SemanticReviewStateV1
+from orchestune.review.semantic_records import (
+    IN_FLIGHT_OPERATION_STATUSES,
+    SemanticOperationKind,
+    SemanticOperationStatus,
+    semantic_fix_output_branch,
+)
 
 _ACK_REASON = "review_not_acknowledged"
+_INVALIDATION_UNCONFIRMED_REASON = "invalidation_unconfirmed"
+_FIX_RESULT_MARKER_NAME = "orchestune:semantic-fix-result:v1"
+_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_UNSETTLED_OPERATION_STATUSES = frozenset(
+    status.value
+    for status in IN_FLIGHT_OPERATION_STATUSES | {SemanticOperationStatus.INDETERMINATE}
+)
 
 
 @dataclass(frozen=True)
@@ -89,12 +103,20 @@ class ReviewDiagnostics:
     escalated_from: str | None
     fix_timeout_mode: str = "wall_clock"
     fix_timeout_seconds: int = 1800
+    operation_id: str | None = None
+    operation_status: str | None = None
+    operation_kind: str | None = None
+    fix_input_sha: str | None = None
+    fix_output_branch: str | None = None
+    recovery_guidance: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @property
     def resume_commands(self) -> tuple[str, ...]:
+        if self.escalation_reason == _INVALIDATION_UNCONFIRMED_REASON:
+            return ()
         pr = self.pr_number
         return (
             f'orchestune review retry --pr {pr} --reason "<why>" --apply',
@@ -135,8 +157,111 @@ class ReviewDiagnostics:
                 "To ask another reviewer, set `semantic_review_provider` in"
                 " orchestune.toml, then resume.",
             ]
+        elif self.recovery_guidance:
+            lines += list(self.recovery_guidance)
         lines += [f"Resume: `{cmd}`" for cmd in self.resume_commands]
         return "\n".join(f"- {line}" for line in lines)
+
+
+def _fix_output_branch(operation_id: str | None) -> str | None:
+    if not isinstance(operation_id, str) or not operation_id:
+        return None
+    try:
+        return semantic_fix_output_branch(operation_id)
+    except ValueError:
+        return None
+
+
+def _has_concrete_fix_details(
+    *,
+    operation_kind: str | None,
+    operation_id: str | None,
+    operation_status: str | None,
+    fix_input_sha: str | None,
+    fix_output_branch: str | None,
+) -> bool:
+    return (
+        operation_kind == SemanticOperationKind.FIX.value
+        and bool(operation_id)
+        and operation_status in _UNSETTLED_OPERATION_STATUSES
+        and isinstance(fix_input_sha, str)
+        and bool(_SHA_RE.fullmatch(fix_input_sha))
+        and fix_output_branch is not None
+    )
+
+
+def _invalidation_recovery_guidance(
+    state: SemanticReviewStateV1, *, pr_number: int, fix_output_branch: str | None
+) -> tuple[str, ...]:
+    if (
+        state.phase.value != "escalated"
+        or state.escalation_reason != _INVALIDATION_UNCONFIRMED_REASON
+    ):
+        return ()
+    op_kind = state.operation_kind.value if state.operation_kind is not None else None
+    op_status = (
+        state.operation_status.value if state.operation_status is not None else None
+    )
+    common = (
+        "Previous semantic fix operation could not be confirmed settled, so attempt"
+        " invalidation is held. retry/override alone cannot clear this hold.",
+        "1. Confirm the previous fix process and any child writers have exited."
+        " Do not report a result if termination cannot be confirmed.",
+    )
+    if not _has_concrete_fix_details(
+        operation_kind=op_kind,
+        operation_id=state.operation_id,
+        operation_status=op_status,
+        fix_input_sha=state.fix_input_sha,
+        fix_output_branch=fix_output_branch,
+    ):
+        return (
+            *common,
+            "2. Inspect the persisted semantic review state, worktree, logs, PR"
+            " comments, and remote branches before reporting any result (operation"
+            " details are incomplete, so no push branch or input SHA is assumed).",
+            f"3. Once confirmed, post the actual trusted `{_FIX_RESULT_MARKER_NAME}`"
+            " marker if applicable, then re-run the dispatcher.",
+        )
+    return (
+        *common,
+        "2. Inspect the worktree, execution logs, existing result comments, and"
+        " remote output branch (do not assume the result marker is missing).",
+        f"3. If a fix commit exists, push a commit descended from {state.fix_input_sha}"
+        f" to `{fix_output_branch}` (do not push directly to the integration PR head).",
+        f"4. From a trusted author on PR #{pr_number}, post the"
+        f" `{_FIX_RESULT_MARKER_NAME}` marker for the actual outcome: `failed`"
+        " (`output_sha: null`) if confirmed failed, or `completed` (verified output"
+        " commit SHA, or `null` if no changes were needed) with fields"
+        f' `attempt_id="{state.attempt_id}"`, `operation_id="{state.operation_id}"`,'
+        f' `input_sha="{state.fix_input_sha}"`, `output_sha`, `judgment_comment_id`'
+        " (or `null`), and `status` (`completed` or `failed`).",
+        "5. Re-run the dispatcher and confirm the old attempt invalidation result.",
+    )
+
+
+def _operation_diagnostics(
+    state: SemanticReviewStateV1, *, pr_number: int
+) -> dict[str, Any]:
+    op_kind = state.operation_kind.value if state.operation_kind is not None else None
+    op_status = (
+        state.operation_status.value if state.operation_status is not None else None
+    )
+    out_branch = (
+        _fix_output_branch(state.operation_id)
+        if op_kind == SemanticOperationKind.FIX.value
+        else None
+    )
+    return {
+        "operation_id": state.operation_id,
+        "operation_status": op_status,
+        "operation_kind": op_kind,
+        "fix_input_sha": state.fix_input_sha,
+        "fix_output_branch": out_branch,
+        "recovery_guidance": _invalidation_recovery_guidance(
+            state, pr_number=pr_number, fix_output_branch=out_branch
+        ),
+    }
 
 
 def _fix_timeout_summary(config: DispatcherConfig, target_str: str) -> tuple[str, int]:
@@ -211,6 +336,7 @@ def build_review_diagnostics(
             escalated_from=esc,
             fix_timeout_mode=fix_mode,
             fix_timeout_seconds=fix_seconds,
+            **_operation_diagnostics(state, pr_number=pr_number),
         ),
         ack,
     )

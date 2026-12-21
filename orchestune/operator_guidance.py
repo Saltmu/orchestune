@@ -70,6 +70,14 @@ class OperatorGuidance:
 def _layer2_next_commands(pr: int, phase: str, esc_reason: str, op_status: str) -> str:
     status_cmd = f"orchestune review status --pr {pr}"
     if phase == "escalated":
+        if esc_reason == "invalidation_unconfirmed":
+            return (
+                f"{status_cmd} (old fix operation is unsettled; verify termination "
+                "and restore the trusted SemanticFixResultV1 result before "
+                "invalidation; push any fix commit to "
+                "integration/semantic-fix/<operation_id>; "
+                "retry/override alone cannot clear this hold)"
+            )
         retry_cmd = f'orchestune review retry --pr {pr} --reason "<why>" --apply'
         if "fix_provider_unavailable" in esc_reason or "unsafe" in esc_reason:
             return (
@@ -180,7 +188,16 @@ def format_semantic_review_warning_guidance(report: Mapping[str, Any]) -> list[s
             if isinstance(pr, int) and not isinstance(pr, bool) and pr > 0
             else "inspect open integration PR comments"
         )
-        lines.append(f"{pr_part}{reason_part}; run: {cmd}")
+        if reason == "invalidation_unconfirmed":
+            lines.append(
+                f"{pr_part}{reason_part}; run: {cmd} "
+                "(old fix operation is unsettled; verify termination and restore "
+                "the trusted SemanticFixResultV1 result before invalidation; "
+                "push any fix commit to integration/semantic-fix/<operation_id>; "
+                "retry/override alone cannot clear this hold)"
+            )
+        else:
+            lines.append(f"{pr_part}{reason_part}; run: {cmd}")
     for entry in report.get("cleanup", []) or []:
         if not isinstance(entry, Mapping) or str(entry.get("status") or "") != "failed":
             continue

@@ -72,6 +72,9 @@ from orchestune.replan.impact_models import (
 from orchestune.replan.models import ReplacementResult, ReplanPlan, RetirementCandidate
 from orchestune.replan.operations import (
     ReplanOperationForge,
+    _decision_maps,
+    _preserved_subtask_ids,
+    _projected_plan_data,
     create_replan_generation,
     link_replan_generation,
     retire_replan_generation,
@@ -342,61 +345,6 @@ def _resolve_template_text(template_path: str | Path, repo_root: Path) -> str:
     text = _read_strict_text(target, label="template")
     validate_template_identity_marker(text, template_path)
     return text
-
-
-def _decision_maps(preview: ReplanPreview) -> dict[str, int | None]:
-    generations = {generation.subtask_id for generation in preview.generations}
-    mapped: dict[str, int | None] = {}
-    seen_numbers: set[int] = set()
-    for decision in preview.decisions:
-        if decision.subject not in generations or decision.action not in {
-            "create",
-            "reuse",
-            "preserve",
-        }:
-            continue
-        if decision.subject in mapped:
-            raise ValueError(f"duplicate replan decision for {decision.subject!r}")
-        if decision.action in {"reuse", "preserve"} and decision.issue_number is None:
-            raise ValueError(
-                f"{decision.action} decision for {decision.subject!r} lacks Issue number"
-            )
-        if decision.issue_number is not None:
-            if decision.issue_number in seen_numbers:
-                raise ValueError(f"duplicate target Issue #{decision.issue_number}")
-            seen_numbers.add(decision.issue_number)
-        mapped[decision.subject] = decision.issue_number
-    return mapped
-
-
-def _preserved_subtask_ids(preview: ReplanPreview) -> set[str]:
-    generations = {generation.subtask_id for generation in preview.generations}
-    return {
-        d.subject
-        for d in preview.decisions
-        if d.subject in generations and d.action == "preserve"
-    }
-
-
-def _projected_plan_data(
-    plan_path: str | Path, resolved: Mapping[str, int | None]
-) -> dict[str, Any]:
-    projected, _ = extract_frontmatter_and_body(
-        Path(plan_path).read_text(encoding="utf-8")
-    )
-    seen_ids: set[str] = set()
-    for subtask in projected.get("subtasks") or ():
-        if not isinstance(subtask, dict):
-            continue
-        subtask_id = str(subtask.get("id")).strip()
-        if not subtask_id or subtask_id in seen_ids:
-            raise ValueError(f"invalid or duplicate subtask id {subtask_id!r}")
-        seen_ids.add(subtask_id)
-        if subtask_id not in resolved:
-            raise ValueError(f"missing replan decision for subtask {subtask_id!r}")
-        number = resolved[subtask_id]
-        subtask["issue_number"] = PROJECTED_ISSUE_NUMBER if number is None else number
-    return projected
 
 
 def _compose_parent_body(
