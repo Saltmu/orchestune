@@ -1227,3 +1227,49 @@ def test_switched_recovery_reapplies_missing_dependency_edges(
     assert second.degraded is False
     assert forge.blockers[100] == {10, 101}
     assert forge.blockers[101] == {10}
+
+
+def test_switched_recovery_retries_pending_retirement_detachments(
+    tmp_path: Path,
+) -> None:
+    # Regression for PR #2604 re-review P2: a one-time detachment
+    # failure during retirement must be repaired by the switched
+    # recovery retry, not left attached with degraded=False.
+    from orchestune.forge import RelationshipUnavailableError
+
+    forge, plan_path, before_path, template = _setup_impact_case(tmp_path)
+    reader = StaticClaimReader()
+    original_remove = forge.remove_sub_issue
+    failures = {"remaining": 1}
+
+    def flaky_remove(parent: Any, child: Any) -> None:
+        if failures["remaining"]:
+            failures["remaining"] -= 1
+            raise RelationshipUnavailableError("simulated one-time failure")
+        original_remove(parent, child)
+
+    forge.remove_sub_issue = flaky_remove  # type: ignore[method-assign]
+    first = apply_replan(
+        plan_path,
+        _impact_token(forge, plan_path, before_path, template, reader),
+        forge=forge,
+        template_path=template,
+        repo_root=tmp_path,
+        before_parent_path=before_path,
+        claim_reader=reader,
+    )
+    assert first.degraded is True
+    still_attached = {n for n, p in forge.parents.items() if p == PARENT}
+    assert still_attached - {10, 100, 101}
+
+    second = apply_replan(
+        plan_path,
+        _impact_token(forge, plan_path, before_path, template, reader),
+        forge=forge,
+        template_path=template,
+        repo_root=tmp_path,
+        before_parent_path=before_path,
+        claim_reader=reader,
+    )
+    assert second.degraded is False
+    assert {n for n, p in forge.parents.items() if p == PARENT} == {10, 100, 101}

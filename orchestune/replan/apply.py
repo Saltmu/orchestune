@@ -939,6 +939,34 @@ def _retire_candidates(
     return tuple(retired), degraded
 
 
+def _retry_pending_detachments(
+    forge: ReplanApplyForge,
+    obs: ObservedReplan,
+    rec: ReplanRecoveryRecord,
+    resolved_map: dict[str, int],
+) -> bool:
+    # Retirement/replacement detachments degraded in the first apply
+    # leave old generations attached to the parent; repair them here.
+    attached = {
+        c.number
+        for c in obs.snapshot.child_issues
+        if c.parent is not None and c.parent.get("number") == obs.parent
+    }
+    stale = {
+        item.old_issue_number
+        for item in rec.impact_report.items
+        if item.old_issue_number is not None
+        and item.classification is not ImpactClassification.KEEP
+    } - set(resolved_map.values())
+    degraded = False
+    for number in sorted(stale & attached):
+        try:
+            forge.remove_sub_issue(obs.parent, number)
+        except _RELATIONSHIP_ERRORS:
+            degraded = True
+    return degraded
+
+
 def _complete_switched_recovery(
     forge: ReplanApplyForge, plan_path: str | Path, obs: ObservedReplan
 ) -> ReplacementResult:
@@ -953,7 +981,7 @@ def _complete_switched_recovery(
     # relationship operation was degraded; re-ensure every native
     # parent/dependency edge so a retry repairs missing edges instead
     # of reporting success with ordering still unenforced.
-    degraded = False
+    degraded = _retry_pending_detachments(forge, obs, rec, resolved_map)
     for subtask in sorted(plan.subtasks, key=lambda item: item.id):
         degraded |= link_replan_generation(
             forge,

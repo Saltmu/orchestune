@@ -717,3 +717,25 @@ def test_recorded_old_issue_number_requires_observation_evidence() -> None:
     assert modified.items[0].classification is ImpactClassification.NEEDS_REVIEW
     assert modified.items[0].reason_code == "missing_observation_evidence"
     assert modified.items[0].old_issue_number == 10
+
+
+def test_priority_or_risk_only_change_is_modify_not_keep() -> None:
+    # Regression for PR #2604 re-review P2: scheduling metadata changes
+    # must not classify as keep while the manifest takes new values.
+    from dataclasses import replace
+
+    old = _task("a", acceptance_criteria=("works",))
+    for new in (
+        replace(old, priority="high"),
+        replace(old, risk=True, risk_reasons=("touches auth",)),
+    ):
+        evidence = ImpactEvidence(
+            old_subtasks=(OldSubtaskObservation("a", 10, "OPEN", ("status:queued",)),),
+            old_id_to_issue_number=(("a", 10),),
+            prs=(),
+            claims=(),
+        )
+        report = build_impact_report(
+            _plan(new), _StubSnapshot(evidence), old_plan=_plan(old)
+        )
+        assert report.items[0].classification is ImpactClassification.MODIFY

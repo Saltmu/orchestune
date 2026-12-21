@@ -194,6 +194,13 @@ def _changed_fields(old: SubTask, new: SubTask) -> list[tuple[str, str, str]]:
             is_contract_writer(new),
         ),
         ("execution_profile", old.execution_profile, new.execution_profile),
+        ("priority", old.priority, new.priority),
+        ("risk", old.risk, new.risk),
+        (
+            "risk_reasons",
+            tuple(sorted(set(old.risk_reasons))),
+            tuple(sorted(set(new.risk_reasons))),
+        ),
     ]
     return [(n, repr(b), repr(a)) for n, b, a in checks if b != a]
 
