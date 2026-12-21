@@ -6,11 +6,15 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, replace
-from typing import Protocol
+from typing import Literal, Protocol
 
 import yaml
 
-from orchestune.dag.models import SubTask
+from orchestune.dag.models import (
+    ISSUE_SOURCE_ADOPTED,
+    ISSUE_SOURCE_DERIVED,
+    SubTask,
+)
 from orchestune.dag.parsing import reject_retired_model_tier
 from orchestune.issue_parsing import (
     decomposition_plan_from_parent_body,
@@ -22,6 +26,7 @@ from orchestune.models import IssueRecord, PrRecord
 from orchestune.pr_link_notice import extract_issue_numbers_from_pr
 from orchestune.provisioning.adoption import extract_adopted_footprint_yaml
 from orchestune.provisioning.body_parsing import (
+    extract_adopted_subtask_marker,
     parse_adopted_subtask_issue_body,
     parse_subtask_issue_body,
 )
@@ -329,38 +334,84 @@ def _collect_claims(
     return raw, [], []
 
 
+def _resolve_old_entry_issue_source(
+    entry: dict[object, object],
+) -> tuple[Literal["derived", "adopted"] | None, str | None]:
+    raw_source = entry.get("issue_source")
+    if raw_source is None:
+        return ISSUE_SOURCE_DERIVED, None
+    if raw_source == ISSUE_SOURCE_DERIVED:
+        return ISSUE_SOURCE_DERIVED, None
+    if raw_source == ISSUE_SOURCE_ADOPTED:
+        return ISSUE_SOURCE_ADOPTED, None
+    return None, f"invalid_issue_source:{entry['id']}"
+
+
 def _raw_footprint_for_issue(body: str, *, adopted: bool) -> dict[object, object]:
     if adopted:
         raw_yaml = extract_adopted_footprint_yaml(body)
-        if raw_yaml is not None:
-            try:
-                data = yaml.safe_load(raw_yaml)
-            except yaml.YAMLError:
-                data = None
-            if isinstance(data, dict):
-                return dict(data)
+        if raw_yaml is None:
+            return {}
+        try:
+            data = yaml.safe_load(raw_yaml)
+        except yaml.YAMLError:
+            return {}
+        return dict(data) if isinstance(data, dict) else {}
     fp = parse_footprint_block(body)
     return dict(fp) if isinstance(fp, dict) else {}
 
 
-def _parse_issue_override(
-    issue: IssueRecord | None, template: str | None
+def _parse_adopted_issue_override(
+    issue: IssueRecord,
+    expected_subtask_id: str,
+    expected_parent_number: int | None,
 ) -> tuple[dict[str, object], dict[object, object], str | None]:
-    if issue is None:
-        return {}, {}, None
-    raw_fp = _raw_footprint_for_issue(issue.body, adopted=template is None)
     try:
-        if template is not None:
-            parsed = parse_subtask_issue_body(template, issue.title, issue.body)
-        else:
-            parsed = parse_adopted_subtask_issue_body(issue.title, issue.body)
-        return dict(parsed), raw_fp, None
+        parsed = parse_adopted_subtask_issue_body(issue.title, issue.body)
+    except (ValueError, yaml.YAMLError):
+        return {}, {}, f"subtask_body_parse_failed:{issue.number}"
+    if parsed.get("subtask_id") != expected_subtask_id:
+        return {}, {}, f"adopted_identity_mismatch:{issue.number}"
+    if (
+        expected_parent_number is not None
+        and parsed.get("parent_issue_number") != expected_parent_number
+    ):
+        return {}, {}, f"adopted_identity_mismatch:{issue.number}"
+    return dict(parsed), _raw_footprint_for_issue(issue.body, adopted=True), None
+
+
+def _parse_issue_override(
+    issue: IssueRecord | None,
+    template: str | None,
+    *,
+    issue_source: str,
+    expected_subtask_id: str,
+    expected_parent_number: int | None,
+) -> tuple[dict[str, object], dict[object, object], str | None, bool]:
+    if issue is None:
+        return {}, {}, None, False
+    try:
+        marker = extract_adopted_subtask_marker(issue.body)
     except ValueError:
-        return (
-            {str(k): v for k, v in raw_fp.items()},
-            raw_fp,
-            f"subtask_body_parse_failed:{issue.number}",
+        return {}, {}, f"subtask_body_parse_failed:{issue.number}", True
+    if issue_source == ISSUE_SOURCE_ADOPTED:
+        if marker is None:
+            return {}, {}, f"issue_source_marker_mismatch:{issue.number}", True
+        parsed, raw_fp, err = _parse_adopted_issue_override(
+            issue, expected_subtask_id, expected_parent_number
         )
+        return parsed, raw_fp, err, err is not None
+    if marker is not None:
+        return {}, {}, f"issue_source_marker_mismatch:{issue.number}", True
+    raw_fp = _raw_footprint_for_issue(issue.body, adopted=False)
+    fallback = ({str(k): v for k, v in raw_fp.items()}, raw_fp)
+    if template is None:
+        return (*fallback, f"subtask_body_parse_failed:{issue.number}", False)
+    try:
+        parsed_derived = parse_subtask_issue_body(template, issue.title, issue.body)
+        return dict(parsed_derived), raw_fp, None, False
+    except ValueError:
+        return (*fallback, f"subtask_body_parse_failed:{issue.number}", False)
 
 
 def _as_text_tuple(value: object) -> tuple[str, ...]:
@@ -437,29 +488,19 @@ def _reconcile_old_entry(
     return overview, contract, exec_profile, error or contract_err or profile_err
 
 
-def _build_old_subtask(
+def _assemble_old_subtask(
     entry: dict[object, object],
-    by_number: dict[int, IssueRecord],
-    template: str | None,
-) -> tuple[SubTask, str | None]:
-    issue_num = entry.get("issue_number")
-    issue = by_number.get(issue_num) if isinstance(issue_num, int) else None
-    parsed, raw_fp, parse_err = _parse_issue_override(issue, template)
-    if "acceptance_criteria" in entry:
-        error: str | None = None
-    elif issue is None and isinstance(issue_num, int):
-        error = f"missing_old_issue:{issue_num}"
-    else:
-        error = parse_err
-    writes_sc, writes_sc_explicit, wsc_err = _parse_old_writes_shared_contract(
-        entry, raw_fp
-    )
-    error = wsc_err or error
-    overview, contract, exec_profile, reconcile_err = _reconcile_old_entry(
-        entry, parsed, raw_fp
-    )
-    error = error or reconcile_err
-    subtask = SubTask(
+    parsed: dict[str, object],
+    *,
+    overview: str,
+    contract: str | None,
+    exec_profile: str | None,
+    writes_sc: bool,
+    writes_sc_explicit: bool,
+    issue_num: int | None,
+    issue_source: Literal["derived", "adopted"],
+) -> SubTask:
+    return SubTask(
         id=str(entry["id"]),
         description=str(entry.get("description") or parsed.get("description", "")),
         footprint=_as_text_tuple(entry.get("footprint") or parsed.get("footprint")),
@@ -481,27 +522,115 @@ def _build_old_subtask(
         shared_contract=str(contract) if contract is not None else None,
         writes_shared_contract=writes_sc,
         writes_shared_contract_explicit=writes_sc_explicit,
-        issue_number=issue_num if isinstance(issue_num, int) else None,
+        issue_number=issue_num,
         execution_profile=str(exec_profile) if exec_profile is not None else None,
+        issue_source=issue_source,
     )
-    return subtask, error
+
+
+def _resolve_old_subtask_target(
+    entry: dict[object, object],
+    by_number: dict[int, IssueRecord],
+) -> tuple[
+    Literal["derived", "adopted"] | None, int | None, IssueRecord | None, str | None
+]:
+    issue_source, source_err = _resolve_old_entry_issue_source(entry)
+    if source_err is not None or issue_source is None:
+        return None, None, None, source_err
+    raw_num = entry.get("issue_number")
+    issue_num = (
+        raw_num if isinstance(raw_num, int) and not isinstance(raw_num, bool) else None
+    )
+    issue = by_number.get(issue_num) if issue_num is not None else None
+    if issue_source == ISSUE_SOURCE_ADOPTED:
+        if issue_num is None:
+            return None, None, None, f"missing_adopted_issue_number:{entry['id']}"
+        if issue is None:
+            return None, issue_num, None, f"missing_old_issue:{issue_num}"
+    return issue_source, issue_num, issue, None
+
+
+def _build_old_subtask(
+    entry: dict[object, object],
+    by_number: dict[int, IssueRecord],
+    template: str | None,
+    *,
+    expected_parent_number: int | None = None,
+) -> tuple[SubTask | None, str | None]:
+    issue_source, issue_num, issue, target_err = _resolve_old_subtask_target(
+        entry, by_number
+    )
+    if target_err is not None or issue_source is None:
+        return None, target_err
+    parsed, raw_fp, parse_err, is_evidence_err = _parse_issue_override(
+        issue,
+        template,
+        issue_source=issue_source,
+        expected_subtask_id=str(entry["id"]),
+        expected_parent_number=expected_parent_number,
+    )
+    if is_evidence_err:
+        return None, parse_err
+    if "acceptance_criteria" in entry:
+        error: str | None = None
+    elif issue is None and issue_num is not None:
+        error = f"missing_old_issue:{issue_num}"
+    else:
+        error = parse_err
+    writes_sc, writes_sc_explicit, wsc_err = _parse_old_writes_shared_contract(
+        entry, raw_fp
+    )
+    overview, contract, exec_profile, reconcile_err = _reconcile_old_entry(
+        entry, parsed, raw_fp
+    )
+    error = wsc_err or error or reconcile_err
+    if error is not None:
+        return None, error
+    return (
+        _assemble_old_subtask(
+            entry,
+            parsed,
+            overview=overview,
+            contract=contract,
+            exec_profile=exec_profile,
+            writes_sc=writes_sc,
+            writes_sc_explicit=writes_sc_explicit,
+            issue_num=issue_num,
+            issue_source=issue_source,
+        ),
+        None,
+    )
 
 
 def _reconstruct_old_plan(
     before_body: str,
     old_issues: tuple[IssueRecord, ...],
     template: str | None,
+    *,
+    target_parent_number: int | None = None,
 ) -> tuple[ReplanPlan | None, str | None]:
     raw_plan = decomposition_plan_from_parent_body(before_body)
     if raw_plan is None or not isinstance(raw_plan.get("subtasks"), list):
         return None, "missing_before_parent_plan"
+    parent_num = raw_plan.get("parent_issue_number")
+    expected_parent = (
+        target_parent_number
+        if target_parent_number is not None
+        else (
+            parent_num
+            if isinstance(parent_num, int) and not isinstance(parent_num, bool)
+            else None
+        )
+    )
     by_number = {issue.number: issue for issue in old_issues}
     subtasks: list[SubTask] = []
     for entry in raw_plan["subtasks"]:
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
             return None, "invalid_before_parent_subtask"
-        subtask, error = _build_old_subtask(entry, by_number, template)
-        if error is not None:
+        subtask, error = _build_old_subtask(
+            entry, by_number, template, expected_parent_number=expected_parent
+        )
+        if subtask is None or error is not None:
             return None, error
         subtasks.append(subtask)
     parent_num = raw_plan.get("parent_issue_number")
@@ -690,7 +819,10 @@ def _collect_impact_evidence(
     )
     claims, errors, claim_conflicts = _collect_claims(claim_reader, scope_numbers)
     old_plan, missing_reason = _reconstruct_old_plan(
-        before_parent_body, old_issues, subtask_template
+        before_parent_body,
+        old_issues,
+        subtask_template,
+        target_parent_number=parent.number,
     )
     conflicts.extend(
         pr_conflicts
