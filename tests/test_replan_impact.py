@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import pytest
+
 from orchestune.dag.models import SubTask
 from orchestune.replan.impact import build_impact_report
 from orchestune.replan.impact_models import (
@@ -782,3 +784,134 @@ def test_propagation_attribution_separated_per_shared_contract() -> None:
     by_id = {item.new_id: item for item in report.items}
     assert by_id["consumer-a"].propagated_from_ids == ("writer-a",)
     assert by_id["consumer-b"].propagated_from_ids == ("writer-b",)
+
+
+@pytest.mark.parametrize(
+    ("status_label", "expected_classification", "expected_reason_code"),
+    [
+        (
+            "status:review-ready",
+            ImpactClassification.NEEDS_REVIEW,
+            "protected_work_would_be_modified",
+        ),
+        (
+            "status:external-lock",
+            ImpactClassification.NEEDS_REVIEW,
+            "protected_work_would_be_modified",
+        ),
+        (
+            "status:manual-merge-required",
+            ImpactClassification.NEEDS_REVIEW,
+            "protected_work_would_be_modified",
+        ),
+        (
+            "status:in-progress",
+            ImpactClassification.NEEDS_REVIEW,
+            "protected_work_would_be_modified",
+        ),
+        (
+            "status:done",
+            ImpactClassification.NEEDS_REVIEW,
+            "protected_work_would_be_modified",
+        ),
+        (
+            "status:blocked-human-review",
+            ImpactClassification.NEEDS_REVIEW,
+            "protected_work_would_be_modified",
+        ),
+        (
+            "status:queued",
+            ImpactClassification.MODIFY,
+            None,
+        ),
+    ],
+)
+def test_protected_status_label_on_modified_open_task(
+    status_label: str,
+    expected_classification: ImpactClassification,
+    expected_reason_code: str | None,
+) -> None:
+    """Verify OPEN task with no PR/claim is protected solely by status label on modify."""
+    old_task = _task("task-a", description="old desc")
+    new_task = _task("task-a", description="new desc")
+    evidence = ImpactEvidence(
+        old_subtasks=(OldSubtaskObservation("task-a", 10, "OPEN", (status_label,)),),
+        old_id_to_issue_number=(("task-a", 10),),
+        prs=(),
+        claims=(),
+    )
+    report = build_impact_report(
+        _plan(new_task), _StubSnapshot(evidence), old_plan=_plan(old_task)
+    )
+    assert len(report.items) == 1
+    item = report.items[0]
+    assert item.classification is expected_classification
+    if expected_reason_code is not None:
+        assert item.reason_code == expected_reason_code
+    else:
+        assert item.reason_code != "protected_work_would_be_modified"
+
+
+@pytest.mark.parametrize(
+    ("status_label", "expected_classification", "expected_reason_code"),
+    [
+        (
+            "status:review-ready",
+            ImpactClassification.NEEDS_REVIEW,
+            "protected_work_would_be_discarded",
+        ),
+        (
+            "status:external-lock",
+            ImpactClassification.NEEDS_REVIEW,
+            "protected_work_would_be_discarded",
+        ),
+        (
+            "status:manual-merge-required",
+            ImpactClassification.NEEDS_REVIEW,
+            "protected_work_would_be_discarded",
+        ),
+        (
+            "status:in-progress",
+            ImpactClassification.NEEDS_REVIEW,
+            "protected_work_would_be_discarded",
+        ),
+        (
+            "status:done",
+            ImpactClassification.NEEDS_REVIEW,
+            "protected_work_would_be_discarded",
+        ),
+        (
+            "status:blocked-human-review",
+            ImpactClassification.NEEDS_REVIEW,
+            "protected_work_would_be_discarded",
+        ),
+        (
+            "status:queued",
+            ImpactClassification.RETIRE_CANDIDATE,
+            None,
+        ),
+    ],
+)
+def test_protected_status_label_on_removed_open_task(
+    status_label: str,
+    expected_classification: ImpactClassification,
+    expected_reason_code: str | None,
+) -> None:
+    """Verify OPEN task with no PR/claim is protected solely by status label on removal."""
+    old_task = _task("task-a", description="old desc")
+    evidence = ImpactEvidence(
+        old_subtasks=(OldSubtaskObservation("task-a", 10, "OPEN", (status_label,)),),
+        old_id_to_issue_number=(("task-a", 10),),
+        prs=(),
+        claims=(),
+    )
+    report = build_impact_report(
+        _plan(), _StubSnapshot(evidence), old_plan=_plan(old_task)
+    )
+    assert len(report.items) == 1
+    item = report.items[0]
+    assert item.classification is expected_classification
+    if expected_reason_code is not None:
+        assert item.reason_code == expected_reason_code
+    else:
+        assert item.reason_code != "protected_work_would_be_discarded"

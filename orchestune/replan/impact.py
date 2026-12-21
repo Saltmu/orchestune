@@ -8,7 +8,7 @@ from typing import Protocol
 
 from orchestune.dag.contracts import is_contract_writer
 from orchestune.dag.models import SubTask
-from orchestune.labels import StatusLabel
+from orchestune.labels import LEGACY_REVIEW_READY_LABEL, StatusLabel
 from orchestune.replan.impact_models import (
     ClaimObservation,
     EdgeDiff,
@@ -22,6 +22,8 @@ from orchestune.replan.impact_models import (
 )
 from orchestune.replan.models import ReplanPlan
 
+# EXTERNAL_LOCK and MANUAL_MERGE_REQUIRED are intentionally protected for safety;
+# LEGACY_REVIEW_READY_LABEL preserves protection for historical observations (#2592).
 _PROTECTED_LABELS = frozenset(
     {
         StatusLabel.IN_PROGRESS,
@@ -29,6 +31,7 @@ _PROTECTED_LABELS = frozenset(
         StatusLabel.BLOCKED_HUMAN_REVIEW,
         StatusLabel.EXTERNAL_LOCK,
         StatusLabel.MANUAL_MERGE_REQUIRED,
+        LEGACY_REVIEW_READY_LABEL,
     }
 )
 

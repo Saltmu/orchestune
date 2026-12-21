@@ -7,6 +7,8 @@ from enum import StrEnum
 STATUS_LABEL_PREFIX = "status:"
 NOT_NEEDED_REVIEW_PENDING = "not-needed-review:pending"
 EPIC_LABEL = "orchestune:epic"
+# Legacy status label retained for compatibility with historical observations (#2592).
+LEGACY_REVIEW_READY_LABEL = "status:review-ready"
 
 
 class StatusLabel(StrEnum):
@@ -29,6 +31,7 @@ ALL_STATUS_LABELS: tuple[StatusLabel, ...] = tuple(StatusLabel)
 __all__ = [
     "ALL_STATUS_LABELS",
     "EPIC_LABEL",
+    "LEGACY_REVIEW_READY_LABEL",
     "STATUS_LABEL_PREFIX",
     "StatusLabel",
 ]
