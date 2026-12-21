@@ -92,6 +92,7 @@ from orchestune.replan.snapshot import (
     ReplanSnapshotForge,
     _stable_fingerprint,
     collect_replan_snapshot,
+    list_replan_prs,
 )
 from orchestune.validation import validate_issue_number
 from orchestune.worktree_ops.claim_marker import claim_marker_path, read_claim_marker
@@ -865,11 +866,16 @@ def _assert_retire_unprotected(
                 f"active claim appeared on #{num}; run a new preview before retrying"
             )
     for pr_state in ("merged", "open") if check_open_prs else ("merged",):
-        prs = (
-            forge.list_prs(state=pr_state, include_files=True, paginate_files=True)
-            if pr_state == "open"
-            else forge.list_prs(state=pr_state)
+        prs, limit_conflict = list_replan_prs(
+            forge,
+            pr_state,
+            include_files=pr_state == "open",
+            paginate_files=pr_state == "open",
         )
+        if limit_conflict is not None:
+            raise ReplanMidFlightDriftError(
+                f"{limit_conflict}; run a new preview before retrying"
+            )
         if any(num in extract_issue_numbers_from_pr(pr) for pr in prs):
             raise ReplanMidFlightDriftError(
                 f"{pr_state} PR detected for #{num}; run a new preview before retrying"

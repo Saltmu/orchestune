@@ -1,4 +1,19 @@
 {
   "version": 1,
-  "warnings": []
+  "warnings": [
+    {
+      "category": "code",
+      "limit": 1000,
+      "lines": 1031,
+      "path": "orchestune/replan/apply.py",
+      "symbol": null
+    },
+    {
+      "category": "test",
+      "limit": 1000,
+      "lines": 1099,
+      "path": "tests/test_replan_apply.py",
+      "symbol": null
+    }
+  ]
 }

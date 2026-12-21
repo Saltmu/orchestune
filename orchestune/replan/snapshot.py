@@ -8,6 +8,8 @@ import re
 from dataclasses import dataclass, replace
 from typing import Protocol
 
+import yaml
+
 from orchestune.dag.models import SubTask
 from orchestune.dag.parsing import reject_retired_model_tier
 from orchestune.issue_parsing import (
@@ -18,6 +20,7 @@ from orchestune.issue_parsing import (
 from orchestune.labels import STATUS_LABEL_PREFIX
 from orchestune.models import IssueRecord, PrRecord
 from orchestune.pr_link_notice import extract_issue_numbers_from_pr
+from orchestune.provisioning.adoption import extract_adopted_footprint_yaml
 from orchestune.provisioning.body_parsing import (
     parse_adopted_subtask_issue_body,
     parse_subtask_issue_body,
@@ -39,6 +42,7 @@ _ACCEPTANCE_HEADING_RE = re.compile(
     re.IGNORECASE,
 )
 _HEADING_RE = re.compile(r"^(#{1,6})\s+")
+REPLAN_PR_LIST_LIMIT = 2_000
 
 
 class ReplanSnapshotForge(Protocol):
@@ -325,22 +329,38 @@ def _collect_claims(
     return raw, [], []
 
 
+def _raw_footprint_for_issue(body: str, *, adopted: bool) -> dict[object, object]:
+    if adopted:
+        raw_yaml = extract_adopted_footprint_yaml(body)
+        if raw_yaml is not None:
+            try:
+                data = yaml.safe_load(raw_yaml)
+            except yaml.YAMLError:
+                data = None
+            if isinstance(data, dict):
+                return dict(data)
+    fp = parse_footprint_block(body)
+    return dict(fp) if isinstance(fp, dict) else {}
+
+
 def _parse_issue_override(
     issue: IssueRecord | None, template: str | None
-) -> tuple[dict[str, object], str | None]:
+) -> tuple[dict[str, object], dict[object, object], str | None]:
     if issue is None:
-        return {}, None
+        return {}, {}, None
+    raw_fp = _raw_footprint_for_issue(issue.body, adopted=template is None)
     try:
         if template is not None:
-            return dict(
-                parse_subtask_issue_body(template, issue.title, issue.body)
-            ), None
-        return dict(parse_adopted_subtask_issue_body(issue.title, issue.body)), None
+            parsed = parse_subtask_issue_body(template, issue.title, issue.body)
+        else:
+            parsed = parse_adopted_subtask_issue_body(issue.title, issue.body)
+        return dict(parsed), raw_fp, None
     except ValueError:
-        fp = parse_footprint_block(issue.body)
         return (
-            dict(fp) if isinstance(fp, dict) else {}
-        ), f"subtask_body_parse_failed:{issue.number}"
+            {str(k): v for k, v in raw_fp.items()},
+            raw_fp,
+            f"subtask_body_parse_failed:{issue.number}",
+        )
 
 
 def _as_text_tuple(value: object) -> tuple[str, ...]:
@@ -351,28 +371,70 @@ def _as_text_tuple(value: object) -> tuple[str, ...]:
 
 def _parse_old_writes_shared_contract(
     entry: dict[object, object],
+    raw_fp: dict[object, object],
 ) -> tuple[bool, bool, str | None]:
-    raw = entry.get("writes_shared_contract")
-    if raw is None:
-        return False, False, None
-    if isinstance(raw, bool):
-        return raw, True, None
-    return False, False, f"invalid_writes_shared_contract:{entry['id']}"
+    entry_id = entry["id"]
+    raw_parent = entry.get("writes_shared_contract")
+    if raw_parent is not None and not isinstance(raw_parent, bool):
+        return False, False, f"invalid_writes_shared_contract:{entry_id}"
+    has_child = "writes_shared_contract" in raw_fp
+    raw_child = raw_fp.get("writes_shared_contract")
+    if has_child and not isinstance(raw_child, bool):
+        return False, False, f"invalid_writes_shared_contract:{entry_id}"
+    if isinstance(raw_parent, bool) and has_child:
+        if raw_parent is not raw_child:
+            return False, False, f"writes_shared_contract_mismatch:{entry_id}"
+        return raw_parent, True, None
+    if isinstance(raw_parent, bool):
+        return raw_parent, True, None
+    if has_child:
+        return bool(raw_child), bool(raw_child), None
+    return False, False, None
+
+
+def _reconcile_optional_str_field(
+    entry: dict[object, object],
+    raw_fp: dict[object, object],
+    field_name: str,
+) -> tuple[str | None, str | None]:
+    entry_id = entry["id"]
+    has_parent = field_name in entry
+    parent_val = entry.get(field_name)
+    has_child = field_name in raw_fp
+    child_val = raw_fp.get(field_name)
+    if (has_parent and parent_val is not None and not isinstance(parent_val, str)) or (
+        has_child and child_val is not None and not isinstance(child_val, str)
+    ):
+        return None, f"invalid_{field_name}:{entry_id}"
+    if has_parent and has_child:
+        if parent_val != child_val:
+            return None, f"{field_name}_mismatch:{entry_id}"
+        return parent_val if isinstance(parent_val, str) else None, None
+    selected = parent_val if has_parent else child_val
+    return selected if isinstance(selected, str) else None, None
 
 
 def _reconcile_old_entry(
-    entry: dict[object, object], parsed: dict[str, object]
-) -> tuple[str, str | None]:
+    entry: dict[object, object],
+    parsed: dict[str, object],
+    raw_fp: dict[object, object],
+) -> tuple[str, str | None, str | None, str | None]:
     error = None
     if "depends_on" in entry and "depends_on" in parsed:
         if set(_as_text_tuple(entry.get("depends_on"))) != set(
             _as_text_tuple(parsed.get("depends_on"))
         ):
             error = f"depends_on_mismatch:{entry['id']}"
+    contract, contract_err = _reconcile_optional_str_field(
+        entry, raw_fp, "shared_contract"
+    )
+    exec_profile, profile_err = _reconcile_optional_str_field(
+        entry, raw_fp, "execution_profile"
+    )
     overview = str(entry.get("overview") or parsed.get("overview", ""))
     if overview.strip() == "特になし":
         overview = ""
-    return overview, error
+    return overview, contract, exec_profile, error or contract_err or profile_err
 
 
 def _build_old_subtask(
@@ -382,23 +444,21 @@ def _build_old_subtask(
 ) -> tuple[SubTask, str | None]:
     issue_num = entry.get("issue_number")
     issue = by_number.get(issue_num) if isinstance(issue_num, int) else None
-    parsed, parse_err = _parse_issue_override(issue, template)
+    parsed, raw_fp, parse_err = _parse_issue_override(issue, template)
     if "acceptance_criteria" in entry:
         error: str | None = None
     elif issue is None and isinstance(issue_num, int):
         error = f"missing_old_issue:{issue_num}"
     else:
         error = parse_err
-    writes_sc, writes_sc_explicit, wsc_err = _parse_old_writes_shared_contract(entry)
-    error = wsc_err or error
-    overview, reconcile_err = _reconcile_old_entry(entry, parsed)
-    error = error or reconcile_err
-    contract = entry.get("shared_contract")
-    exec_profile = (
-        entry.get("execution_profile")
-        if "execution_profile" in entry
-        else parsed.get("execution_profile")
+    writes_sc, writes_sc_explicit, wsc_err = _parse_old_writes_shared_contract(
+        entry, raw_fp
     )
+    error = wsc_err or error
+    overview, contract, exec_profile, reconcile_err = _reconcile_old_entry(
+        entry, parsed, raw_fp
+    )
+    error = error or reconcile_err
     subtask = SubTask(
         id=str(entry["id"]),
         description=str(entry.get("description") or parsed.get("description", "")),
@@ -457,6 +517,28 @@ def _reconstruct_old_plan(
     )
 
 
+def list_replan_prs(
+    forge: ReplanSnapshotForge,
+    state: str,
+    *,
+    include_files: bool = False,
+    paginate_files: bool = False,
+) -> tuple[list[PrRecord], str | None]:
+    """Fetch PRs up to the replan limit and report a conflict if truncated."""
+    kwargs: dict[str, object] = {"limit": REPLAN_PR_LIST_LIMIT}
+    if include_files:
+        kwargs["include_files"] = True
+    if paginate_files:
+        kwargs["paginate_files"] = True
+    prs = forge.list_prs(state=state, **kwargs)
+    conflict = (
+        f"pr_list_limit_reached:{state}:{REPLAN_PR_LIST_LIMIT}"
+        if len(prs) >= REPLAN_PR_LIST_LIMIT
+        else None
+    )
+    return prs, conflict
+
+
 def _collect_pr_observations(
     forge: ReplanSnapshotForge, merged_prs: list[PrRecord], target_set: set[int]
 ) -> tuple[tuple[PrObservation, ...], tuple[PrObservation, ...], list[str]]:
@@ -464,7 +546,12 @@ def _collect_pr_observations(
     open_obs: list[PrObservation] = []
     all_obs: list[PrObservation] = []
     conflicts: list[str] = []
-    for pr in forge.list_prs(state="open", include_files=True, paginate_files=True):
+    open_prs, open_limit = list_replan_prs(
+        forge, "open", include_files=True, paginate_files=True
+    )
+    if open_limit is not None:
+        conflicts.append(open_limit)
+    for pr in open_prs:
         obs, pr_conflicts = _to_pr_observation(pr, target_set)
         if obs is not None:
             open_obs.append(obs)
@@ -472,7 +559,11 @@ def _collect_pr_observations(
             conflicts.extend(pr_conflicts)
     seen = {obs.pr_number for obs in all_obs}
     for state in ("merged", "closed"):
-        prs = forge.list_prs(state=state, include_files=True, paginate_files=True)
+        prs, limit_conflict = list_replan_prs(
+            forge, state, include_files=True, paginate_files=True
+        )
+        if limit_conflict is not None:
+            conflicts.append(limit_conflict)
         for pr in prs:
             if pr.number in seen:
                 continue
@@ -718,6 +809,12 @@ def _with_conflict_errors(
     )
 
 
+def _join_conflicts(
+    base: tuple[str, ...], extra: list[str], limit_conflict: str | None
+) -> tuple[str, ...]:
+    return (*base, *extra, *((limit_conflict,) if limit_conflict else ()))
+
+
 def collect_replan_snapshot(
     forge: ReplanSnapshotForge,
     parent_issue_number: int,
@@ -735,7 +832,7 @@ def collect_replan_snapshot(
     old_issues, base_conflicts = _old_issues_and_conflicts(
         forge, candidates, children, fetch_detached=before_parent_body is not None
     )
-    merged = forge.list_prs(state="merged")
+    merged, merged_limit = list_replan_prs(forge, "merged")
     ev, old_plan, open_prs, claims, ev_conflicts = _optional_evidence(
         forge,
         parent,
@@ -747,7 +844,7 @@ def collect_replan_snapshot(
         claim_reader,
         subtask_template,
     )
-    all_conflicts = (*base_conflicts, *ev_conflicts)
+    all_conflicts = _join_conflicts(base_conflicts, ev_conflicts, merged_limit)
     ret_comments, parent_comments = _collect_comments(
         forge, parent_issue_number, candidates
     )
@@ -773,7 +870,9 @@ def collect_replan_snapshot(
 
 __all__ = [
     "ClaimReader",
+    "REPLAN_PR_LIST_LIMIT",
     "ReplanSnapshot",
     "ReplanSnapshotForge",
     "collect_replan_snapshot",
+    "list_replan_prs",
 ]

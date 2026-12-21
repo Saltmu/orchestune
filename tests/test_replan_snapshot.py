@@ -233,12 +233,14 @@ def test_impact_evidence_collects_open_pr_heads_claims_and_ignores_unrelated_prs
         before_parent_body=before_body,
         claim_reader=_StaticClaimReader((claim_1,)),
     )
-    assert ("open", {"include_files": True, "paginate_files": True}) in (
-        forge.last_kwargs
-    )
-    assert ("merged", {"include_files": True, "paginate_files": True}) in (
-        forge.last_kwargs
-    )
+    assert (
+        "open",
+        {"limit": 2000, "include_files": True, "paginate_files": True},
+    ) in forge.last_kwargs
+    assert (
+        "merged",
+        {"limit": 2000, "include_files": True, "paginate_files": True},
+    ) in forge.last_kwargs
     assert snap1.impact_evidence is not None
     assert snap1.impact_evidence.parent_before_requirements == ("- [x] Excel import",)
     assert snap1.impact_evidence.parent_after_requirements == (
