@@ -739,3 +739,46 @@ def test_priority_or_risk_only_change_is_modify_not_keep() -> None:
             _plan(new), _StubSnapshot(evidence), old_plan=_plan(old)
         )
         assert report.items[0].classification is ImpactClassification.MODIFY
+
+
+def test_propagation_attribution_separated_per_shared_contract() -> None:
+    # Regression for PR #2604 final-review P2: consumers of one changed
+    # contract must not list an unrelated contract's writer as source.
+    old = (
+        _task("writer-a", shared_contract="api-a", writes_shared_contract=True),
+        _task("writer-b", shared_contract="api-b", writes_shared_contract=True),
+        _task("consumer-a", shared_contract="api-a"),
+        _task("consumer-b", shared_contract="api-b"),
+    )
+    new = (
+        _task(
+            "writer-a",
+            description="changed a",
+            shared_contract="api-a",
+            writes_shared_contract=True,
+        ),
+        _task(
+            "writer-b",
+            description="changed b",
+            shared_contract="api-b",
+            writes_shared_contract=True,
+        ),
+        _task("consumer-a", shared_contract="api-a"),
+        _task("consumer-b", shared_contract="api-b"),
+    )
+    ids = ("writer-a", "writer-b", "consumer-a", "consumer-b")
+    evidence = ImpactEvidence(
+        old_subtasks=tuple(
+            OldSubtaskObservation(sid, 10 + i, "OPEN", ("status:queued",))
+            for i, sid in enumerate(ids)
+        ),
+        old_id_to_issue_number=tuple((sid, 10 + i) for i, sid in enumerate(ids)),
+        prs=(),
+        claims=(),
+    )
+    report = build_impact_report(
+        _plan(*new), _StubSnapshot(evidence), old_plan=_plan(*old)
+    )
+    by_id = {item.new_id: item for item in report.items}
+    assert by_id["consumer-a"].propagated_from_ids == ("writer-a",)
+    assert by_id["consumer-b"].propagated_from_ids == ("writer-b",)

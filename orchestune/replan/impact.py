@@ -224,9 +224,8 @@ def _writer_change_seeds(
     old_tasks: dict[str, SubTask],
     new_tasks: dict[str, SubTask],
     changed_ids: set[str],
-) -> tuple[set[str], set[str]]:
-    changed_contracts: set[str] = set()
-    seed_ids: set[str] = set()
+) -> dict[str, set[str]]:
+    seed_contracts: dict[str, set[str]] = {}
     for task_id in set(old_tasks) | set(new_tasks):
         old, new = old_tasks.get(task_id), new_tasks.get(task_id)
         old_writer = old is not None and is_contract_writer(old)
@@ -242,11 +241,12 @@ def _writer_change_seeds(
             or (new is not None and old is None and new_writer)
         )
         if is_writer_changed:
-            seed_ids.add(task_id)
-            for task in (old, new):
-                if task is not None and task.shared_contract:
-                    changed_contracts.add(task.shared_contract)
-    return seed_ids, changed_contracts
+            seed_contracts[task_id] = {
+                task.shared_contract
+                for task in (old, new)
+                if task is not None and task.shared_contract
+            }
+    return seed_contracts
 
 
 def _compute_propagation(
@@ -255,30 +255,23 @@ def _compute_propagation(
     changed_ids: set[str],
     union_edges: set[tuple[str, str]],
 ) -> dict[str, set[str]]:
-    seed_ids, changed_contracts = _writer_change_seeds(
-        old_tasks, new_tasks, changed_ids
-    )
+    seed_contracts = _writer_change_seeds(old_tasks, new_tasks, changed_ids)
     downstream: dict[str, set[str]] = defaultdict(set)
     for src, dst in union_edges:
         downstream[src].add(dst)
 
-    contract_consumers: set[str] = set()
-    if changed_contracts:
-        for task_id in (set(old_tasks) | set(new_tasks)) - seed_ids:
-            old, new = old_tasks.get(task_id), new_tasks.get(task_id)
-            contracts = {
-                c
-                for c in (
-                    old.shared_contract if old else None,
-                    new.shared_contract if new else None,
-                )
-                if c
-            }
-            if contracts & changed_contracts:
-                contract_consumers.add(task_id)
+    consumers_by_contract: dict[str, set[str]] = defaultdict(set)
+    for task_id in (set(old_tasks) | set(new_tasks)) - set(seed_contracts):
+        old, new = old_tasks.get(task_id), new_tasks.get(task_id)
+        for task in (old, new):
+            if task is not None and task.shared_contract:
+                consumers_by_contract[task.shared_contract].add(task_id)
 
     propagated_from: dict[str, set[str]] = defaultdict(set)
-    for seed in sorted(seed_ids):
+    for seed in sorted(seed_contracts):
+        contract_consumers: set[str] = set()
+        for contract in seed_contracts[seed]:
+            contract_consumers |= consumers_by_contract.get(contract, set())
         visited = {seed} | contract_consumers
         for consumer in contract_consumers:
             propagated_from[consumer].add(seed)
