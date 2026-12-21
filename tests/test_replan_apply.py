@@ -817,3 +817,490 @@ def test_replan_rejects_non_reversible_subtask_before_writes(
             repo_root=plan.parent,
         )
     assert len(forge.mutations) == 0
+
+
+class ImpactFakeForge(FakeReplanForge):
+    """Fake Forge supporting open/merged/closed PR queries and provisioned old children."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.prs: list[PrRecord] = []
+
+    def list_prs(self, state: str = "open", **_: object) -> list[PrRecord]:
+        return [pr for pr in self.prs if pr.state.lower() == state.lower()]
+
+
+class StaticClaimReader:
+    def __init__(
+        self, claims: Sequence[Any] = (), *, error: Exception | None = None
+    ) -> None:
+        self.claims, self.error = tuple(claims), error
+
+    def read_claims(self, issue_numbers: tuple[int, ...]) -> tuple[Any, ...]:
+        if self.error is not None:
+            raise self.error
+        return tuple(c for c in self.claims if c.issue_number in set(issue_numbers))
+
+
+def _mk_subtask(
+    sid: str,
+    desc: str,
+    deps: tuple[str, ...] = (),
+    ac: str = "works",
+    num: int | None = None,
+) -> Any:
+    from orchestune.dag.models import SubTask
+
+    return SubTask(
+        id=sid,
+        description=desc,
+        footprint=(f"orchestune/{sid}.py",),
+        symbols=(f"{sid}.run",),
+        depends_on=deps,
+        risk=False,
+        risk_reasons=(),
+        priority="medium",
+        overview=f"Overview {sid}",
+        acceptance_criteria=(ac,),
+        proposed_changes=(f"Impl {sid}",),
+        verification_plan=(f"pytest {sid}",),
+        issue_number=num,
+    )
+
+
+def _setup_impact_case(
+    tmp_path: Path,
+    *,
+    parent_after_reqs: Sequence[str] = ("- Excel import works", "- CSV import works"),
+    modify_b: bool = True,
+    include_add_c: bool = True,
+    retire_d: bool = True,
+    new_title: str = "Updated plan",
+) -> tuple[ImpactFakeForge, Path, Path, Path]:
+    import yaml
+
+    from orchestune.provisioning.rendering import (
+        build_subtask_issue_body,
+        subtask_issue_title,
+    )
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    impact_tpl = TEMPLATE.replace("\n```yaml\n", "\n## Footprint\n```yaml\n")
+    template = tmp_path / "issue_template.md"
+    template.write_text(impact_tpl, encoding="utf-8")
+    old_sts = [
+        _mk_subtask("keep-a", "Keep A", (), "A works", 10),
+        _mk_subtask("mod-b", "Old B", ("keep-a",), "B old", 11),
+        _mk_subtask("ret-d", "Old D", (), "D old", 12),
+    ]
+    old_manifest = {
+        "plan_format": "manifest-v1",
+        "title": "Initial plan",
+        "parent_issue_number": PARENT,
+        "parent_issue_source": "adopted",
+        "subtasks": [
+            {
+                "id": s.id,
+                "description": s.description,
+                "depends_on": list(s.depends_on),
+                "priority": s.priority,
+                "risk": False,
+                "execution_profile": None,
+                "shared_contract": None,
+                "writes_shared_contract": False,
+                "issue_number": s.issue_number,
+            }
+            for s in old_sts
+        ],
+    }
+    before_path = tmp_path / "parent-before.md"
+    before_path.write_text(
+        embed_decomposition_plan_in_parent_body(
+            "## 受入条件\n- Excel import works\n", old_manifest
+        ),
+        encoding="utf-8",
+    )
+    after_prose = "## 受入条件\n" + "\n".join(parent_after_reqs) + "\n"
+    forge = ImpactFakeForge()
+    forge.issues = {
+        PARENT: {
+            "title": "[EPIC] Parent",
+            "body": embed_decomposition_plan_in_parent_body(after_prose, old_manifest),
+            "labels": [],
+            "state": "OPEN",
+        }
+    }
+    forge.parents = {s.issue_number: PARENT for s in old_sts}
+    for s in old_sts:
+        forge.issues[s.issue_number] = {
+            "title": subtask_issue_title(s),
+            "body": build_subtask_issue_body(s, impact_tpl, tmp_path, PARENT),
+            "labels": ["status:queued"],
+            "state": "OPEN",
+        }
+
+    new_sts = [
+        _mk_subtask("keep-a", "Keep A", (), "A works"),
+        _mk_subtask(
+            "mod-b", "Old B", ("keep-a",), "B updated for CSV" if modify_b else "B old"
+        ),
+    ]
+    if include_add_c:
+        new_sts.append(
+            _mk_subtask("add-c", "Add CSV", ("keep-a", "mod-b"), "CSV works")
+        )
+    if not retire_d:
+        new_sts.append(_mk_subtask("ret-d", "Old D", (), "D old"))
+    fm = {
+        "title": new_title,
+        "parent_issue_number": PARENT,
+        "parent_issue_source": "adopted",
+        "subtasks": [
+            {
+                "id": s.id,
+                "description": s.description,
+                "priority": s.priority,
+                "overview": s.overview,
+                "proposed_changes": list(s.proposed_changes),
+                "acceptance_criteria": list(s.acceptance_criteria),
+                "verification_plan": list(s.verification_plan),
+                "footprint": list(s.footprint),
+                "symbols": list(s.symbols),
+                "depends_on": list(s.depends_on),
+                "issue_number": None,
+            }
+            for s in new_sts
+        ],
+    }
+    plan_path = tmp_path / "new_plan.md"
+    dumped = yaml.dump(
+        fm, allow_unicode=True, default_flow_style=False, sort_keys=False
+    )
+    plan_path.write_text(f"---\n{dumped}---\n", encoding="utf-8")
+    return forge, plan_path, before_path, template
+
+
+def _impact_token(
+    forge: ImpactFakeForge,
+    plan_path: Path,
+    before_path: Path,
+    template_path: Path,
+    claim_reader: Any,
+) -> str:
+    from orchestune.replan.apply import observe_replan_preview
+
+    return observe_replan_preview(
+        forge,
+        plan_path,
+        template_path=template_path,
+        before_parent_path=before_path,
+        claim_reader=claim_reader,
+    )[3].preview_token
+
+
+@pytest.mark.parametrize(
+    "drift_kind",
+    ["parent_requirements", "parent_generation", "claim_change", "pr_head_change"],
+)
+def test_impact_apply_rejects_each_single_drift_with_zero_writes(
+    tmp_path: Path, drift_kind: str
+) -> None:
+    from orchestune.replan.impact_models import ClaimObservation
+
+    forge, plan_path, before_path, template = _setup_impact_case(tmp_path)
+    if drift_kind == "pr_head_change":
+        forge.prs.append(
+            PrRecord(
+                50,
+                "task/issue-10",
+                ("orchestune/keep-a.py",),
+                state="open",
+                head_sha="1" * 40,
+                closes_issue_numbers=(10,),
+            )
+        )
+    reader = StaticClaimReader()
+    token = _impact_token(forge, plan_path, before_path, template, reader)
+    original_plan = plan_path.read_text(encoding="utf-8")
+    if drift_kind == "parent_requirements":
+        forge.issues[PARENT]["body"] = str(forge.issues[PARENT]["body"]).replace(
+            "- CSV import works", "- CSV and TSV import work"
+        )
+    elif drift_kind == "parent_generation":
+        forge.issues[PARENT]["body"] = str(forge.issues[PARENT]["body"]).replace(
+            "title: Initial plan", "title: Externally edited plan"
+        )
+    elif drift_kind == "claim_change":
+        reader = StaticClaimReader(
+            (ClaimObservation(10, "lease", "claim-9", "worker-1", "claimed", 1),)
+        )
+    elif drift_kind == "pr_head_change":
+        forge.prs[0] = PrRecord(
+            50,
+            "task/issue-10",
+            ("orchestune/keep-a.py",),
+            state="open",
+            head_sha="2" * 40,
+            closes_issue_numbers=(10,),
+        )
+    with pytest.raises(ValueError, match="preview token"):
+        apply_replan(
+            plan_path,
+            token,
+            forge=forge,
+            template_path=template,
+            repo_root=tmp_path,
+            before_parent_path=before_path,
+            claim_reader=reader,
+        )
+    assert (
+        forge.mutations == [] and plan_path.read_text(encoding="utf-8") == original_plan
+    )
+
+
+def test_impact_apply_blocks_cycles_protected_work_conflicts_and_cross_mode_tokens(
+    tmp_path: Path,
+) -> None:
+    from orchestune.replan.impact_models import ClaimObservation
+
+    forge, plan_path, before_path, template = _setup_impact_case(tmp_path)
+    original_plan = plan_path.read_text(encoding="utf-8")
+
+    # Cycle in proposed plan is rejected before writes
+    cycle_plan = tmp_path / "cycle_plan.md"
+    cycle_plan.write_text(
+        original_plan.replace("depends_on: []", "depends_on:\n  - mod-b", 1),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="cycle"):
+        apply_replan(
+            cycle_plan,
+            "tok",
+            forge=forge,
+            template_path=template,
+            repo_root=tmp_path,
+            before_parent_path=before_path,
+            claim_reader=StaticClaimReader(),
+        )
+
+    # Active claim on modified subtask #11 or claim read failure blocks apply
+    for bad_reader in (
+        StaticClaimReader(
+            (
+                ClaimObservation(
+                    11, "run_state", "claim-11", "worker-b", "completed", None
+                ),
+            )
+        ),
+        StaticClaimReader(error=RuntimeError("corrupt run_state")),
+    ):
+        tok = _impact_token(forge, plan_path, before_path, template, bad_reader)
+        with pytest.raises(ValueError, match="cannot be applied automatically"):
+            apply_replan(
+                plan_path,
+                tok,
+                forge=forge,
+                template_path=template,
+                repo_root=tmp_path,
+                before_parent_path=before_path,
+                claim_reader=bad_reader,
+            )
+
+    # Cross-mode token reuse and missing before_parent_path fail closed
+    clean_reader = StaticClaimReader()
+    impact_tok = _impact_token(forge, plan_path, before_path, template, clean_reader)
+    with pytest.raises(ValueError, match="preview token"):
+        apply_replan(
+            plan_path,
+            impact_tok,
+            forge=forge,
+            template_path=template,
+            repo_root=tmp_path,
+        )
+    with pytest.raises(OSError):
+        apply_replan(
+            plan_path,
+            impact_tok,
+            forge=forge,
+            template_path=template,
+            repo_root=tmp_path,
+            before_parent_path=tmp_path / "missing-before.md",
+            claim_reader=clean_reader,
+        )
+    assert (
+        forge.mutations == [] and plan_path.read_text(encoding="utf-8") == original_plan
+    )
+
+
+def test_impact_apply_preserves_keep_links_new_and_embeds_recovery_and_audit(
+    tmp_path: Path,
+) -> None:
+    from orchestune.replan.audit import parse_replan_recovery_block
+
+    forge, plan_path, before_path, template = _setup_impact_case(tmp_path)
+    reader = StaticClaimReader()
+    keep_body_before = str(forge.issues[10]["body"])
+    result = apply_replan(
+        plan_path,
+        _impact_token(forge, plan_path, before_path, template, reader),
+        forge=forge,
+        template_path=template,
+        repo_root=tmp_path,
+        before_parent_path=before_path,
+        claim_reader=reader,
+    )
+    assert (
+        result.created_issue_numbers,
+        result.reused_issue_numbers,
+        result.retired_issue_numbers,
+    ) == (
+        (100, 101),
+        (10,),
+        (11, 12),
+    )
+    assert (
+        forge.issues[10]["state"] == "OPEN"
+        and forge.issues[10]["body"] == keep_body_before
+    )
+    assert forge.parents[10] == PARENT and not any(
+        m in {"body:10", "close:10", "detach:10", "comment:retirement:10"}
+        or m.startswith(("label+:10:", "label-:10:"))
+        for m in forge.mutations
+    )
+    assert forge.blockers[100] == {10, 101} and forge.blockers[101] == {10}
+    assert forge.mutations.count("parent-body") == 1
+    recovery = parse_replan_recovery_block(str(forge.issues[PARENT]["body"]))
+    assert recovery is not None and dict(recovery.resolved_issue_numbers) == {
+        "add-c": 100,
+        "keep-a": 10,
+        "mod-b": 101,
+    }
+    audit_body = forge.comments[PARENT][0]
+    assert "### Impact traceability" in audit_body and "keep-a (#10)" in audit_body
+    assert "issue_number: 10\n" in plan_path.read_text(encoding="utf-8")
+
+
+def test_switched_recovery_reapplies_missing_dependency_edges(
+    tmp_path: Path,
+) -> None:
+    # Regression for PR #2604 final-review P1: a one-time
+    # RelationshipUnavailableError during apply switches the parent plan
+    # with degraded=True; the retry must repair the missing blocked-by
+    # edges instead of reporting degraded=False with edges still absent.
+    from orchestune.forge import RelationshipUnavailableError
+
+    forge, plan_path, before_path, template = _setup_impact_case(tmp_path)
+    reader = StaticClaimReader()
+    original_set_blocked_by = forge.set_blocked_by
+    failures = {"remaining": 1}
+
+    def flaky_set_blocked_by(issue_number: Any, blocking: Any) -> None:
+        if failures["remaining"]:
+            failures["remaining"] -= 1
+            raise RelationshipUnavailableError("simulated one-time failure")
+        original_set_blocked_by(issue_number, blocking)
+
+    forge.set_blocked_by = flaky_set_blocked_by  # type: ignore[method-assign]
+    first = apply_replan(
+        plan_path,
+        _impact_token(forge, plan_path, before_path, template, reader),
+        forge=forge,
+        template_path=template,
+        repo_root=tmp_path,
+        before_parent_path=before_path,
+        claim_reader=reader,
+    )
+    assert first.degraded is True
+    assert forge.blockers.get(100, set()) != {10, 101} or forge.blockers.get(
+        101, set()
+    ) != {10}
+
+    second = apply_replan(
+        plan_path,
+        _impact_token(forge, plan_path, before_path, template, reader),
+        forge=forge,
+        template_path=template,
+        repo_root=tmp_path,
+        before_parent_path=before_path,
+        claim_reader=reader,
+    )
+    assert second.degraded is False
+    assert forge.blockers[100] == {10, 101}
+    assert forge.blockers[101] == {10}
+
+
+def test_switched_recovery_retries_pending_retirement_detachments(
+    tmp_path: Path,
+) -> None:
+    # Regression for PR #2604 re-review P2: a one-time detachment
+    # failure during retirement must be repaired by the switched
+    # recovery retry, not left attached with degraded=False.
+    from orchestune.forge import RelationshipUnavailableError
+
+    forge, plan_path, before_path, template = _setup_impact_case(tmp_path)
+    reader = StaticClaimReader()
+    original_remove = forge.remove_sub_issue
+    failures = {"remaining": 1}
+
+    def flaky_remove(parent: Any, child: Any) -> None:
+        if failures["remaining"]:
+            failures["remaining"] -= 1
+            raise RelationshipUnavailableError("simulated one-time failure")
+        original_remove(parent, child)
+
+    forge.remove_sub_issue = flaky_remove  # type: ignore[method-assign]
+    first = apply_replan(
+        plan_path,
+        _impact_token(forge, plan_path, before_path, template, reader),
+        forge=forge,
+        template_path=template,
+        repo_root=tmp_path,
+        before_parent_path=before_path,
+        claim_reader=reader,
+    )
+    assert first.degraded is True
+    still_attached = {n for n, p in forge.parents.items() if p == PARENT}
+    assert still_attached - {10, 100, 101}
+
+    second = apply_replan(
+        plan_path,
+        _impact_token(forge, plan_path, before_path, template, reader),
+        forge=forge,
+        template_path=template,
+        repo_root=tmp_path,
+        before_parent_path=before_path,
+        claim_reader=reader,
+    )
+    assert second.degraded is False
+    assert {n for n, p in forge.parents.items() if p == PARENT} == {10, 100, 101}
+
+
+def test_recovered_preview_keeps_verified_retirement_noop_decisions(
+    tmp_path: Path,
+) -> None:
+    # Regression for PR #2604 final-review P2: the switched-recovery
+    # preview must keep verified retirement no-op decisions, or CLI
+    # preview/apply reject the completed plan (exit 6) while the
+    # service API accepts it.
+    from orchestune.replan.apply import observe_replan_preview
+
+    forge, plan_path, before_path, template = _setup_impact_case(tmp_path)
+    reader = StaticClaimReader()
+    apply_replan(
+        plan_path,
+        _impact_token(forge, plan_path, before_path, template, reader),
+        forge=forge,
+        template_path=template,
+        repo_root=tmp_path,
+        before_parent_path=before_path,
+        claim_reader=reader,
+    )
+    _, _, _, preview = observe_replan_preview(
+        forge,
+        plan_path,
+        template_path=template,
+        before_parent_path=before_path,
+        claim_reader=reader,
+    )
+    noop_numbers = {d.issue_number for d in preview.decisions if d.action == "no-op"}
+    assert {11, 12} <= noop_numbers
