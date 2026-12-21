@@ -1178,3 +1178,52 @@ def test_impact_apply_preserves_keep_links_new_and_embeds_recovery_and_audit(
     audit_body = forge.comments[PARENT][0]
     assert "### Impact traceability" in audit_body and "keep-a (#10)" in audit_body
     assert "issue_number: 10\n" in plan_path.read_text(encoding="utf-8")
+
+
+def test_switched_recovery_reapplies_missing_dependency_edges(
+    tmp_path: Path,
+) -> None:
+    # Regression for PR #2604 final-review P1: a one-time
+    # RelationshipUnavailableError during apply switches the parent plan
+    # with degraded=True; the retry must repair the missing blocked-by
+    # edges instead of reporting degraded=False with edges still absent.
+    from orchestune.forge import RelationshipUnavailableError
+
+    forge, plan_path, before_path, template = _setup_impact_case(tmp_path)
+    reader = StaticClaimReader()
+    original_set_blocked_by = forge.set_blocked_by
+    failures = {"remaining": 1}
+
+    def flaky_set_blocked_by(issue_number: Any, blocking: Any) -> None:
+        if failures["remaining"]:
+            failures["remaining"] -= 1
+            raise RelationshipUnavailableError("simulated one-time failure")
+        original_set_blocked_by(issue_number, blocking)
+
+    forge.set_blocked_by = flaky_set_blocked_by  # type: ignore[method-assign]
+    first = apply_replan(
+        plan_path,
+        _impact_token(forge, plan_path, before_path, template, reader),
+        forge=forge,
+        template_path=template,
+        repo_root=tmp_path,
+        before_parent_path=before_path,
+        claim_reader=reader,
+    )
+    assert first.degraded is True
+    assert forge.blockers.get(100, set()) != {10, 101} or forge.blockers.get(
+        101, set()
+    ) != {10}
+
+    second = apply_replan(
+        plan_path,
+        _impact_token(forge, plan_path, before_path, template, reader),
+        forge=forge,
+        template_path=template,
+        repo_root=tmp_path,
+        before_parent_path=before_path,
+        claim_reader=reader,
+    )
+    assert second.degraded is False
+    assert forge.blockers[100] == {10, 101}
+    assert forge.blockers[101] == {10}

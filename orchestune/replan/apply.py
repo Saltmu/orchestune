@@ -945,11 +945,26 @@ def _complete_switched_recovery(
     assert obs.switched_recovery is not None
     rec = obs.switched_recovery
     resolved_map = dict(rec.resolved_issue_numbers)
-    loaded = {s.id: s.issue_number for s in load_replan_plan(plan_path).subtasks}
+    plan = load_replan_plan(plan_path)
+    loaded = {s.id: s.issue_number for s in plan.subtasks}
     if loaded != resolved_map:
         write_issue_numbers(plan_path, resolved_map)
+    # The first apply may have switched the parent plan while a
+    # relationship operation was degraded; re-ensure every native
+    # parent/dependency edge so a retry repairs missing edges instead
+    # of reporting success with ordering still unenforced.
+    degraded = False
+    for subtask in sorted(plan.subtasks, key=lambda item: item.id):
+        degraded |= link_replan_generation(
+            forge,
+            obs.parent,
+            resolved_map[subtask.id],
+            tuple(resolved_map[dep] for dep in subtask.depends_on),
+        )
     result = ReplacementResult(
-        obs.preview.plan_revision, reused_issue_numbers=tuple(resolved_map.values())
+        obs.preview.plan_revision,
+        reused_issue_numbers=tuple(resolved_map.values()),
+        degraded=degraded,
     )
     _audit_once(
         forge,
