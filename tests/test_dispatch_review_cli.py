@@ -13,6 +13,9 @@ import pytest
 from orchestune.dispatch import review_cli
 from orchestune.models import PrRecord
 from orchestune.review.semantic_gate import (
+    SemanticOperationKind,
+    SemanticOperationStatus,
+    SemanticReviewPhase,
     parse_semantic_review_override_marker,
     parse_semantic_review_retry_marker,
 )
@@ -373,3 +376,97 @@ def test_root_cli_lists_and_routes_the_review_command(
     with pytest.raises(SystemExit):
         cli.main()
     assert "review" in capsys.readouterr().out
+
+
+def _unsettled_invalidation(
+    world: World,
+    *,
+    operation_id: str | None = f"{ATTEMPT[:12]}-g0-r1-fix-0",
+    operation_kind: SemanticOperationKind | None = SemanticOperationKind.FIX,
+    operation_status: SemanticOperationStatus | None = SemanticOperationStatus.RUNNING,
+    fix_input_sha: str | None = HEAD,
+    moved_head: str | None = None,
+) -> World:
+    world.seed(
+        phase=SemanticReviewPhase.ESCALATED,
+        escalated_from=SemanticReviewPhase.FIX_IN_PROGRESS,
+        escalation_reason="invalidation_unconfirmed",
+        round=1,
+        operation_id=operation_id,
+        operation_kind=operation_kind,
+        operation_status=operation_status,
+        fix_input_sha=fix_input_sha,
+    )
+    if moved_head is not None:
+        world.pr_head = moved_head
+    return world
+
+
+class TestInvalidationUnconfirmedStatus:
+    def test_text_and_json_report_recovery_guidance_without_resume_commands(
+        self, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        op_id = f"{ATTEMPT[:12]}-g0-r1-fix-0"
+        _unsettled_invalidation(world, operation_id=op_id)
+        written = {n: len(c) for n, c in world.comments.items()}
+
+        code, out, _ = _run(world, "status", "--pr", str(PR), capsys=capsys)
+        assert code == 0
+        for expected in (
+            op_id,
+            HEAD,
+            f"integration/semantic-fix/{op_id}",
+            "orchestune:semantic-fix-result:v1",
+            "Confirm the previous fix process",
+            "failed",
+            "completed",
+        ):
+            assert expected in out
+        assert "resume: orchestune review retry" not in out
+        assert "resume: orchestune review override" not in out
+
+        jcode, jout, _ = _run(world, "status", "--pr", str(PR), "--json", capsys=capsys)
+        assert jcode == 0
+        data = json.loads(jout)
+        assert data["operation_id"] == op_id
+        assert data["operation_status"] == "running"
+        assert data["operation_kind"] == "fix"
+        assert data["fix_input_sha"] == HEAD
+        assert data["fix_output_branch"] == f"integration/semantic-fix/{op_id}"
+        assert data["recovery_guidance"]
+        # Read-only across multiple invocations
+        assert {n: len(c) for n, c in world.comments.items()} == written
+        assert world.deleted == []
+        assert world.cleaned_worktrees == []
+
+    def test_status_works_when_pr_head_moved(
+        self, world: World, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        op_id = f"{ATTEMPT[:12]}-g0-r1-fix-0"
+        _unsettled_invalidation(world, operation_id=op_id, moved_head=FIXED)
+        code, out, _ = _run(world, "status", "--pr", str(PR), capsys=capsys)
+        assert code == 0
+        assert f"integration/semantic-fix/{op_id}" in out
+        assert HEAD in out
+
+    @pytest.mark.parametrize(
+        ("op_id", "input_sha"),
+        [
+            (None, HEAD),
+            ("bad/../branch", HEAD),
+            (f"{ATTEMPT[:12]}-g0-r1-fix-0", "not-a-sha"),
+        ],
+    )
+    def test_incomplete_operation_info_avoids_guessing_branch_or_sha(
+        self,
+        world: World,
+        capsys: pytest.CaptureFixture[str],
+        op_id: str | None,
+        input_sha: str | None,
+    ) -> None:
+        _unsettled_invalidation(world, operation_id=op_id, fix_input_sha=input_sha)
+        code, out, _ = _run(world, "status", "--pr", str(PR), capsys=capsys)
+        assert code == 0
+        assert "operation details are incomplete" in out
+        assert "integration/semantic-fix/" not in out
+        assert "resume: orchestune review retry" not in out
