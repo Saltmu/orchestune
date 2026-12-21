@@ -478,6 +478,43 @@ def _verified_switched_recovery(
     return None if (set(snapshot.conflicts) - allowed) else record
 
 
+def _verified_retirement_noops(
+    snapshot: ReplanSnapshot,
+    record: ReplanRecoveryRecord,
+    resolved_numbers: set[int],
+) -> tuple[PreviewDecision, ...]:
+    # Restore verified retirement no-ops so unrecovered_impact_issues()
+    # reconciles stored needs_review items the same way in CLI and
+    # service paths after the parent switch.
+    old_by_number = {
+        issue.number: issue for issue in (*snapshot.old_issues, *snapshot.child_issues)
+    }
+    decisions: list[PreviewDecision] = []
+    seen: set[int] = set()
+    for item in record.impact_report.items:
+        number = item.old_issue_number
+        if number is None or number in resolved_numbers or number in seen:
+            continue
+        issue = old_by_number.get(number)
+        if issue is None or issue.state.upper() == "OPEN":
+            continue
+        labels = {
+            label for label in issue.labels if label.startswith(STATUS_LABEL_PREFIX)
+        }
+        if labels != {StatusLabel.NOT_NEEDED}:
+            continue
+        seen.add(number)
+        decisions.append(
+            PreviewDecision(
+                "no-op",
+                item.old_id or item.new_id or "unknown",
+                "old Issue is already retired by this replacement",
+                number,
+            )
+        )
+    return tuple(decisions)
+
+
 def _build_recovered_preview(
     snapshot: ReplanSnapshot,
     base_preview: ReplanPreview,
@@ -488,6 +525,7 @@ def _build_recovered_preview(
         for i in record.impact_report.items
         if i.classification is ImpactClassification.KEEP and i.new_id is not None
     }
+    resolved_numbers = {num for _, num in record.resolved_issue_numbers}
     decisions = tuple(
         PreviewDecision(
             "preserve" if sid in preserved else "reuse",
@@ -496,7 +534,7 @@ def _build_recovered_preview(
             num,
         )
         for sid, num in record.resolved_issue_numbers
-    )
+    ) + _verified_retirement_noops(snapshot, record, resolved_numbers)
     token = compute_preview_token(
         base_preview.plan_revision,
         snapshot,

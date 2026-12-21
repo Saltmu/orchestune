@@ -1273,3 +1273,34 @@ def test_switched_recovery_retries_pending_retirement_detachments(
     )
     assert second.degraded is False
     assert {n for n, p in forge.parents.items() if p == PARENT} == {10, 100, 101}
+
+
+def test_recovered_preview_keeps_verified_retirement_noop_decisions(
+    tmp_path: Path,
+) -> None:
+    # Regression for PR #2604 final-review P2: the switched-recovery
+    # preview must keep verified retirement no-op decisions, or CLI
+    # preview/apply reject the completed plan (exit 6) while the
+    # service API accepts it.
+    from orchestune.replan.apply import observe_replan_preview
+
+    forge, plan_path, before_path, template = _setup_impact_case(tmp_path)
+    reader = StaticClaimReader()
+    apply_replan(
+        plan_path,
+        _impact_token(forge, plan_path, before_path, template, reader),
+        forge=forge,
+        template_path=template,
+        repo_root=tmp_path,
+        before_parent_path=before_path,
+        claim_reader=reader,
+    )
+    _, _, _, preview = observe_replan_preview(
+        forge,
+        plan_path,
+        template_path=template,
+        before_parent_path=before_path,
+        claim_reader=reader,
+    )
+    noop_numbers = {d.issue_number for d in preview.decisions if d.action == "no-op"}
+    assert {11, 12} <= noop_numbers
