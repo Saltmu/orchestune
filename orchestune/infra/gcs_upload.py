@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import base64
 import http.client
+import ipaddress
 import json
 import re
 import time
 from pathlib import Path
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, unquote, urlencode, urlsplit
+from urllib.request import (  # type: ignore[attr-defined]
+    getproxies_environment,
+    proxy_bypass_environment,
+)
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
@@ -19,6 +24,8 @@ _TOKEN_PATH = "/token"
 _TOKEN_URL = f"https://{_TOKEN_HOST}{_TOKEN_PATH}"
 _SCOPE = "https://www.googleapis.com/auth/devstorage.read_write"
 _TIMEOUT_SECONDS = 30
+_INVALID_PROXY_MESSAGE = "Invalid or unsupported HTTPS proxy configuration"
+_HOSTNAME_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")
 
 
 class GcsCredentialsError(ValueError):
@@ -71,6 +78,91 @@ def _service_account_assertion(key_path: Path) -> str:
     return b".".join((message, _base64url(signature))).decode("ascii")
 
 
+def _is_valid_host(hostname: str) -> bool:
+    try:
+        ipaddress.ip_address(hostname)
+        return True
+    except ValueError:
+        stripped = hostname.rstrip(".")
+        if not stripped or len(stripped) > 253:
+            return False
+        return all(_HOSTNAME_LABEL.fullmatch(label) for label in stripped.split("."))
+
+
+def _validate_port_syntax(hostport: str) -> None:
+    if hostport.startswith("["):
+        end = hostport.find("]")
+        if end < 0:
+            raise ValueError
+        rest = hostport[end + 1 :]
+        if rest and (
+            not rest.startswith(":") or not rest[1:].isascii() or not rest[1:].isdigit()
+        ):
+            raise ValueError
+        return
+    if ":" in hostport:
+        _, port_text = hostport.rsplit(":", 1)
+        if not port_text or not port_text.isascii() or not port_text.isdigit():
+            raise ValueError
+
+
+def _parse_https_proxy(value: str) -> tuple[str, int, dict[str, str] | None]:
+    if not value or any(
+        ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value
+    ):
+        raise GcsRequestError(_INVALID_PROXY_MESSAGE) from None
+    if "?" in value or "#" in value:
+        raise GcsRequestError(_INVALID_PROXY_MESSAGE) from None
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme.lower() != "http" or parsed.path not in ("", "/"):
+            raise ValueError
+        if parsed.query or parsed.fragment or not parsed.netloc:
+            raise ValueError
+        _validate_port_syntax(parsed.netloc.rsplit("@", 1)[-1])
+        hostname = parsed.hostname
+        port = 80 if parsed.port is None else parsed.port
+        if not hostname or not _is_valid_host(hostname) or not 1 <= port <= 65535:
+            raise ValueError
+    except ValueError:
+        raise GcsRequestError(_INVALID_PROXY_MESSAGE) from None
+
+    headers: dict[str, str] | None = None
+    if parsed.username is not None or parsed.password is not None:
+        user = unquote(parsed.username or "")
+        password = unquote(parsed.password or "")
+        token = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
+        headers = {"Proxy-Authorization": f"Basic {token}"}
+    return hostname, port, headers
+
+
+def _https_connection(host: str) -> http.client.HTTPSConnection:
+    proxies = getproxies_environment()
+    proxy_url = proxies.get("https")
+    if not proxy_url:
+        return http.client.HTTPSConnection(host, timeout=_TIMEOUT_SECONDS)
+
+    # Validate before NO_PROXY checks so malformed settings cannot be masked.
+    proxy_host, proxy_port, proxy_headers = _parse_https_proxy(proxy_url)
+    if proxy_bypass_environment(f"{host}:443", proxies):
+        return http.client.HTTPSConnection(host, timeout=_TIMEOUT_SECONDS)
+
+    connection: http.client.HTTPSConnection | None = None
+    try:
+        connection = http.client.HTTPSConnection(
+            proxy_host, proxy_port, timeout=_TIMEOUT_SECONDS
+        )
+        if proxy_headers is not None:
+            connection.set_tunnel(host, 443, headers=proxy_headers)
+        else:
+            connection.set_tunnel(host, 443)
+        return connection
+    except (OSError, http.client.HTTPException, ValueError):
+        if connection is not None:
+            connection.close()
+        raise GcsRequestError(f"HTTPS request to {host} failed") from None
+
+
 def _post(
     host: str,
     path: str,
@@ -79,7 +171,7 @@ def _post(
     *,
     read_body: bool = False,
 ) -> tuple[int, bytes]:
-    connection = http.client.HTTPSConnection(host, timeout=_TIMEOUT_SECONDS)
+    connection = _https_connection(host)
     try:
         connection.request("POST", path, body=payload, headers=headers)
         with connection.getresponse() as response:
