@@ -840,10 +840,11 @@ class TestInvalidationOverrideAndRetry:
         assert world.cycle()["next_phase"] == "invalidated"
 
     def test_running_job_of_a_stale_attempt_goes_to_a_human(self, world: World) -> None:
+        op_id = f"{ATTEMPT[:12]}-g0-r1-fix-0"
         world.seed(
             phase=P.FIX_IN_PROGRESS,
             round=1,
-            operation_id=f"{ATTEMPT[:12]}-g0-r1-fix-0",
+            operation_id=op_id,
             operation_kind=SemanticOperationKind.FIX,
             operation_status=SemanticOperationStatus.DISPATCHING,
             fix_input_sha=HEAD,
@@ -854,7 +855,24 @@ class TestInvalidationOverrideAndRetry:
         report = world.cycle()
         assert report["next_phase"] == "escalated" and world.deleted == []
         assert world.state.escalation_reason == "invalidation_unconfirmed"
+        comments_after_first = len(world.comments[PR])
+        notice = world.comments[PR][-1]["body"]
+        assert op_id in notice
+        assert HEAD in notice
+        assert f"integration/semantic-fix/{op_id}" in notice
+        assert "orchestune:semantic-fix-result:v1" in notice
+        assert "Resume:" not in notice
+
         assert world.cycle()["status"] == "held"
+        assert len(world.comments[PR]) == comments_after_first
+        assert world.escalations == ["invalidation_unconfirmed"]
+
+        # Once a trusted confirmed failure is observed, invalidation proceeds.
+        world.polls[op_id] = SemanticOperationResult(
+            op_id, SemanticOperationStatus.FAILED
+        )
+        assert world.cycle()["next_phase"] == "invalidated"
+        assert world.deleted == [ATTEMPT]
 
     def test_override_skips_even_after_preflight_failure(self, world: World) -> None:
         world.preflight_ok = False

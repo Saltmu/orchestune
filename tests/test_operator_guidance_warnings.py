@@ -23,6 +23,7 @@ from orchestune.dispatch.targets import (
 )
 from orchestune.operator_guidance import (
     format_integrator_warning_guidance,
+    format_layer2_review_gate_guidance,
     format_semantic_review_warning_guidance,
 )
 
@@ -233,3 +234,67 @@ def test_loop_cycle_status_lines_reads_real_dispatcher_run_result_warnings() -> 
         in joined
     )
     assert "orchestune review status --pr 2092" in joined
+
+
+def test_layer2_guidance_for_invalidation_unconfirmed_avoids_retry_override_resume() -> (
+    None
+):
+    text = format_layer2_review_gate_guidance(
+        {
+            "integration_pr_number": 2595,
+            "semantic_review_phase": "escalated",
+            "escalation_reason": "invalidation_unconfirmed",
+            "semantic_operation_status": "running",
+        }
+    )
+    assert text is not None
+    assert "orchestune review status --pr 2595" in text
+    assert "SemanticFixResultV1" in text
+    assert "integration/semantic-fix/<operation_id>" in text
+    assert "retry/override alone cannot clear this hold" in text
+    assert "retry: `orchestune review retry" not in text
+    assert "override: `orchestune review override" not in text
+
+
+@pytest.mark.parametrize("status", ["held", "escalated"])
+def test_semantic_review_warning_guidance_for_invalidation_unconfirmed(
+    status: str,
+) -> None:
+    lines = format_semantic_review_warning_guidance(
+        {
+            "attempts": [
+                {
+                    "status": status,
+                    "pr_number": 2595,
+                    "details": {"reason": "invalidation_unconfirmed"},
+                }
+            ],
+            "cleanup": [],
+        }
+    )
+    assert len(lines) == 1
+    assert "orchestune review status --pr 2595" in lines[0]
+    assert "SemanticFixResultV1" in lines[0]
+    assert "integration/semantic-fix/<operation_id>" in lines[0]
+
+
+def test_layer2_guidance_preserves_existing_escalated_hints() -> None:
+    ack = format_layer2_review_gate_guidance(
+        {
+            "integration_pr_number": 2595,
+            "semantic_review_phase": "escalated",
+            "escalation_reason": "review_not_acknowledged",
+        }
+    )
+    assert ack is not None
+    assert "orchestune review retry --pr 2595" in ack
+    assert "orchestune review override --pr 2595" in ack
+    unavail = format_layer2_review_gate_guidance(
+        {
+            "integration_pr_number": 2595,
+            "semantic_review_phase": "escalated",
+            "escalation_reason": "fix_provider_unavailable",
+        }
+    )
+    assert unavail is not None
+    assert "--allow-unsafe-agent-execution" in unavail
