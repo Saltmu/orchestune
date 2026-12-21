@@ -1200,7 +1200,7 @@ def test_switched_recovery_reapplies_missing_dependency_edges(
             raise RelationshipUnavailableError("simulated one-time failure")
         original_set_blocked_by(issue_number, blocking)
 
-    forge.set_blocked_by = flaky_set_blocked_by  # type: ignore[method-assign]
+    forge.set_blocked_by = flaky_set_blocked_by  # type: ignore[assignment]
     first = apply_replan(
         plan_path,
         _impact_token(forge, plan_path, before_path, template, reader),
@@ -1248,7 +1248,7 @@ def test_switched_recovery_retries_pending_retirement_detachments(
             raise RelationshipUnavailableError("simulated one-time failure")
         original_remove(parent, child)
 
-    forge.remove_sub_issue = flaky_remove  # type: ignore[method-assign]
+    forge.remove_sub_issue = flaky_remove  # type: ignore[assignment]
     first = apply_replan(
         plan_path,
         _impact_token(forge, plan_path, before_path, template, reader),
