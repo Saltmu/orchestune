@@ -809,6 +809,12 @@ def _with_conflict_errors(
     )
 
 
+def _join_conflicts(
+    base: tuple[str, ...], extra: list[str], limit_conflict: str | None
+) -> tuple[str, ...]:
+    return (*base, *extra, *((limit_conflict,) if limit_conflict else ()))
+
+
 def collect_replan_snapshot(
     forge: ReplanSnapshotForge,
     parent_issue_number: int,
@@ -826,7 +832,7 @@ def collect_replan_snapshot(
     old_issues, base_conflicts = _old_issues_and_conflicts(
         forge, candidates, children, fetch_detached=before_parent_body is not None
     )
-    merged, merged_limit_conflict = list_replan_prs(forge, "merged")
+    merged, merged_limit = list_replan_prs(forge, "merged")
     ev, old_plan, open_prs, claims, ev_conflicts = _optional_evidence(
         forge,
         parent,
@@ -838,11 +844,7 @@ def collect_replan_snapshot(
         claim_reader,
         subtask_template,
     )
-    all_conflicts = (
-        *base_conflicts,
-        *ev_conflicts,
-        *((merged_limit_conflict,) if merged_limit_conflict else ()),
-    )
+    all_conflicts = _join_conflicts(base_conflicts, ev_conflicts, merged_limit)
     ret_comments, parent_comments = _collect_comments(
         forge, parent_issue_number, candidates
     )
