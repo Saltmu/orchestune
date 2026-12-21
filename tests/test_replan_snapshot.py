@@ -1361,3 +1361,48 @@ def test_reconstructed_shared_metadata_canonical_template_checks(
         snap_mm.impact_evidence.old_plan_missing_reason
         == "writes_shared_contract_mismatch:a"
     )
+
+
+def test_adopted_child_yml_fence_extracts_raw_shared_metadata() -> None:
+    from orchestune.provisioning.adoption import format_adopted_subtask_marker
+
+    body, _ = _simple_parent_and_child()
+    marker = format_adopted_subtask_marker(
+        subtask_id="a",
+        parent_issue_number=693,
+        adopted_at="2026-01-01T00:00:00Z",
+    )
+    adopted_body = (
+        "## Overview\nAdopted task\n\n"
+        "## Footprint\n```yml\n"
+        "subtask_id: a\n"
+        "footprint: [src/a.py]\n"
+        "symbols: []\n"
+        "depends_on: []\n"
+        "execution_profile: fast\n"
+        "```\n"
+        f"{marker}\n"
+    )
+    child = _issue(10, adopted_body)
+    snap = collect_replan_snapshot(
+        EvidenceFakeForge(_issue(693, body), [child], [], []),
+        693,
+        before_parent_body=body,
+        claim_reader=_StaticClaimReader(()),
+    )
+    assert snap.old_plan is not None
+    assert snap.old_plan.subtasks[0].execution_profile == "fast"
+
+    mismatch_parent, _ = _simple_parent_and_child("  execution_profile: slow\n")
+    snap_mm = collect_replan_snapshot(
+        EvidenceFakeForge(_issue(693, mismatch_parent), [child], [], []),
+        693,
+        before_parent_body=mismatch_parent,
+        claim_reader=_StaticClaimReader(()),
+    )
+    assert snap_mm.old_plan is None
+    assert snap_mm.impact_evidence is not None
+    assert (
+        snap_mm.impact_evidence.old_plan_missing_reason
+        == "execution_profile_mismatch:a"
+    )

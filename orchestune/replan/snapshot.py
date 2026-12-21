@@ -8,6 +8,8 @@ import re
 from dataclasses import dataclass, replace
 from typing import Protocol
 
+import yaml
+
 from orchestune.dag.models import SubTask
 from orchestune.dag.parsing import reject_retired_model_tier
 from orchestune.issue_parsing import (
@@ -18,6 +20,7 @@ from orchestune.issue_parsing import (
 from orchestune.labels import STATUS_LABEL_PREFIX
 from orchestune.models import IssueRecord, PrRecord
 from orchestune.pr_link_notice import extract_issue_numbers_from_pr
+from orchestune.provisioning.adoption import extract_adopted_footprint_yaml
 from orchestune.provisioning.body_parsing import (
     parse_adopted_subtask_issue_body,
     parse_subtask_issue_body,
@@ -326,13 +329,26 @@ def _collect_claims(
     return raw, [], []
 
 
+def _raw_footprint_for_issue(body: str, *, adopted: bool) -> dict[object, object]:
+    if adopted:
+        raw_yaml = extract_adopted_footprint_yaml(body)
+        if raw_yaml is not None:
+            try:
+                data = yaml.safe_load(raw_yaml)
+            except yaml.YAMLError:
+                data = None
+            if isinstance(data, dict):
+                return dict(data)
+    fp = parse_footprint_block(body)
+    return dict(fp) if isinstance(fp, dict) else {}
+
+
 def _parse_issue_override(
     issue: IssueRecord | None, template: str | None
 ) -> tuple[dict[str, object], dict[object, object], str | None]:
     if issue is None:
         return {}, {}, None
-    fp = parse_footprint_block(issue.body)
-    raw_fp: dict[object, object] = dict(fp) if isinstance(fp, dict) else {}
+    raw_fp = _raw_footprint_for_issue(issue.body, adopted=template is None)
     try:
         if template is not None:
             parsed = parse_subtask_issue_body(template, issue.title, issue.body)
