@@ -371,6 +371,7 @@ def _incomplete(
 def _verify_index_entries(
     idx: CrossEpicIndexV2,
     expected_keys: set[str],
+    target: CrossEpicTarget,
     cwd: str | Path,
 ) -> tuple[list[IncompleteReason], list[CrossEpicRecord]]:
     reasons: list[IncompleteReason] = []
@@ -385,6 +386,11 @@ def _verify_index_entries(
             reasons.append(IncompleteReason.DUPLICATE_RECORD)
             continue
         seen_keys.add(key)
+        if entry.record_id.target != target or entry.ref_name != evidence_record_ref(
+            entry.record_id
+        ):
+            reasons.append(IncompleteReason.IDENTITY_MISMATCH)
+            continue
         try:
             rec = read_evidence_record(entry.record_id, cwd=cwd)
         except CrossEpicStorageError:
@@ -457,11 +463,34 @@ def _check_merge_reconciliation(
     return reasons
 
 
-def _load_latest_history(
+def _max_stored_history_generation(target: CrossEpicTarget, cwd: str | Path) -> int:
+    dir_prefix = f"refs/orchestune/history/{target.target_id}/"
+    gen_prefix = f"{dir_prefix}gen-"
+    out = _git(["for-each-ref", "--format=%(refname)", dir_prefix], cwd)
+    max_gen = 0
+    for line in out.splitlines():
+        name = line.strip()
+        if not name.startswith(gen_prefix):
+            continue
+        suffix = name.removeprefix(gen_prefix)
+        if suffix.isdigit():
+            max_gen = max(max_gen, int(suffix))
+    return max_gen
+
+
+def _history_parent_shas(history: Sequence[ConfirmedHistoryEntry]) -> dict[int, str]:
+    parents: dict[int, str] = {}
+    for entry in history:
+        if entry.parent_issue_number is not None and entry.parent_sha is not None:
+            parents[entry.parent_issue_number] = entry.parent_sha
+    return parents
+
+
+def _load_history_chain(
     target: CrossEpicTarget,
     known_min_generation: int | None,
     cwd: str | Path,
-) -> ConfirmedHistoryEntry | CompletenessCheckResult:
+) -> tuple[ConfirmedHistoryEntry, ...] | CompletenessCheckResult:
     try:
         history = read_confirmed_history(target, cwd=cwd)
     except (CrossEpicStorageError, TypeError, ValueError) as error:
@@ -470,11 +499,22 @@ def _load_latest_history(
         return _incomplete(
             [IncompleteReason.MISSING_HISTORY], "confirmed history absent"
         )
+    for prev, curr in zip(history, history[1:], strict=False):
+        if (
+            curr.publication_generation <= prev.publication_generation
+            or curr.sequence <= prev.sequence
+        ):
+            return _incomplete(
+                [IncompleteReason.HISTORY_REWIND],
+                "confirmed history generation or sequence is not strictly increasing",
+                generation=curr.publication_generation,
+                expected_digest=curr.expected_set_digest,
+            )
     latest = history[-1]
-    if (
-        known_min_generation is not None
-        and latest.publication_generation < known_min_generation
-    ):
+    min_gen = max(
+        known_min_generation or 0, _max_stored_history_generation(target, cwd)
+    )
+    if latest.publication_generation < min_gen:
         return _incomplete(
             [IncompleteReason.HISTORY_REWIND],
             "confirmed history rewound below known generation",
@@ -491,13 +531,14 @@ def _load_latest_history(
             generation=latest.publication_generation,
             expected_digest=latest.expected_set_digest,
         )
-    return latest
+    return history
 
 
 def _check_index_header(
     idx: CrossEpicIndexV2,
     latest: ConfirmedHistoryEntry,
-    expected_main_sha: str | None,
+    history_parents: dict[int, str],
+    effective_main_sha: str,
     expected_parent_shas: dict[int, str] | None,
 ) -> list[IncompleteReason]:
     reasons: list[IncompleteReason] = []
@@ -508,15 +549,35 @@ def _check_index_header(
         reasons.append(IncompleteReason.INDEX_STALE_GENERATION)
     if idx.expected_set_digest != latest.expected_set_digest:
         reasons.append(IncompleteReason.DIGEST_MISMATCH)
-    if idx.main_sha != latest.main_sha:
+    if idx.main_sha != latest.main_sha or idx.main_sha != effective_main_sha:
         reasons.append(IncompleteReason.MAIN_HISTORY_MISMATCH)
-    if expected_main_sha is not None and idx.main_sha != expected_main_sha:
-        reasons.append(IncompleteReason.MAIN_HISTORY_MISMATCH)
-    if expected_parent_shas is not None:
-        idx_parents = dict(idx.parent_shas)
-        if any(idx_parents.get(p) != sha for p, sha in expected_parent_shas.items()):
-            reasons.append(IncompleteReason.IDENTITY_MISMATCH)
+    idx_parents = dict(idx.parent_shas)
+    if any(idx_parents.get(p) != sha for p, sha in history_parents.items()):
+        reasons.append(IncompleteReason.IDENTITY_MISMATCH)
+    if expected_parent_shas is not None and any(
+        idx_parents.get(p) != sha for p, sha in expected_parent_shas.items()
+    ):
+        reasons.append(IncompleteReason.IDENTITY_MISMATCH)
     return reasons
+
+
+def _load_index(
+    target: CrossEpicTarget,
+    latest: ConfirmedHistoryEntry,
+    cwd: str | Path,
+) -> CrossEpicIndexV2 | CompletenessCheckResult:
+    idx_oid = _resolve_ref(index_ref(target), cwd)
+    if idx_oid is None:
+        return _incomplete(
+            [IncompleteReason.MISSING_INDEX],
+            "cross-EPIC index ref is absent",
+            generation=latest.publication_generation,
+            expected_digest=latest.expected_set_digest,
+        )
+    try:
+        return parse_cross_epic_index(_read_json_blob(idx_oid, "index.json", cwd))
+    except (CrossEpicStorageError, TypeError, ValueError) as error:
+        return _incomplete([IncompleteReason.DIGEST_MISMATCH], str(error))
 
 
 def verify_evidence_completeness(
@@ -528,29 +589,27 @@ def verify_evidence_completeness(
     expected_parent_shas: dict[int, str] | None = None,
 ) -> CompletenessCheckResult:
     """Execute the 7-step fail-closed completeness verification procedure."""
-    latest = _load_latest_history(target, known_min_generation, cwd)
-    if isinstance(latest, CompletenessCheckResult):
-        return latest
-    idx_oid = _resolve_ref(index_ref(target), cwd)
-    if idx_oid is None:
-        return _incomplete(
-            [IncompleteReason.MISSING_INDEX],
-            "cross-EPIC index ref is absent",
-            generation=latest.publication_generation,
-            expected_digest=latest.expected_set_digest,
-        )
-    try:
-        idx = parse_cross_epic_index(_read_json_blob(idx_oid, "index.json", cwd))
-    except (CrossEpicStorageError, TypeError, ValueError) as error:
-        return _incomplete([IncompleteReason.DIGEST_MISMATCH], str(error))
-    reasons = _check_index_header(idx, latest, expected_main_sha, expected_parent_shas)
-    entry_reasons, verified = _verify_index_entries(
-        idx, set(latest.expected_record_keys), cwd
-    )
-    reasons.extend(entry_reasons)
+    history = _load_history_chain(target, known_min_generation, cwd)
+    if isinstance(history, CompletenessCheckResult):
+        return history
+    latest = history[-1]
+    idx = _load_index(target, latest, cwd)
+    if isinstance(idx, CompletenessCheckResult):
+        return idx
     effective_main_sha = expected_main_sha or (
         _resolve_ref(target.target_ref, cwd) or latest.main_sha
     )
+    reasons = _check_index_header(
+        idx,
+        latest,
+        _history_parent_shas(history),
+        effective_main_sha,
+        expected_parent_shas,
+    )
+    entry_reasons, verified = _verify_index_entries(
+        idx, set(latest.expected_record_keys), target, cwd
+    )
+    reasons.extend(entry_reasons)
     reasons.extend(_check_merge_reconciliation(verified, effective_main_sha, cwd))
     if reasons:
         return _incomplete(
