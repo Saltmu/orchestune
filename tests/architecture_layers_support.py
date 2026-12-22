@@ -408,6 +408,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "infra.local_agent",
             "read_dependencies.git",
             "read_dependencies.storage",
+            "read_dependencies.cross_epic_storage",
         }
     ),
     0: frozenset(
@@ -418,6 +419,8 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "read_dependencies",
             "read_dependencies.contracts",
             "read_dependencies.codec",
+            "read_dependencies.cross_epic_contracts",
+            "read_dependencies.cross_epic_codec",
             "read_dependencies.detection",
             "read_dependencies.validation",
             "read_dependencies.report_codec",
