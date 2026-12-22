@@ -539,8 +539,13 @@ def _check_history_record_digests(
     verified: Sequence[CrossEpicRecord],
 ) -> list[IncompleteReason]:
     verified_digests = {rec.digest for rec in verified if rec.digest is not None}
+    latest_keys = set(history[-1].expected_record_keys)
     expected_digests = {
-        entry.record_digest for entry in history if entry.record_digest is not None
+        entry.record_digest
+        for entry in history
+        if entry.record_digest is not None
+        and entry.expected_record_keys
+        and set(entry.expected_record_keys).issubset(latest_keys)
     }
     if not expected_digests.issubset(verified_digests):
         return [IncompleteReason.DIGEST_MISMATCH]

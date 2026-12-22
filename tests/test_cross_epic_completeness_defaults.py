@@ -327,3 +327,101 @@ def test_default_verify_rejects_index_target_mismatch_against_history(
     assert checked.status is CompletenessStatus.EVIDENCE_INCOMPLETE
     assert IncompleteReason.IDENTITY_MISMATCH in checked.reasons
     assert checked.blocks_subsequent_merge is True
+
+
+def test_default_verify_allows_retired_reader_excluded_from_latest_expected_set(
+    tmp_path: Path,
+) -> None:
+    repo, base, head_a, head_b = _setup_repo(tmp_path)
+    target = CrossEpicTarget(repository="owner/repo", target_ref="refs/heads/main")
+    rec_a = _impl(target, base, head_a)
+    write_immutable_evidence_ref(rec_a, cwd=repo)
+    # Gen 1: rec_a is retained and expected
+    hist1_oid, hist1_digest = _publish(
+        repo,
+        target,
+        main_sha=base,
+        history_parent_sha=head_a,
+        index_parent_sha=head_a,
+        record=rec_a,
+    )
+    assert verify_evidence_completeness(target, cwd=repo).status is (
+        CompletenessStatus.COMPLETE
+    )
+    # Gen 2: rec_a is explicitly excluded/retired; new publication replaces expected set with rec_b
+    rec_b = seal_cross_epic_record(
+        ImplementationEvidenceV2(
+            record_id=EvidenceRecordId(
+                target=target,
+                parent_issue_number=10,
+                issue_number=102,
+                subtask_id="task-2",
+                claim_id="claim-2",
+                attempt_id="a2",
+                kind=EvidenceRecordKind.IMPLEMENTATION,
+                generation=1,
+            ),
+            parent_branch="parent/issue-10",
+            parent_target_sha=base,
+            input_base_sha=base,
+            snapshot_commits=(base,),
+            head_sha=head_b,
+            declared_footprint=("b.py",),
+            approved_footprint=("b.py",),
+            declared_reads=(),
+            shared_contracts=(),
+            read_evidence_digest=None,
+            read_coverage=ReadCoverage.COMPLETE,
+            write_set=WriteSet(entries=()),
+            implementation_generation=1,
+            fix_lineage="lineage-10-102",
+        )
+    )
+    assert rec_b.digest is not None
+    write_immutable_evidence_ref(rec_b, cwd=repo)
+    keys2 = (rec_b.record_id.key,)
+    expected_digest2 = compute_expected_set_digest(keys2)
+    hist2 = seal_history_entry(
+        ConfirmedHistoryEntry(
+            sequence=2,
+            publication_generation=2,
+            event_kind="parent_integration",
+            target=target,
+            parent_issue_number=10,
+            parent_sha=head_b,
+            main_sha=base,
+            expected_record_keys=keys2,
+            expected_set_digest=expected_digest2,
+            record_digest=rec_b.digest,
+            previous_history_digest=hist1_digest,
+        )
+    )
+    assert hist2.digest is not None
+    append_confirmed_history(hist2, expected_head_oid=hist1_oid, cwd=repo)
+    idx_ref = f"refs/orchestune/index/{target.target_id}"
+    old_idx_oid = _git(repo, "rev-parse", idx_ref)
+    idx2 = seal_index(
+        CrossEpicIndexV2(
+            target=target,
+            publication_generation=2,
+            main_sha=base,
+            parent_shas=((10, head_b),),
+            expected_set_digest=expected_digest2,
+            history_digest=hist2.digest,
+            entries=(
+                IndexEntryV2(
+                    record_id=rec_b.record_id,
+                    record_digest=rec_b.digest,
+                    ref_name=evidence_record_ref(rec_b.record_id),
+                ),
+            ),
+        )
+    )
+    w2 = prepare_index_write(idx2, expected_oid=old_idx_oid, cwd=repo)
+    publish_atomic_ref_updates(
+        [AtomicRefUpdate(idx_ref, w2.new_commit_oid, old_idx_oid)], cwd=repo
+    )
+    checked = verify_evidence_completeness(target, cwd=repo)
+    assert checked.status is CompletenessStatus.COMPLETE
+    assert checked.allow_downstream_comparison is True
+    assert checked.blocks_subsequent_merge is False
