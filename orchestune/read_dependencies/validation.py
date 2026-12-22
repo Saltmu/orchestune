@@ -7,13 +7,24 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from orchestune.read_dependencies.contracts import (
     READ_VALIDATION_MARKER,
     CandidateConclusion,
     CandidateJudgment,
+    ReadCoverage,
     ReadValidationV1,
+)
+from orchestune.read_dependencies.cross_epic_contracts import (
+    CompletenessCheckResult,
+    CompletenessStatus,
+    CrossEpicTarget,
+    ImplementationEvidenceV2,
+    IncompleteReason,
+    LegacyCompatibilityStatus,
+    seal_cross_epic_record,
 )
 
 _FIELDS = frozenset(
@@ -113,3 +124,88 @@ def _decision(value: object) -> CandidateJudgment:
         conclusion=CandidateConclusion(data["conclusion"]),
         rationale=data["rationale"],
     )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CrossEpicInputValidationResult:
+    """Fail-closed validation summary for cross-EPIC conflict graph inputs."""
+
+    complete: bool
+    reasons: tuple[IncompleteReason, ...]
+    unknown_scopes: tuple[str, ...]
+    detail: str
+
+
+def validate_cross_epic_completeness_input(
+    completeness: CompletenessCheckResult,
+    *,
+    expected_target: CrossEpicTarget | None = None,
+    expected_main_sha: str | None = None,
+) -> CrossEpicInputValidationResult:
+    """Verify C1 completeness output before allowing conflict comparison.
+
+    Rejects missing, non-complete, or mismatched target results without ever
+    treating unknown inputs as empty or non-conflicting.
+    """
+    if not isinstance(completeness, CompletenessCheckResult):
+        return CrossEpicInputValidationResult(
+            complete=False,
+            reasons=(IncompleteReason.MISSING_HISTORY,),
+            unknown_scopes=("repository",),
+            detail="completeness result is missing or invalid",
+        )
+    reasons = list(completeness.reasons)
+    if (
+        completeness.status is not CompletenessStatus.COMPLETE
+        or not completeness.allow_downstream_comparison
+    ):
+        if not reasons:
+            reasons.append(IncompleteReason.MISSING_HISTORY)
+        return CrossEpicInputValidationResult(
+            complete=False,
+            reasons=tuple(sorted(set(reasons))),
+            unknown_scopes=("repository",),
+            detail=completeness.detail,
+        )
+    if expected_target is not None:
+        for record in completeness.verified_records:
+            if record.record_id.target != expected_target:
+                reasons.append(IncompleteReason.IDENTITY_MISMATCH)
+    if expected_main_sha is not None and not expected_main_sha.strip():
+        reasons.append(IncompleteReason.MAIN_HISTORY_MISMATCH)
+    if reasons:
+        unique = tuple(sorted(set(reasons)))
+        return CrossEpicInputValidationResult(
+            complete=False,
+            reasons=unique,
+            unknown_scopes=("repository",),
+            detail="cross-EPIC completeness target/main validation failed",
+        )
+    return CrossEpicInputValidationResult(
+        complete=True,
+        reasons=(),
+        unknown_scopes=(),
+        detail="cross-EPIC completeness verified",
+    )
+
+
+def validate_reader_evidence_identity(
+    record: ImplementationEvidenceV2,
+    *,
+    expected_target: CrossEpicTarget,
+) -> tuple[IncompleteReason, ...]:
+    """Validate one implementation evidence record for cross-EPIC graph use."""
+    reasons: list[IncompleteReason] = []
+    if record.record_id.target != expected_target:
+        reasons.append(IncompleteReason.IDENTITY_MISMATCH)
+    sealed = seal_cross_epic_record(record)
+    if record.digest is None or record.digest != sealed.digest:
+        reasons.append(IncompleteReason.DIGEST_MISMATCH)
+    if (
+        record.read_coverage is not ReadCoverage.COMPLETE
+        or record.declared_reads is None
+        or record.write_set.entries is None
+        or record.legacy_compatibility is not LegacyCompatibilityStatus.FULL
+    ):
+        reasons.append(IncompleteReason.MISSING_OBJECT)
+    return tuple(sorted(set(reasons)))

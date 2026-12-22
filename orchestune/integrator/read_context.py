@@ -9,6 +9,7 @@ This module neither publishes refs nor updates child Issues or old Outcomes.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from orchestune.integrator.proofs import TaskIntegrationProof
@@ -29,6 +30,17 @@ from orchestune.read_dependencies.contracts import (
     seal_evidence,
     seal_snapshot,
 )
+from orchestune.read_dependencies.cross_epic_contracts import (
+    CompletenessCheckResult,
+    CrossEpicTarget,
+    ImplementationEvidenceV2,
+    MergeResultEvidenceV2,
+    ParentIntegrationEvidenceV2,
+)
+from orchestune.read_dependencies.cross_epic_storage import (
+    verify_evidence_completeness,
+)
+from orchestune.read_dependencies.detection import ConflictTaskNode
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -326,3 +338,74 @@ def _unknown(reason: UnknownReason) -> ReadContextResult:
         coverage=ReadCoverage.UNAVAILABLE,
         unknowns=(reason,),
     )
+
+
+def _record_to_conflict_node(
+    record: ImplementationEvidenceV2,
+    *,
+    integrated_digests: set[str],
+    merged_digests: set[str],
+    closed_issue_numbers: frozenset[int],
+) -> ConflictTaskNode:
+    rid = record.record_id
+    digest = record.digest or ""
+    return ConflictTaskNode(
+        target=rid.target,
+        parent_issue_number=rid.parent_issue_number,
+        issue_number=rid.issue_number,
+        subtask_id=rid.subtask_id,
+        claim_id=rid.claim_id,
+        attempt_id=rid.attempt_id,
+        implementation_generation=record.implementation_generation,
+        input_base_sha=record.input_base_sha,
+        head_sha=record.head_sha,
+        declared_reads=record.declared_reads,
+        read_coverage=record.read_coverage,
+        write_set=record.write_set,
+        shared_contracts=record.shared_contracts,
+        evidence_digest=digest,
+        is_integrated=digest in integrated_digests,
+        is_closed=rid.issue_number in closed_issue_numbers,
+        is_merged_to_main=digest in merged_digests,
+    )
+
+
+def load_cross_epic_conflict_inputs(
+    target: CrossEpicTarget,
+    *,
+    cwd: str | Path,
+    expected_main_sha: str,
+    known_min_generation: int | None = None,
+    expected_parent_shas: dict[int, str] | None = None,
+    closed_issue_numbers: frozenset[int] = frozenset(),
+) -> tuple[CompletenessCheckResult, tuple[ConflictTaskNode, ...]]:
+    """Verify C1 completeness and restore all readers including merged/closed ones.
+
+    ``expected_main_sha`` is required so callers cannot silently omit main-history
+    verification.
+    """
+    completeness = verify_evidence_completeness(
+        target,
+        cwd=cwd,
+        expected_main_sha=expected_main_sha,
+        known_min_generation=known_min_generation,
+        expected_parent_shas=expected_parent_shas,
+    )
+    integrated: set[str] = set()
+    merged: set[str] = set()
+    for record in completeness.verified_records:
+        if isinstance(record, ParentIntegrationEvidenceV2):
+            integrated.update(record.child_record_digests)
+        elif isinstance(record, MergeResultEvidenceV2):
+            merged.update(record.retained_reader_digests)
+    nodes = [
+        _record_to_conflict_node(
+            rec,
+            integrated_digests=integrated,
+            merged_digests=merged,
+            closed_issue_numbers=closed_issue_numbers,
+        )
+        for rec in completeness.verified_records
+        if isinstance(rec, ImplementationEvidenceV2)
+    ]
+    return completeness, tuple(sorted(nodes, key=lambda n: n.node_key))

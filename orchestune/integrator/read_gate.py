@@ -31,6 +31,7 @@ from orchestune.integrator.read_context import (
     ReaderHistory,
     ReaderSourceProof,
     build_read_context,
+    load_cross_epic_conflict_inputs,
 )
 from orchestune.integrator.read_reports import restore_read_report, save_read_report
 from orchestune.issue_parsing import effective_parent_number, parse_task_from_issue
@@ -50,7 +51,12 @@ from orchestune.read_dependencies.contracts import (
     WriterChanges,
     decide_read_gate,
 )
-from orchestune.read_dependencies.detection import detect_stale_reads
+from orchestune.read_dependencies.cross_epic_contracts import CrossEpicTarget
+from orchestune.read_dependencies.detection import (
+    ConflictGraphV1,
+    build_cross_epic_conflict_graph,
+    detect_stale_reads,
+)
 from orchestune.read_dependencies.git import (
     collect_write_set,
     observe_changed_resources,
@@ -791,4 +797,32 @@ def read_gate_diagnostics(ctx: Any) -> dict[str, Any]:
             "report_digest": decision.report_digest,
             "error": ctx.read_gate_error,
         }
+    )
+
+
+def evaluate_cross_epic_conflict_graph(
+    target: CrossEpicTarget,
+    *,
+    cwd: str | Path,
+    expected_main_sha: str,
+    known_min_generation: int | None = None,
+    expected_parent_shas: dict[int, str] | None = None,
+    plan_dag_edges: tuple[tuple[str, str], ...] = (),
+    closed_issue_numbers: frozenset[int] = frozenset(),
+) -> ConflictGraphV1:
+    """Load verified C1 evidence and build the cross-EPIC dynamic conflict graph."""
+    completeness, nodes = load_cross_epic_conflict_inputs(
+        target,
+        cwd=cwd,
+        expected_main_sha=expected_main_sha,
+        known_min_generation=known_min_generation,
+        expected_parent_shas=expected_parent_shas,
+        closed_issue_numbers=closed_issue_numbers,
+    )
+    return build_cross_epic_conflict_graph(
+        target=target,
+        comparison_main_sha=expected_main_sha,
+        nodes=nodes,
+        completeness=completeness,
+        plan_dag_edges=plan_dag_edges,
     )
