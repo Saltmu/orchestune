@@ -534,6 +534,19 @@ def _load_history_chain(
     return history
 
 
+def _check_history_record_digests(
+    history: Sequence[ConfirmedHistoryEntry],
+    verified: Sequence[CrossEpicRecord],
+) -> list[IncompleteReason]:
+    verified_digests = {rec.digest for rec in verified if rec.digest is not None}
+    expected_digests = {
+        entry.record_digest for entry in history if entry.record_digest is not None
+    }
+    if not expected_digests.issubset(verified_digests):
+        return [IncompleteReason.DIGEST_MISMATCH]
+    return []
+
+
 def _check_index_header(
     idx: CrossEpicIndexV2,
     latest: ConfirmedHistoryEntry,
@@ -542,6 +555,8 @@ def _check_index_header(
     expected_parent_shas: dict[int, str] | None,
 ) -> list[IncompleteReason]:
     reasons: list[IncompleteReason] = []
+    if idx.target != latest.target:
+        reasons.append(IncompleteReason.IDENTITY_MISMATCH)
     if (
         idx.publication_generation != latest.publication_generation
         or idx.history_digest != latest.digest
@@ -610,6 +625,7 @@ def verify_evidence_completeness(
         idx, set(latest.expected_record_keys), target, cwd
     )
     reasons.extend(entry_reasons)
+    reasons.extend(_check_history_record_digests(history, verified))
     reasons.extend(_check_merge_reconciliation(verified, effective_main_sha, cwd))
     if reasons:
         return _incomplete(

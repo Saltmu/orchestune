@@ -107,6 +107,8 @@ def _publish(
     index_parent_sha: str,
     record: ImplementationEvidenceV2,
     entry_ref_name: str | None = None,
+    history_record_digest: str | None = None,
+    index_target: CrossEpicTarget | None = None,
 ) -> tuple[str, str]:
     assert record.digest is not None
     keys = (record.record_id.key,)
@@ -122,7 +124,7 @@ def _publish(
             main_sha=main_sha,
             expected_record_keys=keys,
             expected_set_digest=expected_digest,
-            record_digest=record.digest,
+            record_digest=history_record_digest or record.digest,
             previous_history_digest=None,
         )
     )
@@ -130,7 +132,7 @@ def _publish(
     hist_oid = append_confirmed_history(hist, expected_head_oid=None, cwd=repo)
     idx = seal_index(
         CrossEpicIndexV2(
-            target=target,
+            target=index_target or target,
             publication_generation=1,
             main_sha=main_sha,
             parent_shas=((10, index_parent_sha),),
@@ -147,7 +149,12 @@ def _publish(
     )
     w = prepare_index_write(idx, expected_oid=None, cwd=repo)
     publish_atomic_ref_updates(
-        [AtomicRefUpdate(w.ref, w.new_commit_oid, None)], cwd=repo
+        [
+            AtomicRefUpdate(
+                f"refs/orchestune/index/{target.target_id}", w.new_commit_oid, None
+            )
+        ],
+        cwd=repo,
     )
     return hist_oid, hist.digest
 
@@ -275,3 +282,48 @@ def test_default_verify_rejects_cross_target_record_in_index(tmp_path: Path) -> 
     checked = verify_evidence_completeness(target_main, cwd=repo)
     assert checked.status is CompletenessStatus.EVIDENCE_INCOMPLETE
     assert IncompleteReason.IDENTITY_MISMATCH in checked.reasons
+
+
+def test_default_verify_rejects_history_record_digest_mismatch(tmp_path: Path) -> None:
+    repo, base, head_a, _head_b = _setup_repo(tmp_path)
+    target = CrossEpicTarget(repository="owner/repo", target_ref="refs/heads/main")
+    rec = _impl(target, base, head_a)
+    write_immutable_evidence_ref(rec, cwd=repo)
+    _publish(
+        repo,
+        target,
+        main_sha=base,
+        history_parent_sha=head_a,
+        index_parent_sha=head_a,
+        record=rec,
+        history_record_digest="f" * 64,
+    )
+    checked = verify_evidence_completeness(target, cwd=repo)
+    assert checked.status is CompletenessStatus.EVIDENCE_INCOMPLETE
+    assert IncompleteReason.DIGEST_MISMATCH in checked.reasons
+    assert checked.blocks_subsequent_merge is True
+
+
+def test_default_verify_rejects_index_target_mismatch_against_history(
+    tmp_path: Path,
+) -> None:
+    repo, base, head_a, _head_b = _setup_repo(tmp_path)
+    target_main = CrossEpicTarget(repository="owner/repo", target_ref="refs/heads/main")
+    target_rel = CrossEpicTarget(
+        repository="owner/repo", target_ref="refs/heads/release"
+    )
+    rec = _impl(target_main, base, head_a)
+    write_immutable_evidence_ref(rec, cwd=repo)
+    _publish(
+        repo,
+        target_main,
+        main_sha=base,
+        history_parent_sha=head_a,
+        index_parent_sha=head_a,
+        record=rec,
+        index_target=target_rel,
+    )
+    checked = verify_evidence_completeness(target_main, cwd=repo)
+    assert checked.status is CompletenessStatus.EVIDENCE_INCOMPLETE
+    assert IncompleteReason.IDENTITY_MISMATCH in checked.reasons
+    assert checked.blocks_subsequent_merge is True
