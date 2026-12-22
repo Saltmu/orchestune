@@ -83,6 +83,7 @@ from orchestune.outcome_record import (
     ReviewSummary,
     review_covers_head,
 )
+from orchestune.read_dependencies.git import WriteDiffKind, collect_write_set
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +193,21 @@ def _failure(
 def _head_sha(worktree: Path) -> str | None:
     result = run_git(["rev-parse", "HEAD"], cwd=worktree, check=False)
     return (result.stdout.strip() or None) if result.returncode == 0 else None
+
+
+def collect_completion_write_set(
+    base_sha: str,
+    head_sha: str,
+    *,
+    cwd: str | Path,
+) -> Any:
+    """Collect the complete implementation write set at completion time (C2)."""
+    return collect_write_set(
+        base_sha,
+        head_sha,
+        diff_kind=WriteDiffKind.IMPLEMENTATION,
+        cwd=cwd,
+    )
 
 
 def _validate_claim_context(

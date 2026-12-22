@@ -51,7 +51,10 @@ from orchestune.read_dependencies.contracts import (
     decide_read_gate,
 )
 from orchestune.read_dependencies.detection import detect_stale_reads
-from orchestune.read_dependencies.git import observe_changed_resources
+from orchestune.read_dependencies.git import (
+    collect_write_set,
+    observe_changed_resources,
+)
 from orchestune.read_dependencies.report_codec import normalize_report
 from orchestune.read_dependencies.validation import (
     parse_read_validation,
@@ -64,6 +67,21 @@ from orchestune.review.semantic_gate import (
     parse_semantic_fix_result_marker,
     restore_latest_fix_result,
 )
+
+
+def collect_full_write_set(
+    base_sha: str,
+    head_sha: str,
+    *,
+    diff_kind: Any,
+    cwd: str | Path,
+) -> Any:
+    """Collect the unfiltered full-tree write set (C2).
+
+    Separate from ``observe_changed_resources``, which filters by concrete
+    reader paths for stale-read detection.
+    """
+    return collect_write_set(base_sha, head_sha, diff_kind=diff_kind, cwd=cwd)
 
 
 def evaluate_report_gate(
