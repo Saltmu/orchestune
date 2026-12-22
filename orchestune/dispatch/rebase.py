@@ -830,6 +830,25 @@ def _rule_auto_rebase(
     return ActiveWorktreeRuleOutcome(terminal=True)
 
 
+def collect_task_write_set(
+    worktree_path: str | Path,
+    base_sha: str,
+    head_sha: str,
+):
+    """Collect a task's complete write set from its pinned claim ``base_sha``.
+
+    Never infers ``base_sha`` from a moving parent branch (EPIC #2542 C2).
+    """
+    from orchestune.read_dependencies.git import WriteDiffKind, collect_write_set
+
+    return collect_write_set(
+        base_sha,
+        head_sha,
+        diff_kind=WriteDiffKind.IMPLEMENTATION,
+        cwd=worktree_path,
+    )
+
+
 def _rule_footprint_deviation(
     ctx: _RuleExecutionContext,
     key: str,
@@ -847,6 +866,12 @@ def _rule_footprint_deviation(
         min_changed_lines=ctx.config.deviation_buffer_lines,
     )
     if deviated is None:
+        logger.warning(
+            "Footprint deviation diff unavailable for issue #%s (base=%s); "
+            "not treating as a confirmed empty write set.",
+            active.core.issue_number,
+            active.core.base_branch,
+        )
         deviated = []
     if not deviated:
         return ActiveWorktreeRuleOutcome(terminal=True)

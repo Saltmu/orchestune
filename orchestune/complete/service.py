@@ -194,6 +194,23 @@ def _head_sha(worktree: Path) -> str | None:
     return (result.stdout.strip() or None) if result.returncode == 0 else None
 
 
+def collect_completion_write_set(
+    base_sha: str,
+    head_sha: str,
+    *,
+    cwd: str | Path,
+) -> Any:
+    """Collect the complete implementation write set at completion time (C2)."""
+    from orchestune.read_dependencies.git import WriteDiffKind, collect_write_set
+
+    return collect_write_set(
+        base_sha,
+        head_sha,
+        diff_kind=WriteDiffKind.IMPLEMENTATION,
+        cwd=cwd,
+    )
+
+
 def _validate_claim_context(
     active: ActiveWorktree | None,
     repository: str,

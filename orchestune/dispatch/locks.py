@@ -656,3 +656,33 @@ def _strip_remote_prefix(branch: str, remote: str = "origin") -> str:
     PRのheadRefName・ディスパッチャ自身のブランチ名と同じ名前空間に正規化する。"""
     prefix = f"{remote}/"
     return branch[len(prefix) :] if branch.startswith(prefix) else branch
+
+
+def compute_footprint_deviations_from_write_set(
+    write_set: object,
+    declared_footprint: tuple[str, ...],
+) -> tuple[str, ...] | None:
+    """Return undeclared paths from a complete ``WriteCollectionResult``.
+
+    Unlike ``check_footprint_deviation``, this function never filters out
+    hotspots, single-line edits, DAG ignore patterns, or allowlisted paths.
+    Returns ``None`` when the write set is incomplete/unavailable (fail-closed).
+    """
+    from orchestune.read_dependencies.git import (
+        WriteCollectionResult,
+        WriteCollectionStatus,
+    )
+
+    if (
+        not isinstance(write_set, WriteCollectionResult)
+        or write_set.status is not WriteCollectionStatus.COMPLETE
+        or write_set.entries is None
+    ):
+        return None
+    declared = set(declared_footprint)
+    deviated: set[str] = set()
+    for entry in write_set.entries:
+        for path in (entry.old_path, entry.new_path):
+            if path is not None and path not in declared:
+                deviated.add(path)
+    return tuple(sorted(deviated))

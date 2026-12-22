@@ -66,6 +66,23 @@ from orchestune.review.semantic_gate import (
 )
 
 
+def collect_full_write_set(
+    base_sha: str,
+    head_sha: str,
+    *,
+    diff_kind: Any,
+    cwd: str | Path,
+) -> Any:
+    """Collect the unfiltered full-tree write set (C2).
+
+    Separate from ``observe_changed_resources``, which filters by concrete
+    reader paths for stale-read detection.
+    """
+    from orchestune.read_dependencies.git import collect_write_set
+
+    return collect_write_set(base_sha, head_sha, diff_kind=diff_kind, cwd=cwd)
+
+
 def evaluate_report_gate(
     report: StaleReadReportV1 | None,
     mode: StaleReadGate | str,

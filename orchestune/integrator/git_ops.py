@@ -171,6 +171,23 @@ class IntegrationMerger:
     def abort_merge_quietly(self) -> None:
         self._workspace.abort_merge_quietly()
 
+    def collect_candidate_write_set(
+        self,
+        base_sha: str,
+        head_sha: str,
+        *,
+        diff_kind: Any,
+    ) -> Any:
+        """Collect complete committed-tree diff for an integration candidate (C2)."""
+        from orchestune.read_dependencies.git import collect_write_set
+
+        return collect_write_set(
+            base_sha,
+            head_sha,
+            diff_kind=diff_kind,
+            cwd=self.repository_root,
+        )
+
     @property
     def scope(self) -> ExecutionScope | None:
         return None if self.execution is None else self.execution.scope
