@@ -5,7 +5,7 @@ Separates durable Git ref namespaces while keeping existing
 snapshot source of truth:
 
 1. Immutable evidence records (attempt / kind / generation):
-   ``refs/orchestune/evidence/<repo_id>/parent-<P>/attempt-<attempt>/<kind>/gen-<G>``
+   ``refs/orchestune/evidence/<target_id>/parent-<P>/attempt-<attempt>/<kind>/gen-<G>``
 2. Confirmed history & publication generations (append-only):
    ``refs/orchestune/history/<target_id>/gen-<G>`` and ``.../head``
 3. Updatable cross-EPIC index per integration target:
@@ -210,7 +210,7 @@ class EvidenceRecordId:
 def evidence_record_ref(record_id: EvidenceRecordId) -> str:
     """Git ref for one immutable evidence record."""
     return (
-        f"refs/orchestune/evidence/{record_id.target.repo_id}/"
+        f"refs/orchestune/evidence/{record_id.target.target_id}/"
         f"parent-{record_id.parent_issue_number}/"
         f"attempt-{record_id.attempt_id}/{record_id.kind.value}/"
         f"gen-{record_id.generation}"
