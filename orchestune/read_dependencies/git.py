@@ -7,6 +7,7 @@ output is reported as unknown instead of being treated as no change.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from collections.abc import Iterable
@@ -14,7 +15,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from orchestune.infra.git_cli import run_git
+from orchestune.infra.git_cli import run_git, run_git_raw
 from orchestune.read_dependencies.contracts import (
     ChangedResource,
     ChangeKind,
@@ -442,21 +443,40 @@ def _is_shallow(cwd: str | Path) -> bool | None:
     return result.stdout.strip().lower() == "true"
 
 
+_FULL_WRITE_DIFF_CONFIG_ARGS = (
+    "--no-pager",
+    "-c",
+    "diff.relative=false",
+    "-c",
+    "diff.ignoreSubmodules=none",
+    "-c",
+    "diff.external=",
+    "-c",
+    "diff.noprefix=false",
+    "-c",
+    "diff.mnemonicPrefix=false",
+    "-c",
+    f"diff.orderFile={os.devnull}",
+    "-c",
+    "diff.renames=true",
+    "-c",
+    "diff.submodule=short",
+    "-c",
+    "core.quotepath=false",
+)
+
+
 def _run_full_write_diff(
     old_sha: str,
     new_sha: str,
     cwd: str | Path,
 ) -> str | None:
     try:
-        result = run_git(
+        result = run_git_raw(
             [
-                "-c",
-                "diff.ignoreSubmodules=none",
-                "-c",
-                "diff.external=",
-                "-c",
-                "core.quotepath=false",
+                *_FULL_WRITE_DIFF_CONFIG_ARGS,
                 "diff",
+                "--no-relative",
                 "--raw",
                 "--no-abbrev",
                 "--find-renames",
@@ -470,7 +490,6 @@ def _run_full_write_diff(
             ],
             cwd=cwd,
             check=False,
-            preserve_newlines=True,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -484,9 +503,10 @@ def _run_diff(
     cwd: str | Path,
 ) -> str | None:
     try:
-        result = run_git(
+        result = run_git_raw(
             [
                 "diff",
+                "--no-relative",
                 "--raw",
                 "--no-abbrev",
                 "--find-renames",
@@ -501,7 +521,6 @@ def _run_diff(
             ],
             cwd=cwd,
             check=False,
-            preserve_newlines=True,
         )
     except (OSError, subprocess.SubprocessError):
         return None

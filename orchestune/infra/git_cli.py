@@ -82,7 +82,7 @@ class MergeProbeResult:
     detail: str = ""
 
 
-def run_git(
+def _run_git_impl(
     args: list[str],
     *,
     cwd: str | Path | None,
@@ -92,19 +92,6 @@ def run_git(
     input_text: str | None = None,
     preserve_newlines: bool = False,
 ) -> GitResult:
-    """`git`を呼び出す単一の実行口。
-
-    `check=True`（既定）の場合、非ゼロ終了は`subprocess.CalledProcessError`
-    としてそのまま伝播する。実行自体ができなかった場合は`OSError`が伝播する。
-    握り潰す/文字列化するかどうかの判断は呼び出し側の責務とする。
-
-    #531: 出力デコードには`encoding="utf-8"`および`errors="replace"`を使用する。
-    リポジトリ内の不正なバイト列を含むファイル名等があってもプロセスを落とさず、
-    置換文字(`\\ufffd`)へ縮退させて安全に処理を継続する。
-
-    `preserve_newlines=True` の場合は `text=False` でバイト列を読み取り、
-    universal-newline 変換（CR/CRLF → LF）なしで UTF-8 デコードする。
-    """
     kwargs: dict[str, Any] = {
         "cwd": cwd,
         "capture_output": True,
@@ -157,6 +144,57 @@ def run_git(
         else result.stderr
     )
     return GitResult(returncode=result.returncode, stdout=stdout, stderr=stderr)
+
+
+def run_git(
+    args: list[str],
+    *,
+    cwd: str | Path | None,
+    check: bool = True,
+    env: dict[str, str] | None = None,
+    isolate_git_env: bool = True,
+    input_text: str | None = None,
+) -> GitResult:
+    """`git`を呼び出す単一の実行口。
+
+    `check=True`（既定）の場合、非ゼロ終了は`subprocess.CalledProcessError`
+    としてそのまま伝播する。実行自体ができなかった場合は`OSError`が伝播する。
+    握り潰す/文字列化するかどうかの判断は呼び出し側の責務とする。
+
+    #531: 出力デコードには`encoding="utf-8"`および`errors="replace"`を使用する。
+    リポジトリ内の不正なバイト列を含むファイル名等があってもプロセスを落とさず、
+    置換文字(`\\ufffd`)へ縮退させて安全に処理を継続する。
+    """
+    return _run_git_impl(
+        args,
+        cwd=cwd,
+        check=check,
+        env=env,
+        isolate_git_env=isolate_git_env,
+        input_text=input_text,
+        preserve_newlines=False,
+    )
+
+
+def run_git_raw(
+    args: list[str],
+    *,
+    cwd: str | Path | None,
+    check: bool = True,
+    env: dict[str, str] | None = None,
+    isolate_git_env: bool = True,
+    input_text: str | None = None,
+) -> GitResult:
+    """Run ``git`` in binary mode and decode UTF-8 without newline translation."""
+    return _run_git_impl(
+        args,
+        cwd=cwd,
+        check=check,
+        env=env,
+        isolate_git_env=isolate_git_env,
+        input_text=input_text,
+        preserve_newlines=True,
+    )
 
 
 def list_remote_branches() -> list[str]:

@@ -309,6 +309,7 @@ def test_malformed_diff_output_is_unknown(
         )
 
     monkeypatch.setattr(git_adapter, "run_git", malformed_diff)
+    monkeypatch.setattr(git_adapter, "run_git_raw", malformed_diff)
 
     changes = observe_changed_resources(old_sha, new_sha, ["changed.txt"], cwd=repo)
 
@@ -442,6 +443,11 @@ def test_collect_write_set_records_all_kinds_without_filtering(
     assert by_new["vendor/sub"].new_oid == sub_sha_2
 
 
+@pytest.mark.skipif(
+    __import__("sys").platform == "win32",
+    reason="Windows filesystem forbids tab/newline characters in real filenames; "
+    "see test_collect_write_set_preserves_cr_lf_crlf_backslash_tab_space_distinction",
+)
 def test_collect_write_set_preserves_spaces_tabs_and_newlines_in_paths(
     tmp_path: Path,
 ) -> None:
@@ -655,6 +661,7 @@ def test_collect_write_set_fails_closed_on_missing_shallow_and_bad_output(
         return GitResult(0, f":100644 100644 {'1' * 40} {'2' * 40} M\0changed.txt", "")
 
     monkeypatch.setattr(git_adapter, "run_git", truncated_diff)
+    monkeypatch.setattr(git_adapter, "run_git_raw", truncated_diff)
     bad = collect_write_set(
         old_sha, new_sha, diff_kind=WriteDiffKind.INTEGRATION_FIX, cwd=repo
     )
@@ -667,6 +674,7 @@ def test_collect_write_set_fails_closed_on_missing_shallow_and_bad_output(
         raise OSError("boom")
 
     monkeypatch.setattr(git_adapter, "run_git", git_error)
+    monkeypatch.setattr(git_adapter, "run_git_raw", git_error)
     errored = collect_write_set(
         old_sha, new_sha, diff_kind=WriteDiffKind.MAIN_PROMOTION, cwd=repo
     )
@@ -920,3 +928,71 @@ def test_to_write_set_rejects_lossy_backslash_conversion() -> None:
     )
     with pytest.raises(ValueError, match="lossy|non-reversible|mismatch"):
         colliding.to_write_set()
+
+
+def test_collect_write_set_from_subdir_ignores_diff_relative_and_hostile_config(
+    tmp_path: Path,
+) -> None:
+    from orchestune.read_dependencies.git import (
+        WriteCollectionStatus,
+        WriteDiffKind,
+        collect_write_set,
+    )
+
+    repo = _init_plain_repo(tmp_path / "subdir-hostile")
+    _, sub_sha_1 = _make_gitlink_repo(tmp_path, "s1", "one\n")
+    _, sub_sha_2 = _make_gitlink_repo(tmp_path, "s2", "two\n")
+    (repo / "root_file.txt").write_text("before\n")
+    (repo / "sub").mkdir()
+    (repo / "sub" / "sub_file.txt").write_text("before\n")
+    _git(repo, "add", "root_file.txt", "sub/sub_file.txt")
+    _git(
+        repo,
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        f"160000,{sub_sha_1},gitlink_sub",
+    )
+    _git(repo, "commit", "-m", "base")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "root_file.txt").write_text("after\n")
+    (repo / "sub" / "sub_file.txt").write_text("after\n")
+    _git(repo, "add", "root_file.txt", "sub/sub_file.txt")
+    _git(
+        repo,
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        f"160000,{sub_sha_2},gitlink_sub",
+    )
+    _git(repo, "commit", "-m", "head")
+    head_sha = _git(repo, "rev-parse", "HEAD")
+
+    # Enable every hostile diff/core setting simultaneously and run from sub/.
+    _git(repo, "config", "diff.relative", "true")
+    _git(repo, "config", "diff.ignoreSubmodules", "all")
+    _git(repo, "config", "diff.external", "/bin/false")
+    _git(repo, "config", "diff.custom.textconv", "/bin/false")
+    _git(repo, "config", "diff.noprefix", "true")
+    _git(repo, "config", "diff.mnemonicPrefix", "true")
+    _git(repo, "config", "diff.renames", "false")
+    _git(repo, "config", "diff.orderFile", "/nonexistent/orderfile")
+    _git(repo, "config", "diff.submodule", "log")
+    _git(repo, "config", "core.quotepath", "true")
+    _git(repo, "config", "core.pager", "/bin/false")
+    (repo / ".gitattributes").write_text("*.txt diff=custom\n")
+
+    result = collect_write_set(
+        base_sha,
+        head_sha,
+        diff_kind=WriteDiffKind.IMPLEMENTATION,
+        cwd=repo / "sub",
+    )
+    assert result.status is WriteCollectionStatus.COMPLETE
+    assert result.entries is not None
+    paths = {e.new_path for e in result.entries}
+    assert paths == {"root_file.txt", "sub/sub_file.txt", "gitlink_sub"}
+    gitlink = next(e for e in result.entries if e.new_path == "gitlink_sub")
+    assert gitlink.old_oid == sub_sha_1
+    assert gitlink.new_oid == sub_sha_2
