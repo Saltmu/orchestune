@@ -83,6 +83,7 @@ from orchestune.outcome_record import (
     ReviewSummary,
     review_covers_head,
 )
+from orchestune.read_dependencies.git import WriteDiffKind, collect_write_set
 
 logger = logging.getLogger(__name__)
 
@@ -201,8 +202,6 @@ def collect_completion_write_set(
     cwd: str | Path,
 ) -> Any:
     """Collect the complete implementation write set at completion time (C2)."""
-    from orchestune.read_dependencies.git import WriteDiffKind, collect_write_set
-
     return collect_write_set(
         base_sha,
         head_sha,

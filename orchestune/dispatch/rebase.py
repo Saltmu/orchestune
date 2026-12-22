@@ -49,6 +49,7 @@ from orchestune.labels import StatusLabel
 from orchestune.ledger.completion_reservations import completion_reservation_status
 from orchestune.ledger.run_state import ActiveWorktree, RunState, save_run_state
 from orchestune.ledger.status_labels import transition_status_label
+from orchestune.read_dependencies.git import WriteDiffKind, collect_write_set
 from orchestune.task_metadata import TaskMetadata
 
 logger = logging.getLogger(__name__)
@@ -839,8 +840,6 @@ def collect_task_write_set(
 
     Never infers ``base_sha`` from a moving parent branch (EPIC #2542 C2).
     """
-    from orchestune.read_dependencies.git import WriteDiffKind, collect_write_set
-
     return collect_write_set(
         base_sha,
         head_sha,

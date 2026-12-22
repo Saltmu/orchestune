@@ -767,3 +767,156 @@ def test_deviation_helper_and_stage_wrappers_stay_fail_closed(
     bad_ok, bad_reason = validate_publication_write_set(w_unknown)
     assert bad_ok is False
     assert bad_reason == UnknownReason.OBJECT_MISSING.value
+
+
+def _git_bytes(repo: Path, *args: str, input_bytes: bytes | None = None) -> bytes:
+    return subprocess.run(
+        ["git", *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        input=input_bytes,
+    ).stdout
+
+
+def _commit_raw_tree(
+    repo: Path, entries: dict[str, bytes], *, parent: str | None = None
+) -> str:
+    """Create a commit directly from raw Git tree entries (OS-independent)."""
+    subtrees: dict[str, list[tuple[str, bytes]]] = {}
+    root_items: list[tuple[str, bytes]] = []
+    for rel_path, content in entries.items():
+        blob = _git_bytes(
+            repo, "hash-object", "-w", "--stdin", input_bytes=content
+        ).strip()
+        if "/" in rel_path:
+            folder, name = rel_path.split("/", 1)
+            subtrees.setdefault(folder, []).append((name, blob))
+        else:
+            root_items.append((rel_path, blob))
+
+    tree_records: list[bytes] = []
+    for name, blob in root_items:
+        tree_records.append(b"100644 blob " + blob + b"\t" + name.encode("utf-8"))
+    for folder, children in sorted(subtrees.items()):
+        sub_records = b"\0".join(
+            b"100644 blob " + blob + b"\t" + name.encode("utf-8")
+            for name, blob in sorted(children)
+        )
+        if sub_records:
+            sub_records += b"\0"
+        sub_tree = _git_bytes(repo, "mktree", "-z", input_bytes=sub_records).strip()
+        tree_records.append(b"040000 tree " + sub_tree + b"\t" + folder.encode("utf-8"))
+
+    payload = b"\0".join(sorted(tree_records))
+    if payload:
+        payload += b"\0"
+    tree_sha = _git_bytes(repo, "mktree", "-z", input_bytes=payload).strip()
+    cmd = ["commit-tree", tree_sha.decode("ascii"), "-m", "raw tree commit"]
+    if parent is not None:
+        cmd.extend(["-p", parent])
+    return _git_bytes(repo, *cmd).decode("ascii").strip()
+
+
+def test_collect_write_set_preserves_cr_lf_crlf_backslash_tab_space_distinction(
+    tmp_path: Path,
+) -> None:
+    from orchestune.read_dependencies.git import (
+        WriteCollectionStatus,
+        WriteDiffKind,
+        collect_write_set,
+    )
+
+    repo = _init_plain_repo(tmp_path / "special-raw")
+    base_sha = _commit_raw_tree(repo, {"anchor.txt": b"base\n"})
+
+    special_paths = {
+        "dir\rname.txt": b"cr\n",
+        "dir\nname.txt": b"lf\n",
+        "dir\r\nname.txt": b"crlf\n",
+        "dir\tname.txt": b"tab\n",
+        "dir name.txt": b"space\n",
+        "dir\\name.txt": b"backslash\n",
+        "dir/name.txt": b"slash\n",
+    }
+    head_sha = _commit_raw_tree(
+        repo, {"anchor.txt": b"base\n", **special_paths}, parent=base_sha
+    )
+
+    result = collect_write_set(
+        base_sha,
+        head_sha,
+        diff_kind=WriteDiffKind.IMPLEMENTATION,
+        cwd=repo,
+    )
+    assert result.status is WriteCollectionStatus.COMPLETE
+    assert result.entries is not None
+    assert len(result.entries) == len(special_paths)
+    collected_paths = {e.new_path for e in result.entries}
+    assert collected_paths == set(special_paths)
+
+    with pytest.raises(ValueError):
+        result.to_write_set()
+
+
+def test_to_write_set_rejects_lossy_backslash_conversion() -> None:
+    from orchestune.read_dependencies.git import (
+        CollectedWriteEntry,
+        WriteCollectionResult,
+        WriteCollectionStatus,
+        WriteDiffKind,
+    )
+
+    sha = "1" * 40
+    oid = "2" * 40
+    backslash_only = WriteCollectionResult(
+        base_sha=sha,
+        head_sha=sha,
+        diff_kind=WriteDiffKind.IMPLEMENTATION,
+        status=WriteCollectionStatus.COMPLETE,
+        entries=(
+            CollectedWriteEntry(
+                old_path=None,
+                new_path="dir\\name.txt",
+                status="A",
+                change_kind="add",
+                old_mode=None,
+                new_mode="100644",
+                old_oid=None,
+                new_oid=oid,
+            ),
+        ),
+    )
+    with pytest.raises(ValueError, match="lossy|non-reversible|mismatch"):
+        backslash_only.to_write_set()
+
+    colliding = WriteCollectionResult(
+        base_sha=sha,
+        head_sha=sha,
+        diff_kind=WriteDiffKind.IMPLEMENTATION,
+        status=WriteCollectionStatus.COMPLETE,
+        entries=(
+            CollectedWriteEntry(
+                old_path=None,
+                new_path="dir\\name.txt",
+                status="A",
+                change_kind="add",
+                old_mode=None,
+                new_mode="100644",
+                old_oid=None,
+                new_oid=oid,
+            ),
+            CollectedWriteEntry(
+                old_path=None,
+                new_path="dir/name.txt",
+                status="A",
+                change_kind="add",
+                old_mode=None,
+                new_mode="100644",
+                old_oid=None,
+                new_oid=oid,
+            ),
+        ),
+    )
+    with pytest.raises(ValueError, match="lossy|non-reversible|mismatch"):
+        colliding.to_write_set()

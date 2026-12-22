@@ -90,6 +90,7 @@ def run_git(
     env: dict[str, str] | None = None,
     isolate_git_env: bool = True,
     input_text: str | None = None,
+    preserve_newlines: bool = False,
 ) -> GitResult:
     """`git`を呼び出す単一の実行口。
 
@@ -100,17 +101,25 @@ def run_git(
     #531: 出力デコードには`encoding="utf-8"`および`errors="replace"`を使用する。
     リポジトリ内の不正なバイト列を含むファイル名等があってもプロセスを落とさず、
     置換文字(`\\ufffd`)へ縮退させて安全に処理を継続する。
+
+    `preserve_newlines=True` の場合は `text=False` でバイト列を読み取り、
+    universal-newline 変換（CR/CRLF → LF）なしで UTF-8 デコードする。
     """
     kwargs: dict[str, Any] = {
         "cwd": cwd,
         "capture_output": True,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
         "check": check,
     }
-    if input_text is not None:
-        kwargs["input"] = input_text
+    if preserve_newlines:
+        kwargs["text"] = False
+        if input_text is not None:
+            kwargs["input"] = input_text.encode("utf-8")
+    else:
+        kwargs["text"] = True
+        kwargs["encoding"] = "utf-8"
+        kwargs["errors"] = "replace"
+        if input_text is not None:
+            kwargs["input"] = input_text
 
     if env is not None:
         if isolate_git_env and any(var in env for var in DANGEROUS_GIT_ENV_VARS):
@@ -137,9 +146,17 @@ def run_git(
         raise command_timeout_signal(
             f"git {args[0] if args else ''}".strip(), timeout, error
         ) from error
-    return GitResult(
-        returncode=result.returncode, stdout=result.stdout, stderr=result.stderr
+    stdout = (
+        result.stdout.decode("utf-8", errors="replace")
+        if preserve_newlines and isinstance(result.stdout, bytes | bytearray)
+        else result.stdout
     )
+    stderr = (
+        result.stderr.decode("utf-8", errors="replace")
+        if preserve_newlines and isinstance(result.stderr, bytes | bytearray)
+        else result.stderr
+    )
+    return GitResult(returncode=result.returncode, stdout=stdout, stderr=stderr)
 
 
 def list_remote_branches() -> list[str]:

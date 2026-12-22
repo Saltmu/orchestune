@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, TypeVar
 if TYPE_CHECKING:
     from orchestune.read_dependencies.git import WriteCollectionResult
 
+from pathlib import Path
+
 from orchestune.forge import ForgeAuthError, ForgeError
 from orchestune.infra.execution_deadline import (
     ExecutionCommandTimeout,
@@ -100,6 +102,7 @@ from orchestune.integrator.types import (
     project_child_review_gate_report,
 )
 from orchestune.integrator.worktree import IntegrationWorktree
+from orchestune.read_dependencies.git import WriteDiffKind, collect_write_set
 from orchestune.remote_ci_checks import normalize_required_checks
 from orchestune.task_branch_resolution import TaskBranchResolver
 from orchestune.worktree_ops.temp_branches import (
@@ -114,10 +117,6 @@ def collect_integration_fix_write_set(
     cwd: object,
 ) -> WriteCollectionResult:
     """Re-collect complete write set added by conflict/semantic fixes (C2)."""
-    from pathlib import Path
-
-    from orchestune.read_dependencies.git import WriteDiffKind, collect_write_set
-
     return collect_write_set(
         before_sha,
         after_sha,
@@ -133,10 +132,6 @@ def collect_main_promotion_write_set(
     cwd: object,
 ) -> WriteCollectionResult:
     """Collect complete write set introduced onto the target main branch (C2)."""
-    from pathlib import Path
-
-    from orchestune.read_dependencies.git import WriteDiffKind, collect_write_set
-
     return collect_write_set(
         main_sha,
         candidate_sha,

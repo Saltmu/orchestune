@@ -31,6 +31,10 @@ from orchestune.lock_contracts import (
 )
 from orchestune.models import PrRecord
 from orchestune.pr_link_notice import pr_matches_issue
+from orchestune.read_dependencies.git import (
+    WriteCollectionResult,
+    WriteCollectionStatus,
+)
 from orchestune.task_branch_resolution import (
     BranchCapability,
     TaskBranchResolution,
@@ -668,11 +672,6 @@ def compute_footprint_deviations_from_write_set(
     hotspots, single-line edits, DAG ignore patterns, or allowlisted paths.
     Returns ``None`` when the write set is incomplete/unavailable (fail-closed).
     """
-    from orchestune.read_dependencies.git import (
-        WriteCollectionResult,
-        WriteCollectionStatus,
-    )
-
     if (
         not isinstance(write_set, WriteCollectionResult)
         or write_set.status is not WriteCollectionStatus.COMPLETE

@@ -114,11 +114,12 @@ class WriteCollectionResult:
         return self.status is WriteCollectionStatus.COMPLETE and self.entries == ()
 
     def to_write_set(self) -> WriteSet:
-        """Convert to C1 ``WriteSet`` without silently dropping unrepresentable paths."""
+        """Convert to C1 ``WriteSet`` without silently dropping or collapsing paths."""
         if self.status is not WriteCollectionStatus.COMPLETE or self.entries is None:
             return WriteSet(entries=None)
-        converted = tuple(
-            WriteEntry(
+        converted: list[WriteEntry] = []
+        for entry in self.entries:
+            item = WriteEntry(
                 old_path=entry.old_path,
                 new_path=entry.new_path,
                 change_kind=entry.change_kind,
@@ -127,9 +128,20 @@ class WriteCollectionResult:
                 old_mode=entry.old_mode,
                 new_mode=entry.new_mode,
             )
-            for entry in self.entries
-        )
-        return WriteSet(entries=converted)
+            if item.old_path != entry.old_path or item.new_path != entry.new_path:
+                raise ValueError(
+                    "lossy path normalization during write-set conversion: "
+                    f"({entry.old_path!r}, {entry.new_path!r}) -> "
+                    f"({item.old_path!r}, {item.new_path!r})"
+                )
+            converted.append(item)
+        result = WriteSet(entries=tuple(converted))
+        if result.entries is None or len(result.entries) != len(self.entries):
+            raise ValueError(
+                "lossy path collision during write-set conversion: "
+                "entry count changed after normalization"
+            )
+        return result
 
 
 def lookup_resource(
@@ -458,6 +470,7 @@ def _run_full_write_diff(
             ],
             cwd=cwd,
             check=False,
+            preserve_newlines=True,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -488,6 +501,7 @@ def _run_diff(
             ],
             cwd=cwd,
             check=False,
+            preserve_newlines=True,
         )
     except (OSError, subprocess.SubprocessError):
         return None

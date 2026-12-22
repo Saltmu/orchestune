@@ -47,6 +47,7 @@ from orchestune.integrator.timeout_policy import (
 from orchestune.integrator.timeout_retry import Target
 from orchestune.ledger.status_labels import TERMINAL_ESCALATION_LABELS
 from orchestune.models import Task
+from orchestune.read_dependencies.git import collect_write_set
 from orchestune.task_branch_resolution import (
     TaskBranchResolution,
     TaskBranchResolver,
@@ -179,8 +180,6 @@ class IntegrationMerger:
         diff_kind: Any,
     ) -> Any:
         """Collect complete committed-tree diff for an integration candidate (C2)."""
-        from orchestune.read_dependencies.git import collect_write_set
-
         return collect_write_set(
             base_sha,
             head_sha,
