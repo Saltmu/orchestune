@@ -7,7 +7,7 @@ children. Rebase never rewrites reads. Unknown inputs fail closed when required.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -54,6 +54,7 @@ from orchestune.read_dependencies.contracts import (
 from orchestune.read_dependencies.cross_epic_contracts import CrossEpicTarget
 from orchestune.read_dependencies.detection import (
     ConflictGraphV1,
+    SharedContractScope,
     build_cross_epic_conflict_graph,
     detect_stale_reads,
 )
@@ -809,6 +810,8 @@ def evaluate_cross_epic_conflict_graph(
     expected_parent_shas: dict[int, str] | None = None,
     plan_dag_edges: tuple[tuple[str, str], ...] = (),
     closed_issue_numbers: frozenset[int] = frozenset(),
+    contract_writers: Mapping[str, bool] | None = None,
+    shared_contract_scopes: Mapping[str, SharedContractScope] | None = None,
 ) -> ConflictGraphV1:
     """Load verified C1 evidence and build the cross-EPIC dynamic conflict graph."""
     completeness, nodes = load_cross_epic_conflict_inputs(
@@ -818,6 +821,8 @@ def evaluate_cross_epic_conflict_graph(
         known_min_generation=known_min_generation,
         expected_parent_shas=expected_parent_shas,
         closed_issue_numbers=closed_issue_numbers,
+        contract_writers=contract_writers,
+        shared_contract_scopes=shared_contract_scopes,
     )
     return build_cross_epic_conflict_graph(
         target=target,

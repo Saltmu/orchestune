@@ -48,6 +48,7 @@ from orchestune.read_dependencies.cross_epic_contracts import (
     CompletenessStatus,
     CrossEpicTarget,
     IncompleteReason,
+    LegacyCompatibilityStatus,
     WriteSet,
 )
 from orchestune.read_dependencies.validation import (
@@ -323,6 +324,9 @@ class ConflictTaskNode:
     is_integrated: bool = False
     is_closed: bool = False
     is_merged_to_main: bool = False
+    legacy_compatibility: LegacyCompatibilityStatus = LegacyCompatibilityStatus.FULL
+    missing_fields: tuple[str, ...] = ()
+    contract_metadata_missing: bool = False
 
     @property
     def node_key(self) -> str:
@@ -356,12 +360,27 @@ class ConflictTaskNode:
         )
         return frozenset(f"{prefix}:{c}" for c in self.shared_contracts)
 
+    def evidence_gap_reason(self) -> tuple[str | None, bool]:
+        """Return ``(reason, is_unbounded)`` for missing or uncertain evidence."""
+        if (
+            self.legacy_compatibility is not LegacyCompatibilityStatus.FULL
+            or self.missing_fields
+        ):
+            return ("legacy_fields_missing", True)
+        if self.contract_metadata_missing:
+            return ("contract_metadata_missing", True)
+        if self.write_set.entries is None:
+            return ("write_set_unavailable", True)
+        if self.read_coverage is ReadCoverage.UNAVAILABLE:
+            return ("read_coverage_unavailable", True)
+        if self.read_coverage is ReadCoverage.COMPLETE and self.declared_reads is None:
+            return ("declared_reads_unavailable", True)
+        if self.read_coverage is ReadCoverage.PARTIAL or self.declared_reads is None:
+            return ("read_coverage_partial", False)
+        return (None, False)
+
     def is_evidence_complete(self) -> bool:
-        return (
-            self.read_coverage is ReadCoverage.COMPLETE
-            and self.declared_reads is not None
-            and self.write_set.entries is not None
-        )
+        return self.evidence_gap_reason()[0] is None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -473,7 +492,30 @@ def _build_reverse_index(
     return rev, readers_sorted, writers_sorted
 
 
-def _make_edge(  # noqa: PLR0913
+@dataclass(frozen=True, slots=True)
+class _EdgeContext:
+    comparison_main_sha: str
+    completeness: CompletenessCheckResult
+
+
+@dataclass(frozen=True, slots=True)
+class _GraphCompletenessState:
+    status: CompletenessStatus
+    scope_certainty: ScopeCertainty
+    reasons: tuple[IncompleteReason, ...]
+    unknown_scopes: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _ImpactSummary:
+    entries: tuple[TaskImpactEntry, ...]
+    direct_keys: tuple[str, ...]
+    indirect_keys: tuple[str, ...]
+    independent_keys: tuple[str, ...]
+
+
+def _make_edge(
+    ctx: _EdgeContext,
     *,
     kind: ConflictRelationKind,
     resource: str,
@@ -481,8 +523,6 @@ def _make_edge(  # noqa: PLR0913
     dst: ConflictTaskNode,
     src_role: str,
     dst_role: str,
-    comparison_main_sha: str,
-    completeness: CompletenessCheckResult,
     unknown_scope: str | None = None,
     unknown_reason: str | None = None,
 ) -> ConflictEdge:
@@ -494,11 +534,11 @@ def _make_edge(  # noqa: PLR0913
         source_role=src_role,
         target_role=dst_role,
         observed_sha=src.head_sha,
-        comparison_sha=comparison_main_sha,
+        comparison_sha=ctx.comparison_main_sha,
         source_evidence_digest=src.evidence_digest,
         target_evidence_digest=dst.evidence_digest,
-        expected_set_digest=completeness.expected_set_digest,
-        publication_generation=completeness.publication_generation,
+        expected_set_digest=ctx.completeness.expected_set_digest,
+        publication_generation=ctx.completeness.publication_generation,
         is_direct=True,
         propagation_path=(src.node_key, dst.node_key),
         unknown_scope=unknown_scope,
@@ -508,43 +548,39 @@ def _make_edge(  # noqa: PLR0913
 
 def _collect_node_evidence_gaps(
     nodes: Sequence[ConflictTaskNode],
-    comparison_main_sha: str,
-    completeness: CompletenessCheckResult,
-) -> tuple[list[ConflictEdge], set[str]]:
+    edge_ctx: _EdgeContext,
+) -> tuple[list[ConflictEdge], set[str], bool]:
     edges: list[ConflictEdge] = []
     unknown_nodes: set[str] = set()
+    has_unbounded = False
     for node in nodes:
-        if node.is_evidence_complete():
+        reason, is_unbounded = node.evidence_gap_reason()
+        if reason is None:
             continue
         unknown_nodes.add(node.node_key)
-        reason = (
-            "read_coverage_partial"
-            if node.read_coverage is ReadCoverage.PARTIAL
-            else "node_evidence_incomplete"
-        )
+        if is_unbounded:
+            has_unbounded = True
         edges.append(
             _make_edge(
+                edge_ctx,
                 kind=ConflictRelationKind.UNKNOWN,
                 resource="read-evidence",
                 src=node,
                 dst=node,
                 src_role="unknown",
                 dst_role="unknown",
-                comparison_main_sha=comparison_main_sha,
-                completeness=completeness,
-                unknown_scope=f"node:{node.node_key}",
+                unknown_scope="repository" if is_unbounded else f"node:{node.node_key}",
                 unknown_reason=reason,
             )
         )
-    return edges, unknown_nodes
+    return edges, unknown_nodes, has_unbounded
 
 
 def _collect_resource_edges(
+    edge_ctx: _EdgeContext,
     by_key: dict[str, ConflictTaskNode],
     readers_map: dict[str, list[str]],
     writers_map: dict[str, list[str]],
-    comparison_main_sha: str,
-    completeness: CompletenessCheckResult,
 ) -> list[ConflictEdge]:
     edges: list[ConflictEdge] = []
     wr_pairs: set[tuple[str, str]] = set()
@@ -558,47 +594,42 @@ def _collect_resource_edges(
     for resource in sorted(set(readers_map) | set(writers_map)):
         ws = writers_map.get(resource, [])
         rs = readers_map.get(resource, [])
-        _append_ww_edges(edges, resource, ws, by_key, comparison_main_sha, completeness)
-        _append_wr_edges(
-            edges, resource, ws, rs, mutual, by_key, comparison_main_sha, completeness
-        )
-        _append_rr_edges(edges, resource, rs, by_key, comparison_main_sha, completeness)
+        _append_ww_edges(edge_ctx, edges, resource, ws, by_key)
+        _append_wr_edges(edge_ctx, edges, resource, ws, rs, mutual, by_key)
+        _append_rr_edges(edge_ctx, edges, resource, rs, by_key)
     return edges
 
 
 def _append_ww_edges(
+    edge_ctx: _EdgeContext,
     edges: list[ConflictEdge],
     resource: str,
     ws: list[str],
     by_key: dict[str, ConflictTaskNode],
-    comparison_main_sha: str,
-    completeness: CompletenessCheckResult,
 ) -> None:
     for i, left in enumerate(ws):
         for right in ws[i + 1 :]:
             edges.append(
                 _make_edge(
+                    edge_ctx,
                     kind=ConflictRelationKind.WW,
                     resource=resource,
                     src=by_key[left],
                     dst=by_key[right],
                     src_role="writer",
                     dst_role="writer",
-                    comparison_main_sha=comparison_main_sha,
-                    completeness=completeness,
                 )
             )
 
 
 def _append_wr_edges(
+    edge_ctx: _EdgeContext,
     edges: list[ConflictEdge],
     resource: str,
     ws: list[str],
     rs: list[str],
     mutual: set[tuple[str, str]],
     by_key: dict[str, ConflictTaskNode],
-    comparison_main_sha: str,
-    completeness: CompletenessCheckResult,
 ) -> None:
     for wk in ws:
         for rk in rs:
@@ -611,51 +642,47 @@ def _append_wr_edges(
             )
             edges.append(
                 _make_edge(
+                    edge_ctx,
                     kind=kind,
                     resource=resource,
                     src=by_key[wk],
                     dst=by_key[rk],
                     src_role="writer",
                     dst_role="reader",
-                    comparison_main_sha=comparison_main_sha,
-                    completeness=completeness,
                 )
             )
             if kind is ConflictRelationKind.WR:
                 edges.append(
                     _make_edge(
+                        edge_ctx,
                         kind=ConflictRelationKind.RW,
                         resource=resource,
                         src=by_key[rk],
                         dst=by_key[wk],
                         src_role="reader",
                         dst_role="writer",
-                        comparison_main_sha=comparison_main_sha,
-                        completeness=completeness,
                     )
                 )
 
 
 def _append_rr_edges(
+    edge_ctx: _EdgeContext,
     edges: list[ConflictEdge],
     resource: str,
     rs: list[str],
     by_key: dict[str, ConflictTaskNode],
-    comparison_main_sha: str,
-    completeness: CompletenessCheckResult,
 ) -> None:
     for i, left in enumerate(rs):
         for right in rs[i + 1 :]:
             edges.append(
                 _make_edge(
+                    edge_ctx,
                     kind=ConflictRelationKind.RR,
                     resource=resource,
                     src=by_key[left],
                     dst=by_key[right],
                     src_role="reader",
                     dst_role="reader",
-                    comparison_main_sha=comparison_main_sha,
-                    completeness=completeness,
                 )
             )
 
@@ -778,9 +805,7 @@ def _build_impacts(
     unknown_nodes: set[str],
     scope_certainty: ScopeCertainty,
     plan_dag_edges: Sequence[tuple[str, str]],
-) -> tuple[
-    tuple[TaskImpactEntry, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]
-]:
+) -> _ImpactSummary:
     direct_nodes, resources_by_node, runtime_edges = _collect_direct_runtime_edges(
         edges
     )
@@ -809,24 +834,19 @@ def _build_impacts(
         for node in nodes
     )
     independent = tuple(sorted(e.node_key for e in entries if e.is_independent))
-    return (
-        entries,
-        tuple(sorted(direct_nodes)),
-        tuple(sorted(indirect_nodes)),
-        independent,
+    return _ImpactSummary(
+        entries=entries,
+        direct_keys=tuple(sorted(direct_nodes)),
+        indirect_keys=tuple(sorted(indirect_nodes)),
+        independent_keys=independent,
     )
 
 
-def _graph_digest_payload(  # noqa: PLR0913
+def _graph_digest_payload(
     *,
     target: CrossEpicTarget,
-    comparison_main_sha: str,
-    completeness_status: CompletenessStatus,
-    scope_certainty: ScopeCertainty,
-    incomplete_reasons: tuple[IncompleteReason, ...],
-    unknown_scopes: tuple[str, ...],
-    publication_generation: int | None,
-    expected_set_digest: str | None,
+    edge_ctx: _EdgeContext,
+    state: _GraphCompletenessState,
     nodes: tuple[ConflictTaskNode, ...],
     edges: tuple[ConflictEdge, ...],
     impacts: tuple[TaskImpactEntry, ...],
@@ -834,13 +854,13 @@ def _graph_digest_payload(  # noqa: PLR0913
     return {
         "schema": "cross-epic-conflict-graph-v1",
         "target": {"repository": target.repository, "target_ref": target.target_ref},
-        "comparison_main_sha": comparison_main_sha,
-        "publication_generation": publication_generation,
-        "expected_set_digest": expected_set_digest,
-        "completeness_status": completeness_status.value,
-        "scope_certainty": scope_certainty.value,
-        "incomplete_reasons": [r.value for r in incomplete_reasons],
-        "unknown_scopes": list(unknown_scopes),
+        "comparison_main_sha": edge_ctx.comparison_main_sha,
+        "publication_generation": edge_ctx.completeness.publication_generation,
+        "expected_set_digest": edge_ctx.completeness.expected_set_digest,
+        "completeness_status": state.status.value,
+        "scope_certainty": state.scope_certainty.value,
+        "incomplete_reasons": [r.value for r in state.reasons],
+        "unknown_scopes": list(state.unknown_scopes),
         "nodes": [n.node_key for n in nodes],
         "edges": [
             {
@@ -873,73 +893,75 @@ def _resolve_graph_completeness(
     validation_reasons: tuple[IncompleteReason, ...],
     validation_scopes: tuple[str, ...],
     unknown_nodes: set[str],
-) -> tuple[
-    CompletenessStatus, ScopeCertainty, tuple[IncompleteReason, ...], tuple[str, ...]
-]:
+    *,
+    has_unbounded_gap: bool,
+    has_any_writes: bool,
+) -> _GraphCompletenessState:
     if not validation_complete:
-        return (
-            CompletenessStatus.EVIDENCE_INCOMPLETE,
-            ScopeCertainty.UNBOUNDED_UNKNOWN,
-            validation_reasons,
-            validation_scopes,
+        return _GraphCompletenessState(
+            status=CompletenessStatus.EVIDENCE_INCOMPLETE,
+            scope_certainty=ScopeCertainty.UNBOUNDED_UNKNOWN,
+            reasons=validation_reasons,
+            unknown_scopes=validation_scopes,
+        )
+    if has_unbounded_gap or (unknown_nodes and has_any_writes):
+        scopes = tuple(sorted({"repository", *(f"node:{k}" for k in unknown_nodes)}))
+        return _GraphCompletenessState(
+            status=CompletenessStatus.EVIDENCE_INCOMPLETE,
+            scope_certainty=ScopeCertainty.UNBOUNDED_UNKNOWN,
+            reasons=(IncompleteReason.MISSING_OBJECT,),
+            unknown_scopes=scopes,
         )
     if unknown_nodes:
-        return (
-            CompletenessStatus.EVIDENCE_INCOMPLETE,
-            ScopeCertainty.BOUNDED_UNKNOWN,
-            (IncompleteReason.MISSING_OBJECT,),
-            tuple(sorted(f"node:{k}" for k in unknown_nodes)),
+        return _GraphCompletenessState(
+            status=CompletenessStatus.EVIDENCE_INCOMPLETE,
+            scope_certainty=ScopeCertainty.BOUNDED_UNKNOWN,
+            reasons=(IncompleteReason.MISSING_OBJECT,),
+            unknown_scopes=tuple(sorted(f"node:{k}" for k in unknown_nodes)),
         )
-    return (CompletenessStatus.COMPLETE, ScopeCertainty.CONFIRMED, (), ())
+    return _GraphCompletenessState(
+        status=CompletenessStatus.COMPLETE,
+        scope_certainty=ScopeCertainty.CONFIRMED,
+        reasons=(),
+        unknown_scopes=(),
+    )
 
 
-def _seal_conflict_graph(  # noqa: PLR0913
+def _seal_conflict_graph(
     *,
     target: CrossEpicTarget,
-    comparison_main_sha: str,
-    completeness: CompletenessCheckResult,
-    status: CompletenessStatus,
-    scope_certainty: ScopeCertainty,
-    reasons: tuple[IncompleteReason, ...],
-    unknown_scopes: tuple[str, ...],
+    edge_ctx: _EdgeContext,
+    state: _GraphCompletenessState,
     nodes: tuple[ConflictTaskNode, ...],
     edges: tuple[ConflictEdge, ...],
-    impacts: tuple[TaskImpactEntry, ...],
-    direct_keys: tuple[str, ...],
-    indirect_keys: tuple[str, ...],
-    independent_keys: tuple[str, ...],
+    summary: _ImpactSummary,
     rev_index: ResourceReverseIndex,
 ) -> ConflictGraphV1:
     digest = canonical_json_sha256(
         _graph_digest_payload(
             target=target,
-            comparison_main_sha=comparison_main_sha,
-            completeness_status=status,
-            scope_certainty=scope_certainty,
-            incomplete_reasons=reasons,
-            unknown_scopes=unknown_scopes,
-            publication_generation=completeness.publication_generation,
-            expected_set_digest=completeness.expected_set_digest,
+            edge_ctx=edge_ctx,
+            state=state,
             nodes=nodes,
             edges=edges,
-            impacts=impacts,
+            impacts=summary.entries,
         )
     )
     return ConflictGraphV1(
         target=target,
-        comparison_main_sha=comparison_main_sha,
-        publication_generation=completeness.publication_generation,
-        expected_set_digest=completeness.expected_set_digest,
-        completeness_status=status,
-        scope_certainty=scope_certainty,
-        incomplete_reasons=reasons,
-        unknown_scopes=unknown_scopes,
+        comparison_main_sha=edge_ctx.comparison_main_sha,
+        publication_generation=edge_ctx.completeness.publication_generation,
+        expected_set_digest=edge_ctx.completeness.expected_set_digest,
+        completeness_status=state.status,
+        scope_certainty=state.scope_certainty,
+        incomplete_reasons=state.reasons,
+        unknown_scopes=state.unknown_scopes,
         nodes=nodes,
         edges=edges,
-        impacts=impacts,
-        direct_impact_node_keys=direct_keys,
-        indirect_impact_node_keys=indirect_keys,
-        independent_node_keys=independent_keys,
+        impacts=summary.entries,
+        direct_impact_node_keys=summary.direct_keys,
+        indirect_impact_node_keys=summary.indirect_keys,
+        independent_node_keys=summary.independent_keys,
         reverse_index=rev_index,
         graph_digest=digest,
     )
@@ -961,41 +983,38 @@ def build_cross_epic_conflict_graph(
     ordered_nodes = tuple(sorted(nodes, key=lambda n: n.node_key))
     by_key = {n.node_key: n for n in ordered_nodes}
     rev_index, readers_map, writers_map = _build_reverse_index(ordered_nodes)
+    edge_ctx = _EdgeContext(
+        comparison_main_sha=comparison_main_sha,
+        completeness=completeness,
+    )
     validation = validate_cross_epic_completeness_input(
         completeness,
         expected_target=target,
         expected_main_sha=comparison_main_sha,
     )
-    gap_edges, unknown_nodes = _collect_node_evidence_gaps(
-        ordered_nodes, comparison_main_sha, completeness
+    gap_edges, unknown_nodes, has_unbounded_gap = _collect_node_evidence_gaps(
+        ordered_nodes, edge_ctx
     )
-    res_edges = _collect_resource_edges(
-        by_key, readers_map, writers_map, comparison_main_sha, completeness
-    )
+    res_edges = _collect_resource_edges(edge_ctx, by_key, readers_map, writers_map)
     all_edges = tuple(sorted(res_edges + gap_edges, key=lambda e: e.sort_key()))
-    status, scope_certainty, reasons, unknown_scopes = _resolve_graph_completeness(
+    state = _resolve_graph_completeness(
         validation.complete,
         validation.reasons,
         validation.unknown_scopes,
         unknown_nodes,
+        has_unbounded_gap=has_unbounded_gap,
+        has_any_writes=bool(writers_map),
     )
-    impacts, direct_keys, indirect_keys, independent_keys = _build_impacts(
-        ordered_nodes, all_edges, unknown_nodes, scope_certainty, plan_dag_edges
+    summary = _build_impacts(
+        ordered_nodes, all_edges, unknown_nodes, state.scope_certainty, plan_dag_edges
     )
     return _seal_conflict_graph(
         target=target,
-        comparison_main_sha=comparison_main_sha,
-        completeness=completeness,
-        status=status,
-        scope_certainty=scope_certainty,
-        reasons=reasons,
-        unknown_scopes=unknown_scopes,
+        edge_ctx=edge_ctx,
+        state=state,
         nodes=ordered_nodes,
         edges=all_edges,
-        impacts=impacts,
-        direct_keys=direct_keys,
-        indirect_keys=indirect_keys,
-        independent_keys=independent_keys,
+        summary=summary,
         rev_index=rev_index,
     )
 

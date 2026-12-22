@@ -8,6 +8,7 @@ This module neither publishes refs nor updates child Issues or old Outcomes.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -40,7 +41,10 @@ from orchestune.read_dependencies.cross_epic_contracts import (
 from orchestune.read_dependencies.cross_epic_storage import (
     verify_evidence_completeness,
 )
-from orchestune.read_dependencies.detection import ConflictTaskNode
+from orchestune.read_dependencies.detection import (
+    ConflictTaskNode,
+    SharedContractScope,
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -340,15 +344,47 @@ def _unknown(reason: UnknownReason) -> ReadContextResult:
     )
 
 
+def _lookup_record_metadata(
+    mapping: Mapping[str, object] | None,
+    *,
+    record_key: str,
+    digest: str,
+) -> tuple[bool, object | None]:
+    if not mapping:
+        return (False, None)
+    if record_key in mapping:
+        return (True, mapping[record_key])
+    if digest and digest in mapping:
+        return (True, mapping[digest])
+    return (False, None)
+
+
 def _record_to_conflict_node(
     record: ImplementationEvidenceV2,
     *,
     integrated_digests: set[str],
     merged_digests: set[str],
     closed_issue_numbers: frozenset[int],
+    contract_writers: Mapping[str, bool] | None = None,
+    shared_contract_scopes: Mapping[str, SharedContractScope] | None = None,
 ) -> ConflictTaskNode:
     rid = record.record_id
     digest = record.digest or ""
+    has_writer, writer_val = _lookup_record_metadata(
+        contract_writers, record_key=rid.key, digest=digest
+    )
+    has_scope, scope_val = _lookup_record_metadata(
+        shared_contract_scopes, record_key=rid.key, digest=digest
+    )
+    contract_writer = bool(writer_val) if has_writer else False
+    contract_scope = (
+        scope_val
+        if isinstance(scope_val, SharedContractScope)
+        else SharedContractScope.PARENT
+    )
+    missing_contract_meta = bool(record.shared_contracts) and not (
+        has_writer and has_scope and isinstance(scope_val, SharedContractScope)
+    )
     return ConflictTaskNode(
         target=rid.target,
         parent_issue_number=rid.parent_issue_number,
@@ -363,10 +399,15 @@ def _record_to_conflict_node(
         read_coverage=record.read_coverage,
         write_set=record.write_set,
         shared_contracts=record.shared_contracts,
+        shared_contract_scope=contract_scope,
+        contract_writer=contract_writer,
         evidence_digest=digest,
         is_integrated=digest in integrated_digests,
         is_closed=rid.issue_number in closed_issue_numbers,
         is_merged_to_main=digest in merged_digests,
+        legacy_compatibility=record.legacy_compatibility,
+        missing_fields=record.missing_fields,
+        contract_metadata_missing=missing_contract_meta,
     )
 
 
@@ -378,11 +419,15 @@ def load_cross_epic_conflict_inputs(
     known_min_generation: int | None = None,
     expected_parent_shas: dict[int, str] | None = None,
     closed_issue_numbers: frozenset[int] = frozenset(),
+    contract_writers: Mapping[str, bool] | None = None,
+    shared_contract_scopes: Mapping[str, SharedContractScope] | None = None,
 ) -> tuple[CompletenessCheckResult, tuple[ConflictTaskNode, ...]]:
     """Verify C1 completeness and restore all readers including merged/closed ones.
 
     ``expected_main_sha`` is required so callers cannot silently omit main-history
-    verification.
+    verification. Records carrying ``shared_contracts`` require matching entries
+    in ``contract_writers`` and ``shared_contract_scopes`` (keyed by
+    ``record.record_id.key`` or ``record.digest``) or they fail closed.
     """
     completeness = verify_evidence_completeness(
         target,
@@ -404,6 +449,8 @@ def load_cross_epic_conflict_inputs(
             integrated_digests=integrated,
             merged_digests=merged,
             closed_issue_numbers=closed_issue_numbers,
+            contract_writers=contract_writers,
+            shared_contract_scopes=shared_contract_scopes,
         )
         for rec in completeness.verified_records
         if isinstance(rec, ImplementationEvidenceV2)
