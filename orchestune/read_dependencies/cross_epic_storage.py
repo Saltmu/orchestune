@@ -439,7 +439,7 @@ def _is_ancestor(ancestor: str, descendant: str, cwd: str | Path) -> bool:
 
 def _check_merge_reconciliation(
     verified: Sequence[CrossEpicRecord],
-    expected_main_sha: str | None,
+    expected_main_sha: str,
     cwd: str | Path,
 ) -> list[IncompleteReason]:
     reasons: list[IncompleteReason] = []
@@ -449,12 +449,11 @@ def _check_merge_reconciliation(
         if not any(_result_matches_request(req, res) for res in results):
             reasons.append(IncompleteReason.UNRESOLVED_MERGE_REQUEST)
             break
-    if expected_main_sha is not None:
-        for res in results:
-            if not _is_ancestor(
-                res.candidate_head_sha, res.merged_sha, cwd
-            ) or not _is_ancestor(res.merged_sha, expected_main_sha, cwd):
-                reasons.append(IncompleteReason.MAIN_HISTORY_MISMATCH)
+    for res in results:
+        if not _is_ancestor(
+            res.candidate_head_sha, res.merged_sha, cwd
+        ) or not _is_ancestor(res.merged_sha, expected_main_sha, cwd):
+            reasons.append(IncompleteReason.MAIN_HISTORY_MISMATCH)
     return reasons
 
 
@@ -509,6 +508,8 @@ def _check_index_header(
         reasons.append(IncompleteReason.INDEX_STALE_GENERATION)
     if idx.expected_set_digest != latest.expected_set_digest:
         reasons.append(IncompleteReason.DIGEST_MISMATCH)
+    if idx.main_sha != latest.main_sha:
+        reasons.append(IncompleteReason.MAIN_HISTORY_MISMATCH)
     if expected_main_sha is not None and idx.main_sha != expected_main_sha:
         reasons.append(IncompleteReason.MAIN_HISTORY_MISMATCH)
     if expected_parent_shas is not None:
@@ -547,7 +548,10 @@ def verify_evidence_completeness(
         idx, set(latest.expected_record_keys), cwd
     )
     reasons.extend(entry_reasons)
-    reasons.extend(_check_merge_reconciliation(verified, expected_main_sha, cwd))
+    effective_main_sha = expected_main_sha or (
+        _resolve_ref(target.target_ref, cwd) or latest.main_sha
+    )
+    reasons.extend(_check_merge_reconciliation(verified, effective_main_sha, cwd))
     if reasons:
         return _incomplete(
             reasons,
