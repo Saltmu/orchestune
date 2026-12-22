@@ -80,7 +80,12 @@ def _git(args: list[str], cwd: str | Path, *, input_text: str | None = None) -> 
     try:
         return run_git(args, cwd=cwd, input_text=input_text).stdout
     except (OSError, subprocess.SubprocessError) as error:
-        raise CrossEpicStorageError(f"Git operation failed: {args[0]}") from error
+        detail = ""
+        if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+            detail = f": {error.stderr.strip()}"
+        raise CrossEpicStorageError(
+            f"Git operation failed: {args[0]}{detail}"
+        ) from error
 
 
 def _resolve_ref(ref: str, cwd: str | Path) -> str | None:
@@ -173,15 +178,14 @@ def publish_atomic_ref_updates(
     """Apply multiple CAS ref updates in a single atomic Git transaction."""
     if not updates:
         return
-    lines = ["start"]
+    commands = ["start\0"]
     for upd in updates:
         old = _ZERO_OID if upd.expected_oid is None else upd.expected_oid
         if not _SHA.fullmatch(upd.new_oid) or not _SHA.fullmatch(old):
             raise CrossEpicStorageError("invalid OID in atomic ref update")
-        lines.append(f"update {upd.ref} {upd.new_oid} {old}")
-    lines.append("prepare")
-    lines.append("commit")
-    _git(["update-ref", "--stdin"], cwd, input_text="\n".join(lines) + "\n")
+        commands.append(f"update {upd.ref}\0{upd.new_oid}\0{old}\0")
+    commands.extend(("prepare\0", "commit\0"))
+    _git(["update-ref", "--stdin", "-z"], cwd, input_text="".join(commands))
 
 
 def write_immutable_evidence_ref(record: CrossEpicRecord, *, cwd: str | Path) -> str:
@@ -395,28 +399,62 @@ def _verify_index_entries(
     return reasons, verified
 
 
+def _same_operation_identity(
+    request_id: EvidenceRecordId, result_id: EvidenceRecordId
+) -> bool:
+    return (
+        request_id.target == result_id.target
+        and request_id.parent_issue_number == result_id.parent_issue_number
+        and request_id.issue_number == result_id.issue_number
+        and request_id.subtask_id == result_id.subtask_id
+        and request_id.claim_id == result_id.claim_id
+        and request_id.attempt_id == result_id.attempt_id
+        and request_id.generation == result_id.generation
+    )
+
+
+def _result_matches_request(
+    request: MergeRequestEvidenceV2, result: MergeResultEvidenceV2
+) -> bool:
+    return (
+        request.operation_id == result.operation_id
+        and _same_operation_identity(request.record_id, result.record_id)
+        and request.candidate_head_sha == result.candidate_head_sha
+        and request.digest is not None
+        and request.digest in result.prior_digests
+        and result.reconciliation_status == "matched"
+    )
+
+
+def _is_ancestor(ancestor: str, descendant: str, cwd: str | Path) -> bool:
+    return (
+        run_git(
+            ["merge-base", "--is-ancestor", ancestor, descendant],
+            cwd=cwd,
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
 def _check_merge_reconciliation(
     verified: Sequence[CrossEpicRecord],
     expected_main_sha: str | None,
     cwd: str | Path,
 ) -> list[IncompleteReason]:
     reasons: list[IncompleteReason] = []
-    req_ops = {
-        r.operation_id for r in verified if isinstance(r, MergeRequestEvidenceV2)
-    }
-    res_ops = {r.operation_id for r in verified if isinstance(r, MergeResultEvidenceV2)}
-    if req_ops - res_ops:
-        reasons.append(IncompleteReason.UNRESOLVED_MERGE_REQUEST)
+    requests = [r for r in verified if isinstance(r, MergeRequestEvidenceV2)]
+    results = [r for r in verified if isinstance(r, MergeResultEvidenceV2)]
+    for req in requests:
+        if not any(_result_matches_request(req, res) for res in results):
+            reasons.append(IncompleteReason.UNRESOLVED_MERGE_REQUEST)
+            break
     if expected_main_sha is not None:
-        for rec in verified:
-            if isinstance(rec, MergeResultEvidenceV2):
-                anc = run_git(
-                    ["merge-base", "--is-ancestor", rec.merged_sha, expected_main_sha],
-                    cwd=cwd,
-                    check=False,
-                )
-                if anc.returncode != 0:
-                    reasons.append(IncompleteReason.MAIN_HISTORY_MISMATCH)
+        for res in results:
+            if not _is_ancestor(
+                res.candidate_head_sha, res.merged_sha, cwd
+            ) or not _is_ancestor(res.merged_sha, expected_main_sha, cwd):
+                reasons.append(IncompleteReason.MAIN_HISTORY_MISMATCH)
     return reasons
 
 
@@ -529,6 +567,29 @@ def verify_evidence_completeness(
     )
 
 
+def _resolve_merge_commit(
+    candidate_head_sha: str, target_main_sha: str, cwd: str | Path
+) -> str:
+    first_parent = _git(
+        ["rev-list", "--first-parent", target_main_sha], cwd
+    ).splitlines()
+    if candidate_head_sha in first_parent:
+        return candidate_head_sha
+    merge_commits = _git(
+        [
+            "rev-list",
+            "--ancestry-path",
+            "--first-parent",
+            "--reverse",
+            f"{candidate_head_sha}..{target_main_sha}",
+        ],
+        cwd,
+    ).splitlines()
+    if merge_commits:
+        return merge_commits[0].strip()
+    return target_main_sha
+
+
 def reconcile_merge_from_main_history(
     request: MergeRequestEvidenceV2,
     *,
@@ -537,12 +598,7 @@ def reconcile_merge_from_main_history(
 ) -> MergeResultEvidenceV2 | None:
     """Reconcile a split merge operation from actual main Git history."""
     _require_commit(target_main_sha, cwd)
-    anc = run_git(
-        ["merge-base", "--is-ancestor", request.candidate_head_sha, target_main_sha],
-        cwd=cwd,
-        check=False,
-    )
-    if anc.returncode != 0:
+    if not _is_ancestor(request.candidate_head_sha, target_main_sha, cwd):
         return None
     assert request.digest is not None
     result_id = EvidenceRecordId(
@@ -555,12 +611,25 @@ def reconcile_merge_from_main_history(
         kind=EvidenceRecordKind.MERGE_RESULT,
         generation=request.record_id.generation,
     )
+    existing_oid = _resolve_ref(evidence_record_ref(result_id), cwd)
+    if existing_oid is not None:
+        existing = read_evidence_record(result_id, cwd=cwd)
+        if (
+            isinstance(existing, MergeResultEvidenceV2)
+            and _result_matches_request(request, existing)
+            and _is_ancestor(existing.merged_sha, target_main_sha, cwd)
+        ):
+            return existing
+        raise CrossEpicStorageError(
+            "existing merge result conflicts with merge request reconciliation"
+        )
+    merged_sha = _resolve_merge_commit(request.candidate_head_sha, target_main_sha, cwd)
     return seal_cross_epic_record(
         MergeResultEvidenceV2(
             record_id=result_id,
             operation_id=request.operation_id,
             candidate_head_sha=request.candidate_head_sha,
-            merged_sha=target_main_sha,
+            merged_sha=merged_sha,
             reconciliation_status="matched",
             retained_reader_digests=request.prior_digests,
             prior_digests=(request.digest,),
@@ -579,6 +648,12 @@ def is_evidence_protected(
     if has_pending_merge or has_unresolved_related_parent:
         return True
     if retention is None:
+        return True
+    if (
+        record.digest is None
+        or retention.reader_record_id != record.record_id
+        or retention.reader_digest != record.digest
+    ):
         return True
     if retention.status is RetentionStatus.RETAINED or retention.protected:
         return True

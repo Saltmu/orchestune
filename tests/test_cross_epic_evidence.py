@@ -802,3 +802,217 @@ def test_split_merge_and_main_history_reconciliation(tmp_path: Path) -> None:
     # History / index codec round-trip sanity
     assert parse_history_entry(history_entry_to_dict(hist)) == hist
     assert parse_cross_epic_index(cross_epic_index_to_dict(idx)) == idx
+
+
+def test_merge_result_mismatched_candidate_or_attempt_stays_unresolved(
+    tmp_path: Path,
+) -> None:
+    repo, base_sha, head_a, head_b, _blob_a = _make_git_repo(tmp_path)
+    target = _target()
+    impl_a = _impl_record(base_sha=base_sha, head_sha=head_a)
+    assert impl_a.digest is not None
+    write_immutable_evidence_ref(impl_a, cwd=repo)
+    req = seal_cross_epic_record(
+        MergeRequestEvidenceV2(
+            record_id=_record_id(
+                kind=EvidenceRecordKind.MERGE_REQUEST, attempt_id="a1"
+            ),
+            candidate_head_sha=head_a,
+            validation_generation=1,
+            evidence_set_digest=compute_expected_set_digest((impl_a.record_id.key,)),
+            operation_id="op-shared-1",
+            permit_generation=1,
+            prior_digests=(impl_a.digest,),
+        )
+    )
+    assert req.digest is not None
+    write_immutable_evidence_ref(req, cwd=repo)
+    _git(repo, "checkout", "main")
+    _git(repo, "merge", "--no-ff", "child-a", "-m", "merge child-a")
+    _git(repo, "merge", "--no-ff", "child-b", "-m", "merge child-b")
+    merged_sha = _git(repo, "rev-parse", "main")
+
+    # Wrong candidate_head_sha sharing the same operation_id must NOT resolve req
+    bad_candidate_res = seal_cross_epic_record(
+        MergeResultEvidenceV2(
+            record_id=_record_id(kind=EvidenceRecordKind.MERGE_RESULT, attempt_id="a1"),
+            operation_id="op-shared-1",
+            candidate_head_sha=head_b,
+            merged_sha=merged_sha,
+            reconciliation_status="matched",
+            retained_reader_digests=(impl_a.digest,),
+            prior_digests=(req.digest,),
+        )
+    )
+    # Wrong attempt_id sharing the same operation_id must NOT resolve req
+    bad_attempt_res = seal_cross_epic_record(
+        MergeResultEvidenceV2(
+            record_id=_record_id(kind=EvidenceRecordKind.MERGE_RESULT, attempt_id="a2"),
+            operation_id="op-shared-1",
+            candidate_head_sha=head_a,
+            merged_sha=merged_sha,
+            reconciliation_status="matched",
+            retained_reader_digests=(impl_a.digest,),
+            prior_digests=(req.digest,),
+        )
+    )
+    for bad_res in (bad_candidate_res, bad_attempt_res):
+        assert bad_res.digest is not None
+        write_immutable_evidence_ref(bad_res, cwd=repo)
+
+    expected_keys = (
+        impl_a.record_id.key,
+        req.record_id.key,
+        bad_candidate_res.record_id.key,
+        bad_attempt_res.record_id.key,
+    )
+    expected_digest = compute_expected_set_digest(expected_keys)
+    hist = seal_history_entry(
+        ConfirmedHistoryEntry(
+            sequence=1,
+            publication_generation=1,
+            event_kind="merge_result",
+            target=target,
+            parent_issue_number=10,
+            parent_sha=head_a,
+            main_sha=merged_sha,
+            expected_record_keys=expected_keys,
+            expected_set_digest=expected_digest,
+            record_digest=bad_candidate_res.digest,
+            previous_history_digest=None,
+        )
+    )
+    assert hist.digest is not None
+    append_confirmed_history(hist, expected_head_oid=None, cwd=repo)
+    idx = seal_index(
+        CrossEpicIndexV2(
+            target=target,
+            publication_generation=1,
+            main_sha=merged_sha,
+            parent_shas=((10, head_a),),
+            expected_set_digest=expected_digest,
+            history_digest=hist.digest,
+            entries=tuple(
+                IndexEntryV2(
+                    record_id=rec.record_id,
+                    record_digest=rec.digest or "",
+                    ref_name=evidence_record_ref(rec.record_id),
+                )
+                for rec in (impl_a, req, bad_candidate_res, bad_attempt_res)
+            ),
+        )
+    )
+    idx_write = prepare_index_write(idx, expected_oid=None, cwd=repo)
+    publish_atomic_ref_updates(
+        [AtomicRefUpdate(idx_write.ref, idx_write.new_commit_oid, None)], cwd=repo
+    )
+    checked = verify_evidence_completeness(
+        target, cwd=repo, expected_main_sha=merged_sha
+    )
+    assert checked.status is CompletenessStatus.EVIDENCE_INCOMPLETE
+    assert IncompleteReason.UNRESOLVED_MERGE_REQUEST in checked.reasons
+    assert checked.blocks_subsequent_merge is True
+
+
+def test_reconcile_merge_idempotent_after_unrelated_main_advance(
+    tmp_path: Path,
+) -> None:
+    repo, base_sha, head_a, _head_b, _blob_a = _make_git_repo(tmp_path)
+    impl_a = _impl_record(base_sha=base_sha, head_sha=head_a)
+    assert impl_a.digest is not None
+    write_immutable_evidence_ref(impl_a, cwd=repo)
+    req = seal_cross_epic_record(
+        MergeRequestEvidenceV2(
+            record_id=_record_id(kind=EvidenceRecordKind.MERGE_REQUEST),
+            candidate_head_sha=head_a,
+            validation_generation=1,
+            evidence_set_digest=compute_expected_set_digest((impl_a.record_id.key,)),
+            operation_id="op-idem-1",
+            permit_generation=1,
+            prior_digests=(impl_a.digest,),
+        )
+    )
+    assert req.digest is not None
+    write_immutable_evidence_ref(req, cwd=repo)
+
+    _git(repo, "checkout", "main")
+    _git(repo, "merge", "--no-ff", "child-a", "-m", "merge child-a")
+    merge_commit = _git(repo, "rev-parse", "main")
+    res1 = reconcile_merge_from_main_history(
+        req, target_main_sha=merge_commit, cwd=repo
+    )
+    assert res1 is not None
+    oid1 = write_immutable_evidence_ref(res1, cwd=repo)
+
+    # Advance main with an unrelated commit and retry reconciliation
+    later_main = _commit(repo, "unrelated.txt", "u = 1\n", "unrelated main commit")
+    res2 = reconcile_merge_from_main_history(req, target_main_sha=later_main, cwd=repo)
+    assert res2 is not None
+    assert res2.merged_sha == merge_commit
+    assert res2.digest == res1.digest
+    assert write_immutable_evidence_ref(res2, cwd=repo) == oid1
+
+
+def test_retention_protection_requires_matching_record_id_and_digest() -> None:
+    sha = "a" * 40
+    rec_a1 = _impl_record(
+        record_id=_record_id(attempt_id="a1"),
+        base_sha=sha,
+        head_sha=sha,
+        declared_reads=("a.py",),
+    )
+    rec_a2 = _impl_record(
+        record_id=_record_id(attempt_id="a2"),
+        base_sha=sha,
+        head_sha=sha,
+        declared_reads=("a.py",),
+    )
+    assert rec_a1.digest is not None
+    excluded_a1 = ReaderRetentionRecord(
+        reader_record_id=rec_a1.record_id,
+        reader_digest=rec_a1.digest,
+        status=RetentionStatus.EXCLUDED,
+        exclusion_rationale="attempt a1 fully superseded and verified",
+        related_parent_issues=(10,),
+        protected=False,
+        unresolved_related_parents=(),
+    )
+    # Different attempt_id must stay protected
+    assert (
+        is_evidence_protected(
+            rec_a2,
+            retention=excluded_a1,
+            has_pending_merge=False,
+            has_unresolved_related_parent=False,
+        )
+        is True
+    )
+    # Same record_id but stale/mismatched digest must stay protected
+    stale_digest_exclusion = ReaderRetentionRecord(
+        reader_record_id=rec_a1.record_id,
+        reader_digest="f" * 64,
+        status=RetentionStatus.EXCLUDED,
+        exclusion_rationale="old digest exclusion",
+        related_parent_issues=(10,),
+        protected=False,
+        unresolved_related_parents=(),
+    )
+    assert (
+        is_evidence_protected(
+            rec_a1,
+            retention=stale_digest_exclusion,
+            has_pending_merge=False,
+            has_unresolved_related_parent=False,
+        )
+        is True
+    )
+
+
+def test_atomic_ref_update_error_includes_git_stderr(tmp_path: Path) -> None:
+    repo, _base_sha, head_a, _head_b, _blob_a = _make_git_repo(tmp_path)
+    with pytest.raises(CrossEpicStorageError, match="update-ref") as exc_info:
+        publish_atomic_ref_updates(
+            [AtomicRefUpdate("refs/heads/parent/issue-99", head_a, "f" * 40)],
+            cwd=repo,
+        )
+    assert "fatal" in str(exc_info.value).lower()
