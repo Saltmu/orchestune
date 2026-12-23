@@ -183,6 +183,8 @@ class EpicCandidateFacts:
     is_started: bool
     priority: int
     ww_dual_acceptance_verified: bool = False
+    ww_shared_contracts_verified: bool = False
+    ww_successor_rebased_on_predecessor: bool = False
 
     def preconditions_met(self) -> bool:
         return (
@@ -553,12 +555,38 @@ def _resolve_independent_group(
 def _group_ww_unresolved(
     group_ww: tuple[tuple[int, int], ...],
     candidates: Mapping[int, EpicCandidateFacts],
+    *,
+    order_decided: bool = True,
 ) -> bool:
     for a, b in group_ww:
         fa, fb = candidates.get(a), candidates.get(b)
         if fa is None or fb is None:
             return True
-        if not (fa.ww_dual_acceptance_verified and fb.ww_dual_acceptance_verified):
+        if not (fa.preconditions_met() and fb.preconditions_met()):
+            return True
+        if not (
+            fa.effective_viability() is StandaloneViability.VIABLE
+            and fb.effective_viability() is StandaloneViability.VIABLE
+        ):
+            return True
+        resolved = is_ww_conflict_resolved(
+            order_decided=order_decided,
+            git_automerge_succeeded=False,
+            successor_rebased_on_predecessor=(
+                fa.ww_successor_rebased_on_predecessor
+                and fb.ww_successor_rebased_on_predecessor
+            ),
+            predecessor_acceptance_verified=fa.ww_dual_acceptance_verified,
+            successor_acceptance_verified=fb.ww_dual_acceptance_verified,
+            shared_contracts_verified=(
+                fa.ww_shared_contracts_verified and fb.ww_shared_contracts_verified
+            ),
+            required_review_passed=(
+                fa.required_review_passed and fb.required_review_passed
+            ),
+            required_ci_passed=fa.required_ci_passed and fb.required_ci_passed,
+        )
+        if not resolved:
             return True
     return False
 
@@ -765,7 +793,7 @@ def _hold_or_order_group(
             kind=ConflictGroupKind.UNKNOWN_SCOPE,
             sccs=sccs,
             ww_pairs=group_ww,
-            ww_unresolved=ww_unresolved,
+            ww_unresolved=bool(group_ww) or ww_unresolved,
             reason="unknown_viability_or_incomplete_evidence",
         )
     ordered = (
@@ -783,7 +811,7 @@ def _hold_or_order_group(
             kind=kind,
             sccs=sccs,
             ww_pairs=group_ww,
-            ww_unresolved=ww_unresolved,
+            ww_unresolved=bool(group_ww) or ww_unresolved,
             reason=reason,
         )
     return _build_ordered_group_plan(
