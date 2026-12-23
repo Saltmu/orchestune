@@ -305,6 +305,7 @@ def _detect_local_relaxation(
     local_max_active_epics: int,
     local_max_concurrent: int,
     local_max_launches_per_window: int | None,
+    local_window_seconds: int,
     local_stale_read_gate: str,
 ) -> list[str]:
     issues: list[str] = []
@@ -325,6 +326,10 @@ def _detect_local_relaxation(
             issues.append(
                 f"local max_launches_per_window={local_max_launches_per_window} "
                 f"exceeds shared limit {shared.max_launches_per_window}"
+            )
+        if local_window_seconds < shared.window_seconds:
+            issues.append(
+                f"local window_seconds={local_window_seconds} relaxes shared window {shared.window_seconds}"
             )
     if local_max_active_epics >= 2 and local_stale_read_gate != "required":
         issues.append(
@@ -370,6 +375,7 @@ def _evaluate_parallel_shared_access(
     local_max_active_epics: int,
     local_max_concurrent: int,
     local_max_launches_per_window: int | None,
+    local_window_seconds: int,
     local_stale_read_gate: str,
     local_protocol_generation: int,
     local_config_generation: int | None,
@@ -385,6 +391,7 @@ def _evaluate_parallel_shared_access(
         local_max_active_epics=local_max_active_epics,
         local_max_concurrent=local_max_concurrent,
         local_max_launches_per_window=local_max_launches_per_window,
+        local_window_seconds=local_window_seconds,
         local_stale_read_gate=local_stale_read_gate,
     )
     if relaxations:
@@ -422,9 +429,9 @@ def evaluate_shared_state_access(
     local_max_concurrent: int,
     local_max_launches_per_window: int | None,
     local_stale_read_gate: str,
+    local_window_seconds: int = 7200,
     local_protocol_generation: int = SUPPORTED_RESERVATION_PROTOCOL_GENERATION,
     local_config_generation: int | None = None,
-    operation: str = "dispatch",
     can_enforce_shared_contract: bool = True,
 ) -> SharedStateDecision:
     """Evaluate a local client request against the §4.6 shared-state truth table."""
@@ -445,7 +452,7 @@ def evaluate_shared_state_access(
         return SharedStateDecision(
             allowed=False,
             status="hold",
-            reason=f"shared state mode is {shared_state.mode!r}; holding {operation} until reconciled",
+            reason=f"shared state mode is {shared_state.mode!r}; holding dispatch until reconciled",
             remediation="reconcile shared multi-EPIC control state before resuming claim/integration/reflection",
         )
     return _evaluate_parallel_shared_access(
@@ -453,6 +460,7 @@ def evaluate_shared_state_access(
         local_max_active_epics=local_max_active_epics,
         local_max_concurrent=local_max_concurrent,
         local_max_launches_per_window=local_max_launches_per_window,
+        local_window_seconds=local_window_seconds,
         local_stale_read_gate=local_stale_read_gate,
         local_protocol_generation=local_protocol_generation,
         local_config_generation=local_config_generation,

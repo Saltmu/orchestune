@@ -448,3 +448,113 @@ class TestQueueGuardAndSerialCompatibility:
         text = (_REPO_ROOT / "orchestune.toml.example").read_text(encoding="utf-8")
         assert re.search(r"(?m)^#\s*max-active-epics\s*=\s*1\b", text)
         assert "max-active-epics" not in tomllib.loads(text)
+
+    def test_shorter_local_window_seconds_is_rejected_under_shared_launch_cap(
+        self,
+    ) -> None:
+        shared = _parallel_shared_state(max_launches_per_window=4, window_seconds=7200)
+        relaxed = evaluate_shared_state_access(
+            shared_state=shared,
+            local_max_active_epics=2,
+            local_max_concurrent=2,
+            local_max_launches_per_window=4,
+            local_window_seconds=1,
+            local_stale_read_gate="required",
+            local_config_generation=2,
+        )
+        assert relaxed.allowed is False
+        assert relaxed.status == "denied"
+        assert "window_seconds" in relaxed.reason
+
+    def test_enforce_shared_applies_shared_safety_settings_and_checks_capabilities(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("ORCHESTUNE_SEMANTIC_REVIEW", raising=False)
+        seen: dict[str, DispatcherConfig] = {}
+
+        def _capture_cycle(c: DispatcherConfig) -> CycleExecutionOutcome:
+            seen["cfg"] = c
+            return CycleExecutionOutcome(0)
+
+        forge = MagicMock()
+        forge.get_issue_state.return_value = "OPEN"
+        cfg = DispatcherConfig(
+            parent_issue_number=100,
+            parent_queue=ParentQueueConfig(
+                mode=EpicQueueMode.EXPLICIT, explicit_parents=(100,)
+            ),
+            apply=False,
+            max_active_epics=1,
+            max_concurrent=2,
+            max_launches_per_window=4,
+            window_seconds=7200,
+            stale_read_gate="advisory",
+            semantic_review_mode="required",
+            forge=forge,
+            events_log_path=tmp_path / "events.jsonl",
+        )
+        # Ready capabilities -> enforced stale_read_gate='required' reaches run_cycle
+        code_ok = run_explicit_epic_queue(
+            cfg,
+            run_cycle=_capture_cycle,
+            cwd=tmp_path,
+            runtime=QueueRuntime(shared_state=_parallel_shared_state()),
+        )
+        assert code_ok == 0
+        assert seen["cfg"].stale_read_gate == "required"
+
+        # Missing capabilities -> denied even for local serial client
+        code_missing = run_explicit_epic_queue(
+            cfg,
+            run_cycle=_capture_cycle,
+            cwd=tmp_path,
+            runtime=QueueRuntime(
+                shared_state=_parallel_shared_state(
+                    capabilities=MultiEpicCapabilities()
+                )
+            ),
+        )
+        assert code_missing == int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+
+        # Non-required semantic_review_mode -> cannot enforce stale_read_gate='required'
+        cfg_bad_sem = DispatcherConfig(
+            parent_issue_number=100,
+            parent_queue=ParentQueueConfig(
+                mode=EpicQueueMode.EXPLICIT, explicit_parents=(100,)
+            ),
+            apply=False,
+            max_active_epics=1,
+            max_concurrent=2,
+            max_launches_per_window=4,
+            window_seconds=7200,
+            stale_read_gate="advisory",
+            semantic_review_mode="advisory",
+            forge=forge,
+            events_log_path=tmp_path / "events.jsonl",
+        )
+        code_sem = run_explicit_epic_queue(
+            cfg_bad_sem,
+            run_cycle=_capture_cycle,
+            cwd=tmp_path,
+            runtime=QueueRuntime(shared_state=_parallel_shared_state()),
+        )
+        assert code_sem == int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+
+    def test_single_parent_dispatch_rejects_parallel_without_capabilities(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from orchestune.dispatch.dispatcher import _dispatch_by_mode
+
+        monkeypatch.delenv("ORCHESTUNE_SEMANTIC_REVIEW", raising=False)
+        cfg = DispatcherConfig(
+            parent_issue_number=2623,
+            parent_queue=ParentQueueConfig(mode=EpicQueueMode.SINGLE),
+            apply=False,
+            max_active_epics=2,
+            stale_read_gate="required",
+            semantic_review_mode="required",
+            forge=MagicMock(),
+            events_log_path=tmp_path / "events.jsonl",
+        )
+        code = _dispatch_by_mode(tmp_path, cfg, MagicMock(), None, {})
+        assert code == int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)

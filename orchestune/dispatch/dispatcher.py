@@ -700,6 +700,22 @@ def _dispatch_by_mode(
     loop_options: Any,
     rt_kwargs: dict[str, Any],
 ) -> int:
+    if config.max_active_epics > 1:
+        from orchestune.dispatch.config.multi_epic import check_multi_epic_activation
+        from orchestune.dispatch.loop import DispatchLoopExitCode
+
+        errors = check_multi_epic_activation(
+            max_active_epics=config.max_active_epics,
+            stale_read_gate=config.stale_read_gate,
+            semantic_review_mode=config.semantic_review_mode,
+            review_enabled=os.environ.get("ORCHESTUNE_SEMANTIC_REVIEW", "1") != "0",
+        )
+        if errors:
+            safe_stderr(
+                f"Error: multi-EPIC activation refused (max_active_epics={config.max_active_epics}): "
+                + "; ".join(errors)
+            )
+            return int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
     if config.parent_queue.mode != EpicQueueMode.SINGLE:
         is_auto = config.parent_queue.mode == EpicQueueMode.AUTO
         return (run_auto_epic_queue if is_auto else run_explicit_epic_queue)(

@@ -810,19 +810,53 @@ def _activation_block_detail(
     return "; ".join(errors) if errors else fallback
 
 
+def _enforce_shared_config(
+    config: DispatcherConfig,
+    rt: QueueRuntime,
+    output: CliOutput,
+    started: float,
+) -> tuple[DispatcherConfig | None, int | None]:
+    shared = rt.shared_state
+    if shared is None:
+        return config, None
+    caps = rt.capabilities if rt.capabilities is not None else shared.capabilities
+    missing = caps.missing_requirements()
+    if missing:
+        return None, _emit_multi_epic_block(output, rt, started, "; ".join(missing))
+    review_enabled = os.environ.get("ORCHESTUNE_SEMANTIC_REVIEW", "1") != "0"
+    if config.semantic_review_mode != "required" or not review_enabled:
+        detail = (
+            "shared parallel state requires semantic_review_mode='required' "
+            "and enabled Layer-2 semantic review to enforce stale_read_gate='required'"
+        )
+        return None, _emit_multi_epic_block(output, rt, started, detail)
+    effective_window = (
+        max(config.window_seconds, shared.window_seconds)
+        if shared.max_launches_per_window is not None
+        else config.window_seconds
+    )
+    enforced = replace(
+        config,
+        stale_read_gate=shared.stale_read_gate,
+        window_seconds=effective_window,
+    )
+    return enforced, None
+
+
 def _check_multi_epic_guard(
     config: DispatcherConfig,
     rt: QueueRuntime,
     output: CliOutput,
     started: float,
-) -> int | None:
+) -> tuple[DispatcherConfig | None, int | None]:
     if rt.shared_state is None and config.max_active_epics <= 1:
-        return None
+        return config, None
     decision = evaluate_shared_state_access(
         shared_state=rt.shared_state,
         local_max_active_epics=config.max_active_epics,
         local_max_concurrent=config.max_concurrent,
         local_max_launches_per_window=config.max_launches_per_window,
+        local_window_seconds=config.window_seconds,
         local_stale_read_gate=config.stale_read_gate,
         local_protocol_generation=rt.local_protocol_generation,
         local_config_generation=rt.local_config_generation,
@@ -837,12 +871,14 @@ def _check_multi_epic_guard(
                 if decision.remediation
                 else decision.reason
             )
-        return _emit_multi_epic_block(output, rt, started, detail)
+        return None, _emit_multi_epic_block(output, rt, started, detail)
+    if decision.status == "enforce_shared":
+        return _enforce_shared_config(config, rt, output, started)
     if decision.status == "allowed_parallel":
         detail = _activation_block_detail(config, rt, "")
         if detail:
-            return _emit_multi_epic_block(output, rt, started, detail)
-    return None
+            return None, _emit_multi_epic_block(output, rt, started, detail)
+    return config, None
 
 
 def _run_with_queue_lock(
@@ -857,9 +893,10 @@ def _run_with_queue_lock(
     rt = runtime or QueueRuntime()
     started = rt.monotonic()
     output = rt.make_output(rt.stderr)
-    guard_err = _check_multi_epic_guard(config, rt, output, started)
-    if guard_err is not None:
-        return guard_err
+    effective_config, guard_err = _check_multi_epic_guard(config, rt, output, started)
+    if guard_err is not None or effective_config is None:
+        return guard_err or int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+    config = effective_config
     queue_lock = (
         _create_queue_lock(config, cwd, rt, mode=mode) if config.apply else None
     )
