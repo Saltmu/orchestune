@@ -527,3 +527,35 @@ def test_reader_requirements_attempt_ci_review_and_post_merge_helpers() -> None:
         "ww_both_sides_unverified",
         "review_candidate_mismatch",
     }
+
+
+def test_decision_table_is_total_across_all_flag_combinations() -> None:
+    import itertools
+
+    flags = (
+        "candidate_determined",
+        "integration_fix_required",
+        "prior_outcome_lost",
+        "prior_outcome_check_unavailable",
+        "acceptance_failed",
+        "fix_target_confirmed",
+        "review_rejected_unknown_scope",
+        "has_direct_impact",
+        "has_indirect_impact",
+    )
+    for combo in itertools.product((False, True), repeat=len(flags)):
+        kw = dict(zip(flags, combo, strict=True))
+        decision = classify_cross_epic_staleness(_base_state(**kw))
+        assert decision.candidate_ci_exempt is False
+        has_problem = (
+            kw["integration_fix_required"]
+            or (kw["candidate_determined"] and kw["prior_outcome_lost"])
+            or kw["prior_outcome_check_unavailable"]
+            or kw["acceptance_failed"]
+            or kw["review_rejected_unknown_scope"]
+        )
+        if has_problem:
+            assert decision.primary not in (
+                CrossEpicStaleClassification.REVALIDATED,
+                CrossEpicStaleClassification.UNAFFECTED,
+            )

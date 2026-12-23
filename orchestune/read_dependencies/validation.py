@@ -480,7 +480,7 @@ def _assemble_priority_hits(
         (bool(p1), CrossEpicStaleClassification.EVIDENCE_INCOMPLETE, p1),
         (bool(p2), CrossEpicStaleClassification.INTEGRATION_FIX_REQUIRED, p2),
         (
-            bool(state.candidate_determined and p3),
+            bool(p3),
             CrossEpicStaleClassification.EVIDENCE_INCOMPLETE,
             p3,
         ),
@@ -506,7 +506,15 @@ def _assemble_priority_hits(
             ["no_direct_or_indirect_impact"],
         ),
     )
-    return [(cls_val, rsn) for cond, cls_val, rsn in rows if cond]
+    matched = [(cls_val, rsn) for cond, cls_val, rsn in rows if cond]
+    if not matched:
+        return [
+            (
+                CrossEpicStaleClassification.EVIDENCE_INCOMPLETE,
+                ["classification_unresolved"],
+            )
+        ]
+    return matched
 
 
 def _collect_all_hits(
