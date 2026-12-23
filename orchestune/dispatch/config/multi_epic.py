@@ -8,6 +8,7 @@ path exclusion, and state reconciliation must all be verified before Workers sta
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -352,29 +353,46 @@ def _evaluate_parallel_shared_access(
     )
     if relaxations:
         return SharedStateDecision(
-            allowed=False,
-            status="denied",
-            reason="local configuration relaxes shared safety limits: "
+            False,
+            "denied",
+            "local configuration relaxes shared safety limits: "
             + "; ".join(relaxations),
-            remediation="align local limits and stale_read_gate with the shared control state",
+            "align local limits and stale_read_gate with the shared control state",
         )
     if local_max_active_epics <= 1:
         if can_enforce_shared_contract:
             return SharedStateDecision(
-                allowed=True,
-                status="enforce_shared",
-                reason="parallel mode is active; enforcing shared multi-EPIC contract on local serial setting",
+                True,
+                "enforce_shared",
+                "parallel mode is active; enforcing shared multi-EPIC contract on local serial setting",
             )
         return SharedStateDecision(
-            allowed=False,
-            status="denied",
-            reason="parallel mode is active and client cannot enforce the shared contract",
-            remediation="upgrade client or wait for a safe revert to serial mode",
+            False,
+            "denied",
+            "parallel mode is active and client cannot enforce the shared contract",
+            "upgrade client or wait for a safe revert to serial mode",
         )
     return SharedStateDecision(
-        allowed=True,
-        status="allowed_parallel",
-        reason="client matches shared protocol and config generation",
+        True, "allowed_parallel", "client matches shared protocol and config generation"
+    )
+
+
+def format_multi_epic_activation_error(config: Any) -> str | None:
+    """Return formatted activation error string for dispatch boundaries, or None."""
+    max_active_epics: int = config.max_active_epics
+    if max_active_epics <= 1:
+        return None
+    errors = check_multi_epic_activation(
+        max_active_epics=max_active_epics,
+        stale_read_gate=config.stale_read_gate,
+        semantic_review_mode=config.semantic_review_mode,
+        review_enabled=os.environ.get("ORCHESTUNE_SEMANTIC_REVIEW", "1") != "0",
+    )
+    if not errors:
+        return None
+    return (
+        f"Error: multi-EPIC activation refused (max_active_epics={max_active_epics}): "
+        + "; ".join(errors)
     )
 
 
