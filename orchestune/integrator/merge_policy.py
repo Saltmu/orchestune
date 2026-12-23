@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Collection
-from enum import Enum
+from collections import defaultdict, deque
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, replace
+from enum import Enum, StrEnum
 
 from orchestune.infra.git_cli import ConditionalBranchDeletionResult
+from orchestune.read_dependencies.contracts import canonical_json_sha256
+from orchestune.read_dependencies.cross_epic_contracts import CompletenessStatus
+from orchestune.read_dependencies.detection import (
+    ConflictGraphV1,
+    ConflictRelationKind,
+    ScopeCertainty,
+)
 
 #: pushが拒否されたことを示すgitの標準的な文言。認証エラーやネットワーク障害等の
 #: 他のpush失敗と区別し、実際のnon-fast-forward（CAS拒否）だけを陳腐化として
@@ -127,18 +136,787 @@ def should_send_pr_merged_notice(integration_pr_number: int | None) -> bool:
     return integration_pr_number is not None
 
 
+class StandaloneViability(StrEnum):
+    """Whether an EPIC can merge cleanly onto the latest target main on its own."""
+
+    VIABLE = "viable"
+    NOT_VIABLE = "not_viable"
+    UNKNOWN = "unknown"
+
+
+class ConflictOrderAction(StrEnum):
+    """Resolution action assigned to a parent EPIC by C4 ordering rules."""
+
+    PROCEED_FIRST = "proceed_first"
+    WAIT_FOR_PREDECESSOR = "wait_for_predecessor"
+    HOLD_HUMAN_REVIEW = "hold_human_review"
+    HOLD_UNKNOWN = "hold_unknown"
+    CONTINUE_INDEPENDENT = "continue_independent"
+    INVALIDATED_RE_EVALUATE = "invalidated_re_evaluate"
+
+
+class ConflictGroupKind(StrEnum):
+    """Structural classification of a connected parent conflict group."""
+
+    INDEPENDENT = "independent"
+    WW_CONFLICT = "w_w_conflict"
+    DIRECTED_DEPENDENCY = "directed_dependency"
+    MUTUAL_DEPENDENCY = "mutual_dependency"
+    UNKNOWN_SCOPE = "unknown_scope"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EpicCandidateFacts:
+    """Verified preconditions and viability metadata for one parent EPIC."""
+
+    parent_issue_number: int
+    target_main_sha: str
+    parent_head_sha: str
+    publication_generation: int | None
+    expected_set_digest: str | None
+    evidence_complete: bool
+    plan_dag_ready: bool
+    approved: bool
+    required_review_passed: bool
+    required_ci_passed: bool
+    viability: StandaloneViability
+    is_started: bool
+    priority: int
+    ww_dual_acceptance_verified: bool = False
+
+    def preconditions_met(self) -> bool:
+        return (
+            self.evidence_complete
+            and self.plan_dag_ready
+            and self.approved
+            and self.required_review_passed
+            and self.required_ci_passed
+        )
+
+    def effective_viability(self) -> StandaloneViability:
+        """Fail-closed: incomplete evidence always degrades viability to UNKNOWN."""
+        if not self.evidence_complete:
+            return StandaloneViability.UNKNOWN
+        return self.viability
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrderSelectionGeneration:
+    """Pinned generation snapshot under which an order plan was computed."""
+
+    comparison_main_sha: str
+    publication_generation: int | None
+    expected_set_digest: str | None
+    graph_digest: str
+    parent_head_shas: tuple[tuple[int, str], ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EpicOrderDecision:
+    """Order decision and rationale for one parent EPIC."""
+
+    parent_issue_number: int
+    action: ConflictOrderAction
+    reason: str
+    group_kind: ConflictGroupKind
+    predecessor_parent_issue_numbers: tuple[int, ...]
+    ww_unresolved: bool
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ConflictGroupPlan:
+    """Ordering result for one connected conflict group."""
+
+    group_id: str
+    kind: ConflictGroupKind
+    parent_issue_numbers: tuple[int, ...]
+    sccs: tuple[tuple[int, ...], ...]
+    ordered_parents: tuple[int, ...]
+    ww_pairs: tuple[tuple[int, int], ...]
+    ww_unresolved: bool
+    decisions: tuple[EpicOrderDecision, ...]
+    reason: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CrossEpicOrderPlan:
+    """Sealed, deterministic cross-EPIC merge ordering plan (C4)."""
+
+    selection_generation: OrderSelectionGeneration
+    groups: tuple[ConflictGroupPlan, ...]
+    decisions: tuple[EpicOrderDecision, ...]
+    independent_parents: tuple[int, ...]
+    held_parents: tuple[int, ...]
+    selection_digest: str
+    plan_invalidated: bool = False
+    invalidation_reason: str | None = None
+
+
+def _priority_key(facts: EpicCandidateFacts) -> tuple[bool, int, int]:
+    """Deterministic tie-breaker: started first, lower priority number, lower parent."""
+    return (not facts.is_started, facts.priority, facts.parent_issue_number)
+
+
+def decide_pairwise_viability(
+    a_viability: StandaloneViability,
+    b_viability: StandaloneViability,
+    *,
+    a_facts: EpicCandidateFacts,
+    b_facts: EpicCandidateFacts,
+) -> tuple[ConflictOrderAction, ConflictOrderAction, str]:
+    """Apply the C4 standalone-viability decision table to a conflicting pair."""
+    va = StandaloneViability.UNKNOWN if not a_facts.evidence_complete else a_viability
+    vb = StandaloneViability.UNKNOWN if not b_facts.evidence_complete else b_viability
+    if va is StandaloneViability.UNKNOWN or vb is StandaloneViability.UNKNOWN:
+        return (
+            ConflictOrderAction.HOLD_UNKNOWN,
+            ConflictOrderAction.HOLD_UNKNOWN,
+            "viability_unknown_hold_both",
+        )
+    if va is StandaloneViability.NOT_VIABLE and vb is StandaloneViability.NOT_VIABLE:
+        return (
+            ConflictOrderAction.HOLD_HUMAN_REVIEW,
+            ConflictOrderAction.HOLD_HUMAN_REVIEW,
+            "both_not_viable_human_review",
+        )
+    if va is StandaloneViability.VIABLE and vb is StandaloneViability.NOT_VIABLE:
+        return (
+            ConflictOrderAction.PROCEED_FIRST,
+            ConflictOrderAction.WAIT_FOR_PREDECESSOR,
+            "a_viable_only",
+        )
+    if va is StandaloneViability.NOT_VIABLE and vb is StandaloneViability.VIABLE:
+        return (
+            ConflictOrderAction.WAIT_FOR_PREDECESSOR,
+            ConflictOrderAction.PROCEED_FIRST,
+            "b_viable_only",
+        )
+    if _priority_key(a_facts) <= _priority_key(b_facts):
+        return (
+            ConflictOrderAction.PROCEED_FIRST,
+            ConflictOrderAction.WAIT_FOR_PREDECESSOR,
+            "both_viable_deterministic_priority",
+        )
+    return (
+        ConflictOrderAction.WAIT_FOR_PREDECESSOR,
+        ConflictOrderAction.PROCEED_FIRST,
+        "both_viable_deterministic_priority",
+    )
+
+
+def tarjan_sccs(
+    nodes: Collection[int],
+    directed_edges: Collection[tuple[int, int]],
+) -> tuple[tuple[int, ...], ...]:
+    """Compute strongly connected components deterministically using Tarjan's algorithm."""
+    adj: dict[int, list[int]] = defaultdict(list)
+    for src, dst in sorted(set(directed_edges)):
+        if src in nodes and dst in nodes:
+            adj[src].append(dst)
+    index = 0
+    indices: dict[int, int] = {}
+    lowlinks: dict[int, int] = {}
+    stack: list[int] = []
+    on_stack: set[int] = set()
+    sccs: list[tuple[int, ...]] = []
+
+    def strongconnect(node: int) -> None:
+        nonlocal index
+        indices[node] = lowlinks[node] = index
+        index += 1
+        stack.append(node)
+        on_stack.add(node)
+        for nxt in adj.get(node, ()):
+            if nxt not in indices:
+                strongconnect(nxt)
+                lowlinks[node] = min(lowlinks[node], lowlinks[nxt])
+            elif nxt in on_stack:
+                lowlinks[node] = min(lowlinks[node], indices[nxt])
+        if lowlinks[node] == indices[node]:
+            comp: list[int] = []
+            while True:
+                w = stack.pop()
+                on_stack.remove(w)
+                comp.append(w)
+                if w == node:
+                    break
+            sccs.append(tuple(sorted(comp)))
+
+    for n in sorted(set(nodes)):
+        if n not in indices:
+            strongconnect(n)
+    return tuple(sorted(sccs, key=lambda c: c[0]))
+
+
+def is_ww_conflict_resolved(
+    *,
+    order_decided: bool,
+    git_automerge_succeeded: bool,
+    successor_rebased_on_predecessor: bool,
+    predecessor_acceptance_verified: bool,
+    successor_acceptance_verified: bool,
+    shared_contracts_verified: bool,
+    required_review_passed: bool,
+    required_ci_passed: bool,
+) -> bool:
+    """§4.4: W/W is resolved only when dual acceptance & gates pass on combined head."""
+    _ = git_automerge_succeeded  # Never sufficient on its own.
+    return (
+        order_decided
+        and successor_rebased_on_predecessor
+        and predecessor_acceptance_verified
+        and successor_acceptance_verified
+        and shared_contracts_verified
+        and required_review_passed
+        and required_ci_passed
+    )
+
+
+def _extract_parent_relations(
+    graph: ConflictGraphV1,
+) -> tuple[
+    dict[int, set[int]],
+    set[tuple[int, int]],
+    set[tuple[int, int]],
+    set[int],
+]:
+    parent_by_node = {n.node_key: n.parent_issue_number for n in graph.nodes}
+    undirected: dict[int, set[int]] = defaultdict(set)
+    directed: set[tuple[int, int]] = set()
+    ww_pairs: set[tuple[int, int]] = set()
+    unknown_parents: set[int] = set()
+    for edge in graph.edges:
+        src_p = parent_by_node.get(edge.source_node_key)
+        dst_p = parent_by_node.get(edge.target_node_key)
+        if edge.edge_kind is ConflictRelationKind.UNKNOWN:
+            if src_p is not None:
+                unknown_parents.add(src_p)
+            if dst_p is not None:
+                unknown_parents.add(dst_p)
+            continue
+        if src_p is None or dst_p is None or src_p == dst_p:
+            continue
+        if edge.edge_kind is ConflictRelationKind.RR:
+            continue
+        undirected[src_p].add(dst_p)
+        undirected[dst_p].add(src_p)
+        if edge.edge_kind is ConflictRelationKind.WW:
+            ww_pairs.add((min(src_p, dst_p), max(src_p, dst_p)))
+        elif edge.edge_kind is ConflictRelationKind.WR:
+            directed.add((src_p, dst_p))
+        elif edge.edge_kind is ConflictRelationKind.MUTUAL_WR:
+            directed.add((src_p, dst_p))
+            directed.add((dst_p, src_p))
+    return undirected, directed, ww_pairs, unknown_parents
+
+
+def _connected_parent_groups(
+    parents: Collection[int],
+    undirected: Mapping[int, set[int]],
+) -> list[tuple[int, ...]]:
+    visited: set[int] = set()
+    groups: list[tuple[int, ...]] = []
+    for p in sorted(set(parents)):
+        if p in visited:
+            continue
+        queue: deque[int] = deque([p])
+        visited.add(p)
+        comp: list[int] = []
+        while queue:
+            cur = queue.popleft()
+            comp.append(cur)
+            for nxt in sorted(undirected.get(cur, ())):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    queue.append(nxt)
+        groups.append(tuple(sorted(comp)))
+    return groups
+
+
+def _group_id(kind: ConflictGroupKind, members: tuple[int, ...]) -> str:
+    return canonical_json_sha256({"kind": kind.value, "parents": list(members)})
+
+
+def _single_parent_plan(
+    parent: int,
+    *,
+    kind: ConflictGroupKind,
+    action: ConflictOrderAction,
+    reason: str,
+    ordered_parents: tuple[int, ...],
+) -> ConflictGroupPlan:
+    dec = EpicOrderDecision(
+        parent_issue_number=parent,
+        action=action,
+        reason=reason,
+        group_kind=kind,
+        predecessor_parent_issue_numbers=(),
+        ww_unresolved=False,
+    )
+    return ConflictGroupPlan(
+        group_id=_group_id(kind, (parent,)),
+        kind=kind,
+        parent_issue_numbers=(parent,),
+        sccs=((parent,),),
+        ordered_parents=ordered_parents,
+        ww_pairs=(),
+        ww_unresolved=False,
+        decisions=(dec,),
+        reason=reason,
+    )
+
+
+def _resolve_independent_group(
+    parent: int, facts: EpicCandidateFacts | None
+) -> ConflictGroupPlan:
+    if facts is None or not facts.evidence_complete:
+        return _single_parent_plan(
+            parent,
+            kind=ConflictGroupKind.UNKNOWN_SCOPE,
+            action=ConflictOrderAction.HOLD_UNKNOWN,
+            reason="candidate_evidence_missing_or_incomplete",
+            ordered_parents=(),
+        )
+    if not facts.preconditions_met():
+        return _single_parent_plan(
+            parent,
+            kind=ConflictGroupKind.INDEPENDENT,
+            action=ConflictOrderAction.HOLD_HUMAN_REVIEW,
+            reason="preconditions_not_met",
+            ordered_parents=(),
+        )
+    return _single_parent_plan(
+        parent,
+        kind=ConflictGroupKind.INDEPENDENT,
+        action=ConflictOrderAction.CONTINUE_INDEPENDENT,
+        reason="provably_independent",
+        ordered_parents=(parent,),
+    )
+
+
+def _group_ww_unresolved(
+    group_ww: tuple[tuple[int, int], ...],
+    candidates: Mapping[int, EpicCandidateFacts],
+) -> bool:
+    for a, b in group_ww:
+        fa, fb = candidates.get(a), candidates.get(b)
+        if fa is None or fb is None:
+            return True
+        if not (fa.ww_dual_acceptance_verified and fb.ww_dual_acceptance_verified):
+            return True
+    return False
+
+
+def _hold_group_plan(
+    members: tuple[int, ...],
+    *,
+    action: ConflictOrderAction,
+    kind: ConflictGroupKind,
+    sccs: tuple[tuple[int, ...], ...],
+    ww_pairs: tuple[tuple[int, int], ...],
+    ww_unresolved: bool,
+    reason: str,
+) -> ConflictGroupPlan:
+    decs = tuple(
+        EpicOrderDecision(
+            parent_issue_number=p,
+            action=action,
+            reason=reason,
+            group_kind=kind,
+            predecessor_parent_issue_numbers=(),
+            ww_unresolved=ww_unresolved,
+        )
+        for p in members
+    )
+    return ConflictGroupPlan(
+        group_id=_group_id(kind, members),
+        kind=kind,
+        parent_issue_numbers=members,
+        sccs=sccs,
+        ordered_parents=(),
+        ww_pairs=ww_pairs,
+        ww_unresolved=ww_unresolved,
+        decisions=decs,
+        reason=reason,
+    )
+
+
+def _classify_conflict_group(
+    sccs: tuple[tuple[int, ...], ...],
+    group_ww: tuple[tuple[int, int], ...],
+    group_dir: set[tuple[int, int]],
+) -> ConflictGroupKind:
+    if any(len(c) >= 2 for c in sccs):
+        return ConflictGroupKind.MUTUAL_DEPENDENCY
+    if group_dir:
+        return ConflictGroupKind.DIRECTED_DEPENDENCY
+    if group_ww:
+        return ConflictGroupKind.WW_CONFLICT
+    return ConflictGroupKind.UNKNOWN_SCOPE
+
+
+def _order_by_dag_and_priority(
+    members: tuple[int, ...],
+    group_dir: set[tuple[int, int]],
+    candidates: Mapping[int, EpicCandidateFacts],
+) -> tuple[int, ...]:
+    indegree = dict.fromkeys(members, 0)
+    adj: dict[int, list[int]] = defaultdict(list)
+    for src, dst in sorted(group_dir):
+        if src in indegree and dst in indegree and src != dst:
+            adj[src].append(dst)
+            indegree[dst] += 1
+    ready = sorted(
+        (p for p, deg in indegree.items() if deg == 0),
+        key=lambda p: _priority_key(candidates[p]),
+    )
+    order: list[int] = []
+    while ready:
+        cur = ready.pop(0)
+        order.append(cur)
+        for nxt in adj.get(cur, ()):
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                ready.append(nxt)
+                ready.sort(key=lambda p: _priority_key(candidates[p]))
+    if len(order) != len(members):
+        return tuple(sorted(members, key=lambda p: _priority_key(candidates[p])))
+    return tuple(order)
+
+
+def _compute_group_order(
+    kind: ConflictGroupKind,
+    members: tuple[int, ...],
+    viable: list[int],
+    group_dir: set[tuple[int, int]],
+    candidates: Mapping[int, EpicCandidateFacts],
+) -> tuple[int, ...]:
+    if kind is not ConflictGroupKind.MUTUAL_DEPENDENCY:
+        return _order_by_dag_and_priority(members, group_dir, candidates)
+    viable_set = set(viable)
+    head = sorted(viable, key=lambda p: _priority_key(candidates[p]))
+    tail = sorted(
+        (p for p in members if p not in viable_set),
+        key=lambda p: _priority_key(candidates[p]),
+    )
+    return tuple(head + tail)
+
+
+def _build_ordered_group_plan(
+    members: tuple[int, ...],
+    *,
+    kind: ConflictGroupKind,
+    sccs: tuple[tuple[int, ...], ...],
+    ordered: tuple[int, ...],
+    ww_pairs: tuple[tuple[int, int], ...],
+    ww_unresolved: bool,
+) -> ConflictGroupPlan:
+    winner = ordered[0]
+    decs = tuple(
+        EpicOrderDecision(
+            parent_issue_number=p,
+            action=(
+                ConflictOrderAction.PROCEED_FIRST
+                if p == winner
+                else ConflictOrderAction.WAIT_FOR_PREDECESSOR
+            ),
+            reason=(
+                "selected_first_by_viability_and_priority"
+                if p == winner
+                else f"wait_for_parent_{winner}_then_reevaluate"
+            ),
+            group_kind=kind,
+            predecessor_parent_issue_numbers=() if p == winner else (winner,),
+            ww_unresolved=ww_unresolved,
+        )
+        for p in members
+    )
+    return ConflictGroupPlan(
+        group_id=_group_id(kind, members),
+        kind=kind,
+        parent_issue_numbers=members,
+        sccs=sccs,
+        ordered_parents=ordered,
+        ww_pairs=ww_pairs,
+        ww_unresolved=ww_unresolved,
+        decisions=decs,
+        reason=f"ordered_first_{winner}",
+    )
+
+
+def _viable_group_members(
+    members: tuple[int, ...],
+    unknown_parents: set[int],
+    candidates: Mapping[int, EpicCandidateFacts],
+) -> list[int] | None:
+    """Return viable precondition-met members, or ``None`` if any member is unknown."""
+    if set(members) & unknown_parents or any(
+        candidates.get(p) is None
+        or candidates[p].effective_viability() is StandaloneViability.UNKNOWN
+        for p in members
+    ):
+        return None
+    return [
+        p
+        for p in members
+        if candidates[p].preconditions_met()
+        and candidates[p].effective_viability() is StandaloneViability.VIABLE
+    ]
+
+
+def _resolve_conflict_group(
+    members: tuple[int, ...],
+    *,
+    directed: set[tuple[int, int]],
+    ww_pairs: set[tuple[int, int]],
+    unknown_parents: set[int],
+    candidates: Mapping[int, EpicCandidateFacts],
+) -> ConflictGroupPlan:
+    member_set = set(members)
+    group_dir = {(a, b) for a, b in directed if a in member_set and b in member_set}
+    group_ww = tuple(
+        sorted((a, b) for a, b in ww_pairs if a in member_set and b in member_set)
+    )
+    sccs = tarjan_sccs(members, group_dir)
+    kind = _classify_conflict_group(sccs, group_ww, group_dir)
+    ww_unresolved = _group_ww_unresolved(group_ww, candidates)
+    viable = _viable_group_members(members, unknown_parents, candidates)
+    if viable is None:
+        return _hold_group_plan(
+            members,
+            action=ConflictOrderAction.HOLD_UNKNOWN,
+            kind=ConflictGroupKind.UNKNOWN_SCOPE,
+            sccs=sccs,
+            ww_pairs=group_ww,
+            ww_unresolved=ww_unresolved,
+            reason="unknown_viability_or_incomplete_evidence",
+        )
+    if not viable:
+        return _hold_group_plan(
+            members,
+            action=ConflictOrderAction.HOLD_HUMAN_REVIEW,
+            kind=kind,
+            sccs=sccs,
+            ww_pairs=group_ww,
+            ww_unresolved=ww_unresolved,
+            reason="no_viable_candidate_or_preconditions_unmet",
+        )
+    ordered = _compute_group_order(kind, members, viable, group_dir, candidates)
+    return _build_ordered_group_plan(
+        members,
+        kind=kind,
+        sccs=sccs,
+        ordered=ordered,
+        ww_pairs=group_ww,
+        ww_unresolved=ww_unresolved,
+    )
+
+
+def _order_digest_payload(
+    selection_gen: OrderSelectionGeneration,
+    ordered_groups: tuple[ConflictGroupPlan, ...],
+) -> dict[str, object]:
+    return {
+        "main_sha": selection_gen.comparison_main_sha,
+        "publication_generation": selection_gen.publication_generation,
+        "expected_set_digest": selection_gen.expected_set_digest,
+        "graph_digest": selection_gen.graph_digest,
+        "parent_head_shas": [[p, sha] for p, sha in selection_gen.parent_head_shas],
+        "groups": [
+            {
+                "group_id": g.group_id,
+                "kind": g.kind.value,
+                "parents": list(g.parent_issue_numbers),
+                "ordered": list(g.ordered_parents),
+                "ww_unresolved": "true" if g.ww_unresolved else "false",
+            }
+            for g in ordered_groups
+        ],
+    }
+
+
+def _seal_order_plan(
+    selection_gen: OrderSelectionGeneration,
+    groups: list[ConflictGroupPlan],
+    *,
+    plan_invalidated: bool = False,
+    invalidation_reason: str | None = None,
+) -> CrossEpicOrderPlan:
+    ordered_groups = tuple(sorted(groups, key=lambda g: g.parent_issue_numbers))
+    decisions = tuple(
+        sorted(
+            (d for g in ordered_groups for d in g.decisions),
+            key=lambda d: d.parent_issue_number,
+        )
+    )
+    independent = tuple(
+        d.parent_issue_number
+        for d in decisions
+        if d.action is ConflictOrderAction.CONTINUE_INDEPENDENT
+    )
+    held = tuple(
+        d.parent_issue_number
+        for d in decisions
+        if d.action
+        in (ConflictOrderAction.HOLD_HUMAN_REVIEW, ConflictOrderAction.HOLD_UNKNOWN)
+    )
+    return CrossEpicOrderPlan(
+        selection_generation=selection_gen,
+        groups=ordered_groups,
+        decisions=decisions,
+        independent_parents=independent,
+        held_parents=held,
+        selection_digest=canonical_json_sha256(
+            _order_digest_payload(selection_gen, ordered_groups)
+        ),
+        plan_invalidated=plan_invalidated,
+        invalidation_reason=invalidation_reason,
+    )
+
+
+def _build_selection_generation(
+    graph: ConflictGraphV1,
+    all_parents: tuple[int, ...],
+    candidates: Mapping[int, EpicCandidateFacts],
+) -> OrderSelectionGeneration:
+    head_shas = tuple(
+        sorted(
+            (p, candidates[p].parent_head_sha) for p in all_parents if p in candidates
+        )
+    )
+    return OrderSelectionGeneration(
+        comparison_main_sha=graph.comparison_main_sha,
+        publication_generation=graph.publication_generation,
+        expected_set_digest=graph.expected_set_digest,
+        graph_digest=graph.graph_digest,
+        parent_head_shas=head_shas,
+    )
+
+
+def plan_cross_epic_integration_order(
+    *,
+    graph: ConflictGraphV1,
+    candidates: Mapping[int, EpicCandidateFacts],
+) -> CrossEpicOrderPlan:
+    """Compute a deterministic, fail-closed cross-EPIC integration order plan."""
+    all_parents = tuple(
+        sorted({n.parent_issue_number for n in graph.nodes} | set(candidates.keys()))
+    )
+    selection_gen = _build_selection_generation(graph, all_parents, candidates)
+    if (
+        graph.completeness_status is not CompletenessStatus.COMPLETE
+        or graph.scope_certainty is ScopeCertainty.UNBOUNDED_UNKNOWN
+    ):
+        group = _hold_group_plan(
+            all_parents,
+            action=ConflictOrderAction.HOLD_UNKNOWN,
+            kind=ConflictGroupKind.UNKNOWN_SCOPE,
+            sccs=(all_parents,) if all_parents else (),
+            ww_pairs=(),
+            ww_unresolved=True,
+            reason="evidence_incomplete_unbounded",
+        )
+        return _seal_order_plan(selection_gen, [group] if all_parents else [])
+    undirected, directed, ww_pairs, unknown_parents = _extract_parent_relations(graph)
+    groups = [
+        _resolve_independent_group(members[0], candidates.get(members[0]))
+        if len(members) == 1 and members[0] not in unknown_parents
+        else _resolve_conflict_group(
+            members,
+            directed=directed,
+            ww_pairs=ww_pairs,
+            unknown_parents=unknown_parents,
+            candidates=candidates,
+        )
+        for members in _connected_parent_groups(all_parents, undirected)
+    ]
+    return _seal_order_plan(selection_gen, groups)
+
+
+def is_order_plan_stale(
+    plan: CrossEpicOrderPlan,
+    *,
+    current_main_sha: str,
+    current_publication_generation: int | None,
+    current_expected_set_digest: str | None,
+    current_graph_digest: str,
+    current_parent_head_shas: Mapping[int, str],
+) -> tuple[bool, str | None]:
+    """Return ``(True, reason)`` if any generation field changed since selection."""
+    gen = plan.selection_generation
+    if gen.comparison_main_sha != current_main_sha:
+        return (True, "main_sha_changed")
+    if gen.publication_generation != current_publication_generation:
+        return (True, "publication_generation_changed")
+    if gen.expected_set_digest != current_expected_set_digest:
+        return (True, "expected_set_digest_changed")
+    if gen.graph_digest != current_graph_digest:
+        return (True, "graph_digest_changed")
+    current_heads = tuple(sorted(current_parent_head_shas.items()))
+    if gen.parent_head_shas != current_heads:
+        return (True, "parent_head_sha_changed")
+    return (False, None)
+
+
+def invalidate_order_plan(
+    plan: CrossEpicOrderPlan, *, reason: str
+) -> CrossEpicOrderPlan:
+    """Invalidate a previously chosen order plan so callers must re-evaluate."""
+    updated_groups = tuple(
+        replace(
+            g,
+            ordered_parents=(),
+            decisions=tuple(
+                replace(
+                    d,
+                    action=(
+                        d.action
+                        if d.action is ConflictOrderAction.CONTINUE_INDEPENDENT
+                        else ConflictOrderAction.INVALIDATED_RE_EVALUATE
+                    ),
+                    reason=f"invalidated:{reason}",
+                    predecessor_parent_issue_numbers=(),
+                )
+                for d in g.decisions
+            ),
+            reason=f"invalidated:{reason}",
+        )
+        for g in plan.groups
+    )
+    return _seal_order_plan(
+        plan.selection_generation,
+        list(updated_groups),
+        plan_invalidated=True,
+        invalidation_reason=reason,
+    )
+
+
 __all__ = [
     "AutoMergePrecheckOutcome",
     "CAS_REJECTION_MARKERS",
+    "ConflictGroupKind",
+    "ConflictGroupPlan",
+    "ConflictOrderAction",
+    "CrossEpicOrderPlan",
+    "EpicCandidateFacts",
+    "EpicOrderDecision",
+    "OrderSelectionGeneration",
     "PARENT_BRANCH_STALE_LABEL",
     "ParentBranchStalenessAction",
+    "StandaloneViability",
+    "decide_pairwise_viability",
     "decide_parent_branch_staleness_action",
     "evaluate_automerge_preconditions",
+    "invalidate_order_plan",
+    "is_order_plan_stale",
     "is_parent_branch_cas_rejection",
+    "is_ww_conflict_resolved",
+    "plan_cross_epic_integration_order",
     "should_clear_parent_branch_stale_marker",
     "should_escalate_stale_read_gate",
     "should_finalize_child_from_deletion_result",
     "should_notify_denied_child_deletion",
     "should_send_pr_merged_notice",
     "should_skip_child_review_gate",
+    "tarjan_sccs",
 ]
