@@ -456,3 +456,60 @@ def load_cross_epic_conflict_inputs(
         if isinstance(rec, ImplementationEvidenceV2)
     ]
     return completeness, tuple(sorted(nodes, key=lambda n: n.node_key))
+
+
+@dataclass(frozen=True, kw_only=True)
+class CrossEpicReaderRequirement:
+    """Verification requirement derived from §4.4 W/W, closed, and merged readers."""
+
+    node_key: str
+    parent_issue_number: int
+    issue_number: int
+    reason: str
+    is_closed: bool
+    is_merged_to_main: bool
+    evidence_complete: bool
+
+
+def build_cross_epic_reader_requirements(
+    nodes: tuple[ConflictTaskNode, ...],
+    *,
+    ww_node_keys: frozenset[str] = frozenset(),
+) -> tuple[CrossEpicReaderRequirement, ...]:
+    """Emit §4.4 requirements for W/W both sides, closed, and merged readers."""
+    reqs: list[CrossEpicReaderRequirement] = []
+    for node in sorted(nodes, key=lambda n: n.node_key):
+        complete = (
+            node.read_coverage is ReadCoverage.COMPLETE
+            and node.declared_reads is not None
+            and not node.missing_fields
+            and bool(node.evidence_digest)
+        )
+        if node.node_key in ww_node_keys:
+            reqs.append(
+                CrossEpicReaderRequirement(
+                    node_key=node.node_key,
+                    parent_issue_number=node.parent_issue_number,
+                    issue_number=node.issue_number,
+                    reason="ww_both_sides_verification",
+                    is_closed=node.is_closed,
+                    is_merged_to_main=node.is_merged_to_main,
+                    evidence_complete=complete,
+                )
+            )
+        if node.is_merged_to_main or node.is_closed:
+            reason = (
+                "merged_to_main_reader" if node.is_merged_to_main else "closed_reader"
+            )
+            reqs.append(
+                CrossEpicReaderRequirement(
+                    node_key=node.node_key,
+                    parent_issue_number=node.parent_issue_number,
+                    issue_number=node.issue_number,
+                    reason=reason,
+                    is_closed=node.is_closed,
+                    is_merged_to_main=node.is_merged_to_main,
+                    evidence_complete=complete,
+                )
+            )
+    return tuple(reqs)

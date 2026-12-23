@@ -29,6 +29,7 @@ from orchestune.integrator.attempt_state import (
     _state_binding_error,
     _state_bodies,
     build_attempt_identity,
+    check_validation_generation_compat,
     classify_binding_error,
     format_remote_ci_state_marker,
     restore_latest_remote_ci_state,
@@ -751,3 +752,21 @@ def _cleanup_invalidated_remote_ci_attempts(
                 f"Warning: Failed to delete invalidated remote-CI branch '{attempt.temp_branch}': {error}",
                 file=sys.stderr,
             )
+
+
+def verify_restored_attempt_cross_epic_alignment(
+    stored_metadata: Any,
+    *,
+    expected_generation: int,
+    expected_candidate_id: str,
+    expected_set_digest: str,
+    comparison_input_digest: str,
+) -> tuple[bool, str | None]:
+    """Check restored attempt alignment with C5a validation generation/digests."""
+    return check_validation_generation_compat(
+        stored_metadata,
+        expected_generation=expected_generation,
+        expected_candidate_id=expected_candidate_id,
+        expected_set_digest=expected_set_digest,
+        comparison_input_digest=comparison_input_digest,
+    )

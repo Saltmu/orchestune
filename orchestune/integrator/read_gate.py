@@ -64,6 +64,7 @@ from orchestune.read_dependencies.git import (
 )
 from orchestune.read_dependencies.report_codec import normalize_report
 from orchestune.read_dependencies.validation import (
+    classify_cross_epic_staleness,
     parse_read_validation,
     validate_read_validation,
 )
@@ -831,3 +832,84 @@ def evaluate_cross_epic_conflict_graph(
         completeness=completeness,
         plan_dag_edges=plan_dag_edges,
     )
+
+
+def _state_cache_fingerprint(state: Any) -> tuple[Any, ...] | None:
+    if state is None:
+        return None
+    verifs = getattr(state, "verifications", ())
+    return (
+        getattr(state, "candidate_determined", None),
+        getattr(state, "has_direct_impact", None),
+        getattr(state, "has_indirect_impact", None),
+        getattr(state, "integration_fix_required", None),
+        getattr(state, "prior_outcome_lost", None),
+        getattr(state, "prior_outcome_check_unavailable", None),
+        getattr(state, "acceptance_failed", None),
+        getattr(state, "fix_target", None),
+        getattr(state, "fix_target_confirmed", None),
+        getattr(state, "review_rejected_unknown_scope", None),
+        getattr(state, "validation_generation", None),
+        getattr(state, "expected_set_digest", None),
+        getattr(state, "actual_expected_set_digest", None),
+        getattr(state, "comparison_input_digest", None),
+        getattr(state, "evidence_generation", None),
+        getattr(state, "identity_verified", None),
+        getattr(state, "processing_scope_known", None),
+        tuple(getattr(state, "missing_inputs", ())),
+        tuple(
+            (
+                v.requirement_id,
+                v.kind,
+                v.status,
+                v.target_head_sha,
+                v.candidate_id,
+                v.base_sha,
+                v.validation_generation,
+                v.evidence_digest,
+                v.expected_set_digest,
+                v.identity_verified,
+                v.fix_target_confirmed,
+            )
+            for v in verifs
+        ),
+    )
+
+
+class CrossEpicStaleCache:
+    """In-memory C5a classification cache invalidated on key or state change."""
+
+    def __init__(self) -> None:
+        self._entries: dict[str, tuple[tuple[Any, ...] | None, Any]] = {}
+
+    def get(self, key: Any, *, state: Any = None) -> Any | None:
+        entry = self._entries.get(key.digest())
+        if entry is None:
+            return None
+        stored_fp, decision = entry
+        if state is not None and stored_fp != _state_cache_fingerprint(state):
+            return None
+        return decision
+
+    def put(self, key: Any, decision: Any, *, state: Any = None) -> None:
+        self._entries[key.digest()] = (_state_cache_fingerprint(state), decision)
+
+
+def evaluate_cross_epic_stale_classification(
+    state: Any,
+    *,
+    cache: CrossEpicStaleCache | None = None,
+    cache_key: Any | None = None,
+) -> Any:
+    """Run C5a stale classification with optional strict key-and-state caching.
+
+    Never starts workers, re-claims tasks, or mutates worktrees.
+    """
+    if cache is not None and cache_key is not None:
+        cached = cache.get(cache_key, state=state)
+        if cached is not None:
+            return cached
+    decision = classify_cross_epic_staleness(state)
+    if cache is not None and cache_key is not None:
+        cache.put(cache_key, decision, state=state)
+    return decision
