@@ -257,6 +257,16 @@ def _priority_key(facts: EpicCandidateFacts) -> tuple[bool, int, int]:
     return (not facts.is_started, facts.priority, facts.parent_issue_number)
 
 
+def _effective_pair_viability(
+    viability: StandaloneViability, facts: EpicCandidateFacts
+) -> StandaloneViability:
+    if not facts.evidence_complete:
+        return StandaloneViability.UNKNOWN
+    if viability is StandaloneViability.VIABLE and not facts.preconditions_met():
+        return StandaloneViability.NOT_VIABLE
+    return viability
+
+
 def decide_pairwise_viability(
     a_viability: StandaloneViability,
     b_viability: StandaloneViability,
@@ -265,8 +275,8 @@ def decide_pairwise_viability(
     b_facts: EpicCandidateFacts,
 ) -> tuple[ConflictOrderAction, ConflictOrderAction, str]:
     """Apply the C4 standalone-viability decision table to a conflicting pair."""
-    va = StandaloneViability.UNKNOWN if not a_facts.evidence_complete else a_viability
-    vb = StandaloneViability.UNKNOWN if not b_facts.evidence_complete else b_viability
+    va = _effective_pair_viability(a_viability, a_facts)
+    vb = _effective_pair_viability(b_viability, b_facts)
     if va is StandaloneViability.UNKNOWN or vb is StandaloneViability.UNKNOWN:
         return (
             ConflictOrderAction.HOLD_UNKNOWN,
@@ -466,8 +476,24 @@ def _single_parent_plan(
     )
 
 
+def _candidate_generation_mismatch(
+    facts: EpicCandidateFacts, graph: ConflictGraphV1
+) -> str | None:
+    if facts.target_main_sha != graph.comparison_main_sha:
+        return "candidate_main_sha_mismatch"
+    if facts.publication_generation != graph.publication_generation:
+        return "candidate_publication_generation_mismatch"
+    if facts.expected_set_digest != graph.expected_set_digest:
+        return "candidate_expected_set_digest_mismatch"
+    return None
+
+
 def _resolve_independent_group(
-    parent: int, facts: EpicCandidateFacts | None
+    parent: int,
+    facts: EpicCandidateFacts | None,
+    *,
+    graph: ConflictGraphV1,
+    independent_nodes: frozenset[str],
 ) -> ConflictGroupPlan:
     if facts is None or not facts.evidence_complete:
         return _single_parent_plan(
@@ -475,6 +501,24 @@ def _resolve_independent_group(
             kind=ConflictGroupKind.UNKNOWN_SCOPE,
             action=ConflictOrderAction.HOLD_UNKNOWN,
             reason="candidate_evidence_missing_or_incomplete",
+            ordered_parents=(),
+        )
+    mismatch = _candidate_generation_mismatch(facts, graph)
+    if mismatch is not None:
+        return _single_parent_plan(
+            parent,
+            kind=ConflictGroupKind.UNKNOWN_SCOPE,
+            action=ConflictOrderAction.HOLD_UNKNOWN,
+            reason=mismatch,
+            ordered_parents=(),
+        )
+    parent_nodes = [n.node_key for n in graph.nodes if n.parent_issue_number == parent]
+    if parent_nodes and not all(k in independent_nodes for k in parent_nodes):
+        return _single_parent_plan(
+            parent,
+            kind=ConflictGroupKind.UNKNOWN_SCOPE,
+            action=ConflictOrderAction.HOLD_UNKNOWN,
+            reason="node_not_confirmed_independent",
             ordered_parents=(),
         )
     if not facts.preconditions_met():
@@ -590,10 +634,22 @@ def _compute_group_order(
     viable: list[int],
     group_dir: set[tuple[int, int]],
     candidates: Mapping[int, EpicCandidateFacts],
-) -> tuple[int, ...]:
-    if kind is not ConflictGroupKind.MUTUAL_DEPENDENCY:
-        return _order_by_dag_and_priority(members, group_dir, candidates)
+) -> tuple[int, ...] | None:
     viable_set = set(viable)
+    if kind is ConflictGroupKind.DIRECTED_DEPENDENCY:
+        indegree = dict.fromkeys(members, 0)
+        for src, dst in set(group_dir):
+            if src in indegree and dst in indegree and src != dst:
+                indegree[dst] += 1
+        eligible_roots = sorted(
+            (p for p, deg in indegree.items() if deg == 0 and p in viable_set),
+            key=lambda p: _priority_key(candidates[p]),
+        )
+        if not eligible_roots:
+            return None
+        winner = eligible_roots[0]
+        ordered = _order_by_dag_and_priority(members, group_dir, candidates)
+        return (winner, *(p for p in ordered if p != winner))
     head = sorted(viable, key=lambda p: _priority_key(candidates[p]))
     tail = sorted(
         (p for p in members if p not in viable_set),
@@ -648,14 +704,17 @@ def _viable_group_members(
     members: tuple[int, ...],
     unknown_parents: set[int],
     candidates: Mapping[int, EpicCandidateFacts],
+    graph: ConflictGraphV1,
 ) -> list[int] | None:
-    """Return viable precondition-met members, or ``None`` if any member is unknown."""
-    if set(members) & unknown_parents or any(
-        candidates.get(p) is None
-        or candidates[p].effective_viability() is StandaloneViability.UNKNOWN
-        for p in members
-    ):
+    """Return viable precondition-met members, or ``None`` on unknown/stale evidence."""
+    if set(members) & unknown_parents:
         return None
+    for p in members:
+        facts = candidates.get(p)
+        if facts is None or facts.effective_viability() is StandaloneViability.UNKNOWN:
+            return None
+        if _candidate_generation_mismatch(facts, graph) is not None:
+            return None
     return [
         p
         for p in members
@@ -664,23 +723,17 @@ def _viable_group_members(
     ]
 
 
-def _resolve_conflict_group(
+def _hold_or_order_group(
     members: tuple[int, ...],
     *,
-    directed: set[tuple[int, int]],
-    ww_pairs: set[tuple[int, int]],
-    unknown_parents: set[int],
+    kind: ConflictGroupKind,
+    sccs: tuple[tuple[int, ...], ...],
+    group_dir: set[tuple[int, int]],
+    group_ww: tuple[tuple[int, int], ...],
+    ww_unresolved: bool,
+    viable: list[int] | None,
     candidates: Mapping[int, EpicCandidateFacts],
 ) -> ConflictGroupPlan:
-    member_set = set(members)
-    group_dir = {(a, b) for a, b in directed if a in member_set and b in member_set}
-    group_ww = tuple(
-        sorted((a, b) for a, b in ww_pairs if a in member_set and b in member_set)
-    )
-    sccs = tarjan_sccs(members, group_dir)
-    kind = _classify_conflict_group(sccs, group_ww, group_dir)
-    ww_unresolved = _group_ww_unresolved(group_ww, candidates)
-    viable = _viable_group_members(members, unknown_parents, candidates)
     if viable is None:
         return _hold_group_plan(
             members,
@@ -691,7 +744,17 @@ def _resolve_conflict_group(
             ww_unresolved=ww_unresolved,
             reason="unknown_viability_or_incomplete_evidence",
         )
-    if not viable:
+    ordered = (
+        _compute_group_order(kind, members, viable, group_dir, candidates)
+        if viable
+        else None
+    )
+    if ordered is None:
+        reason = (
+            "no_viable_candidate_or_preconditions_unmet"
+            if not viable
+            else "eligible_candidate_blocked_by_predecessor"
+        )
         return _hold_group_plan(
             members,
             action=ConflictOrderAction.HOLD_HUMAN_REVIEW,
@@ -699,9 +762,8 @@ def _resolve_conflict_group(
             sccs=sccs,
             ww_pairs=group_ww,
             ww_unresolved=ww_unresolved,
-            reason="no_viable_candidate_or_preconditions_unmet",
+            reason=reason,
         )
-    ordered = _compute_group_order(kind, members, viable, group_dir, candidates)
     return _build_ordered_group_plan(
         members,
         kind=kind,
@@ -709,6 +771,34 @@ def _resolve_conflict_group(
         ordered=ordered,
         ww_pairs=group_ww,
         ww_unresolved=ww_unresolved,
+    )
+
+
+def _resolve_conflict_group(
+    members: tuple[int, ...],
+    *,
+    directed: set[tuple[int, int]],
+    ww_pairs: set[tuple[int, int]],
+    unknown_parents: set[int],
+    candidates: Mapping[int, EpicCandidateFacts],
+    graph: ConflictGraphV1,
+) -> ConflictGroupPlan:
+    member_set = set(members)
+    group_dir = {(a, b) for a, b in directed if a in member_set and b in member_set}
+    group_ww = tuple(
+        sorted((a, b) for a, b in ww_pairs if a in member_set and b in member_set)
+    )
+    sccs = tarjan_sccs(members, group_dir)
+    kind = _classify_conflict_group(sccs, group_ww, group_dir)
+    return _hold_or_order_group(
+        members,
+        kind=kind,
+        sccs=sccs,
+        group_dir=group_dir,
+        group_ww=group_ww,
+        ww_unresolved=_group_ww_unresolved(group_ww, candidates),
+        viable=_viable_group_members(members, unknown_parents, candidates, graph),
+        candidates=candidates,
     )
 
 
@@ -803,10 +893,11 @@ def plan_cross_epic_integration_order(
         sorted({n.parent_issue_number for n in graph.nodes} | set(candidates.keys()))
     )
     selection_gen = _build_selection_generation(graph, all_parents, candidates)
-    if (
+    is_unbounded = graph.scope_certainty is ScopeCertainty.UNBOUNDED_UNKNOWN or (
         graph.completeness_status is not CompletenessStatus.COMPLETE
-        or graph.scope_certainty is ScopeCertainty.UNBOUNDED_UNKNOWN
-    ):
+        and graph.scope_certainty is not ScopeCertainty.BOUNDED_UNKNOWN
+    )
+    if is_unbounded:
         group = _hold_group_plan(
             all_parents,
             action=ConflictOrderAction.HOLD_UNKNOWN,
@@ -818,8 +909,14 @@ def plan_cross_epic_integration_order(
         )
         return _seal_order_plan(selection_gen, [group] if all_parents else [])
     undirected, directed, ww_pairs, unknown_parents = _extract_parent_relations(graph)
+    indep_nodes = frozenset(graph.independent_node_keys)
     groups = [
-        _resolve_independent_group(members[0], candidates.get(members[0]))
+        _resolve_independent_group(
+            members[0],
+            candidates.get(members[0]),
+            graph=graph,
+            independent_nodes=indep_nodes,
+        )
         if len(members) == 1 and members[0] not in unknown_parents
         else _resolve_conflict_group(
             members,
@@ -827,6 +924,7 @@ def plan_cross_epic_integration_order(
             ww_pairs=ww_pairs,
             unknown_parents=unknown_parents,
             candidates=candidates,
+            graph=graph,
         )
         for members in _connected_parent_groups(all_parents, undirected)
     ]
