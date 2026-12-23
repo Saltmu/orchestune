@@ -931,3 +931,38 @@ class TestCodexReviewFixes:
         by_parent = {d.parent_issue_number: d for d in plan.decisions}
         assert by_parent[100].action is ConflictOrderAction.PROCEED_FIRST
         assert by_parent[200].action is ConflictOrderAction.WAIT_FOR_PREDECESSOR
+
+    def test_ww_conflict_preserves_explicit_contract_ordering(
+        self,
+    ) -> None:
+        from dataclasses import replace
+
+        p100_pub = replace(
+            _make_node(100, 101, reads=(), writes=("shared.py",)),
+            shared_contracts=("api-x",),
+            shared_contract_scope=SharedContractScope.REPOSITORY,
+            contract_writer=True,
+        )
+        p200_sub = replace(
+            _make_node(200, 201, reads=(), writes=("shared.py",)),
+            shared_contracts=("api-x",),
+            shared_contract_scope=SharedContractScope.REPOSITORY,
+            contract_writer=False,
+        )
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[p100_pub, p200_sub],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(100, priority=10),
+                200: _make_facts(200, priority=1),
+            },
+        )
+        assert plan.groups[0].ordered_parents == (100, 200)
+        by_parent = {d.parent_issue_number: d for d in plan.decisions}
+        assert by_parent[100].action is ConflictOrderAction.PROCEED_FIRST
+        assert by_parent[200].action is ConflictOrderAction.WAIT_FOR_PREDECESSOR

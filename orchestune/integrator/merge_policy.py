@@ -402,14 +402,14 @@ def _extract_parent_relations(
         src_p = parent_by_node.get(edge.source_node_key)
         dst_p = parent_by_node.get(edge.target_node_key)
         if edge.edge_kind is ConflictRelationKind.UNKNOWN:
-            if src_p is not None:
-                unknown_parents.add(src_p)
-            if dst_p is not None:
-                unknown_parents.add(dst_p)
+            unknown_parents.update(p for p in (src_p, dst_p) if p is not None)
             continue
-        if src_p is None or dst_p is None or src_p == dst_p:
-            continue
-        if edge.edge_kind is ConflictRelationKind.RR:
+        if (
+            src_p is None
+            or dst_p is None
+            or src_p == dst_p
+            or edge.edge_kind is ConflictRelationKind.RR
+        ):
             continue
         undirected[src_p].add(dst_p)
         undirected[dst_p].add(src_p)
@@ -439,15 +439,26 @@ def _project_impact_propagations(
     relations: _ParentRelations,
 ) -> None:
     """Project cross-parent impact propagation paths (e.g. shared contracts)."""
-    skip_nodes = {
-        (e.target_node_key, e.source_node_key)
-        for e in graph.edges
-        if e.edge_kind in (ConflictRelationKind.WR, ConflictRelationKind.WW)
-    } | {
-        (e.source_node_key, e.target_node_key)
-        for e in graph.edges
-        if e.edge_kind is ConflictRelationKind.WW
+    c_pairs = {
+        (p.node_key, s.node_key)
+        for p in graph.nodes
+        if p.contract_writer and (pk := set(p.scoped_contract_keys()))
+        for s in graph.nodes
+        if not s.contract_writer and pk & set(s.scoped_contract_keys())
     }
+    wr_ww = (ConflictRelationKind.WR, ConflictRelationKind.WW)
+    skip_nodes = (
+        {
+            (e.target_node_key, e.source_node_key)
+            for e in graph.edges
+            if e.edge_kind in wr_ww
+        }
+        | {
+            (e.source_node_key, e.target_node_key)
+            for e in graph.edges
+            if e.edge_kind is ConflictRelationKind.WW
+        }
+    ) - c_pairs
     for entry in graph.impacts:
         dst_p = parent_by_node.get(entry.node_key)
         if entry.impact_kind == "unknown" and dst_p is not None:
@@ -616,36 +627,21 @@ def _resolve_independent_group(
     independent_nodes: frozenset[str],
 ) -> ConflictGroupPlan:
     hold_reason = _independent_hold_reason(parent, facts, graph, independent_nodes)
+    indep, ordered = ConflictGroupKind.INDEPENDENT, tuple[int, ...]()
     if hold_reason is not None or facts is None:
-        return _single_parent_plan(
-            parent,
-            kind=ConflictGroupKind.UNKNOWN_SCOPE,
-            action=ConflictOrderAction.HOLD_UNKNOWN,
-            reason=hold_reason or "candidate_evidence_missing_or_incomplete",
-            ordered_parents=(),
-        )
-    if not facts.preconditions_met():
-        return _single_parent_plan(
-            parent,
-            kind=ConflictGroupKind.INDEPENDENT,
-            action=ConflictOrderAction.HOLD_HUMAN_REVIEW,
-            reason="preconditions_not_met",
-            ordered_parents=(),
-        )
-    if facts.effective_viability() is not StandaloneViability.VIABLE:
-        return _single_parent_plan(
-            parent,
-            kind=ConflictGroupKind.INDEPENDENT,
-            action=ConflictOrderAction.HOLD_HUMAN_REVIEW,
-            reason="standalone_not_viable",
-            ordered_parents=(),
-        )
+        kind, action = ConflictGroupKind.UNKNOWN_SCOPE, ConflictOrderAction.HOLD_UNKNOWN
+        reason = hold_reason or "candidate_evidence_missing_or_incomplete"
+    elif not facts.preconditions_met():
+        kind, action = indep, ConflictOrderAction.HOLD_HUMAN_REVIEW
+        reason = "preconditions_not_met"
+    elif facts.effective_viability() is not StandaloneViability.VIABLE:
+        kind, action = indep, ConflictOrderAction.HOLD_HUMAN_REVIEW
+        reason = "standalone_not_viable"
+    else:
+        kind, action = indep, ConflictOrderAction.CONTINUE_INDEPENDENT
+        reason, ordered = "provably_independent", (parent,)
     return _single_parent_plan(
-        parent,
-        kind=ConflictGroupKind.INDEPENDENT,
-        action=ConflictOrderAction.CONTINUE_INDEPENDENT,
-        reason="provably_independent",
-        ordered_parents=(parent,),
+        parent, kind=kind, action=action, reason=reason, ordered_parents=ordered
     )
 
 
@@ -657,13 +653,12 @@ def _group_ww_unresolved(
 ) -> bool:
     for a, b in group_ww:
         fa, fb = candidates.get(a), candidates.get(b)
-        if fa is None or fb is None:
-            return True
-        if not (fa.preconditions_met() and fb.preconditions_met()):
-            return True
-        if not (
-            fa.effective_viability() is StandaloneViability.VIABLE
-            and fb.effective_viability() is StandaloneViability.VIABLE
+        if (
+            fa is None
+            or fb is None
+            or not (fa.preconditions_met() and fb.preconditions_met())
+            or fa.effective_viability() is not StandaloneViability.VIABLE
+            or fb.effective_viability() is not StandaloneViability.VIABLE
         ):
             return True
         resolved = is_ww_conflict_resolved(
