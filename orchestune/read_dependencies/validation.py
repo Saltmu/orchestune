@@ -491,7 +491,7 @@ def _assemble_priority_hits(
             p5,
         ),
         (
-            bool(impacted and (p6 or p5 or hold)),
+            bool(p6 or p5 or hold),
             CrossEpicStaleClassification.REVALIDATION_REQUIRED,
             p6 + p5 + hold,
         ),

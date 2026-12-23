@@ -271,6 +271,27 @@ def test_p6_p7_p8_indirect_only_never_unaffected_and_ci_never_exempt() -> None:
     assert unaffected.keep_implementation_head is True
     assert unaffected.candidate_ci_exempt is False
 
+    unaffected_pending_ci = classify_cross_epic_staleness(
+        _base_state(
+            has_direct_impact=False,
+            has_indirect_impact=False,
+            verifications=(
+                _passed_item(
+                    VerificationKind.CI, "ci-cand", status=VerificationStatus.PENDING
+                ),
+            ),
+        )
+    )
+    assert (
+        unaffected_pending_ci.primary
+        is CrossEpicStaleClassification.REVALIDATION_REQUIRED
+    )
+    assert (
+        unaffected_pending_ci.task_classification
+        is CrossEpicStaleClassification.UNAFFECTED
+    )
+    assert "verification_pending:ci-cand" in unaffected_pending_ci.reasons
+
 
 def test_version_comparison_and_indirect_only_helper() -> None:
     cmp = compare_observed_and_candidate_versions(
