@@ -258,6 +258,11 @@ def test_p6_p7_p8_indirect_only_never_unaffected_and_ci_never_exempt() -> None:
     assert revalidated.keep_implementation_head is True
     assert revalidated.advance_validation_generation is True
     assert revalidated.next_validation_generation == 3
+    assert (
+        CrossEpicStaleClassification.UNAFFECTED
+        not in revalidated.secondary_classifications
+    )
+    assert "no_direct_or_indirect_impact" not in revalidated.reasons
 
     unaffected = classify_cross_epic_staleness(
         _base_state(has_direct_impact=False, has_indirect_impact=False)
@@ -392,6 +397,12 @@ def test_cache_invalidates_on_every_key_field() -> None:
     )
     assert d1.primary is CrossEpicStaleClassification.REVALIDATION_REQUIRED
     assert d2.primary is CrossEpicStaleClassification.REVALIDATED
+    mismatched_set = replace(passed_state, actual_expected_set_digest="0" * 64)
+    d3 = evaluate_cross_epic_stale_classification(
+        mismatched_set, cache=cache, cache_key=base_key
+    )
+    assert d3.primary is CrossEpicStaleClassification.EVIDENCE_INCOMPLETE
+    assert "expected_set_mismatch" in d3.reasons
 
 
 def test_reader_requirements_attempt_ci_review_and_post_merge_helpers() -> None:

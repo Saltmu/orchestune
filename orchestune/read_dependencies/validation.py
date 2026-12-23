@@ -496,12 +496,12 @@ def _assemble_priority_hits(
             p6 + p5 + hold,
         ),
         (
-            bool(impacted),
+            bool(impacted and not (p1 or p2 or p3 or p4 or p5 or p6 or hold)),
             CrossEpicStaleClassification.REVALIDATED,
             ["impacted_verifications_passed"],
         ),
         (
-            True,
+            bool(not impacted and not (p1 or p2 or p3 or p4 or p5 or p6 or hold)),
             CrossEpicStaleClassification.UNAFFECTED,
             ["no_direct_or_indirect_impact"],
         ),
