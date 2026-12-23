@@ -127,6 +127,7 @@ NON_NEGATIVE_INT_KEYS = frozenset(
 # #820: seconds settings never accept 0, so the Integrator cannot be made unbounded.
 POSITIVE_INT_KEYS = frozenset(
     {
+        "max_active_epics",
         "window_seconds",
         "integration_dependency_timeout_seconds",
         "integration_ci_timeout_seconds",
@@ -491,6 +492,7 @@ def validate_toml_config(config_data: dict[str, Any]) -> dict[str, Any]:
     if "dispatch_profiles" in config_data or "dispatch-profiles" in config_data:
         extract_dispatch_profiles(config_data)
     _reject_unresolved_stale_read_gate(validated)
+    _reject_invalid_multi_epic_config(validated)
     return validated
 
 
@@ -526,6 +528,72 @@ def _reject_unresolved_stale_read_gate(validated: dict[str, Any]) -> None:
     message = stale_read_gate_conflict(
         validated["stale_read_gate"],
         mode,
+        review_enabled=None,
+    )
+    if message is not None:
+        raise config_contracts.ConfigError(message)
+
+
+DEFAULT_MAX_ACTIVE_EPICS: int = 1
+
+
+def validate_max_active_epics_value(
+    value: object, *, key_name: str = "max_active_epics"
+) -> int:
+    """Validate that `max_active_epics` is a strict integer >= 1."""
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise ValueError(
+            f"{key_name} must be an integer >= 1 (got {value!r}); "
+            f"set {key_name} = 1 for serial mode or an integer >= 2 with "
+            "stale_read_gate = 'required'"
+        )
+    return value
+
+
+def validate_multi_epic_config_rules(
+    *,
+    max_active_epics: int,
+    stale_read_gate: str,
+    semantic_review_mode: str | None = None,
+    review_enabled: bool | None = None,
+    key_prefix: str = "max_active_epics",
+) -> str | None:
+    """Return an actionable error message when multi-EPIC safety rules fail, else None."""
+    if max_active_epics <= 1:
+        return None
+    if stale_read_gate != "required":
+        return (
+            f"{key_prefix}={max_active_epics} requires stale_read_gate = 'required' "
+            f"(got {stale_read_gate!r}); set stale-read-gate = 'required' and "
+            "semantic-review-mode = 'required' with Layer-2 semantic review enabled, "
+            f"or set {key_prefix} = 1 for serial mode"
+        )
+    if semantic_review_mode is not None and semantic_review_mode != "required":
+        return (
+            f"{key_prefix}={max_active_epics} requires semantic_review_mode = 'required' "
+            f"(got {semantic_review_mode!r}); set semantic-review-mode = 'required' "
+            f"with stale-read-gate = 'required', or set {key_prefix} = 1 for serial mode"
+        )
+    if review_enabled is False:
+        return (
+            f"{key_prefix}={max_active_epics} requires enabled Layer-2 semantic review "
+            "(ORCHESTUNE_SEMANTIC_REVIEW != '0') because stale_read_gate = 'required'; "
+            f"enable semantic review or set {key_prefix} = 1 for serial mode"
+        )
+    return None
+
+
+def _reject_invalid_multi_epic_config(validated: dict[str, Any]) -> None:
+    max_active = validated.get("max_active_epics")
+    if max_active is None or max_active <= 1:
+        return
+    gate = validated.get("stale_read_gate")
+    if gate is None:
+        return
+    message = validate_multi_epic_config_rules(
+        max_active_epics=max_active,
+        stale_read_gate=gate,
+        semantic_review_mode=validated.get("semantic_review_mode"),
         review_enabled=None,
     )
     if message is not None:

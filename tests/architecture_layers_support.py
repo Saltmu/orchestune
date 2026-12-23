@@ -181,6 +181,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "dispatch.config.model",
             "dispatch.config.loader",
             "dispatch.config.schema",
+            "dispatch.config.multi_epic",
             "dispatch.config.values",
             "dispatch.reporting.report_output",
             "dispatch.reporting.progress_output",

@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from orchestune.config_contracts import ConfigError
+from orchestune.config_schema import validate_multi_epic_config_rules
 from orchestune.dag.models import (
     DAG_TOOL_CONFIG_KEYS,
     compile_extra_ignore_patterns,
@@ -152,7 +153,30 @@ def _collect_candidate_section_errors(data: dict[str, Any]) -> list[str]:
             errors.append(f"Profile error: {exc}")
 
     _collect_dag_section_errors(data, errors)
+    _collect_multi_epic_errors(data, errors)
     return errors
+
+
+def _collect_multi_epic_errors(data: dict[str, Any], errors: list[str]) -> None:
+    raw_max = data.get("max_active_epics", data.get("max-active-epics"))
+    if not isinstance(raw_max, int) or isinstance(raw_max, bool) or raw_max <= 1:
+        return
+    effective_gate = str(
+        data.get("stale_read_gate", data.get("stale-read-gate", "advisory"))
+    )
+    effective_semantic = data.get(
+        "semantic_review_mode", data.get("semantic-review-mode")
+    )
+    msg = validate_multi_epic_config_rules(
+        max_active_epics=raw_max,
+        stale_read_gate=effective_gate,
+        semantic_review_mode=str(effective_semantic)
+        if effective_semantic is not None
+        else None,
+        review_enabled=None,
+    )
+    if msg is not None and msg not in errors:
+        errors.append(msg)
 
 
 def validate_candidate_document(

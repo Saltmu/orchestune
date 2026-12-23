@@ -17,6 +17,7 @@ from typing import Any
 
 # Settings the Dispatcher accepts from configuration and forwards unchanged.
 RUNTIME_TUNING_KEYS: tuple[str, ...] = (
+    "max_active_epics",
     "max_concurrent",
     "max_launches_per_window",
     "window_seconds",
