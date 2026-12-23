@@ -127,6 +127,7 @@ NON_NEGATIVE_INT_KEYS = frozenset(
 # #820: seconds settings never accept 0, so the Integrator cannot be made unbounded.
 POSITIVE_INT_KEYS = frozenset(
     {
+        "max_active_epics",
         "window_seconds",
         "integration_dependency_timeout_seconds",
         "integration_ci_timeout_seconds",
@@ -491,6 +492,7 @@ def validate_toml_config(config_data: dict[str, Any]) -> dict[str, Any]:
     if "dispatch_profiles" in config_data or "dispatch-profiles" in config_data:
         extract_dispatch_profiles(config_data)
     _reject_unresolved_stale_read_gate(validated)
+    _reject_invalid_multi_epic_config(validated)
     return validated
 
 
@@ -526,6 +528,25 @@ def _reject_unresolved_stale_read_gate(validated: dict[str, Any]) -> None:
     message = stale_read_gate_conflict(
         validated["stale_read_gate"],
         mode,
+        review_enabled=None,
+    )
+    if message is not None:
+        raise config_contracts.ConfigError(message)
+
+
+def _reject_invalid_multi_epic_config(validated: dict[str, Any]) -> None:
+    max_active = validated.get("max_active_epics")
+    if max_active is None or max_active <= 1:
+        return
+    gate = validated.get("stale_read_gate")
+    if gate is None:
+        return
+    from orchestune.dispatch.config.multi_epic import validate_multi_epic_config_rules
+
+    message = validate_multi_epic_config_rules(
+        max_active_epics=max_active,
+        stale_read_gate=gate,
+        semantic_review_mode=validated.get("semantic_review_mode"),
         review_enabled=None,
     )
     if message is not None:

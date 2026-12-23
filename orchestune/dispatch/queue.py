@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -12,6 +13,13 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.config.multi_epic import (
+    SUPPORTED_RESERVATION_PROTOCOL_GENERATION,
+    MultiEpicCapabilities,
+    SharedMultiEpicState,
+    check_multi_epic_activation,
+    evaluate_shared_state_access,
+)
 from orchestune.dispatch.loop import (
     CycleExecutionOutcome,
     DispatchLoopExitCode,
@@ -57,6 +65,11 @@ class QueueRuntime:
     ) = None
     loop_runtime: _LoopRuntime | None = None
     list_in_progress_parents: Callable[[Path], Collection[int]] | None = None
+    shared_state: SharedMultiEpicState | None = None
+    capabilities: MultiEpicCapabilities | None = None
+    local_protocol_generation: int = SUPPORTED_RESERVATION_PROTOCOL_GENERATION
+    local_config_generation: int | None = None
+    can_enforce_shared_contract: bool = True
 
 
 @dataclass
@@ -763,6 +776,75 @@ def _emit_queue_lock_contended(
     return int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
 
 
+def _emit_multi_epic_block(
+    output: CliOutput, rt: QueueRuntime, started: float, detail: str
+) -> int:
+    _emit_summary(
+        output,
+        reason=LoopStopReason.LOCK_CONTENDED,
+        exit_code=int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR),
+        completed=(),
+        active=None,
+        cycles=0,
+        elapsed=rt.monotonic() - started,
+        action=detail,
+    )
+    return int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+
+
+def _activation_block_detail(
+    config: DispatcherConfig, rt: QueueRuntime, fallback: str
+) -> str:
+    caps = (
+        rt.capabilities
+        if rt.capabilities is not None
+        else (rt.shared_state.capabilities if rt.shared_state is not None else None)
+    )
+    errors = check_multi_epic_activation(
+        max_active_epics=config.max_active_epics,
+        stale_read_gate=config.stale_read_gate,
+        semantic_review_mode=config.semantic_review_mode,
+        review_enabled=os.environ.get("ORCHESTUNE_SEMANTIC_REVIEW", "1") != "0",
+        capabilities=caps,
+    )
+    return "; ".join(errors) if errors else fallback
+
+
+def _check_multi_epic_guard(
+    config: DispatcherConfig,
+    rt: QueueRuntime,
+    output: CliOutput,
+    started: float,
+) -> int | None:
+    if rt.shared_state is None and config.max_active_epics <= 1:
+        return None
+    decision = evaluate_shared_state_access(
+        shared_state=rt.shared_state,
+        local_max_active_epics=config.max_active_epics,
+        local_max_concurrent=config.max_concurrent,
+        local_max_launches_per_window=config.max_launches_per_window,
+        local_stale_read_gate=config.stale_read_gate,
+        local_protocol_generation=rt.local_protocol_generation,
+        local_config_generation=rt.local_config_generation,
+        can_enforce_shared_contract=rt.can_enforce_shared_contract,
+    )
+    if not decision.allowed:
+        if decision.status == "requires_activation":
+            detail = _activation_block_detail(config, rt, decision.reason)
+        else:
+            detail = (
+                f"{decision.reason} ({decision.remediation})"
+                if decision.remediation
+                else decision.reason
+            )
+        return _emit_multi_epic_block(output, rt, started, detail)
+    if decision.status == "allowed_parallel":
+        detail = _activation_block_detail(config, rt, "")
+        if detail:
+            return _emit_multi_epic_block(output, rt, started, detail)
+    return None
+
+
 def _run_with_queue_lock(
     config: DispatcherConfig,
     *,
@@ -775,6 +857,9 @@ def _run_with_queue_lock(
     rt = runtime or QueueRuntime()
     started = rt.monotonic()
     output = rt.make_output(rt.stderr)
+    guard_err = _check_multi_epic_guard(config, rt, output, started)
+    if guard_err is not None:
+        return guard_err
     queue_lock = (
         _create_queue_lock(config, cwd, rt, mode=mode) if config.apply else None
     )

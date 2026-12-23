@@ -407,6 +407,10 @@ _FIELD_EN: dict[str, tuple[str, str]] = {
         "Stale Read Gate (stale-read-gate)",
         "Stale-read gate mode: advisory (default) / required / off.",
     ),
+    "max-active-epics": (
+        "Max Active EPICs (max-active-epics)",
+        "Maximum concurrently active EPICs (integer >= 1, default: 1). Values >= 2 require stale-read-gate='required' and all multi-EPIC capabilities.",
+    ),
     "max-tokens-per-window": (
         "Max Tokens per Window",
         "Total token budget per window (integer >= 0; unset = unlimited).",

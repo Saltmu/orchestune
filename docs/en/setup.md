@@ -47,6 +47,23 @@ stale-read-gate = "advisory" # advisory / required / off
 
 Before switching an existing parent to `required`, verify snapshots can be rebuilt from prior integration receipts and Outcomes (missing history stays `unknown`). See [Dispatch & Integration §2.5](usage/dispatch-and-integration.md#25-child-review-evidence-gate-and-layer-2-semantic-review-gate) for procedures and `complete --read-evidence` format.
 
+### Multi-EPIC Configuration Contract (`max-active-epics`)
+
+`max-active-epics` limits how many EPICs may be active concurrently (integer `>= 1`, default: `1`). When omitted or set to `1` outside shared multi-EPIC management, the existing serial behavior and `stale-read-gate = "advisory"` default remain unchanged. Exceeding `max-concurrent` is not an error on its own (Worker concurrency is bounded separately).
+
+```toml
+# max-active-epics = 1 # integer >= 1; values >= 2 require safety checks and capabilities
+```
+
+Enabling `max-active-epics >= 2` is fail-closed before any Worker starts (no silent serial fallback and no warning-only bypass) and requires:
+
+- `stale-read-gate = "required"`, `semantic-review-mode = "required"`, and Layer-2 semantic review enabled (`ORCHESTUNE_SEMANTIC_REVIEW != "0"`)
+- Verified C6a (`SUPPORTED`), C6b, C7, and C8b capabilities (parallel execution remains disabled until C8b lands)
+- Excluded legacy/serial client paths (§4.6) and reconciled existing leases/pending reflections
+- Matching shared control state (mode, reservation protocol generation, config generation, limits, and `stale_read_gate`); terminal-local relaxation, old protocols, and generation mismatches are rejected
+
+Reverting to serial stops new allocations first and only advances the shared generation once unconfirmed reservations, pending/unknown reflections, unconfirmed evidence, unresolved conflicts, and ownership records are preserved and reconciled.
+
 ---
 
 ## 1. Installation
