@@ -806,3 +806,96 @@ class TestCodexReviewFixes:
         assert decisions[30] is ConflictOrderAction.CONTINUE_INDEPENDENT
         assert plan.independent_parents == (30,)
         assert plan.held_parents == (10,)
+
+    def test_mixed_scc_and_downstream_selects_from_source_scc(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[
+                _make_node(100, 1, reads=("b.py",), writes=("a.py",)),
+                _make_node(200, 2, reads=("a.py",), writes=("b.py",)),
+                _make_node(300, 3, reads=("b.py",), writes=("c.py",)),
+            ],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(100, priority=1),
+                200: _make_facts(200, priority=2),
+                300: _make_facts(300, priority=0),
+            },
+        )
+        decisions = {d.parent_issue_number: d.action for d in plan.decisions}
+        assert decisions[100] is ConflictOrderAction.PROCEED_FIRST
+        assert decisions[200] is ConflictOrderAction.WAIT_FOR_PREDECESSOR
+        assert decisions[300] is ConflictOrderAction.WAIT_FOR_PREDECESSOR
+        assert plan.groups[0].ordered_parents == (100, 200, 300)
+
+    def test_mixed_scc_and_downstream_holds_when_source_scc_ineligible(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[
+                _make_node(100, 1, reads=("b.py",), writes=("a.py",)),
+                _make_node(200, 2, reads=("a.py",), writes=("b.py",)),
+                _make_node(300, 3, reads=("b.py",), writes=("c.py",)),
+            ],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(100, viability=StandaloneViability.NOT_VIABLE),
+                200: _make_facts(200, viability=StandaloneViability.NOT_VIABLE),
+                300: _make_facts(300, priority=0),
+            },
+        )
+        assert all(
+            d.action is ConflictOrderAction.HOLD_HUMAN_REVIEW for d in plan.decisions
+        )
+        assert plan.groups[0].reason == "eligible_candidate_blocked_by_predecessor"
+
+    def test_mixed_scc_selects_eligible_member_inside_source_scc(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[
+                _make_node(100, 1, reads=("b.py",), writes=("a.py",)),
+                _make_node(200, 2, reads=("a.py",), writes=("b.py",)),
+                _make_node(300, 3, reads=("b.py",), writes=("c.py",)),
+            ],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(
+                    100, viability=StandaloneViability.NOT_VIABLE, priority=0
+                ),
+                200: _make_facts(200, priority=2),
+                300: _make_facts(300, priority=0),
+            },
+        )
+        decisions = {d.parent_issue_number: d.action for d in plan.decisions}
+        assert decisions[200] is ConflictOrderAction.PROCEED_FIRST
+        assert decisions[100] is ConflictOrderAction.WAIT_FOR_PREDECESSOR
+        assert decisions[300] is ConflictOrderAction.WAIT_FOR_PREDECESSOR
+        assert plan.groups[0].ordered_parents == (200, 100, 300)
+
+    def test_candidate_without_graph_nodes_is_held_unknown(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[_make_node(100, 1, reads=("a.py",), writes=("b.py",))],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={100: _make_facts(100), 200: _make_facts(200)},
+        )
+        decisions = {d.parent_issue_number: d.action for d in plan.decisions}
+        assert decisions[100] is ConflictOrderAction.CONTINUE_INDEPENDENT
+        assert decisions[200] is ConflictOrderAction.HOLD_UNKNOWN
+        assert plan.independent_parents == (100,)
+        assert plan.held_parents == (200,)

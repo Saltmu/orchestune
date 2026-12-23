@@ -488,6 +488,25 @@ def _candidate_generation_mismatch(
     return None
 
 
+def _independent_hold_reason(
+    parent: int,
+    facts: EpicCandidateFacts | None,
+    graph: ConflictGraphV1,
+    independent_nodes: frozenset[str],
+) -> str | None:
+    if facts is None or not facts.evidence_complete:
+        return "candidate_evidence_missing_or_incomplete"
+    mismatch = _candidate_generation_mismatch(facts, graph)
+    if mismatch is not None:
+        return mismatch
+    parent_nodes = [n.node_key for n in graph.nodes if n.parent_issue_number == parent]
+    if not parent_nodes:
+        return "node_missing_from_graph"
+    if not all(k in independent_nodes for k in parent_nodes):
+        return "node_not_confirmed_independent"
+    return None
+
+
 def _resolve_independent_group(
     parent: int,
     facts: EpicCandidateFacts | None,
@@ -495,30 +514,13 @@ def _resolve_independent_group(
     graph: ConflictGraphV1,
     independent_nodes: frozenset[str],
 ) -> ConflictGroupPlan:
-    if facts is None or not facts.evidence_complete:
+    hold_reason = _independent_hold_reason(parent, facts, graph, independent_nodes)
+    if hold_reason is not None or facts is None:
         return _single_parent_plan(
             parent,
             kind=ConflictGroupKind.UNKNOWN_SCOPE,
             action=ConflictOrderAction.HOLD_UNKNOWN,
-            reason="candidate_evidence_missing_or_incomplete",
-            ordered_parents=(),
-        )
-    mismatch = _candidate_generation_mismatch(facts, graph)
-    if mismatch is not None:
-        return _single_parent_plan(
-            parent,
-            kind=ConflictGroupKind.UNKNOWN_SCOPE,
-            action=ConflictOrderAction.HOLD_UNKNOWN,
-            reason=mismatch,
-            ordered_parents=(),
-        )
-    parent_nodes = [n.node_key for n in graph.nodes if n.parent_issue_number == parent]
-    if parent_nodes and not all(k in independent_nodes for k in parent_nodes):
-        return _single_parent_plan(
-            parent,
-            kind=ConflictGroupKind.UNKNOWN_SCOPE,
-            action=ConflictOrderAction.HOLD_UNKNOWN,
-            reason="node_not_confirmed_independent",
+            reason=hold_reason or "candidate_evidence_missing_or_incomplete",
             ordered_parents=(),
         )
     if not facts.preconditions_met():
@@ -599,63 +601,74 @@ def _classify_conflict_group(
     return ConflictGroupKind.UNKNOWN_SCOPE
 
 
-def _order_by_dag_and_priority(
-    members: tuple[int, ...],
+def _condense_scc_dag(
+    sccs: tuple[tuple[int, ...], ...],
     group_dir: set[tuple[int, int]],
-    candidates: Mapping[int, EpicCandidateFacts],
-) -> tuple[int, ...]:
-    indegree = dict.fromkeys(members, 0)
-    adj: dict[int, list[int]] = defaultdict(list)
+) -> tuple[dict[int, int], dict[int, set[int]]]:
+    """Condense SCCs into a DAG keyed by SCC index."""
+    scc_of = {p: idx for idx, comp in enumerate(sccs) for p in comp}
+    indegree = dict.fromkeys(range(len(sccs)), 0)
+    adj: dict[int, set[int]] = defaultdict(set)
     for src, dst in sorted(group_dir):
-        if src in indegree and dst in indegree and src != dst:
-            adj[src].append(dst)
-            indegree[dst] += 1
-    ready = sorted(
-        (p for p, deg in indegree.items() if deg == 0),
-        key=lambda p: _priority_key(candidates[p]),
+        src_scc = scc_of.get(src)
+        dst_scc = scc_of.get(dst)
+        if src_scc is None or dst_scc is None or src_scc == dst_scc:
+            continue
+        if dst_scc not in adj[src_scc]:
+            adj[src_scc].add(dst_scc)
+            indegree[dst_scc] += 1
+    return indegree, adj
+
+
+def _order_scc_members(
+    comp: tuple[int, ...],
+    viable_set: set[int],
+    candidates: Mapping[int, EpicCandidateFacts],
+) -> list[int]:
+    return sorted(
+        comp,
+        key=lambda p: (p not in viable_set, _priority_key(candidates[p])),
     )
-    order: list[int] = []
-    while ready:
-        cur = ready.pop(0)
-        order.append(cur)
-        for nxt in adj.get(cur, ()):
-            indegree[nxt] -= 1
-            if indegree[nxt] == 0:
-                ready.append(nxt)
-                ready.sort(key=lambda p: _priority_key(candidates[p]))
-    if len(order) != len(members):
-        return tuple(sorted(members, key=lambda p: _priority_key(candidates[p])))
-    return tuple(order)
 
 
 def _compute_group_order(
-    kind: ConflictGroupKind,
-    members: tuple[int, ...],
+    sccs: tuple[tuple[int, ...], ...],
     viable: list[int],
     group_dir: set[tuple[int, int]],
     candidates: Mapping[int, EpicCandidateFacts],
 ) -> tuple[int, ...] | None:
+    """Order members respecting the SCC condensation DAG; pick winner from a source SCC."""
     viable_set = set(viable)
-    if kind is ConflictGroupKind.DIRECTED_DEPENDENCY:
-        indegree = dict.fromkeys(members, 0)
-        for src, dst in set(group_dir):
-            if src in indegree and dst in indegree and src != dst:
-                indegree[dst] += 1
-        eligible_roots = sorted(
-            (p for p, deg in indegree.items() if deg == 0 and p in viable_set),
-            key=lambda p: _priority_key(candidates[p]),
-        )
-        if not eligible_roots:
-            return None
-        winner = eligible_roots[0]
-        ordered = _order_by_dag_and_priority(members, group_dir, candidates)
-        return (winner, *(p for p in ordered if p != winner))
-    head = sorted(viable, key=lambda p: _priority_key(candidates[p]))
-    tail = sorted(
-        (p for p in members if p not in viable_set),
-        key=lambda p: _priority_key(candidates[p]),
+    indegree, adj = _condense_scc_dag(sccs, group_dir)
+    eligible_source = [
+        p
+        for idx, deg in indegree.items()
+        if deg == 0
+        for p in sccs[idx]
+        if p in viable_set
+    ]
+    if not eligible_source:
+        return None
+    winner = min(eligible_source, key=lambda p: _priority_key(candidates[p]))
+    ready = sorted(
+        (idx for idx, deg in indegree.items() if deg == 0),
+        key=lambda idx: (
+            winner not in sccs[idx],
+            min(_priority_key(candidates[p]) for p in sccs[idx]),
+        ),
     )
-    return tuple(head + tail)
+    order: list[int] = []
+    while ready:
+        cur = ready.pop(0)
+        order.extend(_order_scc_members(sccs[cur], viable_set, candidates))
+        for nxt in sorted(adj.get(cur, ())):
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                ready.append(nxt)
+                ready.sort(
+                    key=lambda idx: min(_priority_key(candidates[p]) for p in sccs[idx])
+                )
+    return (winner, *(p for p in order if p != winner))
 
 
 def _build_ordered_group_plan(
@@ -707,7 +720,8 @@ def _viable_group_members(
     graph: ConflictGraphV1,
 ) -> list[int] | None:
     """Return viable precondition-met members, or ``None`` on unknown/stale evidence."""
-    if set(members) & unknown_parents:
+    covered_parents = {n.parent_issue_number for n in graph.nodes}
+    if set(members) & unknown_parents or any(p not in covered_parents for p in members):
         return None
     for p in members:
         facts = candidates.get(p)
@@ -745,9 +759,7 @@ def _hold_or_order_group(
             reason="unknown_viability_or_incomplete_evidence",
         )
     ordered = (
-        _compute_group_order(kind, members, viable, group_dir, candidates)
-        if viable
-        else None
+        _compute_group_order(sccs, viable, group_dir, candidates) if viable else None
     )
     if ordered is None:
         reason = (
