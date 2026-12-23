@@ -579,12 +579,26 @@ def _independent_hold_reason(
         bad = e.edge_kind is ConflictRelationKind.UNKNOWN or sp is None or sp != dp
         (cross_e if bad else same_e).update((e.source_node_key, e.target_node_key))
     impacts = {e.node_key: e for e in graph.impacts}
+    same_p, cross_p = set[str](), set[str]()
+    for entry in graph.impacts:
+        refs = (
+            entry.node_key,
+            *entry.origin_node_keys,
+            *(k for p in entry.propagation_paths for k in p),
+        )
+        if len(refs) == 1 and entry.impact_kind != "unknown":
+            continue
+        if entry.impact_kind == "unknown" or any(p_by_n.get(r) != parent for r in refs):
+            cross_p.update(r for r in refs if p_by_n.get(r) == parent)
+        else:
+            same_p.update(refs)
     unknown_scopes = frozenset(graph.unknown_scopes)
+    same_all = frozenset(same_e | same_p)
     for key in parent_nodes:
-        if f"node:{key}" in unknown_scopes or key in cross_e:
+        if f"node:{key}" in unknown_scopes or key in cross_e or key in cross_p:
             return "node_not_confirmed_independent"
         if key not in independent_nodes and not _same_parent_impact_ok(
-            key, parent, p_by_n, impacts, frozenset(same_e)
+            key, parent, p_by_n, impacts, same_all
         ):
             return "node_not_confirmed_independent"
     if facts.effective_viability() is StandaloneViability.UNKNOWN:

@@ -762,3 +762,66 @@ class TestCodexReviewFixes:
         by_parent = {d.parent_issue_number: d for d in plan.decisions}
         assert by_parent[100].action is ConflictOrderAction.HOLD_UNKNOWN
         assert by_parent[200].action is ConflictOrderAction.HOLD_UNKNOWN
+
+    def test_same_parent_contract_propagation_without_resource_edges_is_independent(
+        self,
+    ) -> None:
+        from dataclasses import replace
+
+        producer = replace(
+            _make_node(100, 101, reads=(), writes=("contract.py",)),
+            shared_contracts=("api-v1",),
+            shared_contract_scope=SharedContractScope.REPOSITORY,
+            contract_writer=True,
+        )
+        consumer = replace(
+            _make_node(100, 102, reads=(), writes=("consumer.py",)),
+            shared_contracts=("api-v1",),
+            shared_contract_scope=SharedContractScope.REPOSITORY,
+            contract_writer=False,
+        )
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[producer, consumer],
+            completeness=_complete_check(),
+        )
+        assert graph.edges == ()
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={100: _make_facts(100)},
+        )
+        by_parent = {d.parent_issue_number: d for d in plan.decisions}
+        assert by_parent[100].action is ConflictOrderAction.CONTINUE_INDEPENDENT
+        assert 100 in plan.independent_parents
+
+    def test_cross_parent_contract_propagation_without_resource_edges_is_not_independent(
+        self,
+    ) -> None:
+        from dataclasses import replace
+
+        producer = replace(
+            _make_node(100, 101, reads=(), writes=("contract.py",)),
+            shared_contracts=("api-v1",),
+            shared_contract_scope=SharedContractScope.REPOSITORY,
+            contract_writer=True,
+        )
+        consumer = replace(
+            _make_node(200, 201, reads=(), writes=("consumer.py",)),
+            shared_contracts=("api-v1",),
+            shared_contract_scope=SharedContractScope.REPOSITORY,
+            contract_writer=False,
+        )
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[producer, consumer],
+            completeness=_complete_check(),
+        )
+        assert graph.edges == ()
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={100: _make_facts(100), 200: _make_facts(200)},
+        )
+        assert 100 not in plan.independent_parents
+        assert 200 not in plan.independent_parents
