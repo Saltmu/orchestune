@@ -617,3 +617,60 @@ class TestCodexReviewFixes:
         )
         assert plan.groups[0].ww_unresolved is expect_unresolved
         assert all(d.ww_unresolved is expect_unresolved for d in plan.decisions)
+
+    def test_same_parent_wr_conflict_is_independent_at_parent_scope(self) -> None:
+        writer = _make_node(100, 101, reads=(), writes=("shared.py",))
+        reader = _make_node(100, 102, reads=("shared.py",), writes=())
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[writer, reader],
+            completeness=_complete_check(),
+        )
+        assert writer.node_key not in graph.independent_node_keys
+        assert reader.node_key not in graph.independent_node_keys
+
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={100: _make_facts(100)},
+        )
+        assert plan.independent_parents == (100,)
+        assert plan.held_parents == ()
+        assert plan.decisions[0].action is ConflictOrderAction.CONTINUE_INDEPENDENT
+        assert plan.decisions[0].reason == "provably_independent"
+
+    def test_same_parent_ww_conflict_is_independent_at_parent_scope(self) -> None:
+        writer_a = _make_node(100, 101, reads=(), writes=("shared.py",))
+        writer_b = _make_node(100, 102, reads=(), writes=("shared.py",))
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[writer_a, writer_b],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={100: _make_facts(100)},
+        )
+        assert plan.independent_parents == (100,)
+        assert plan.held_parents == ()
+        assert plan.decisions[0].action is ConflictOrderAction.CONTINUE_INDEPENDENT
+
+    def test_cross_parent_conflict_with_internal_wr_is_not_independent(self) -> None:
+        p1_w = _make_node(100, 101, reads=(), writes=("shared.py",))
+        p1_r = _make_node(100, 102, reads=("shared.py",), writes=())
+        p2_r = _make_node(200, 201, reads=("shared.py",), writes=())
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[p1_w, p1_r, p2_r],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={100: _make_facts(100), 200: _make_facts(200)},
+        )
+        assert plan.independent_parents == ()
+        by_parent = {d.parent_issue_number: d for d in plan.decisions}
+        assert by_parent[100].action is ConflictOrderAction.PROCEED_FIRST
+        assert by_parent[200].action is ConflictOrderAction.WAIT_FOR_PREDECESSOR

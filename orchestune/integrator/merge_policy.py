@@ -15,6 +15,7 @@ from orchestune.read_dependencies.detection import (
     ConflictGraphV1,
     ConflictRelationKind,
     ScopeCertainty,
+    TaskImpactEntry,
 )
 
 #: pushが拒否されたことを示すgitの標準的な文言。認証エラーやネットワーク障害等の
@@ -490,6 +491,58 @@ def _candidate_generation_mismatch(
     return None
 
 
+def _classify_edge_nodes(
+    graph: ConflictGraphV1,
+    parent_by_node: Mapping[str, int],
+) -> tuple[frozenset[str], frozenset[str]]:
+    same_parent: set[str] = set()
+    cross_parent: set[str] = set()
+    for edge in graph.edges:
+        if edge.edge_kind is ConflictRelationKind.RR:
+            continue
+        src_p = parent_by_node.get(edge.source_node_key)
+        dst_p = parent_by_node.get(edge.target_node_key)
+        if (
+            edge.edge_kind is ConflictRelationKind.UNKNOWN
+            or src_p is None
+            or dst_p is None
+            or src_p != dst_p
+        ):
+            cross_parent.add(edge.source_node_key)
+            cross_parent.add(edge.target_node_key)
+        else:
+            same_parent.add(edge.source_node_key)
+            same_parent.add(edge.target_node_key)
+    return frozenset(same_parent), frozenset(cross_parent)
+
+
+def _node_has_only_same_parent_impact(
+    node_key: str,
+    parent: int,
+    *,
+    parent_by_node: Mapping[str, int],
+    impact_by_node: Mapping[str, TaskImpactEntry],
+    same_parent_edge_nodes: frozenset[str],
+    cross_parent_edge_nodes: frozenset[str],
+) -> bool:
+    if node_key in cross_parent_edge_nodes:
+        return False
+    entry = impact_by_node.get(node_key)
+    if entry is None or entry.impact_kind == "unknown":
+        return False
+    if any(parent_by_node.get(orig) != parent for orig in entry.origin_node_keys):
+        return False
+    if any(
+        parent_by_node.get(pk) != parent
+        for path in entry.propagation_paths
+        for pk in path
+    ):
+        return False
+    if entry.impact_kind == "direct":
+        return node_key in same_parent_edge_nodes
+    return bool(entry.origin_node_keys)
+
+
 def _independent_hold_reason(
     parent: int,
     facts: EpicCandidateFacts | None,
@@ -504,8 +557,24 @@ def _independent_hold_reason(
     parent_nodes = [n.node_key for n in graph.nodes if n.parent_issue_number == parent]
     if not parent_nodes:
         return "node_missing_from_graph"
-    if not all(k in independent_nodes for k in parent_nodes):
-        return "node_not_confirmed_independent"
+    parent_by_node = {n.node_key: n.parent_issue_number for n in graph.nodes}
+    impact_by_node = {e.node_key: e for e in graph.impacts}
+    same_parent_nodes, cross_parent_nodes = _classify_edge_nodes(graph, parent_by_node)
+    unknown_scopes = frozenset(graph.unknown_scopes)
+    for key in parent_nodes:
+        if f"node:{key}" in unknown_scopes or key in cross_parent_nodes:
+            return "node_not_confirmed_independent"
+        if key in independent_nodes:
+            continue
+        if not _node_has_only_same_parent_impact(
+            key,
+            parent,
+            parent_by_node=parent_by_node,
+            impact_by_node=impact_by_node,
+            same_parent_edge_nodes=same_parent_nodes,
+            cross_parent_edge_nodes=cross_parent_nodes,
+        ):
+            return "node_not_confirmed_independent"
     if facts.effective_viability() is StandaloneViability.UNKNOWN:
         return "standalone_viability_unknown"
     return None
