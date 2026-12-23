@@ -476,45 +476,37 @@ def _assemble_priority_hits(
     p6: list[str],
     hold: list[str],
 ) -> list[tuple[CrossEpicStaleClassification, list[str]]]:
-    rows: tuple[tuple[bool, CrossEpicStaleClassification, list[str]], ...] = (
+    has_issue = bool(p1 or p2 or p3 or p4 or p5 or p6 or hold)
+    reimpl = bool(state.candidate_determined and p5 and state.fix_target_confirmed)
+    rows = (
         (bool(p1), CrossEpicStaleClassification.EVIDENCE_INCOMPLETE, p1),
         (bool(p2), CrossEpicStaleClassification.INTEGRATION_FIX_REQUIRED, p2),
-        (
-            bool(p3),
-            CrossEpicStaleClassification.EVIDENCE_INCOMPLETE,
-            p3,
-        ),
+        (bool(p3), CrossEpicStaleClassification.EVIDENCE_INCOMPLETE, p3),
         (bool(p4), CrossEpicStaleClassification.INTEGRATION_FIX_REQUIRED, p4),
-        (
-            bool(state.candidate_determined and p5 and state.fix_target_confirmed),
-            CrossEpicStaleClassification.REIMPLEMENTATION_REQUIRED,
-            p5,
-        ),
+        (reimpl, CrossEpicStaleClassification.REIMPLEMENTATION_REQUIRED, p5),
         (
             bool(p6 or p5 or hold),
             CrossEpicStaleClassification.REVALIDATION_REQUIRED,
             p6 + p5 + hold,
         ),
         (
-            bool(impacted and not (p1 or p2 or p3 or p4 or p5 or p6 or hold)),
+            impacted and not has_issue,
             CrossEpicStaleClassification.REVALIDATED,
             ["impacted_verifications_passed"],
         ),
         (
-            bool(not impacted and not (p1 or p2 or p3 or p4 or p5 or p6 or hold)),
+            not impacted and not has_issue,
             CrossEpicStaleClassification.UNAFFECTED,
             ["no_direct_or_indirect_impact"],
         ),
     )
     matched = [(cls_val, rsn) for cond, cls_val, rsn in rows if cond]
-    if not matched:
-        return [
-            (
-                CrossEpicStaleClassification.EVIDENCE_INCOMPLETE,
-                ["classification_unresolved"],
-            )
-        ]
-    return matched
+    return matched or [
+        (
+            CrossEpicStaleClassification.EVIDENCE_INCOMPLETE,
+            ["classification_unresolved"],
+        )
+    ]
 
 
 def _collect_all_hits(
