@@ -979,11 +979,7 @@ def invalidate_order_plan(
             decisions=tuple(
                 replace(
                     d,
-                    action=(
-                        d.action
-                        if d.action is ConflictOrderAction.CONTINUE_INDEPENDENT
-                        else ConflictOrderAction.INVALIDATED_RE_EVALUATE
-                    ),
+                    action=ConflictOrderAction.INVALIDATED_RE_EVALUATE,
                     reason=f"invalidated:{reason}",
                     predecessor_parent_issue_numbers=(),
                 )

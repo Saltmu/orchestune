@@ -899,3 +899,107 @@ class TestCodexReviewFixes:
         assert decisions[200] is ConflictOrderAction.HOLD_UNKNOWN
         assert plan.independent_parents == (100,)
         assert plan.held_parents == (200,)
+
+    def test_evaluate_invalidates_independent_decision_on_main_sha_drift(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[_make_node(300, 3, reads=("c.py",), writes=("d.py",))],
+            completeness=_complete_check(),
+        )
+        plan = evaluate_cross_epic_integration_order(
+            graph=graph,
+            candidates={300: _make_facts(300)},
+            current_main_sha="f" * 40,
+            current_publication_generation=1,
+            current_expected_set_digest=EXPECTED_DIGEST,
+        )
+        assert plan.plan_invalidated is True
+        assert plan.independent_parents == ()
+        assert all(
+            d.action is ConflictOrderAction.INVALIDATED_RE_EVALUATE
+            for d in plan.decisions
+        )
+
+    def test_evaluate_invalidates_independent_decision_on_publication_drift(
+        self,
+    ) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[_make_node(300, 3, reads=("c.py",), writes=("d.py",))],
+            completeness=_complete_check(),
+        )
+        plan = evaluate_cross_epic_integration_order(
+            graph=graph,
+            candidates={300: _make_facts(300)},
+            current_main_sha=MAIN_SHA,
+            current_publication_generation=2,
+            current_expected_set_digest=EXPECTED_DIGEST,
+        )
+        assert plan.plan_invalidated is True
+        assert plan.independent_parents == ()
+        assert all(
+            d.action is ConflictOrderAction.INVALIDATED_RE_EVALUATE
+            for d in plan.decisions
+        )
+
+    def test_invalidate_order_plan_on_parent_head_drift_invalidates_independent(
+        self,
+    ) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[_make_node(300, 3, reads=("c.py",), writes=("d.py",))],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={300: _make_facts(300)},
+        )
+        assert plan.independent_parents == (300,)
+        stale, reason = is_order_plan_stale(
+            plan,
+            current_main_sha=MAIN_SHA,
+            current_publication_generation=1,
+            current_expected_set_digest=EXPECTED_DIGEST,
+            current_graph_digest=graph.graph_digest,
+            current_parent_head_shas={300: "e" * 40},
+        )
+        assert stale is True
+        invalidated = invalidate_order_plan(plan, reason=reason or "changed")
+        assert invalidated.plan_invalidated is True
+        assert invalidated.independent_parents == ()
+        assert all(
+            d.action is ConflictOrderAction.INVALIDATED_RE_EVALUATE
+            for d in invalidated.decisions
+        )
+
+    def test_invalidate_order_plan_clears_all_old_actions_in_mixed_plan(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[
+                _make_node(100, 1, reads=(), writes=("shared.py",)),
+                _make_node(200, 2, reads=(), writes=("shared.py",)),
+                _make_node(300, 3, reads=("c.py",), writes=("d.py",)),
+            ],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(100, priority=1),
+                200: _make_facts(200, priority=2),
+                300: _make_facts(300, priority=1),
+            },
+        )
+        invalidated = invalidate_order_plan(plan, reason="main_sha_changed")
+        assert invalidated.plan_invalidated is True
+        assert invalidated.independent_parents == ()
+        assert all(g.ordered_parents == () for g in invalidated.groups)
+        assert all(
+            d.action is ConflictOrderAction.INVALIDATED_RE_EVALUATE
+            and d.predecessor_parent_issue_numbers == ()
+            for d in invalidated.decisions
+        )
