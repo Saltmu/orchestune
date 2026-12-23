@@ -504,6 +504,8 @@ def _independent_hold_reason(
         return "node_missing_from_graph"
     if not all(k in independent_nodes for k in parent_nodes):
         return "node_not_confirmed_independent"
+    if facts.effective_viability() is StandaloneViability.UNKNOWN:
+        return "standalone_viability_unknown"
     return None
 
 
@@ -529,6 +531,14 @@ def _resolve_independent_group(
             kind=ConflictGroupKind.INDEPENDENT,
             action=ConflictOrderAction.HOLD_HUMAN_REVIEW,
             reason="preconditions_not_met",
+            ordered_parents=(),
+        )
+    if facts.effective_viability() is not StandaloneViability.VIABLE:
+        return _single_parent_plan(
+            parent,
+            kind=ConflictGroupKind.INDEPENDENT,
+            action=ConflictOrderAction.HOLD_HUMAN_REVIEW,
+            reason="standalone_not_viable",
             ordered_parents=(),
         )
     return _single_parent_plan(

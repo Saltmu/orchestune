@@ -1003,3 +1003,35 @@ class TestCodexReviewFixes:
             and d.predecessor_parent_issue_numbers == ()
             for d in invalidated.decisions
         )
+
+    def test_independent_parent_not_viable_is_held_human_review(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[_make_node(300, 3, reads=("c.py",), writes=("d.py",))],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                300: _make_facts(300, viability=StandaloneViability.NOT_VIABLE)
+            },
+        )
+        assert plan.independent_parents == ()
+        assert plan.held_parents == (300,)
+        assert plan.decisions[0].action is ConflictOrderAction.HOLD_HUMAN_REVIEW
+
+    def test_independent_parent_unknown_viability_is_held_unknown(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[_make_node(300, 3, reads=("c.py",), writes=("d.py",))],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={300: _make_facts(300, viability=StandaloneViability.UNKNOWN)},
+        )
+        assert plan.independent_parents == ()
+        assert plan.held_parents == (300,)
+        assert plan.decisions[0].action is ConflictOrderAction.HOLD_UNKNOWN
