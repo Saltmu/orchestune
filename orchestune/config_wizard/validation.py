@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from orchestune.config_contracts import ConfigError
+from orchestune.config_schema import validate_multi_epic_config_rules
 from orchestune.dag.models import (
     DAG_TOOL_CONFIG_KEYS,
     compile_extra_ignore_patterns,
@@ -160,8 +161,6 @@ def _collect_multi_epic_errors(data: dict[str, Any], errors: list[str]) -> None:
     raw_max = data.get("max_active_epics", data.get("max-active-epics"))
     if not isinstance(raw_max, int) or isinstance(raw_max, bool) or raw_max <= 1:
         return
-    from orchestune.dispatch.config.multi_epic import validate_multi_epic_config_rules
-
     effective_gate = str(
         data.get("stale_read_gate", data.get("stale-read-gate", "advisory"))
     )
