@@ -486,3 +486,37 @@ __all__ = [
     "select_attempt_children",
     "trusted_state_authors",
 ]
+
+
+@dataclass(frozen=True)
+class CrossEpicValidationMetadata:
+    """Optional C5a validation generation and classification attached to an attempt."""
+
+    validation_generation: int
+    stale_classification: str
+    classification_reasons: tuple[str, ...]
+    expected_set_digest: str
+    comparison_input_digest: str
+    candidate_id: str
+
+
+def check_validation_generation_compat(
+    stored: CrossEpicValidationMetadata | None,
+    *,
+    expected_generation: int,
+    expected_candidate_id: str,
+    expected_set_digest: str,
+    comparison_input_digest: str,
+) -> tuple[bool, str | None]:
+    """Fail closed if a restored attempt's validation generation/digest drifts."""
+    if stored is None:
+        return False, "validation_metadata_missing"
+    if stored.validation_generation != expected_generation:
+        return False, "validation_generation_mismatch"
+    if stored.candidate_id != expected_candidate_id:
+        return False, "candidate_id_mismatch"
+    if stored.expected_set_digest != expected_set_digest:
+        return False, "expected_set_digest_mismatch"
+    if stored.comparison_input_digest != comparison_input_digest:
+        return False, "comparison_input_digest_mismatch"
+    return True, None

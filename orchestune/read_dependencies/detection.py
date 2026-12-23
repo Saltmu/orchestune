@@ -9,7 +9,7 @@ unchanged. Review validation remains separate from detecting intersections.
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -1055,3 +1055,45 @@ def recompute_affected_subgraph(
         completeness=completeness,
         plan_dag_edges=plan_dag_edges,
     )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class VersionComparisonResult:
+    """Comparison between observed read versions and candidate resource versions."""
+
+    changed_paths: tuple[str, ...]
+    added_for_absent_premise: tuple[str, ...]
+    unchanged_paths: tuple[str, ...]
+
+    @property
+    def has_change(self) -> bool:
+        return bool(self.changed_paths or self.added_for_absent_premise)
+
+
+def compare_observed_and_candidate_versions(
+    observed: Mapping[str, str | None],
+    candidate: Mapping[str, str | None],
+) -> VersionComparisonResult:
+    """Compare observed vs candidate versions; None denotes verified absence."""
+    changed: list[str] = []
+    added_absent: list[str] = []
+    unchanged: list[str] = []
+    for path in sorted(set(observed) | set(candidate)):
+        obs_ver = observed.get(path)
+        cand_ver = candidate.get(path)
+        if obs_ver is None and cand_ver is not None:
+            added_absent.append(path)
+        elif obs_ver != cand_ver:
+            changed.append(path)
+        else:
+            unchanged.append(path)
+    return VersionComparisonResult(
+        changed_paths=tuple(changed),
+        added_for_absent_premise=tuple(added_absent),
+        unchanged_paths=tuple(unchanged),
+    )
+
+
+def is_indirect_only_impact(entry: TaskImpactEntry) -> bool:
+    """Return True when a task has indirect propagation impact without direct edges."""
+    return entry.impact_kind == "indirect"

@@ -64,6 +64,7 @@ from orchestune.read_dependencies.git import (
 )
 from orchestune.read_dependencies.report_codec import normalize_report
 from orchestune.read_dependencies.validation import (
+    classify_cross_epic_staleness,
     parse_read_validation,
     validate_read_validation,
 )
@@ -831,3 +832,36 @@ def evaluate_cross_epic_conflict_graph(
         completeness=completeness,
         plan_dag_edges=plan_dag_edges,
     )
+
+
+class CrossEpicStaleCache:
+    """In-memory C5a classification cache invalidated on any key field change."""
+
+    def __init__(self) -> None:
+        self._entries: dict[str, Any] = {}
+
+    def get(self, key: Any) -> Any | None:
+        return self._entries.get(key.digest())
+
+    def put(self, key: Any, decision: Any) -> None:
+        self._entries[key.digest()] = decision
+
+
+def evaluate_cross_epic_stale_classification(
+    state: Any,
+    *,
+    cache: CrossEpicStaleCache | None = None,
+    cache_key: Any | None = None,
+) -> Any:
+    """Run C5a stale classification with optional strict key-bound caching.
+
+    Never starts workers, re-claims tasks, or mutates worktrees.
+    """
+    if cache is not None and cache_key is not None:
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+    decision = classify_cross_epic_staleness(state)
+    if cache is not None and cache_key is not None:
+        cache.put(cache_key, decision)
+    return decision
