@@ -420,25 +420,29 @@ def _extract_parent_relations(
         elif edge.edge_kind is ConflictRelationKind.MUTUAL_WR:
             directed.add((src_p, dst_p))
             directed.add((dst_p, src_p))
-    _project_impact_propagations(
-        graph, parent_by_node, undirected, directed, ww_pairs, unknown_parents
-    )
+    relations = _ParentRelations(undirected, directed, ww_pairs, unknown_parents)
+    _project_impact_propagations(graph, parent_by_node, relations)
     return undirected, directed, ww_pairs, unknown_parents
 
 
-def _project_impact_propagations(  # noqa: PLR0913
+@dataclass(frozen=True, slots=True)
+class _ParentRelations:
+    undirected: dict[int, set[int]]
+    directed: set[tuple[int, int]]
+    ww_pairs: set[tuple[int, int]]
+    unknown_parents: set[int]
+
+
+def _project_impact_propagations(
     graph: ConflictGraphV1,
     parent_by_node: Mapping[str, int],
-    undirected: dict[int, set[int]],
-    directed: set[tuple[int, int]],
-    ww_pairs: set[tuple[int, int]],
-    unknown_parents: set[int],
+    relations: _ParentRelations,
 ) -> None:
     """Project cross-parent impact propagation paths (e.g. shared contracts)."""
     for entry in graph.impacts:
         dst_p = parent_by_node.get(entry.node_key)
         if entry.impact_kind == "unknown" and dst_p is not None:
-            unknown_parents.add(dst_p)
+            relations.unknown_parents.add(dst_p)
         pairs = (
             (
                 (parent_by_node.get(a), parent_by_node.get(b))
@@ -450,15 +454,23 @@ def _project_impact_propagations(  # noqa: PLR0913
         )
         for src_p, tgt_p in pairs:
             if src_p is None or tgt_p is None:
-                unknown_parents.update(p for p in (src_p, tgt_p) if p is not None)
+                relations.unknown_parents.update(
+                    p for p in (src_p, tgt_p) if p is not None
+                )
                 continue
-            if src_p == tgt_p or (min(src_p, tgt_p), max(src_p, tgt_p)) in ww_pairs:
+            if (
+                src_p == tgt_p
+                or (min(src_p, tgt_p), max(src_p, tgt_p)) in relations.ww_pairs
+            ):
                 continue
-            if (src_p, tgt_p) in directed or (tgt_p, src_p) in directed:
+            if (src_p, tgt_p) in relations.directed or (
+                tgt_p,
+                src_p,
+            ) in relations.directed:
                 continue
-            undirected[src_p].add(tgt_p)
-            undirected[tgt_p].add(src_p)
-            directed.add((src_p, tgt_p))
+            relations.undirected[src_p].add(tgt_p)
+            relations.undirected[tgt_p].add(src_p)
+            relations.directed.add((src_p, tgt_p))
 
 
 def _connected_parent_groups(
