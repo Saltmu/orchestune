@@ -26,13 +26,20 @@ from __future__ import annotations
 import os
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
 from orchestune.bounded_limit import exceeds_limit
 from orchestune.forge import Forge, GitHubForge
 from orchestune.infra.process_utils import file_lock
+from orchestune.integrator.merge_policy import (
+    CrossEpicOrderPlan,
+    EpicCandidateFacts,
+    invalidate_order_plan,
+    is_order_plan_stale,
+    plan_cross_epic_integration_order,
+)
 from orchestune.integrator.not_needed_review_state import (
     NotNeededReviewState,
     PendingNotNeededReview,
@@ -41,6 +48,7 @@ from orchestune.integrator.not_needed_review_state import (
 )
 from orchestune.labels import StatusLabel
 from orchestune.ledger.escalation import apply_human_review_escalation
+from orchestune.read_dependencies.detection import ConflictGraphV1
 from orchestune.targets.cloud_routine import (
     ROUTINE_ID_ENV_VAR,
     ROUTINE_TOKEN_ENV_VAR,
@@ -382,3 +390,28 @@ def _escalate_timed_out_review(
         forge=forge,
         on_label_applied=on_label_applied,
     )
+
+
+def evaluate_cross_epic_integration_order(
+    *,
+    graph: ConflictGraphV1,
+    candidates: Mapping[int, EpicCandidateFacts],
+    current_main_sha: str,
+    current_publication_generation: int | None,
+    current_expected_set_digest: str | None,
+) -> CrossEpicOrderPlan:
+    """Compute a C4 order plan and immediately invalidate it if generation drifted."""
+    plan = plan_cross_epic_integration_order(graph=graph, candidates=candidates)
+    stale, reason = is_order_plan_stale(
+        plan,
+        current_main_sha=current_main_sha,
+        current_publication_generation=current_publication_generation,
+        current_expected_set_digest=current_expected_set_digest,
+        current_graph_digest=graph.graph_digest,
+        current_parent_head_shas={
+            p: facts.parent_head_sha for p, facts in candidates.items()
+        },
+    )
+    if stale:
+        return invalidate_order_plan(plan, reason=reason or "generation_changed")
+    return plan
