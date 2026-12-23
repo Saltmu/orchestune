@@ -439,6 +439,7 @@ def _project_impact_propagations(
     relations: _ParentRelations,
 ) -> None:
     """Project cross-parent impact propagation paths (e.g. shared contracts)."""
+    edge_directed = frozenset(relations.directed)
     for entry in graph.impacts:
         dst_p = parent_by_node.get(entry.node_key)
         if entry.impact_kind == "unknown" and dst_p is not None:
@@ -466,7 +467,7 @@ def _project_impact_propagations(
             if (src_p, tgt_p) in relations.directed or (
                 tgt_p,
                 src_p,
-            ) in relations.directed:
+            ) in edge_directed:
                 continue
             relations.undirected[src_p].add(tgt_p)
             relations.undirected[tgt_p].add(src_p)

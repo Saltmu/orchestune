@@ -825,3 +825,65 @@ class TestCodexReviewFixes:
         )
         assert 100 not in plan.independent_parents
         assert 200 not in plan.independent_parents
+
+    def test_mutual_contract_dependencies_preserve_cycle_and_break_by_viability(
+        self,
+    ) -> None:
+        from dataclasses import replace
+
+        from orchestune.integrator.merge_policy import ConflictGroupKind
+
+        p100_pub_a = replace(
+            _make_node(100, 101, reads=(), writes=("a_pub.py",)),
+            shared_contracts=("api-a",),
+            shared_contract_scope=SharedContractScope.REPOSITORY,
+            contract_writer=True,
+        )
+        p200_sub_a = replace(
+            _make_node(200, 201, reads=(), writes=("a_sub.py",)),
+            shared_contracts=("api-a",),
+            shared_contract_scope=SharedContractScope.REPOSITORY,
+            contract_writer=False,
+        )
+        p200_pub_b = replace(
+            _make_node(200, 202, reads=(), writes=("b_pub.py",)),
+            shared_contracts=("api-b",),
+            shared_contract_scope=SharedContractScope.REPOSITORY,
+            contract_writer=True,
+        )
+        p100_sub_b = replace(
+            _make_node(100, 102, reads=(), writes=("b_sub.py",)),
+            shared_contracts=("api-b",),
+            shared_contract_scope=SharedContractScope.REPOSITORY,
+            contract_writer=False,
+        )
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[p100_pub_a, p200_sub_a, p200_pub_b, p100_sub_b],
+            completeness=_complete_check(),
+        )
+        assert graph.edges == ()
+
+        plan_both_viable = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(100, priority=2),
+                200: _make_facts(200, priority=1),
+            },
+        )
+        assert plan_both_viable.groups[0].kind is ConflictGroupKind.MUTUAL_DEPENDENCY
+        assert plan_both_viable.groups[0].sccs == ((100, 200),)
+
+        plan_one_viable = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(100, viability=StandaloneViability.VIABLE, priority=9),
+                200: _make_facts(
+                    200, viability=StandaloneViability.NOT_VIABLE, priority=1
+                ),
+            },
+        )
+        by_parent = {d.parent_issue_number: d for d in plan_one_viable.decisions}
+        assert by_parent[100].action is ConflictOrderAction.PROCEED_FIRST
+        assert by_parent[200].action is ConflictOrderAction.WAIT_FOR_PREDECESSOR
