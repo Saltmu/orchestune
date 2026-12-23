@@ -420,7 +420,45 @@ def _extract_parent_relations(
         elif edge.edge_kind is ConflictRelationKind.MUTUAL_WR:
             directed.add((src_p, dst_p))
             directed.add((dst_p, src_p))
+    _project_impact_propagations(
+        graph, parent_by_node, undirected, directed, ww_pairs, unknown_parents
+    )
     return undirected, directed, ww_pairs, unknown_parents
+
+
+def _project_impact_propagations(  # noqa: PLR0913
+    graph: ConflictGraphV1,
+    parent_by_node: Mapping[str, int],
+    undirected: dict[int, set[int]],
+    directed: set[tuple[int, int]],
+    ww_pairs: set[tuple[int, int]],
+    unknown_parents: set[int],
+) -> None:
+    """Project cross-parent impact propagation paths (e.g. shared contracts)."""
+    for entry in graph.impacts:
+        dst_p = parent_by_node.get(entry.node_key)
+        if entry.impact_kind == "unknown" and dst_p is not None:
+            unknown_parents.add(dst_p)
+        pairs = (
+            (
+                (parent_by_node.get(a), parent_by_node.get(b))
+                for path in entry.propagation_paths
+                for a, b in zip(path, path[1:], strict=False)
+            )
+            if entry.propagation_paths
+            else ((parent_by_node.get(o), dst_p) for o in entry.origin_node_keys)
+        )
+        for src_p, tgt_p in pairs:
+            if src_p is None or tgt_p is None:
+                unknown_parents.update(p for p in (src_p, tgt_p) if p is not None)
+                continue
+            if src_p == tgt_p or (min(src_p, tgt_p), max(src_p, tgt_p)) in ww_pairs:
+                continue
+            if (src_p, tgt_p) in directed or (tgt_p, src_p) in directed:
+                continue
+            undirected[src_p].add(tgt_p)
+            undirected[tgt_p].add(src_p)
+            directed.add((src_p, tgt_p))
 
 
 def _connected_parent_groups(
@@ -491,56 +529,20 @@ def _candidate_generation_mismatch(
     return None
 
 
-def _classify_edge_nodes(
-    graph: ConflictGraphV1,
-    parent_by_node: Mapping[str, int],
-) -> tuple[frozenset[str], frozenset[str]]:
-    same_parent: set[str] = set()
-    cross_parent: set[str] = set()
-    for edge in graph.edges:
-        if edge.edge_kind is ConflictRelationKind.RR:
-            continue
-        src_p = parent_by_node.get(edge.source_node_key)
-        dst_p = parent_by_node.get(edge.target_node_key)
-        if (
-            edge.edge_kind is ConflictRelationKind.UNKNOWN
-            or src_p is None
-            or dst_p is None
-            or src_p != dst_p
-        ):
-            cross_parent.add(edge.source_node_key)
-            cross_parent.add(edge.target_node_key)
-        else:
-            same_parent.add(edge.source_node_key)
-            same_parent.add(edge.target_node_key)
-    return frozenset(same_parent), frozenset(cross_parent)
-
-
-def _node_has_only_same_parent_impact(
-    node_key: str,
+def _same_parent_impact_ok(
+    key: str,
     parent: int,
-    *,
-    parent_by_node: Mapping[str, int],
-    impact_by_node: Mapping[str, TaskImpactEntry],
-    same_parent_edge_nodes: frozenset[str],
-    cross_parent_edge_nodes: frozenset[str],
+    p_by_n: Mapping[str, int],
+    impacts: Mapping[str, TaskImpactEntry],
+    same_edges: frozenset[str],
 ) -> bool:
-    if node_key in cross_parent_edge_nodes:
-        return False
-    entry = impact_by_node.get(node_key)
+    entry = impacts.get(key)
     if entry is None or entry.impact_kind == "unknown":
         return False
-    if any(parent_by_node.get(orig) != parent for orig in entry.origin_node_keys):
+    refs = (*entry.origin_node_keys, *(k for p in entry.propagation_paths for k in p))
+    if any(p_by_n.get(r) != parent for r in refs):
         return False
-    if any(
-        parent_by_node.get(pk) != parent
-        for path in entry.propagation_paths
-        for pk in path
-    ):
-        return False
-    if entry.impact_kind == "direct":
-        return node_key in same_parent_edge_nodes
-    return bool(entry.origin_node_keys)
+    return key in same_edges if entry.impact_kind == "direct" else bool(refs)
 
 
 def _independent_hold_reason(
@@ -551,28 +553,26 @@ def _independent_hold_reason(
 ) -> str | None:
     if facts is None or not facts.evidence_complete:
         return "candidate_evidence_missing_or_incomplete"
-    mismatch = _candidate_generation_mismatch(facts, graph)
-    if mismatch is not None:
+    if (mismatch := _candidate_generation_mismatch(facts, graph)) is not None:
         return mismatch
     parent_nodes = [n.node_key for n in graph.nodes if n.parent_issue_number == parent]
     if not parent_nodes:
         return "node_missing_from_graph"
-    parent_by_node = {n.node_key: n.parent_issue_number for n in graph.nodes}
-    impact_by_node = {e.node_key: e for e in graph.impacts}
-    same_parent_nodes, cross_parent_nodes = _classify_edge_nodes(graph, parent_by_node)
+    p_by_n = {n.node_key: n.parent_issue_number for n in graph.nodes}
+    same_e, cross_e = set[str](), set[str]()
+    for e in graph.edges:
+        if e.edge_kind is ConflictRelationKind.RR:
+            continue
+        sp, dp = p_by_n.get(e.source_node_key), p_by_n.get(e.target_node_key)
+        bad = e.edge_kind is ConflictRelationKind.UNKNOWN or sp is None or sp != dp
+        (cross_e if bad else same_e).update((e.source_node_key, e.target_node_key))
+    impacts = {e.node_key: e for e in graph.impacts}
     unknown_scopes = frozenset(graph.unknown_scopes)
     for key in parent_nodes:
-        if f"node:{key}" in unknown_scopes or key in cross_parent_nodes:
+        if f"node:{key}" in unknown_scopes or key in cross_e:
             return "node_not_confirmed_independent"
-        if key in independent_nodes:
-            continue
-        if not _node_has_only_same_parent_impact(
-            key,
-            parent,
-            parent_by_node=parent_by_node,
-            impact_by_node=impact_by_node,
-            same_parent_edge_nodes=same_parent_nodes,
-            cross_parent_edge_nodes=cross_parent_nodes,
+        if key not in independent_nodes and not _same_parent_impact_ok(
+            key, parent, p_by_n, impacts, frozenset(same_e)
         ):
             return "node_not_confirmed_independent"
     if facts.effective_viability() is StandaloneViability.UNKNOWN:

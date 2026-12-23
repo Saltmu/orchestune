@@ -24,6 +24,7 @@ from orchestune.read_dependencies.cross_epic_contracts import (
 )
 from orchestune.read_dependencies.detection import (
     ConflictTaskNode,
+    SharedContractScope,
     build_cross_epic_conflict_graph,
 )
 
@@ -674,3 +675,90 @@ class TestCodexReviewFixes:
         by_parent = {d.parent_issue_number: d for d in plan.decisions}
         assert by_parent[100].action is ConflictOrderAction.PROCEED_FIRST
         assert by_parent[200].action is ConflictOrderAction.WAIT_FOR_PREDECESSOR
+
+    def test_propagated_contract_dep_prevents_consumer_preceding_producer(
+        self,
+    ) -> None:
+        from dataclasses import replace
+
+        producer = replace(
+            _make_node(100, 101, reads=(), writes=("contract.py",)),
+            shared_contracts=("api-v1",),
+            shared_contract_scope=SharedContractScope.REPOSITORY,
+            contract_writer=True,
+        )
+        consumer_ww = replace(
+            _make_node(200, 201, reads=(), writes=("shared.py",)),
+            shared_contracts=("api-v1",),
+            shared_contract_scope=SharedContractScope.REPOSITORY,
+            contract_writer=False,
+        )
+        other_ww = _make_node(300, 301, reads=(), writes=("shared.py",))
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[producer, consumer_ww, other_ww],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(100, priority=10),
+                200: _make_facts(200, priority=1),
+                300: _make_facts(300, priority=5),
+            },
+        )
+        by_parent = {d.parent_issue_number: d for d in plan.decisions}
+        assert by_parent[200].action is not ConflictOrderAction.PROCEED_FIRST
+        ordered = plan.groups[0].ordered_parents
+        assert ordered.index(100) < ordered.index(200)
+        assert by_parent[300].action is ConflictOrderAction.PROCEED_FIRST
+
+        plan_p100 = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(100, priority=2),
+                200: _make_facts(200, priority=1),
+                300: _make_facts(300, priority=5),
+            },
+        )
+        by_p100 = {d.parent_issue_number: d for d in plan_p100.decisions}
+        assert by_p100[100].action is ConflictOrderAction.PROCEED_FIRST
+        assert by_p100[200].action is ConflictOrderAction.WAIT_FOR_PREDECESSOR
+        assert by_p100[200].predecessor_parent_issue_numbers == (100,)
+
+    def test_propagated_contract_dep_holds_consumer_when_producer_unknown(
+        self,
+    ) -> None:
+        from dataclasses import replace
+
+        producer = replace(
+            _make_node(100, 101, reads=(), writes=("contract.py",)),
+            shared_contracts=("api-v1",),
+            shared_contract_scope=SharedContractScope.REPOSITORY,
+            contract_writer=True,
+        )
+        consumer_ww = replace(
+            _make_node(200, 201, reads=(), writes=("shared.py",)),
+            shared_contracts=("api-v1",),
+            shared_contract_scope=SharedContractScope.REPOSITORY,
+            contract_writer=False,
+        )
+        other_ww = _make_node(300, 301, reads=(), writes=("shared.py",))
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[producer, consumer_ww, other_ww],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(100, viability=StandaloneViability.UNKNOWN),
+                200: _make_facts(200, priority=1),
+                300: _make_facts(300, priority=2),
+            },
+        )
+        by_parent = {d.parent_issue_number: d for d in plan.decisions}
+        assert by_parent[100].action is ConflictOrderAction.HOLD_UNKNOWN
+        assert by_parent[200].action is ConflictOrderAction.HOLD_UNKNOWN
