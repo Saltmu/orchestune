@@ -441,6 +441,7 @@ def _select_task_classification(
     p3: list[str],
     p5: list[str],
     p6: list[str],
+    hold: list[str],
     impacted: bool,
 ) -> tuple[CrossEpicStaleClassification, tuple[str, ...]]:
     if p1:
@@ -451,8 +452,11 @@ def _select_task_classification(
         return CrossEpicStaleClassification.REIMPLEMENTATION_REQUIRED, _dedupe_reasons(
             p5
         )
-    if p6 and impacted:
-        return CrossEpicStaleClassification.REVALIDATION_REQUIRED, _dedupe_reasons(p6)
+    unresolved = p6 + p5 + hold
+    if unresolved and impacted:
+        return CrossEpicStaleClassification.REVALIDATION_REQUIRED, _dedupe_reasons(
+            unresolved
+        )
     if impacted:
         return CrossEpicStaleClassification.REVALIDATED, (
             "impacted_verifications_passed",
@@ -574,7 +578,7 @@ def classify_cross_epic_staleness(
         if cls_val is not primary
     )
     task_cls, task_reasons = _select_task_classification(
-        state, p1=p1, p3=unavailable, p5=p5, p6=p6, impacted=impacted
+        state, p1=p1, p3=unavailable, p5=p5, p6=p6, hold=hold, impacted=impacted
     )
     hold_reason = ";".join(_dedupe_reasons(hold)) if hold else None
     keep_head = primary in (
@@ -692,6 +696,11 @@ def verify_collected_verification_result(
         seen_kinds.add(item.kind)
         if not item.identity_verified:
             mismatches.append(f"identity_mismatch:{item.requirement_id}")
+        if (
+            not item.target_head_sha
+            or item.target_head_sha != request.implementation_head_sha
+        ):
+            mismatches.append(f"head_mismatch:{item.requirement_id}")
         if item.candidate_id != request.candidate_id:
             mismatches.append(f"candidate_mismatch:{item.requirement_id}")
         if item.base_sha != request.base_sha:

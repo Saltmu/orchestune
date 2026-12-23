@@ -228,6 +228,11 @@ def test_p5_reimplementation_only_when_acceptance_failed_and_fix_target_confirme
     assert unconfirmed.primary is CrossEpicStaleClassification.REVALIDATION_REQUIRED
     assert unconfirmed.hold_reason is not None
     assert "review_rejected_unknown_scope" in unconfirmed.hold_reason
+    assert (
+        unconfirmed.task_classification
+        is CrossEpicStaleClassification.REVALIDATION_REQUIRED
+    )
+    assert "review_rejected_unknown_scope:rev-1" in unconfirmed.task_reasons
 
 
 def test_p6_p7_p8_indirect_only_never_unaffected_and_ci_never_exempt() -> None:
@@ -336,6 +341,20 @@ def test_revalidation_request_and_result_binding() -> None:
     assert "generation_mismatch:acc-1" in bad_errs
     assert "evidence_digest_mismatch:acc-1" in bad_errs
     assert "missing_required_kind:ci" in bad_errs
+    wrong_head, wrong_head_errs = verify_collected_verification_result(
+        req,
+        (
+            _passed_item(
+                VerificationKind.ACCEPTANCE_TEST, "acc-1", target_head_sha="9" * 40
+            ),
+            _passed_item(VerificationKind.CI, "ci-1", target_head_sha=None),
+        ),
+        expected_validation_generation=1,
+        expected_evidence_digest="f" * 64,
+    )
+    assert wrong_head is False
+    assert "head_mismatch:acc-1" in wrong_head_errs
+    assert "head_mismatch:ci-1" in wrong_head_errs
 
 
 def test_cache_invalidates_on_every_key_field() -> None:
@@ -357,6 +376,22 @@ def test_cache_invalidates_on_every_key_field() -> None:
     assert cache.get(_cache_key(candidate_id="cand-2")) is None
     assert cache.get(_cache_key(attempt_generation=2)) is None
     assert cache.get(_cache_key(required_verification_id="rv-2")) is None
+    pending_state = _base_state(
+        has_direct_impact=True,
+        verifications=(_passed_item(status=VerificationStatus.PENDING),),
+    )
+    passed_state = _base_state(
+        has_direct_impact=True,
+        verifications=(_passed_item(status=VerificationStatus.PASSED),),
+    )
+    d1 = evaluate_cross_epic_stale_classification(
+        pending_state, cache=cache, cache_key=base_key
+    )
+    d2 = evaluate_cross_epic_stale_classification(
+        passed_state, cache=cache, cache_key=base_key
+    )
+    assert d1.primary is CrossEpicStaleClassification.REVALIDATION_REQUIRED
+    assert d2.primary is CrossEpicStaleClassification.REVALIDATED
 
 
 def test_reader_requirements_attempt_ci_review_and_post_merge_helpers() -> None:
