@@ -1,0 +1,619 @@
+"""TDD tests for C4 (#2617): cross-EPIC merge ordering, SCC cycle resolution, and retry budget."""
+
+from __future__ import annotations
+
+import pytest
+
+from orchestune.integrator.coordinator import evaluate_cross_epic_integration_order
+from orchestune.integrator.merge_policy import (
+    ConflictOrderAction,
+    EpicCandidateFacts,
+    StandaloneViability,
+    decide_pairwise_viability,
+    invalidate_order_plan,
+    is_order_plan_stale,
+    plan_cross_epic_integration_order,
+)
+from orchestune.read_dependencies.contracts import ReadCoverage
+from orchestune.read_dependencies.cross_epic_contracts import (
+    CompletenessCheckResult,
+    CompletenessStatus,
+    CrossEpicTarget,
+    IncompleteReason,
+    WriteSet,
+)
+from orchestune.read_dependencies.detection import (
+    ConflictTaskNode,
+    build_cross_epic_conflict_graph,
+)
+
+TARGET = CrossEpicTarget(repository="Saltmu/orchestune", target_ref="refs/heads/main")
+MAIN_SHA = "a" * 40
+OTHER_MAIN_SHA = "b" * 40
+EXPECTED_DIGEST = "c" * 64
+
+
+def _complete_check(
+    *,
+    generation: int = 1,
+    expected_digest: str = EXPECTED_DIGEST,
+) -> CompletenessCheckResult:
+    return CompletenessCheckResult(
+        status=CompletenessStatus.COMPLETE,
+        reasons=(),
+        detail="ok",
+        publication_generation=generation,
+        expected_set_digest=expected_digest,
+        verified_records=(),
+        allow_downstream_comparison=True,
+        blocks_subsequent_merge=False,
+    )
+
+
+def _incomplete_check() -> CompletenessCheckResult:
+    return CompletenessCheckResult(
+        status=CompletenessStatus.EVIDENCE_INCOMPLETE,
+        reasons=(IncompleteReason.MISSING_OBJECT,),
+        detail="missing object",
+        publication_generation=1,
+        expected_set_digest=EXPECTED_DIGEST,
+        verified_records=(),
+        allow_downstream_comparison=False,
+        blocks_subsequent_merge=True,
+    )
+
+
+def _make_node(
+    parent: int,
+    issue: int,
+    *,
+    reads: tuple[str, ...] | None = (),
+    writes: tuple[str, ...] = (),
+    coverage: ReadCoverage = ReadCoverage.COMPLETE,
+) -> ConflictTaskNode:
+    from orchestune.read_dependencies.cross_epic_contracts import WriteEntry
+
+    entries = tuple(
+        WriteEntry(
+            change_kind="M",
+            old_path=path,
+            new_path=path,
+            old_mode="100644",
+            new_mode="100644",
+            old_oid="1" * 40,
+            new_oid="2" * 40,
+        )
+        for path in writes
+    )
+    return ConflictTaskNode(
+        target=TARGET,
+        parent_issue_number=parent,
+        issue_number=issue,
+        subtask_id=f"task-{issue}",
+        claim_id=f"claim-{issue}",
+        attempt_id=f"attempt-{issue}",
+        implementation_generation=1,
+        input_base_sha=MAIN_SHA,
+        head_sha=f"{issue:040x}",
+        declared_reads=reads,
+        read_coverage=coverage,
+        write_set=WriteSet(entries=entries),
+        evidence_digest=f"{parent:032x}{issue:032x}",
+    )
+
+
+def _make_facts(  # noqa: PLR0913
+    parent: int,
+    *,
+    viability: StandaloneViability = StandaloneViability.VIABLE,
+    is_started: bool = False,
+    priority: int = 10,
+    evidence_complete: bool = True,
+    plan_dag_ready: bool = True,
+    approved: bool = True,
+    required_review_passed: bool = True,
+    required_ci_passed: bool = True,
+    head_sha: str | None = None,
+    ww_dual_acceptance_verified: bool = False,
+) -> EpicCandidateFacts:
+    return EpicCandidateFacts(
+        parent_issue_number=parent,
+        target_main_sha=MAIN_SHA,
+        parent_head_sha=head_sha or f"{parent:040x}",
+        publication_generation=1,
+        expected_set_digest=EXPECTED_DIGEST,
+        evidence_complete=evidence_complete,
+        plan_dag_ready=plan_dag_ready,
+        approved=approved,
+        required_review_passed=required_review_passed,
+        required_ci_passed=required_ci_passed,
+        viability=viability,
+        is_started=is_started,
+        priority=priority,
+        ww_dual_acceptance_verified=ww_dual_acceptance_verified,
+    )
+
+
+class TestCodexReviewFixes:
+    """Regression tests for PR #2634 @codex review findings and same-pattern audit."""
+
+    def test_ww_conflict_selects_eligible_candidate_over_higher_priority_ineligible(
+        self,
+    ) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[
+                _make_node(100, 1, writes=("common.py",)),
+                _make_node(200, 2, writes=("common.py",)),
+            ],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(
+                    100,
+                    viability=StandaloneViability.NOT_VIABLE,
+                    priority=1,
+                    approved=False,
+                ),
+                200: _make_facts(
+                    200,
+                    viability=StandaloneViability.VIABLE,
+                    priority=99,
+                    approved=True,
+                ),
+            },
+        )
+        decisions = {d.parent_issue_number: d.action for d in plan.decisions}
+        assert decisions[200] is ConflictOrderAction.PROCEED_FIRST
+        assert decisions[100] is ConflictOrderAction.WAIT_FOR_PREDECESSOR
+        assert plan.groups[0].ordered_parents[0] == 200
+        assert plan.groups[0].ww_unresolved is True
+
+    def test_acyclic_wr_holds_group_when_predecessor_is_ineligible(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[
+                _make_node(100, 1, writes=("shared.py",)),
+                _make_node(200, 2, reads=("shared.py",)),
+            ],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(
+                    100,
+                    viability=StandaloneViability.NOT_VIABLE,
+                    approved=False,
+                ),
+                200: _make_facts(200, viability=StandaloneViability.VIABLE),
+            },
+        )
+        decisions = {d.parent_issue_number: d.action for d in plan.decisions}
+        assert decisions[100] is ConflictOrderAction.HOLD_HUMAN_REVIEW
+        assert decisions[200] is ConflictOrderAction.HOLD_HUMAN_REVIEW
+        assert plan.groups[0].ordered_parents == ()
+
+    def test_pairwise_viability_respects_preconditions_met(self) -> None:
+        a = _make_facts(100, viability=StandaloneViability.VIABLE, approved=False)
+        b = _make_facts(200, viability=StandaloneViability.VIABLE, approved=True)
+        act_a, act_b, _ = decide_pairwise_viability(
+            a.effective_viability(), b.effective_viability(), a_facts=a, b_facts=b
+        )
+        assert (act_a, act_b) == (
+            ConflictOrderAction.WAIT_FOR_PREDECESSOR,
+            ConflictOrderAction.PROCEED_FIRST,
+        )
+        c = _make_facts(
+            300, viability=StandaloneViability.VIABLE, required_ci_passed=False
+        )
+        act_a2, act_c2, _ = decide_pairwise_viability(
+            a.effective_viability(), c.effective_viability(), a_facts=a, b_facts=c
+        )
+        assert act_a2 is ConflictOrderAction.HOLD_HUMAN_REVIEW
+        assert act_c2 is ConflictOrderAction.HOLD_HUMAN_REVIEW
+
+    @pytest.mark.parametrize(
+        "override",
+        [
+            {"target_main_sha": OTHER_MAIN_SHA},
+            {"publication_generation": 99},
+            {"expected_set_digest": "f" * 64},
+        ],
+    )
+    def test_candidate_generation_mismatch_holds_conflict_group(
+        self, override: dict[str, object]
+    ) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[
+                _make_node(100, 1, writes=("shared.py",)),
+                _make_node(200, 2, reads=("shared.py",)),
+            ],
+            completeness=_complete_check(),
+        )
+        stale_100 = EpicCandidateFacts(
+            parent_issue_number=100,
+            target_main_sha=str(override.get("target_main_sha", MAIN_SHA)),
+            parent_head_sha=f"{100:040x}",
+            publication_generation=override.get("publication_generation", 1),  # type: ignore[arg-type]
+            expected_set_digest=str(
+                override.get("expected_set_digest", EXPECTED_DIGEST)
+            ),
+            evidence_complete=True,
+            plan_dag_ready=True,
+            approved=True,
+            required_review_passed=True,
+            required_ci_passed=True,
+            viability=StandaloneViability.VIABLE,
+            is_started=False,
+            priority=1,
+        )
+        plan = evaluate_cross_epic_integration_order(
+            graph=graph,
+            candidates={100: stale_100, 200: _make_facts(200)},
+            current_main_sha=MAIN_SHA,
+            current_publication_generation=1,
+            current_expected_set_digest=EXPECTED_DIGEST,
+        )
+        assert all(d.action is ConflictOrderAction.HOLD_UNKNOWN for d in plan.decisions)
+
+    def test_independent_parent_with_stale_generation_is_held(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[_make_node(300, 3, reads=("c.py",), writes=("d.py",))],
+            completeness=_complete_check(),
+        )
+        stale_c = EpicCandidateFacts(
+            parent_issue_number=300,
+            target_main_sha=MAIN_SHA,
+            parent_head_sha=f"{300:040x}",
+            publication_generation=2,
+            expected_set_digest=EXPECTED_DIGEST,
+            evidence_complete=True,
+            plan_dag_ready=True,
+            approved=True,
+            required_review_passed=True,
+            required_ci_passed=True,
+            viability=StandaloneViability.VIABLE,
+            is_started=False,
+            priority=1,
+        )
+        plan = plan_cross_epic_integration_order(graph=graph, candidates={300: stale_c})
+        assert plan.independent_parents == ()
+        assert plan.held_parents == (300,)
+        assert plan.decisions[0].action is ConflictOrderAction.HOLD_UNKNOWN
+
+    def test_bounded_unknown_holds_only_unknown_parent_keeps_independent_c(
+        self,
+    ) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[
+                _make_node(
+                    10, 101, reads=None, writes=(), coverage=ReadCoverage.PARTIAL
+                ),
+                _make_node(
+                    30, 301, reads=(), writes=(), coverage=ReadCoverage.COMPLETE
+                ),
+            ],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={10: _make_facts(10), 30: _make_facts(30)},
+        )
+        decisions = {d.parent_issue_number: d.action for d in plan.decisions}
+        assert decisions[10] is ConflictOrderAction.HOLD_UNKNOWN
+        assert decisions[30] is ConflictOrderAction.CONTINUE_INDEPENDENT
+        assert plan.independent_parents == (30,)
+        assert plan.held_parents == (10,)
+
+    def test_mixed_scc_and_downstream_selects_from_source_scc(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[
+                _make_node(100, 1, reads=("b.py",), writes=("a.py",)),
+                _make_node(200, 2, reads=("a.py",), writes=("b.py",)),
+                _make_node(300, 3, reads=("b.py",), writes=("c.py",)),
+            ],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(100, priority=1),
+                200: _make_facts(200, priority=2),
+                300: _make_facts(300, priority=0),
+            },
+        )
+        decisions = {d.parent_issue_number: d.action for d in plan.decisions}
+        assert decisions[100] is ConflictOrderAction.PROCEED_FIRST
+        assert decisions[200] is ConflictOrderAction.WAIT_FOR_PREDECESSOR
+        assert decisions[300] is ConflictOrderAction.WAIT_FOR_PREDECESSOR
+        assert plan.groups[0].ordered_parents == (100, 200, 300)
+
+    def test_mixed_scc_and_downstream_holds_when_source_scc_ineligible(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[
+                _make_node(100, 1, reads=("b.py",), writes=("a.py",)),
+                _make_node(200, 2, reads=("a.py",), writes=("b.py",)),
+                _make_node(300, 3, reads=("b.py",), writes=("c.py",)),
+            ],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(100, viability=StandaloneViability.NOT_VIABLE),
+                200: _make_facts(200, viability=StandaloneViability.NOT_VIABLE),
+                300: _make_facts(300, priority=0),
+            },
+        )
+        assert all(
+            d.action is ConflictOrderAction.HOLD_HUMAN_REVIEW for d in plan.decisions
+        )
+        assert plan.groups[0].reason == "eligible_candidate_blocked_by_predecessor"
+
+    def test_mixed_scc_selects_eligible_member_inside_source_scc(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[
+                _make_node(100, 1, reads=("b.py",), writes=("a.py",)),
+                _make_node(200, 2, reads=("a.py",), writes=("b.py",)),
+                _make_node(300, 3, reads=("b.py",), writes=("c.py",)),
+            ],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(
+                    100, viability=StandaloneViability.NOT_VIABLE, priority=0
+                ),
+                200: _make_facts(200, priority=2),
+                300: _make_facts(300, priority=0),
+            },
+        )
+        decisions = {d.parent_issue_number: d.action for d in plan.decisions}
+        assert decisions[200] is ConflictOrderAction.PROCEED_FIRST
+        assert decisions[100] is ConflictOrderAction.WAIT_FOR_PREDECESSOR
+        assert decisions[300] is ConflictOrderAction.WAIT_FOR_PREDECESSOR
+        assert plan.groups[0].ordered_parents == (200, 100, 300)
+
+    def test_candidate_without_graph_nodes_is_held_unknown(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[_make_node(100, 1, reads=("a.py",), writes=("b.py",))],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={100: _make_facts(100), 200: _make_facts(200)},
+        )
+        decisions = {d.parent_issue_number: d.action for d in plan.decisions}
+        assert decisions[100] is ConflictOrderAction.CONTINUE_INDEPENDENT
+        assert decisions[200] is ConflictOrderAction.HOLD_UNKNOWN
+        assert plan.independent_parents == (100,)
+        assert plan.held_parents == (200,)
+
+    def test_evaluate_invalidates_independent_decision_on_main_sha_drift(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[_make_node(300, 3, reads=("c.py",), writes=("d.py",))],
+            completeness=_complete_check(),
+        )
+        plan = evaluate_cross_epic_integration_order(
+            graph=graph,
+            candidates={300: _make_facts(300)},
+            current_main_sha="f" * 40,
+            current_publication_generation=1,
+            current_expected_set_digest=EXPECTED_DIGEST,
+        )
+        assert plan.plan_invalidated is True
+        assert plan.independent_parents == ()
+        assert all(
+            d.action is ConflictOrderAction.INVALIDATED_RE_EVALUATE
+            for d in plan.decisions
+        )
+
+    def test_evaluate_invalidates_independent_decision_on_publication_drift(
+        self,
+    ) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[_make_node(300, 3, reads=("c.py",), writes=("d.py",))],
+            completeness=_complete_check(),
+        )
+        plan = evaluate_cross_epic_integration_order(
+            graph=graph,
+            candidates={300: _make_facts(300)},
+            current_main_sha=MAIN_SHA,
+            current_publication_generation=2,
+            current_expected_set_digest=EXPECTED_DIGEST,
+        )
+        assert plan.plan_invalidated is True
+        assert plan.independent_parents == ()
+        assert all(
+            d.action is ConflictOrderAction.INVALIDATED_RE_EVALUATE
+            for d in plan.decisions
+        )
+
+    def test_invalidate_order_plan_on_parent_head_drift_invalidates_independent(
+        self,
+    ) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[_make_node(300, 3, reads=("c.py",), writes=("d.py",))],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={300: _make_facts(300)},
+        )
+        assert plan.independent_parents == (300,)
+        stale, reason = is_order_plan_stale(
+            plan,
+            current_main_sha=MAIN_SHA,
+            current_publication_generation=1,
+            current_expected_set_digest=EXPECTED_DIGEST,
+            current_graph_digest=graph.graph_digest,
+            current_parent_head_shas={300: "e" * 40},
+        )
+        assert stale is True
+        invalidated = invalidate_order_plan(plan, reason=reason or "changed")
+        assert invalidated.plan_invalidated is True
+        assert invalidated.independent_parents == ()
+        assert all(
+            d.action is ConflictOrderAction.INVALIDATED_RE_EVALUATE
+            for d in invalidated.decisions
+        )
+
+    def test_invalidate_order_plan_clears_all_old_actions_in_mixed_plan(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[
+                _make_node(100, 1, reads=(), writes=("shared.py",)),
+                _make_node(200, 2, reads=(), writes=("shared.py",)),
+                _make_node(300, 3, reads=("c.py",), writes=("d.py",)),
+            ],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(100, priority=1),
+                200: _make_facts(200, priority=2),
+                300: _make_facts(300, priority=1),
+            },
+        )
+        invalidated = invalidate_order_plan(plan, reason="main_sha_changed")
+        assert invalidated.plan_invalidated is True
+        assert invalidated.independent_parents == ()
+        assert all(g.ordered_parents == () for g in invalidated.groups)
+        assert all(
+            d.action is ConflictOrderAction.INVALIDATED_RE_EVALUATE
+            and d.predecessor_parent_issue_numbers == ()
+            for d in invalidated.decisions
+        )
+
+    def test_independent_parent_not_viable_is_held_human_review(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[_make_node(300, 3, reads=("c.py",), writes=("d.py",))],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                300: _make_facts(300, viability=StandaloneViability.NOT_VIABLE)
+            },
+        )
+        assert plan.independent_parents == ()
+        assert plan.held_parents == (300,)
+        assert plan.decisions[0].action is ConflictOrderAction.HOLD_HUMAN_REVIEW
+
+    def test_independent_parent_unknown_viability_is_held_unknown(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[_make_node(300, 3, reads=("c.py",), writes=("d.py",))],
+            completeness=_complete_check(),
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={300: _make_facts(300, viability=StandaloneViability.UNKNOWN)},
+        )
+        assert plan.independent_parents == ()
+        assert plan.held_parents == (300,)
+        assert plan.decisions[0].action is ConflictOrderAction.HOLD_UNKNOWN
+
+    def test_ww_conflict_stays_unresolved_when_ci_or_review_fails(self) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[
+                _make_node(100, 1, reads=(), writes=("shared.py",)),
+                _make_node(200, 2, reads=(), writes=("shared.py",)),
+            ],
+            completeness=_complete_check(),
+        )
+        for ci_ok, review_ok in ((False, True), (True, False)):
+            plan = plan_cross_epic_integration_order(
+                graph=graph,
+                candidates={
+                    100: _make_facts(100, ww_dual_acceptance_verified=True),
+                    200: _make_facts(
+                        200,
+                        ww_dual_acceptance_verified=True,
+                        required_ci_passed=ci_ok,
+                        required_review_passed=review_ok,
+                    ),
+                },
+            )
+            assert plan.groups[0].ww_unresolved is True
+            assert all(d.ww_unresolved for d in plan.decisions)
+
+    @pytest.mark.parametrize(
+        ("f100_contract", "f100_rebase", "expect_unresolved"),
+        [(False, True, True), (True, False, True), (True, True, False)],
+    )
+    def test_ww_conflict_requires_full_section_4_4_gates(
+        self, f100_contract: bool, f100_rebase: bool, expect_unresolved: bool
+    ) -> None:
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[
+                _make_node(100, 1, reads=(), writes=("shared.py",)),
+                _make_node(200, 2, reads=(), writes=("shared.py",)),
+            ],
+            completeness=_complete_check(),
+        )
+
+        def _full_facts(p: int, contract: bool, rebase: bool) -> EpicCandidateFacts:
+            return EpicCandidateFacts(
+                parent_issue_number=p,
+                target_main_sha=MAIN_SHA,
+                parent_head_sha=f"{p:040x}",
+                publication_generation=1,
+                expected_set_digest=EXPECTED_DIGEST,
+                evidence_complete=True,
+                plan_dag_ready=True,
+                approved=True,
+                required_review_passed=True,
+                required_ci_passed=True,
+                viability=StandaloneViability.VIABLE,
+                is_started=False,
+                priority=p,
+                ww_dual_acceptance_verified=True,
+                ww_shared_contracts_verified=contract,
+                ww_successor_rebased_on_predecessor=rebase,
+            )
+
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _full_facts(100, f100_contract, f100_rebase),
+                200: _full_facts(200, True, True),
+            },
+        )
+        assert plan.groups[0].ww_unresolved is expect_unresolved
+        assert all(d.ww_unresolved is expect_unresolved for d in plan.decisions)
