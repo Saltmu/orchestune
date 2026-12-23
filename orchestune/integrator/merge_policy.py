@@ -439,39 +439,40 @@ def _project_impact_propagations(
     relations: _ParentRelations,
 ) -> None:
     """Project cross-parent impact propagation paths (e.g. shared contracts)."""
-    edge_directed = frozenset(relations.directed)
+    skip_nodes = {
+        (e.target_node_key, e.source_node_key)
+        for e in graph.edges
+        if e.edge_kind in (ConflictRelationKind.WR, ConflictRelationKind.WW)
+    } | {
+        (e.source_node_key, e.target_node_key)
+        for e in graph.edges
+        if e.edge_kind is ConflictRelationKind.WW
+    }
     for entry in graph.impacts:
         dst_p = parent_by_node.get(entry.node_key)
         if entry.impact_kind == "unknown" and dst_p is not None:
             relations.unknown_parents.add(dst_p)
-        pairs = (
+        node_pairs = (
             (
-                (parent_by_node.get(a), parent_by_node.get(b))
-                for path in entry.propagation_paths
-                for a, b in zip(path, path[1:], strict=False)
+                (a, b)
+                for p in entry.propagation_paths
+                for a, b in zip(p, p[1:], strict=False)
             )
             if entry.propagation_paths
-            else ((parent_by_node.get(o), dst_p) for o in entry.origin_node_keys)
+            else ((o, entry.node_key) for o in entry.origin_node_keys)
         )
-        for src_p, tgt_p in pairs:
-            if src_p is None or tgt_p is None:
-                relations.unknown_parents.update(
-                    p for p in (src_p, tgt_p) if p is not None
-                )
-                continue
-            if (
-                src_p == tgt_p
-                or (min(src_p, tgt_p), max(src_p, tgt_p)) in relations.ww_pairs
+        for sk, tk in node_pairs:
+            sp, tp = parent_by_node.get(sk), parent_by_node.get(tk)
+            if sp is None or tp is None:
+                relations.unknown_parents.update(p for p in (sp, tp) if p is not None)
+            elif (
+                sp != tp
+                and (sk, tk) not in skip_nodes
+                and (sp, tp) not in relations.directed
             ):
-                continue
-            if (src_p, tgt_p) in relations.directed or (
-                tgt_p,
-                src_p,
-            ) in edge_directed:
-                continue
-            relations.undirected[src_p].add(tgt_p)
-            relations.undirected[tgt_p].add(src_p)
-            relations.directed.add((src_p, tgt_p))
+                relations.undirected[sp].add(tp)
+                relations.undirected[tp].add(sp)
+                relations.directed.add((sp, tp))
 
 
 def _connected_parent_groups(

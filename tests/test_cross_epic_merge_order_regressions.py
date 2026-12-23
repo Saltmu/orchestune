@@ -887,3 +887,47 @@ class TestCodexReviewFixes:
         by_parent = {d.parent_issue_number: d for d in plan_one_viable.decisions}
         assert by_parent[100].action is ConflictOrderAction.PROCEED_FIRST
         assert by_parent[200].action is ConflictOrderAction.WAIT_FOR_PREDECESSOR
+
+    def test_resource_wr_and_reverse_contract_dep_preserve_cycle(
+        self,
+    ) -> None:
+        from dataclasses import replace
+
+        from orchestune.integrator.merge_policy import ConflictGroupKind
+
+        p200_writer = _make_node(200, 201, reads=(), writes=("shared.py",))
+        p100_reader = _make_node(100, 101, reads=("shared.py",), writes=())
+        p100_pub = replace(
+            _make_node(100, 102, reads=(), writes=("api_pub.py",)),
+            shared_contracts=("api-x",),
+            shared_contract_scope=SharedContractScope.REPOSITORY,
+            contract_writer=True,
+        )
+        p200_sub = replace(
+            _make_node(200, 202, reads=(), writes=("api_sub.py",)),
+            shared_contracts=("api-x",),
+            shared_contract_scope=SharedContractScope.REPOSITORY,
+            contract_writer=False,
+        )
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=[p200_writer, p100_reader, p100_pub, p200_sub],
+            completeness=_complete_check(),
+        )
+        assert len(graph.edges) == 2
+
+        plan = plan_cross_epic_integration_order(
+            graph=graph,
+            candidates={
+                100: _make_facts(100, viability=StandaloneViability.VIABLE, priority=9),
+                200: _make_facts(
+                    200, viability=StandaloneViability.NOT_VIABLE, priority=1
+                ),
+            },
+        )
+        assert plan.groups[0].kind is ConflictGroupKind.MUTUAL_DEPENDENCY
+        assert plan.groups[0].sccs == ((100, 200),)
+        by_parent = {d.parent_issue_number: d for d in plan.decisions}
+        assert by_parent[100].action is ConflictOrderAction.PROCEED_FIRST
+        assert by_parent[200].action is ConflictOrderAction.WAIT_FOR_PREDECESSOR
