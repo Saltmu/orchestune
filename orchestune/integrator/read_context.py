@@ -479,12 +479,7 @@ def build_cross_epic_reader_requirements(
     """Emit §4.4 requirements for W/W both sides, closed, and merged readers."""
     reqs: list[CrossEpicReaderRequirement] = []
     for node in sorted(nodes, key=lambda n: n.node_key):
-        complete = (
-            node.read_coverage is ReadCoverage.COMPLETE
-            and node.declared_reads is not None
-            and not node.missing_fields
-            and bool(node.evidence_digest)
-        )
+        complete = node.is_evidence_complete() and bool(node.evidence_digest.strip())
         if node.node_key in ww_node_keys:
             reqs.append(
                 CrossEpicReaderRequirement(

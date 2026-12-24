@@ -25,6 +25,7 @@ from orchestune.integrator.review_gate import review_covers_candidate
 from orchestune.read_dependencies.contracts import ReadCoverage
 from orchestune.read_dependencies.cross_epic_contracts import (
     CrossEpicTarget,
+    LegacyCompatibilityStatus,
     WriteSet,
 )
 from orchestune.read_dependencies.detection import (
@@ -488,6 +489,7 @@ def test_reader_requirements_attempt_ci_review_and_post_merge_helpers() -> None:
         "ww_both_sides_verification",
         "merged_to_main_reader",
     }
+    assert all(r.evidence_complete for r in reqs)
 
     meta = CrossEpicValidationMetadata(
         validation_generation=2,
@@ -593,3 +595,47 @@ def test_decision_table_is_total_across_all_flag_combinations() -> None:
                 CrossEpicStaleClassification.REVALIDATED,
                 CrossEpicStaleClassification.UNAFFECTED,
             )
+
+
+def test_build_cross_epic_reader_requirements_preserves_node_evidence_gaps() -> None:
+    target = CrossEpicTarget(
+        repository="Saltmu/orchestune", target_ref="refs/heads/main"
+    )
+    complete_node = ConflictTaskNode(
+        target=target,
+        parent_issue_number=2539,
+        issue_number=2592,
+        subtask_id="t1",
+        claim_id="c1",
+        attempt_id="a1",
+        implementation_generation=1,
+        input_base_sha="1" * 40,
+        head_sha="2" * 40,
+        declared_reads=("x.py",),
+        read_coverage=ReadCoverage.COMPLETE,
+        write_set=WriteSet(entries=()),
+        evidence_digest="d" * 64,
+        is_closed=True,
+        is_merged_to_main=True,
+    )
+    incomplete_variants = (
+        replace(complete_node, issue_number=2593, contract_metadata_missing=True),
+        replace(complete_node, issue_number=2594, write_set=WriteSet(entries=None)),
+        replace(
+            complete_node,
+            issue_number=2595,
+            legacy_compatibility=LegacyCompatibilityStatus.LEGACY_V1_MISSING_FIELDS,
+        ),
+        replace(
+            complete_node,
+            issue_number=2596,
+            is_merged_to_main=False,
+            evidence_digest="   ",
+        ),
+    )
+    for node in incomplete_variants:
+        reqs = build_cross_epic_reader_requirements(
+            (node,), ww_node_keys=frozenset({node.node_key})
+        )
+        assert len(reqs) == 2
+        assert all(not r.evidence_complete for r in reqs)
