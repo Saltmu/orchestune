@@ -318,33 +318,49 @@ def test_version_comparison_and_indirect_only_helper() -> None:
 
 
 def test_revalidation_request_and_result_binding() -> None:
-    req = build_revalidation_request(
-        RevalidationRequestSpec(
-            parent_issue_number=2542,
-            issue_number=2618,
-            subtask_id="task-2618",
-            attempt_id="att-1",
-            attempt_generation=1,
-            origin_resources=("a.py",),
-            observed_versions=(("a.py", "v1"),),
-            candidate_versions=(("a.py", "v2"),),
-            propagation_paths=(("p1:1", "p2:2"),),
-            required_kinds=(VerificationKind.ACCEPTANCE_TEST, VerificationKind.CI),
-            base_sha="b" * 40,
-            implementation_head_sha="a" * 40,
-            candidate_id="cand-1",
-            expected_set_digest="d" * 64,
-            comparison_input_digest="e" * 64,
-            evidence_generation=1,
-        )
+    impl_head = "1" * 40
+    cand_head = "a" * 40
+    spec = RevalidationRequestSpec(
+        parent_issue_number=2542,
+        issue_number=2618,
+        subtask_id="task-2618",
+        attempt_id="att-1",
+        attempt_generation=1,
+        origin_resources=("a.py",),
+        observed_versions=(("a.py", "v1"),),
+        candidate_versions=(("a.py", "v2"),),
+        propagation_paths=(("p1:1", "p2:2"),),
+        required_kinds=(
+            VerificationKind.ACCEPTANCE_TEST,
+            VerificationKind.CI,
+            VerificationKind.REVIEW,
+        ),
+        base_sha="b" * 40,
+        implementation_head_sha=impl_head,
+        candidate_head_sha=cand_head,
+        candidate_id="cand-1",
+        expected_set_digest="d" * 64,
+        comparison_input_digest="e" * 64,
+        evidence_generation=1,
     )
+    req = build_revalidation_request(spec)
     assert req.request_id.startswith("reval-")
+    assert req.implementation_head_sha == impl_head
+    assert req.candidate_head_sha == cand_head
+    other_cand_req = build_revalidation_request(
+        replace(spec, candidate_head_sha="c" * 40)
+    )
+    assert other_cand_req.request_id != req.request_id
+    assert other_cand_req.identity_binding != req.identity_binding
 
     ok, errs = verify_collected_verification_result(
         req,
         (
-            _passed_item(VerificationKind.ACCEPTANCE_TEST, "acc-1"),
-            _passed_item(VerificationKind.CI, "ci-1"),
+            _passed_item(
+                VerificationKind.ACCEPTANCE_TEST, "acc-1", target_head_sha=cand_head
+            ),
+            _passed_item(VerificationKind.CI, "ci-1", target_head_sha=cand_head),
+            _passed_item(VerificationKind.REVIEW, "rev-1", target_head_sha=cand_head),
         ),
         expected_validation_generation=1,
         expected_evidence_digest="f" * 64,
@@ -367,13 +383,15 @@ def test_revalidation_request_and_result_binding() -> None:
     assert "generation_mismatch:acc-1" in bad_errs
     assert "evidence_digest_mismatch:acc-1" in bad_errs
     assert "missing_required_kind:ci" in bad_errs
+    assert "missing_required_kind:review" in bad_errs
     wrong_head, wrong_head_errs = verify_collected_verification_result(
         req,
         (
             _passed_item(
-                VerificationKind.ACCEPTANCE_TEST, "acc-1", target_head_sha="9" * 40
+                VerificationKind.ACCEPTANCE_TEST, "acc-1", target_head_sha=impl_head
             ),
             _passed_item(VerificationKind.CI, "ci-1", target_head_sha=None),
+            _passed_item(VerificationKind.REVIEW, "rev-1", target_head_sha="9" * 40),
         ),
         expected_validation_generation=1,
         expected_evidence_digest="f" * 64,
@@ -381,6 +399,22 @@ def test_revalidation_request_and_result_binding() -> None:
     assert wrong_head is False
     assert "head_mismatch:acc-1" in wrong_head_errs
     assert "head_mismatch:ci-1" in wrong_head_errs
+    assert "head_mismatch:rev-1" in wrong_head_errs
+    empty_cand_req = build_revalidation_request(replace(spec, candidate_head_sha=""))
+    empty_ok, empty_errs = verify_collected_verification_result(
+        empty_cand_req,
+        (
+            _passed_item(VerificationKind.ACCEPTANCE_TEST, "acc-1", target_head_sha=""),
+            _passed_item(VerificationKind.CI, "ci-1", target_head_sha=""),
+            _passed_item(VerificationKind.REVIEW, "rev-1", target_head_sha=""),
+        ),
+        expected_validation_generation=1,
+        expected_evidence_digest="f" * 64,
+    )
+    assert empty_ok is False
+    assert "head_mismatch:acc-1" in empty_errs
+    assert "head_mismatch:ci-1" in empty_errs
+    assert "head_mismatch:rev-1" in empty_errs
 
 
 def test_cache_invalidates_on_every_key_field() -> None:

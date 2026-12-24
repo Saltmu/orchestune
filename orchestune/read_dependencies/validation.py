@@ -332,6 +332,7 @@ class RevalidationRequest:
     required_kinds: tuple[VerificationKind, ...]
     base_sha: str
     implementation_head_sha: str
+    candidate_head_sha: str
     candidate_id: str
     expected_set_digest: str
     comparison_input_digest: str
@@ -631,6 +632,7 @@ class RevalidationRequestSpec:
     required_kinds: tuple[VerificationKind, ...]
     base_sha: str
     implementation_head_sha: str
+    candidate_head_sha: str
     candidate_id: str
     expected_set_digest: str
     comparison_input_digest: str
@@ -648,6 +650,7 @@ def build_revalidation_request(spec: RevalidationRequestSpec) -> RevalidationReq
             "attempt_gen": spec.attempt_generation,
             "base": spec.base_sha,
             "head": spec.implementation_head_sha,
+            "candidate_head": spec.candidate_head_sha,
             "candidate": spec.candidate_id,
             "expected": spec.expected_set_digest,
             "comparison": spec.comparison_input_digest,
@@ -672,12 +675,50 @@ def build_revalidation_request(spec: RevalidationRequestSpec) -> RevalidationReq
         required_kinds=tuple(sorted(set(spec.required_kinds), key=lambda k: k.value)),
         base_sha=spec.base_sha,
         implementation_head_sha=spec.implementation_head_sha,
+        candidate_head_sha=spec.candidate_head_sha,
         candidate_id=spec.candidate_id,
         expected_set_digest=spec.expected_set_digest,
         comparison_input_digest=spec.comparison_input_digest,
         evidence_generation=spec.evidence_generation,
         identity_binding=digest,
     )
+
+
+def _item_binding_mismatches(
+    request: RevalidationRequest,
+    item: VerificationEvidenceItem,
+    *,
+    expected_validation_generation: int,
+    expected_evidence_digest: str,
+) -> list[str]:
+    checks = (
+        (item.identity_verified, "identity_mismatch"),
+        (
+            bool(request.candidate_head_sha)
+            and item.target_head_sha == request.candidate_head_sha,
+            "head_mismatch",
+        ),
+        (
+            bool(request.candidate_id) and item.candidate_id == request.candidate_id,
+            "candidate_mismatch",
+        ),
+        (bool(request.base_sha) and item.base_sha == request.base_sha, "base_mismatch"),
+        (
+            item.validation_generation == expected_validation_generation,
+            "generation_mismatch",
+        ),
+        (
+            bool(request.expected_set_digest)
+            and item.expected_set_digest == request.expected_set_digest,
+            "expected_set_mismatch",
+        ),
+        (
+            bool(expected_evidence_digest)
+            and item.evidence_digest == expected_evidence_digest,
+            "evidence_digest_mismatch",
+        ),
+    )
+    return [f"{label}:{item.requirement_id}" for ok, label in checks if not ok]
 
 
 def verify_collected_verification_result(
@@ -688,30 +729,23 @@ def verify_collected_verification_result(
     expected_evidence_digest: str,
 ) -> tuple[bool, tuple[str, ...]]:
     """Verify §4.5 binding of collected results before re-classification."""
-    mismatches: list[str] = []
     if not items:
         return False, ("collected_results_empty",)
+    mismatches: list[str] = []
     seen_kinds: set[VerificationKind] = set()
     for item in items:
         seen_kinds.add(item.kind)
-        if not item.identity_verified:
-            mismatches.append(f"identity_mismatch:{item.requirement_id}")
-        if (
-            not item.target_head_sha
-            or item.target_head_sha != request.implementation_head_sha
-        ):
-            mismatches.append(f"head_mismatch:{item.requirement_id}")
-        if item.candidate_id != request.candidate_id:
-            mismatches.append(f"candidate_mismatch:{item.requirement_id}")
-        if item.base_sha != request.base_sha:
-            mismatches.append(f"base_mismatch:{item.requirement_id}")
-        if item.validation_generation != expected_validation_generation:
-            mismatches.append(f"generation_mismatch:{item.requirement_id}")
-        if item.expected_set_digest != request.expected_set_digest:
-            mismatches.append(f"expected_set_mismatch:{item.requirement_id}")
-        if item.evidence_digest != expected_evidence_digest:
-            mismatches.append(f"evidence_digest_mismatch:{item.requirement_id}")
+        mismatches.extend(
+            _item_binding_mismatches(
+                request,
+                item,
+                expected_validation_generation=expected_validation_generation,
+                expected_evidence_digest=expected_evidence_digest,
+            )
+        )
     missing_kinds = set(request.required_kinds) - seen_kinds
-    for kind in sorted(missing_kinds, key=lambda k: k.value):
-        mismatches.append(f"missing_required_kind:{kind.value}")
+    mismatches.extend(
+        f"missing_required_kind:{k.value}"
+        for k in sorted(missing_kinds, key=lambda k: k.value)
+    )
     return (not mismatches), _dedupe_reasons(mismatches)
