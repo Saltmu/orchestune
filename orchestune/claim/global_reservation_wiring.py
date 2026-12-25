@@ -41,13 +41,21 @@ from orchestune.claim.global_reservation_routes import (
     RouteReservationRequest,
     execute_route_reservation,
 )
-from orchestune.claim.remote_lease import default_worker_id
+from orchestune.claim.lease_contracts import LeaseOpStatus
+from orchestune.claim.remote_lease import (
+    acquire_remote_lease,
+    default_worker_id,
+    release_remote_lease,
+)
 from orchestune.read_dependencies.cross_epic_contracts import CrossEpicTarget
 
 GLOBAL_RESERVATION_TARGET_ENV = "ORCHESTUNE_GLOBAL_RESERVATION_TARGET"
 
 _HELD_CLAIM_IDS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
     "_HELD_CLAIM_IDS", default=frozenset()
+)
+_HELD_ISSUE_CLAIMS: contextvars.ContextVar[dict[int, str]] = contextvars.ContextVar(
+    "_HELD_ISSUE_CLAIMS", default={}
 )
 
 
@@ -62,9 +70,29 @@ def global_reservation_already_held(claim_id: str) -> Iterator[None]:
         _HELD_CLAIM_IDS.reset(token)
 
 
-def is_global_reservation_held(claim_id: str | None) -> bool:
-    """Return True if ``claim_id`` was already reserved by an outer caller in this context."""
-    return bool(claim_id and claim_id in _HELD_CLAIM_IDS.get())
+@contextlib.contextmanager
+def global_reservations_held_for_issues(
+    claims_by_issue: dict[int, str],
+) -> Iterator[None]:
+    """Mark issue numbers as already reserved in the current Push launch context."""
+    if not claims_by_issue:
+        yield
+        return
+    merged = {**_HELD_ISSUE_CLAIMS.get(), **claims_by_issue}
+    token = _HELD_ISSUE_CLAIMS.set(merged)
+    try:
+        yield
+    finally:
+        _HELD_ISSUE_CLAIMS.reset(token)
+
+
+def is_global_reservation_held(
+    claim_id: str | None, issue_number: int | None = None
+) -> bool:
+    """Return True if the claim or issue was already reserved by an outer caller."""
+    if claim_id and claim_id in _HELD_CLAIM_IDS.get():
+        return True
+    return issue_number is not None and issue_number in _HELD_ISSUE_CLAIMS.get()
 
 
 def _utc_now_iso() -> str:
@@ -273,12 +301,105 @@ def admit_pull_claim_if_enabled(
     )
 
 
-def build_pull_claim_denial_if_any(
+def rollback_reservation_if_enabled(
+    repository_root: str | Path,
+    decision: RouteReservationDecision | None,
+    *,
+    reason: str,
+) -> ReservationTransitionDecision | None:
+    """Release an unlaunched reservation when downstream acquisition fails."""
+    if decision is None or not decision.ok or decision.reservation is None:
+        return None
+    rec = decision.reservation
+    identity = ReservationIdentity(
+        reservation_id=rec.reservation_id,
+        owner_id=rec.owner_id,
+        claim_id=rec.claim_id,
+        attempt_id=rec.attempt_id,
+        expected_reservation_generation=rec.reservation_generation,
+    )
+    confirmation = ReleaseConfirmation(
+        confirmed_by=rec.owner_id,
+        confirmed_at=_utc_now_iso(),
+        reason=reason,
+        reservation_generation=rec.reservation_generation,
+    )
+    return release_reservation_if_enabled(
+        repository_root,
+        identity,
+        confirmation,
+        cancel_unlaunched=True,
+    )
+
+
+def rollback_remote_and_global(
+    repository_root: str | Path,
+    issue_number: int,
+    claim_id: str,
+    decision: RouteReservationDecision | None,
+    *,
+    reason: str,
+) -> None:
+    """Release both the remote lease and unlaunched global reservation."""
+    release_remote_lease(repository_root, issue_number=issue_number, claim_id=claim_id)
+    rollback_reservation_if_enabled(repository_root, decision, reason=reason)
+
+
+def acquire_pull_lease_with_global_guard(
     repository_root: str | Path,
     selection: Any,
     lease_rec: Any,
-) -> Any | None:
-    """Return a failing ClaimOutcome if C7 denies Pull admission, else None."""
+) -> tuple[
+    tuple[bool, ClaimOutcome, Any] | None,
+    Any | None,
+    RouteReservationDecision | None,
+]:
+    """Acquire Pull global reservation and remote lease with automatic rollback."""
+    task = selection.selected
+    denial, gres = admit_pull_claim_with_record(repository_root, selection, lease_rec)
+    if denial is not None:
+        return (False, denial, None), None, None
+    lease_res = acquire_remote_lease(repository_root, lease_rec)
+    if lease_res.status is LeaseOpStatus.CONFLICT:
+        rollback_reservation_if_enabled(
+            repository_root, gres, reason="pull_remote_lease_conflict"
+        )
+        return (
+            (True, ClaimOutcome(success=False, issue_number=task.issue_number), None),
+            None,
+            None,
+        )
+    if lease_res.status is not LeaseOpStatus.ACQUIRED:
+        rollback_reservation_if_enabled(
+            repository_root, gres, reason="pull_remote_lease_error"
+        )
+        failure = ClaimFailure(
+            ClaimFailureReason.GIT_FETCH_FAILED,
+            f"Failed to acquire remote lease: {lease_res.detail}",
+        )
+        return (
+            (
+                False,
+                ClaimOutcome(
+                    success=False,
+                    issue_number=task.issue_number,
+                    skips=selection.skips,
+                    failure=failure,
+                ),
+                None,
+            ),
+            None,
+            None,
+        )
+    return None, lease_res, gres
+
+
+def admit_pull_claim_with_record(
+    repository_root: str | Path,
+    selection: Any,
+    lease_rec: Any,
+) -> tuple[Any | None, RouteReservationDecision | None]:
+    """Return ``(failing_outcome_or_None, admission_decision_or_None)`` for Pull."""
     task = selection.selected
     gres = admit_pull_claim_if_enabled(
         repository_root,
@@ -287,18 +408,33 @@ def build_pull_claim_denial_if_any(
         lease_rec.claim_id,
         lease_rec.worker_id,
     )
-    if gres is None or gres.ok:
-        return None
+    if gres is None:
+        return None, None
+    if gres.ok:
+        return None, gres
     failure = ClaimFailure(
         ClaimFailureReason.GIT_FETCH_FAILED,
         f"Global reservation denied: {gres.reason}",
     )
-    return ClaimOutcome(
-        success=False,
-        issue_number=task.issue_number,
-        skips=selection.skips,
-        failure=failure,
+    return (
+        ClaimOutcome(
+            success=False,
+            issue_number=task.issue_number,
+            skips=selection.skips,
+            failure=failure,
+        ),
+        None,
     )
+
+
+def build_pull_claim_denial_if_any(
+    repository_root: str | Path,
+    selection: Any,
+    lease_rec: Any,
+) -> Any | None:
+    """Return a failing ClaimOutcome if C7 denies Pull admission, else None."""
+    denial, _ = admit_pull_claim_with_record(repository_root, selection, lease_rec)
+    return denial
 
 
 def build_direct_claim_denial_if_any(
@@ -309,6 +445,17 @@ def build_direct_claim_denial_if_any(
     apply: bool,
 ) -> Any | None:
     """Return a ClaimFailure if C7 denies direct-claim admission, else None."""
+    if is_global_reservation_held(request.claim_id, issue.number):
+        return None
+    try:
+        resolved = resolve_global_reservation_target()
+    except ValueError as exc:
+        return ClaimFailure(
+            ClaimFailureReason.GIT_FETCH_FAILED,
+            f"Global reservation denied: {exc}",
+        )
+    if resolved is None:
+        return None
     gres = guard_direct_claim_if_enabled(
         workspace.repository_root,
         issue.number,

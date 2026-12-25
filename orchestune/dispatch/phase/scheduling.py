@@ -18,7 +18,11 @@ from orchestune.claim.distributed_footprint import (
     collect_distributed_occupancies,
     find_distributed_conflicts,
 )
-from orchestune.claim.global_reservation_wiring import admit_push_lease_if_enabled
+from orchestune.claim.global_reservation_wiring import (
+    admit_push_lease_if_enabled,
+    global_reservations_held_for_issues,
+    rollback_reservation_if_enabled,
+)
 from orchestune.claim.lease_contracts import (
     LEASE_SCHEMA_VERSION,
     LeaseOpStatus,
@@ -661,9 +665,15 @@ def _try_acquire_push_lease(
     )
     res = acquire_remote_lease(repo_root, rec)
     if res.status is LeaseOpStatus.CONFLICT:
+        rollback_reservation_if_enabled(
+            repo_root, gres, reason="push_remote_lease_conflict"
+        )
         skips.append(_skip_record(task, "remote_lease_conflict", "remote lease held"))
         return None
     if res.status is not LeaseOpStatus.ACQUIRED:
+        rollback_reservation_if_enabled(
+            repo_root, gres, reason="push_remote_lease_error"
+        )
         skips.append(_skip_record(task, "remote_lease_error", res.detail))
         return None
     return claim_id
@@ -790,6 +800,17 @@ def _next_backfill_batch(
     return batch
 
 
+def _launch_with_held_reservations(
+    ctx: CycleContext,
+    lease_ready: list[TaskMetadata],
+    acquired: dict[int, str],
+    stack_bases: tuple[StackBase, ...],
+    candidate_tasks: list[TaskMetadata],
+) -> tuple[TaskMetadata, ...]:
+    with global_reservations_held_for_issues(acquired):
+        return ctx.launch_tasks(tuple(lease_ready), stack_bases, tuple(candidate_tasks))
+
+
 def _execute_scheduling_launches(
     ctx: CycleContext,
     scheduling: SchedulingResult,
@@ -819,18 +840,20 @@ def _execute_scheduling_launches(
             break
         attempted_issues.update(t.issue_number for t in batch)
         lease_ready = batch
+        acquired: dict[int, str] = {}
         if batch:
             lease_ready, acquired = _acquire_push_leases(
                 ctx, batch, skips, origin_available=origin_available
             )
             all_acquired.update(acquired)
-        res = ctx.launch_tasks(tuple(lease_ready), stack_bases, tuple(candidate_tasks))
-        launched = list(res)
-        all_selected.extend(launched)
+        res = _launch_with_held_reservations(
+            ctx, lease_ready, acquired, stack_bases, candidate_tasks
+        )
+        all_selected.extend(res)
         batch_failures = getattr(res, "failure_reasons", None) or {}
         all_failure_reasons.update(batch_failures)
         vacated = _count_vacated_slots(
-            batch, lease_ready, launched, skips, batch_failures, _active_issue_ids(ctx)
+            batch, lease_ready, list(res), skips, batch_failures, _active_issue_ids(ctx)
         )
         if vacated <= 0 or round_idx >= _MAX_BACKFILL_ROUNDS:
             break

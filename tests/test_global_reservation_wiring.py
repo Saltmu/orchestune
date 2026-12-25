@@ -295,3 +295,71 @@ def test_wiring_push_pull_last_slot_and_gc_guard_git_cas(
         ),
     )
     assert rel is not None and rel.ok
+
+
+def test_build_direct_claim_denial_skips_workspace_when_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reproduces CI failure in test_complete_unclaimed_concurrency.py."""
+    from orchestune.claim.global_reservation_wiring import (
+        build_direct_claim_denial_if_any,
+    )
+
+    monkeypatch.delenv(GLOBAL_RESERVATION_TARGET_ENV, raising=False)
+    workspace = SimpleNamespace()  # no repository_root attribute
+    issue = SimpleNamespace(number=201)
+    request = SimpleNamespace(claim_id=None)
+    preflight = SimpleNamespace(task=None)
+    assert (
+        build_direct_claim_denial_if_any(workspace, issue, request, preflight, True)
+        is None
+    )
+
+
+def test_global_reservations_held_for_issues_allows_push_reuse() -> None:
+    """Reproduces P1 5052809182: Push claim_task lacks outer claim_id."""
+    from orchestune.claim.global_reservation_wiring import (
+        global_reservations_held_for_issues,
+    )
+
+    assert not is_global_reservation_held(None, 301)
+    with global_reservations_held_for_issues({301: "push-claim-301"}):
+        assert is_global_reservation_held(None, 301)
+        assert not is_global_reservation_held(None, 302)
+    assert not is_global_reservation_held(None, 301)
+
+
+@pytest.mark.integration
+def test_pull_releases_global_reservation_when_claim_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5052809193: failed downstream claim leaked global slot."""
+    from orchestune.claim.contracts import ClaimFailure, ClaimFailureReason
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    task = SimpleNamespace(
+        issue_number=401,
+        subtask_id="task-401",
+        parent_number=2542,
+        footprint=("src/x.py",),
+        shared_contract=None,
+    )
+    sel = NextClaimSelection(selected=task, ranked_candidates=(), skips=())  # type: ignore[arg-type]
+    _, outcome, _ = _try_acquire_and_claim(
+        repo,
+        sel,
+        ttl_seconds=3600,
+        claim_fn=lambda _req: ClaimOutcome(
+            success=False,
+            issue_number=401,
+            failure=ClaimFailure(ClaimFailureReason.ISSUE_NOT_FOUND, "boom"),
+        ),
+    )
+    assert not outcome.success
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 0
