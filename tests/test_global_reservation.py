@@ -554,6 +554,151 @@ class TestGlobalReservationContract:
         assert not stale_gen.ok
         assert stale_gen.status is GlobalReservationOpStatus.GENERATION_MISMATCH
 
+    def test_duplicate_reservation_id_rejected_active_and_released(self) -> None:
+        d1 = evaluate_and_reserve(
+            _make_ledger(max_concurrent=2),
+            _make_request(
+                reservation_id="res-dup",
+                issue_number=101,
+                claim_id="claim-101",
+                footprint=("orchestune/a.py",),
+            ),
+        )
+        assert d1.ok and d1.ledger is not None
+
+        dup_active = evaluate_and_reserve(
+            d1.ledger,
+            _make_request(
+                reservation_id="res-dup",
+                issue_number=102,
+                claim_id="claim-102",
+                owner_id="disp-b",
+                footprint=("orchestune/b.py",),
+            ),
+        )
+        assert not dup_active.ok
+        assert dup_active.status is GlobalReservationOpStatus.DENIED
+
+        rel = release_reservation(
+            d1.ledger,
+            reservation_id="res-dup",
+            owner_id="disp-a",
+            claim_id="claim-101",
+            attempt_id="att-1",
+            expected_reservation_generation=1,
+            confirmation=ReleaseConfirmation(
+                confirmed_by="disp-a",
+                confirmed_at=NOW,
+                reason="done",
+                reservation_generation=1,
+            ),
+        )
+        assert rel.ok and rel.ledger is not None
+
+        dup_released = evaluate_and_reserve(
+            rel.ledger,
+            _make_request(
+                reservation_id="res-dup",
+                issue_number=103,
+                claim_id="claim-103",
+                owner_id="disp-c",
+                footprint=("orchestune/c.py",),
+            ),
+        )
+        assert not dup_released.ok
+        assert dup_released.status is GlobalReservationOpStatus.DENIED
+
+    def test_ledger_rejects_duplicate_reservation_ids(self) -> None:
+        d1 = evaluate_and_reserve(_make_ledger(), _make_request(reservation_id="res-1"))
+        assert d1.ok and d1.ledger is not None
+        rec = d1.ledger.reservations[0]
+        with pytest.raises(ValueError, match="duplicate reservation_id"):
+            _make_ledger(reservations=(rec, rec))
+
+    def test_released_reservation_rejected_by_reconcile_release_and_dedup(self) -> None:
+        d1 = evaluate_and_reserve(_make_ledger(), _make_request())
+        assert d1.ok and d1.ledger is not None
+        rel = release_reservation(
+            d1.ledger,
+            reservation_id="res-1",
+            owner_id="disp-a",
+            claim_id="claim-101",
+            attempt_id="att-1",
+            expected_reservation_generation=1,
+            confirmation=ReleaseConfirmation(
+                confirmed_by="disp-a",
+                confirmed_at=NOW,
+                reason="completed",
+                reservation_generation=1,
+            ),
+        )
+        assert rel.ok and rel.ledger is not None
+        assert rel.reservation is not None
+        released_gen = rel.reservation.reservation_generation
+
+        # Unchanged generations: must NOT authorize prelaunch validation.
+        chk_same = reconcile_before_launch(
+            rel.ledger,
+            reservation_id="res-1",
+            owner_id="disp-a",
+            claim_id="claim-101",
+            attempt_id="att-1",
+            expected_reservation_generation=released_gen,
+            parent_owner="disp-a",
+            checked_at=NOW,
+        )
+        assert not chk_same.ok
+        assert chk_same.status is GlobalReservationOpStatus.DENIED
+
+        # Drifted config: must NOT resurrect RELEASED back to RECONCILING.
+        drifted = apply_config_update(
+            rel.ledger,
+            max_concurrent=2,
+            updated_at=NOW,
+            participation_generation=2,
+        )
+        chk_drift = reconcile_before_launch(
+            drifted,
+            reservation_id="res-1",
+            owner_id="disp-a",
+            claim_id="claim-101",
+            attempt_id="att-1",
+            expected_reservation_generation=released_gen,
+            parent_owner="disp-a",
+            checked_at=NOW,
+        )
+        assert not chk_drift.ok
+        assert chk_drift.status is GlobalReservationOpStatus.DENIED
+        assert chk_drift.ledger is None
+
+        # Same-class: re-releasing an already RELEASED reservation is denied.
+        re_release = release_reservation(
+            rel.ledger,
+            reservation_id="res-1",
+            owner_id="disp-a",
+            claim_id="claim-101",
+            attempt_id="att-1",
+            expected_reservation_generation=released_gen,
+            confirmation=ReleaseConfirmation(
+                confirmed_by="disp-a",
+                confirmed_at=NOW,
+                reason="second release",
+                reservation_generation=released_gen,
+            ),
+        )
+        assert not re_release.ok
+        assert re_release.status is GlobalReservationOpStatus.DENIED
+
+        # Same-class: deduplication must not match a RELEASED record.
+        assert not reservations_match_identity(
+            rel.reservation,
+            issue_number=101,
+            claim_id="claim-101",
+            owner_id="disp-a",
+            attempt_id="att-1",
+            reservation_generation=released_gen,
+        )
+
 
 @pytest.mark.integration
 class TestGlobalReservationGitCAS:

@@ -170,6 +170,11 @@ def _check_reserve_preconditions(
     )
     if parent_err is not None:
         return _deny(GlobalReservationOpStatus.PARTICIPATION_DENIED, parent_err)
+    if any(r.reservation_id == request.reservation_id for r in ledger.reservations):
+        return _deny(
+            GlobalReservationOpStatus.DENIED,
+            f"reservation_id {request.reservation_id!r} already exists in ledger",
+        )
     conflict = _check_active_conflicts(ledger, request.issue_number, normalized_fp)
     if conflict is not None:
         return conflict
@@ -264,6 +269,11 @@ def _locate_owned_reservation(
                 GlobalReservationOpStatus.GENERATION_MISMATCH,
                 f"reservation generation mismatch: expected={expected_reservation_generation}, "
                 f"actual={rec.reservation_generation}",
+            )
+        if rec.state is ReservationState.RELEASED:
+            return _deny(
+                GlobalReservationOpStatus.DENIED,
+                f"reservation {reservation_id!r} is already RELEASED",
             )
         return (idx, rec)
     return _deny(
@@ -564,7 +574,7 @@ def reservations_match_identity(
     """Deduplication succeeds only on exact identity match with known outcome."""
     if reservation.acquisition_outcome is not AcquisitionOutcome.CONFIRMED:
         return False
-    if reservation.state is ReservationState.RECONCILING:
+    if reservation.state in (ReservationState.RECONCILING, ReservationState.RELEASED):
         return False
     return (
         reservation.issue_number == issue_number

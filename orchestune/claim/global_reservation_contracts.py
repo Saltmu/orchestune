@@ -393,6 +393,9 @@ def _validate_ledger_fields(ledger: GlobalReservationLedger) -> None:
     seen_parents = [p.parent_issue_number for p in ledger.eligible_parents]
     if len(seen_parents) != len(set(seen_parents)):
         raise ValueError("duplicate parent_issue_number in eligible_parents")
+    seen_reservations = [r.reservation_id for r in ledger.reservations]
+    if len(seen_reservations) != len(set(seen_reservations)):
+        raise ValueError("duplicate reservation_id in reservations")
 
 
 @dataclass(frozen=True, slots=True)
