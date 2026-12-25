@@ -102,7 +102,11 @@ def test_mutant_model_reuses_normal_model_and_windowed_fairness() -> None:
     ), "normal_step must not use a synthetic alternating schedule"
     for expr in (
         'classification == "REVALIDATION_REQUIRED"',
+        "queueLockHeld",
         "selectionCount > prevSelectionCount",
+        'parentState.get("A") == "runnable"',
+        'parentState.get("B") == "runnable"',
+        'Set("A", "B").contains(lastSelectedEpic)',
         'lastSelectedEpic == "A"',
         'lastSelectedEpic == "B"',
     ):
@@ -134,6 +138,27 @@ def test_normal_model_satisfies_all_m2_invariants() -> None:
     assert (
         proc.returncode == 0
     ), f"Normal C9-M2 model failed normal_safety:\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_normal_fairness_ignores_ineligible_parents_seed_0x63ff() -> None:
+    # Regression test for Codex P2 (inline_comment:5052525831):
+    # On seed 0x63ff, C is allocated, A is held, then B is allocated.
+    # Because A is ineligible (not runnable), liveness_n_within_n_fairness must hold.
+    proc = _run_quint(
+        "run",
+        str(MODEL_PATH.relative_to(ROOT)),
+        "--backend=typescript",
+        "--init=init_normal",
+        "--step=m2_step",
+        "--seed=0x63ff",
+        "--max-steps=16",
+        "--max-samples=1",
+        "--invariant=liveness_n_within_n_fairness",
+    )
+    assert proc.returncode == 0, (
+        "Held/ineligible parent must not accumulate fairness wait on seed 0x63ff:\n"
+        f"{proc.stdout}\n{proc.stderr}"
+    )
 
 
 def test_normal_liveness_monitors_detect_real_unfair_traces() -> None:

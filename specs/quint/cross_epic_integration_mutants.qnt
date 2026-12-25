@@ -176,12 +176,19 @@ module cross_epic_integration_mutants {
 
   action normal_step = {
     val didAllocate = selectionCount > prevSelectionCount
+    val eligibleAB = (
+      parentState.get("A") == "runnable"
+      and parentState.get("B") == "runnable"
+    )
+    val allocInAB = (didAllocate and Set("A", "B").contains(lastSelectedEpic))
     val nextSinceA =
-      if (not(didAllocate)) sincePickA
+      if (not(eligibleAB)) 0
+      else if (not(allocInAB)) sincePickA
       else if (lastSelectedEpic == "A") 0
       else sincePickA + 1
     val nextSinceB =
-      if (not(didAllocate)) sincePickB
+      if (not(eligibleAB)) 0
+      else if (not(allocInAB)) sincePickB
       else if (lastSelectedEpic == "B") 0
       else sincePickB + 1
     all {
@@ -189,9 +196,10 @@ module cross_epic_integration_mutants {
       fault' = fault,
       cycleCount' = if (cycleCount < MAX_CYCLES) cycleCount + 1 else cycleCount,
       revalWaitTicks' =
-        if (classification == "REVALIDATION_REQUIRED") revalWaitTicks + 1
+        if (classification == "REVALIDATION_REQUIRED" and queueLockHeld)
+          revalWaitTicks + 1
         else 0,
-      pickCount' = if (didAllocate) pickCount + 1 else pickCount,
+      pickCount' = if (allocInAB) pickCount + 1 else pickCount,
       prevSelectionCount' = selectionCount,
       sincePickA' = nextSinceA,
       sincePickB' = nextSinceB,
