@@ -36,9 +36,28 @@ FAULT_CASES: tuple[tuple[str, str], ...] = (
     ("legacy_client_bypass", "aux_legacy_client_blocked"),
     ("no_revalidation_progress", "liveness_revalidation_progress"),
     ("unfair_same_priority", "liveness_n_within_n_fairness"),
+    ("unfair_after_fair_prefix", "liveness_n_within_n_fairness"),
     ("reset_invalidation_budget", "aux_invalidation_budget_monotonic"),
     ("per_terminal_launch_count", "aux_shared_launch_cap"),
     ("cycle_count_per_round", "aux_cycle_budget_cap"),
+)
+
+IMPORTED_INVARIANTS: tuple[str, ...] = (
+    "inv01_worker_cap",
+    "inv03_generation_fencing",
+    "inv04_exclusive_main_merge",
+    "inv05_candidate_freshness",
+    "inv06_no_unresolved_ww_or_incomplete_evidence",
+    "inv07_no_cross_parent_gc",
+    "inv08_no_stale_validation_promotion_on_restart",
+    "inv09_no_publish_with_unevaluated_fix_write",
+    "inv10_held_parent_reservations_not_free",
+    "inv11_no_mutation_after_queue_lock_loss",
+    "inv12_no_followup_merge_while_prior_unconfirmed",
+    "inv13_monotonic_retry_lineage",
+    "aux_legacy_client_blocked",
+    "aux_invalidation_budget_monotonic",
+    "aux_shared_launch_cap",
 )
 
 pytestmark = pytest.mark.integration
@@ -56,6 +75,24 @@ def _run_quint(*args: str, timeout: int = 120) -> subprocess.CompletedProcess[st
     )
 
 
+def test_mutant_model_reuses_normal_model_and_windowed_fairness() -> None:
+    assert MODEL_PATH.is_file(), f"Missing C9-M2 mutant model: {MODEL_PATH}"
+    text = MODEL_PATH.read_text(encoding="utf-8")
+    assert (
+        'import cross_epic_integration.* from "./cross_epic_integration"' in text
+    ), "Mutant model must import cross_epic_integration directly"
+    for inv in IMPORTED_INVARIANTS:
+        assert (
+            f"val {inv} =" not in text
+        ), f"Mutant model must reuse {inv} from cross_epic_integration instead of redefining it"
+    assert (
+        "sincePickA" in text and "sincePickB" in text
+    ), "Fairness must track allocations since each parent's last selection across windows"
+    assert (
+        "pickedA" not in text and "pickedB" not in text
+    ), "Latched pickedA/pickedB flags must be removed"
+
+
 def test_mutant_model_exists_and_typechecks() -> None:
     assert MODEL_PATH.is_file(), f"Missing C9-M2 mutant model: {MODEL_PATH}"
     proc = _run_quint("typecheck", str(MODEL_PATH.relative_to(ROOT)))
@@ -70,14 +107,15 @@ def test_normal_model_satisfies_all_m2_invariants() -> None:
         str(MODEL_PATH.relative_to(ROOT)),
         "--backend=typescript",
         "--init=init_normal",
+        "--step=m2_step",
         "--seed=0x2625",
-        "--max-steps=12",
+        "--max-steps=16",
         "--max-samples=100",
-        "--invariant=safety",
+        "--invariant=m2_safety",
     )
     assert (
         proc.returncode == 0
-    ), f"Normal C9-M2 model failed safety:\n{proc.stdout}\n{proc.stderr}"
+    ), f"Normal C9-M2 model failed m2_safety:\n{proc.stdout}\n{proc.stderr}"
 
 
 @pytest.mark.parametrize(("fault", "invariant"), FAULT_CASES)
@@ -87,8 +125,9 @@ def test_fault_mutant_produces_counterexample(fault: str, invariant: str) -> Non
         str(MODEL_PATH.relative_to(ROOT)),
         "--backend=typescript",
         f"--init=init_{fault}",
+        "--step=m2_step",
         "--seed=0x2625",
-        "--max-steps=8",
+        "--max-steps=10",
         "--max-samples=100",
         f"--invariant={invariant}",
     )

@@ -1,94 +1,36 @@
 // C9-M2 fault-injection mutant suite for cross-EPIC integration (#2625 / EPIC #2542).
 //
-// Exercises all 22 required misimplementation models from #2625 and verifies that:
-//   - `init_normal` satisfies every safety, auxiliary, and bounded-liveness invariant.
-//   - Each `init_<fault>` yields a concrete counterexample for its target invariant.
+// Imports `cross_epic_integration` directly and reuses its state variables, normal
+// `init` / `step` transitions, and INV-01..INV-13 / aux_* invariant definitions
+// without redefining them.
+//
+// Adds bounded suite-level tracking for:
+//   - repeated N-within-N fairness windows (`sincePickA`, `sincePickB`, no latching)
+//   - revalidation wait bound (`revalWaitTicks`)
+//   - multi-parent cycle budget (`cycleCount`)
 //
 // Note: Finite bounded exploration is not an exhaustive proof.
 module cross_epic_integration_mutants {
-  pure val MAX_WORKERS = 1
-  pure val MAX_SHARED_LAUNCHES = 2
+  import cross_epic_integration.* from "./cross_epic_integration"
+
   pure val MAX_CYCLES = 2
-  pure val MAX_INVALIDATIONS = 2
-  pure val MAX_RETRIES = 2
   pure val REVAL_BOUND = 3
 
   var fault: str
-  var ticks: int
-
-  // Safety / reservation / merge state
-  var activeWorkers: int
-  var staleGenMutation: bool
-  var crossParentGc: bool
-  var heldResDropped: bool
-  var concurrentMerge: bool
-  var candidateGen: int
-  var mainGen: int
-  var evidencePublishedGen: int
-  var prevEvidencePublishedGen: int
-  var validatedBaseGen: int
-  var validatedCandidateGen: int
-  var validatedEvidenceGen: int
-  var validationPassed: bool
-  var expectedSetComplete: bool
-  var wwUnresolved: bool
-  var fixWritePendingEval: bool
-  var mergePermitted: bool
-  var mergeInFlight: bool
-  var mergeEvidencePending: bool
-  var queueLockHeld: bool
-  var postLockMutation: bool
-  var legacyBypass: bool
-
-  // Budgets & liveness state
-  var retryCount: int
-  var prevRetryCount: int
-  var invalidationsUsed: int
-  var prevInvalidationsUsed: int
-  var sharedLaunches: int
   var cycleCount: int
-  var revalPending: bool
   var revalWaitTicks: int
   var pickCount: int
-  var pickedA: bool
-  var pickedB: bool
+  var sincePickA: int
+  var sincePickB: int
 
   action init_with_fault(f: str): bool = all {
+    init,
     fault' = f,
-    ticks' = 0,
-    activeWorkers' = 0,
-    staleGenMutation' = false,
-    crossParentGc' = false,
-    heldResDropped' = false,
-    concurrentMerge' = false,
-    candidateGen' = 0,
-    mainGen' = 1,
-    evidencePublishedGen' = 1,
-    prevEvidencePublishedGen' = 1,
-    validatedBaseGen' = 1,
-    validatedCandidateGen' = 0,
-    validatedEvidenceGen' = 1,
-    validationPassed' = false,
-    expectedSetComplete' = true,
-    wwUnresolved' = false,
-    fixWritePendingEval' = false,
-    mergePermitted' = false,
-    mergeInFlight' = false,
-    mergeEvidencePending' = false,
-    queueLockHeld' = true,
-    postLockMutation' = false,
-    legacyBypass' = false,
-    retryCount' = 1,
-    prevRetryCount' = 0,
-    invalidationsUsed' = 1,
-    prevInvalidationsUsed' = 0,
-    sharedLaunches' = 0,
     cycleCount' = 0,
-    revalPending' = true,
     revalWaitTicks' = 0,
     pickCount' = 0,
-    pickedA' = false,
-    pickedB' = false,
+    sincePickA' = 0,
+    sincePickB' = 0,
   }
 
   action init_normal = init_with_fault("none")
@@ -111,142 +53,157 @@ module cross_epic_integration_mutants {
   action init_legacy_client_bypass = init_with_fault("legacy_client_bypass")
   action init_no_revalidation_progress = init_with_fault("no_revalidation_progress")
   action init_unfair_same_priority = init_with_fault("unfair_same_priority")
+  action init_unfair_after_fair_prefix = init_with_fault("unfair_after_fair_prefix")
   action init_reset_invalidation_budget = init_with_fault("reset_invalidation_budget")
   action init_per_terminal_launch_count = init_with_fault("per_terminal_launch_count")
   action init_cycle_count_per_round = init_with_fault("cycle_count_per_round")
 
-  action init = init_normal
-
-  action step = {
-    val nextTick = ticks + 1
-    val nextRetry = if (fault == "reset_retry_on_restart") 0 else retryCount
-    val nextInv = if (fault == "reset_invalidation_budget") 0 else invalidationsUsed
-    val nextRevalPending =
-      if (fault == "no_revalidation_progress") true else false
+  // Mutates only the imported `cross_epic_integration` state for the active fault mode,
+  // allowing the imported invariants from `cross_epic_integration` to detect violations.
+  action fault_step = {
     val nextPickCount = pickCount + 1
-    val chooseA = (fault == "unfair_same_priority") or (pickCount % 2 == 0)
-    val nextLaunches =
-      if (fault == "per_terminal_launch_count") sharedLaunches + 2
-      else if (sharedLaunches < MAX_SHARED_LAUNCHES) sharedLaunches + 1
-      else sharedLaunches
-    val nextCycles =
+    // Repeated window selection:
+    // - normal: alternates A, B, A, B, ...
+    // - unfair_same_priority: always picks A
+    // - unfair_after_fair_prefix: picks A, B (fair prefix), then A forever
+    val chooseA =
+      if (fault == "unfair_same_priority") true
+      else if (fault == "unfair_after_fair_prefix") pickCount != 1
+      else (pickCount % 2 == 0)
+    val nextSinceA = if (chooseA) 0 else sincePickA + 1
+    val nextSinceB = if (chooseA) sincePickB + 1 else 0
+    val nextRevalTicks =
+      if (fault == "no_revalidation_progress") revalWaitTicks + 1
+      else 0
+    val nextCycleCount =
       if (fault == "cycle_count_per_round") cycleCount + 2
       else if (cycleCount < MAX_CYCLES) cycleCount + 1
       else cycleCount
-    val nextMain =
-      if (fault == "skip_base_check" or fault == "promote_stale_on_restart") mainGen + 1
-      else mainGen
-    val nextEv =
-      if (fault == "skip_evidence_gen_check" or fault == "skip_fix_write_reeval" or fault == "mutate_after_lock_loss")
-        evidencePublishedGen + 1
-      else evidencePublishedGen
-    val nextCand = if (fault == "permit_on_request_only") 0 else 1
+    val permFault = Set(
+      "skip_base_check",
+      "skip_evidence_gen_check",
+      "permit_on_request_only",
+      "skip_expected_set_check",
+      "skip_ww_both_validation",
+      "merge_before_evidence_confirm"
+    ).contains(fault)
+    val bumpMain = (fault == "skip_base_check" or fault == "promote_stale_on_restart")
+    val bumpEvidence = (
+      fault == "skip_evidence_gen_check"
+      or fault == "skip_fix_write_reeval"
+      or fault == "mutate_after_lock_loss"
+    )
     all {
       fault' = fault,
-      ticks' = nextTick,
-      activeWorkers' =
-        if (fault == "non_atomic_reservation") MAX_WORKERS + 1
-        else if (activeWorkers < MAX_WORKERS) activeWorkers + 1
-        else activeWorkers,
-      staleGenMutation' = (fault == "stale_gen_acquire"),
-      crossParentGc' = (fault == "ttl_only_release" or fault == "cross_parent_gc"),
-      heldResDropped' = (fault == "count_held_as_free"),
-      concurrentMerge' = (fault == "no_main_merge_exclusion"),
-      candidateGen' = nextCand,
-      mainGen' = nextMain,
-      evidencePublishedGen' = nextEv,
-      prevEvidencePublishedGen' = evidencePublishedGen,
-      validatedBaseGen' = 1,
-      validatedCandidateGen' = nextCand,
-      validatedEvidenceGen' = 1,
-      validationPassed' = (fault == "promote_stale_on_restart"),
-      expectedSetComplete' = (fault != "skip_expected_set_check"),
-      wwUnresolved' = (fault == "skip_ww_both_validation"),
-      fixWritePendingEval' = (fault == "skip_fix_write_reeval"),
-      mergePermitted' = Set(
-        "skip_base_check",
-        "skip_evidence_gen_check",
-        "permit_on_request_only",
-        "skip_expected_set_check",
-        "skip_ww_both_validation",
-        "merge_before_evidence_confirm"
-      ).contains(fault),
-      mergeInFlight' = (fault == "no_main_merge_exclusion"),
-      mergeEvidencePending' = (fault == "merge_before_evidence_confirm"),
-      queueLockHeld' = (fault != "mutate_after_lock_loss"),
-      postLockMutation' = (fault == "mutate_after_lock_loss"),
-      legacyBypass' = (fault == "legacy_client_bypass"),
-      prevRetryCount' = retryCount,
-      retryCount' = nextRetry,
-      prevInvalidationsUsed' = invalidationsUsed,
-      invalidationsUsed' = nextInv,
-      sharedLaunches' = nextLaunches,
-      cycleCount' = nextCycles,
-      revalPending' = nextRevalPending,
-      revalWaitTicks' = if (nextRevalPending) revalWaitTicks + 1 else 0,
+      cycleCount' = nextCycleCount,
+      revalWaitTicks' = nextRevalTicks,
       pickCount' = nextPickCount,
-      pickedA' = (pickedA or chooseA),
-      pickedB' = (pickedB or not(chooseA)),
+      sincePickA' = nextSinceA,
+      sincePickB' = nextSinceB,
+      // Imported cross_epic_integration state variables
+      sharedMode' = sharedMode,
+      maxActiveEpics' = maxActiveEpics,
+      maxConcurrentWorkers' = maxConcurrentWorkers,
+      protocolGen' = protocolGen,
+      configGen' = configGen,
+      participationGen' = participationGen,
+      prevParticipationGen' = participationGen,
+      queueOwnerGen' = queueOwnerGen,
+      queueLockHeld' = (fault != "mutate_after_lock_loss"),
+      queueLockLost' = (fault == "mutate_after_lock_loss"),
+      parentState' = parentState,
+      participating' = participating,
+      issueOwner' =
+        if (fault == "non_atomic_reservation")
+          Map("A1" -> "A", "B1" -> "B", "C1" -> "C")
+        else issueOwner,
+      issueResGen' = issueResGen,
+      issueParentGen' = issueParentGen,
+      issueQueueOwnerGen' = issueQueueOwnerGen,
+      sharedLaunchCount' =
+        if (fault == "per_terminal_launch_count") MAX_SHARED_LAUNCHES + 1
+        else sharedLaunchCount,
+      prevSharedLaunchCount' = sharedLaunchCount,
+      mainGen' = if (bumpMain) mainGen + 1 else mainGen,
+      evidencePublishedGen' = if (bumpEvidence) evidencePublishedGen + 1 else evidencePublishedGen,
+      prevEvidencePublishedGen' = evidencePublishedGen,
+      expectedSetComplete' = (fault != "skip_expected_set_check"),
+      observedSetComplete' = observedSetComplete,
+      wwUnresolved' = (fault == "skip_ww_both_validation"),
+      classification' =
+        if (fault == "no_revalidation_progress") "REVALIDATION_REQUIRED"
+        else classification,
+      fixWritePendingEval' = (fault == "skip_fix_write_reeval"),
+      candidateRequested' = candidateRequested,
+      candidateOwner' = candidateOwner,
+      candidateGen' = if (fault == "permit_on_request_only") 0 else candidateGen,
+      candidateBaseGen' = candidateBaseGen,
+      candidateEvidenceGen' = candidateEvidenceGen,
+      validationGen' = validationGen,
+      validatedBaseGen' = validatedBaseGen,
+      validatedCandidateGen' = validatedCandidateGen,
+      validatedEvidenceGen' = validatedEvidenceGen,
+      validationPassed' = (fault == "promote_stale_on_restart"),
+      mergePermitted' = permFault,
+      mergePermitOwner' = if (permFault) "A" else "none",
+      mergeInFlight' = (fault == "no_main_merge_exclusion"),
+      mergeInFlightOwner' = if (fault == "no_main_merge_exclusion") "B" else "none",
+      mergeResultUnknown' = mergeResultUnknown,
+      mergeEvidencePending' = (fault == "merge_before_evidence_confirm"),
+      lastAppliedMainGen' = lastAppliedMainGen,
+      lastAppliedOwner' = lastAppliedOwner,
+      invalidationsUsed' = if (fault == "reset_invalidation_budget") 0 else invalidationsUsed,
+      prevInvalidationsUsed' = if (fault == "reset_invalidation_budget") 1 else invalidationsUsed,
+      retryCount' = if (fault == "reset_retry_on_restart") 0 else retryCount,
+      prevRetryCount' = if (fault == "reset_retry_on_restart") 1 else retryCount,
+      selectionCount' = selectionCount,
+      lastSelectedEpic' = if (chooseA) "A" else "B",
+      doubleOwnerObserved' = doubleOwnerObserved,
+      staleGenMutationObserved' = (fault == "stale_gen_acquire"),
+      crossParentGcObserved' = (fault == "ttl_only_release" or fault == "cross_parent_gc"),
+      heldReservationDroppedObserved' = (fault == "count_held_as_free"),
+      postLockMutationObserved' = (fault == "mutate_after_lock_loss"),
+      publishedUnevaluatedFixObserved' = publishedUnevaluatedFixObserved,
+      stalePromotionObserved' = stalePromotionObserved,
+      concurrentMergeObserved' = (fault == "no_main_merge_exclusion"),
+      followupWhileUnconfirmedObserved' = followupWhileUnconfirmedObserved,
+      legacyBypassObserved' = (fault == "legacy_client_bypass"),
     }
   }
 
-  val inv01_worker_cap = activeWorkers <= MAX_WORKERS
-  val inv03_generation_fencing = not(staleGenMutation)
-  val inv04_exclusive_main_merge = not(concurrentMerge) and not(mergePermitted and mergeInFlight)
-  val inv05_candidate_freshness =
-    not(mergePermitted) or (
-      candidateGen > 0
-      and validatedBaseGen == mainGen
-      and validatedCandidateGen == candidateGen
-      and validatedEvidenceGen == evidencePublishedGen
-    )
-  val inv06_no_unresolved_ww_or_incomplete_evidence =
-    not(mergePermitted) or (expectedSetComplete and not(wwUnresolved))
-  val inv07_no_cross_parent_gc = not(crossParentGc)
-  val inv08_no_stale_validation_promotion_on_restart =
-    not(validationPassed) or (
-      validatedBaseGen == mainGen and validatedEvidenceGen == evidencePublishedGen
-    )
-  val inv09_no_publish_with_unevaluated_fix_write =
-    not(fixWritePendingEval and evidencePublishedGen > prevEvidencePublishedGen)
-  val inv10_held_parent_reservations_not_free = not(heldResDropped)
-  val inv11_no_mutation_after_queue_lock_loss =
-    not(postLockMutation) and (
-      queueLockHeld or evidencePublishedGen == prevEvidencePublishedGen
-    )
-  val inv12_no_followup_merge_while_prior_unconfirmed =
-    not(mergePermitted) or not(mergeEvidencePending)
-  val inv13_monotonic_retry_lineage =
-    retryCount >= prevRetryCount and retryCount <= MAX_RETRIES
+  action normal_step = {
+    val nextPickCount = pickCount + 1
+    val chooseA = (pickCount % 2 == 0)
+    all {
+      step,
+      fault' = fault,
+      cycleCount' = if (cycleCount < MAX_CYCLES) cycleCount + 1 else cycleCount,
+      revalWaitTicks' = 0,
+      pickCount' = nextPickCount,
+      sincePickA' = if (chooseA) 0 else sincePickA + 1,
+      sincePickB' = if (chooseA) sincePickB + 1 else 0,
+    }
+  }
 
-  val aux_legacy_client_blocked = not(legacyBypass)
-  val aux_invalidation_budget_monotonic =
-    invalidationsUsed >= prevInvalidationsUsed and invalidationsUsed <= MAX_INVALIDATIONS
-  val aux_shared_launch_cap = sharedLaunches <= MAX_SHARED_LAUNCHES
-  val aux_cycle_budget_cap = cycleCount <= MAX_CYCLES
+  action m2_step =
+    if (fault == "none") normal_step
+    else fault_step
 
-  // Bounded liveness checks for C9-M2
+  // Suite-level invariants not present in single-run cross_epic_integration.qnt
+  val aux_cycle_budget_cap =
+    cycleCount <= MAX_CYCLES
+
   val liveness_revalidation_progress =
-    not(revalPending) or revalWaitTicks < REVAL_BOUND
-  val liveness_n_within_n_fairness =
-    pickCount < 2 or (pickedA and pickedB)
+    classification != "REVALIDATION_REQUIRED" or revalWaitTicks < REVAL_BOUND
 
-  val safety = all {
-    inv01_worker_cap,
-    inv03_generation_fencing,
-    inv04_exclusive_main_merge,
-    inv05_candidate_freshness,
-    inv06_no_unresolved_ww_or_incomplete_evidence,
-    inv07_no_cross_parent_gc,
-    inv08_no_stale_validation_promotion_on_restart,
-    inv09_no_publish_with_unevaluated_fix_write,
-    inv10_held_parent_reservations_not_free,
-    inv11_no_mutation_after_queue_lock_loss,
-    inv12_no_followup_merge_while_prior_unconfirmed,
-    inv13_monotonic_retry_lineage,
-    aux_legacy_client_blocked,
-    aux_invalidation_budget_monotonic,
-    aux_shared_launch_cap,
+  // Repeated N-within-N fairness (N=2): neither eligible parent may wait >= 2 allocations
+  // since its last selection on ANY window (no permanent latching).
+  val liveness_n_within_n_fairness =
+    sincePickA < 2 and sincePickB < 2
+
+  // Reuses imported cross_epic_integration `safety` directly plus suite-level invariants.
+  val m2_safety = all {
+    safety,
     aux_cycle_budget_cap,
     liveness_revalidation_progress,
     liveness_n_within_n_fairness,
