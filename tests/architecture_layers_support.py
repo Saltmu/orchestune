@@ -441,6 +441,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "claim.lease_contracts",
             "claim.global_reservation_contracts",
             "claim.global_reservation_rules",
+            "claim.global_reservation_gc",
             "recovery.contracts",
             "recovery.plan_contracts",
             "complete",
