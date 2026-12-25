@@ -802,3 +802,187 @@ def test_expired_lease_release_resolves_global_reservation(
     assert ledger is not None
     assert len(ledger.active_reservations) == 0
     assert all(e.status is LaunchStatus.LAUNCHED for e in ledger.launch_history)
+
+
+@pytest.mark.integration
+def test_gc_resolves_bumped_reservation_generation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P2 5054692497: GC must not fail on generation > 1."""
+    from orchestune.claim.global_reservation import transition_global_reservation
+    from orchestune.claim.global_reservation_contracts import ReservationState
+    from orchestune.claim.lease_contracts import LeaseOperationResult
+    from orchestune.dispatch.phase import gc as gc_mod
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=960,
+            parent_issue_number=2542,
+            claim_id="claim-gc-960",
+            attempt_id="claim-gc-960",
+            owner_id="w-960",
+            owner_kind="interactive",
+            worker_id="w-960",
+            footprint=("src/h.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok and admit.reservation is not None
+    rec = admit.reservation
+    tr = transition_global_reservation(
+        repo,
+        _TARGET,
+        ReservationIdentity(
+            rec.reservation_id, rec.owner_id, rec.claim_id, rec.attempt_id, 1
+        ),
+        new_state=ReservationState.RUNNING,
+        updated_at=_NOW,
+    )
+    assert tr.status is GlobalReservationOpStatus.UPDATED
+    monkeypatch.setattr(
+        gc_mod,
+        "release_remote_lease",
+        lambda *_a, **_kw: LeaseOperationResult(
+            status=gc_mod.LeaseOpStatus.RELEASED,
+            ref="refs/orchestune/leases/960",
+        ),
+    )
+    monkeypatch.setattr(
+        gc_mod, "_record_pending_lease_recovery", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(
+        gc_mod, "_clear_pending_lease_recovery", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(
+        gc_mod,
+        "_recover_in_progress_issue_after_release",
+        lambda *_a, **_kw: "requeued",
+    )
+    now_dt = datetime.now(UTC)
+    entry = RemoteLeaseEntry(
+        ref="refs/orchestune/leases/960",
+        commit_sha="deadbeef",
+        record=RemoteLeaseRecord(
+            schema_version=LEASE_SCHEMA_VERSION,
+            issue_number=960,
+            parent_issue_number=2542,
+            owner_kind="interactive",
+            claim_id="claim-gc-960",
+            worker_id="w-960",
+            footprint=("src/h.py",),
+            shared_contract=None,
+            acquired_at=(now_dt - timedelta(hours=2))
+            .isoformat()
+            .replace("+00:00", "Z"),
+            expires_at=(now_dt - timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+        ),
+    )
+    forge = MagicMock()
+    forge.get_issue.return_value = SimpleNamespace(
+        number=960, state="CLOSED", labels=("status:done",)
+    )
+    res = gc_mod._process_lease_entry(entry, repo, forge, (), now_dt, 3600, apply=True)
+    assert res is not None
+    assert res["action"] == "released"
+
+
+@pytest.mark.integration
+def test_gc_retains_pending_recovery_when_global_release_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P2 5054692504: retain pending evidence if global release fails."""
+    from orchestune.claim.global_reservation_contracts import (
+        ReservationTransitionDecision,
+    )
+    from orchestune.claim.lease_contracts import LeaseOperationResult
+    from orchestune.dispatch.gc.remote_leases import (
+        load_pending_lease_recoveries,
+        reconcile_pending_lease_recoveries,
+    )
+    from orchestune.dispatch.phase import gc as gc_mod
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    (repo / ".orchestune").mkdir(parents=True, exist_ok=True)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=970,
+            parent_issue_number=2542,
+            claim_id="claim-gc-970",
+            attempt_id="claim-gc-970",
+            owner_id="w-970",
+            owner_kind="interactive",
+            worker_id="w-970",
+            footprint=("src/k.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok
+    monkeypatch.setattr(
+        gc_mod,
+        "release_remote_lease",
+        lambda *_a, **_kw: LeaseOperationResult(
+            status=gc_mod.LeaseOpStatus.RELEASED,
+            ref="refs/orchestune/leases/970",
+        ),
+    )
+    monkeypatch.setattr(
+        gc_mod,
+        "_recover_in_progress_issue_after_release",
+        lambda *_a, **_kw: "requeued",
+    )
+    monkeypatch.setattr(
+        gc_mod,
+        "release_global_reservation_for_claim_if_enabled",
+        lambda *_a, **_kw: ReservationTransitionDecision(
+            False, GlobalReservationOpStatus.FAILED, None, None, "cas exhausted"
+        ),
+    )
+    now_dt = datetime.now(UTC)
+    entry = RemoteLeaseEntry(
+        ref="refs/orchestune/leases/970",
+        commit_sha="deadbeef",
+        record=RemoteLeaseRecord(
+            schema_version=LEASE_SCHEMA_VERSION,
+            issue_number=970,
+            parent_issue_number=2542,
+            owner_kind="interactive",
+            claim_id="claim-gc-970",
+            worker_id="w-970",
+            footprint=("src/k.py",),
+            shared_contract=None,
+            acquired_at=(now_dt - timedelta(hours=2))
+            .isoformat()
+            .replace("+00:00", "Z"),
+            expires_at=(now_dt - timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+        ),
+    )
+    issue = SimpleNamespace(number=970, state="CLOSED", labels=("status:done",))
+    res = gc_mod._apply_expired_lease_release(entry, issue, repo, MagicMock(), ())  # type: ignore[arg-type]
+    assert res["action"] == "global_reservation_release_pending"
+    pending = load_pending_lease_recoveries(repo)
+    assert 970 in pending
+    assert pending[970]["phase"] == "global_release"
+
+    forge = MagicMock()
+    forge.get_issue.return_value = issue
+    reconciled = reconcile_pending_lease_recoveries(
+        repo, forge, (), apply=True, active_issue_numbers=set()
+    )
+    assert any(r["action"] == "global_reservation_released" for r in reconciled)
+    assert 970 not in load_pending_lease_recoveries(repo)
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 0

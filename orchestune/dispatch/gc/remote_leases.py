@@ -9,6 +9,9 @@ from pathlib import Path
 from typing import Any, cast
 
 from orchestune.claim.adopt_pr import duplicate_marker
+from orchestune.claim.global_reservation_wiring import (
+    release_global_reservation_for_claim_if_enabled,
+)
 from orchestune.claim.lease_contracts import (
     RemoteLeaseEntry,
     RemoteLeaseRecord,
@@ -205,6 +208,19 @@ def record_pending_comment_retry(
     save_pending_lease_recoveries(repo_root, mapping)
 
 
+def record_pending_global_release(repo_root: Path, entry: RemoteLeaseEntry) -> None:
+    if entry.record is None:
+        return
+    mapping = load_pending_lease_recoveries(repo_root)
+    mapping[entry.record.issue_number] = {
+        "phase": "global_release",
+        "ref": entry.ref,
+        "commit_sha": entry.commit_sha,
+        "record": entry.record.to_json_dict(),
+    }
+    save_pending_lease_recoveries(repo_root, mapping)
+
+
 def clear_pending_lease_recovery(repo_root: Path, issue_number: int) -> None:
     mapping = load_pending_lease_recoveries(repo_root)
     if issue_number in mapping:
@@ -327,6 +343,49 @@ def _reconcile_pending_labels_phase(
     return (True, False, recovered_item)
 
 
+def _reconcile_pending_global_release_phase(
+    repo_root: Path,
+    issue_number: int,
+    entry: RemoteLeaseEntry,
+    *,
+    apply: bool,
+) -> tuple[bool, dict[str, Any] | None]:
+    if not apply:
+        return (
+            False,
+            {
+                "issue_number": issue_number,
+                "ref": entry.ref,
+                "action": "preview_pending_recovery",
+            },
+        )
+    assert entry.record is not None
+    res = release_global_reservation_for_claim_if_enabled(
+        repo_root,
+        issue_number,
+        entry.record.claim_id,
+        reason="task_completed",
+    )
+    if res is not None and not res.ok:
+        return (
+            False,
+            {
+                "issue_number": issue_number,
+                "ref": entry.ref,
+                "action": "global_reservation_release_pending",
+                "error": res.reason,
+            },
+        )
+    return (
+        True,
+        {
+            "issue_number": issue_number,
+            "ref": entry.ref,
+            "action": "global_reservation_released",
+        },
+    )
+
+
 def _reconcile_single_pending_recovery(
     repo_root: Path,
     issue_number: int,
@@ -346,11 +405,17 @@ def _reconcile_single_pending_recovery(
         )
     except Exception:  # noqa: BLE001 - drop malformed pending entry
         return (True, False, None)
+    phase = str(raw.get("phase") or "labels")
+    if phase == "global_release":
+        drop, item = _reconcile_pending_global_release_phase(
+            repo_root, issue_number, entry, apply=apply
+        )
+        return (drop, False, item)
     try:
         issue = cast(IssueRecord | None, forge.get_issue(issue_number))
     except Exception:  # noqa: BLE001 - fail-closed when Forge state cannot be verified
         return (False, False, None)
-    if str(raw.get("phase") or "labels") == "comment":
+    if phase == "comment":
         drop, item = _reconcile_pending_comment_phase(
             issue_number, entry, issue, raw, forge, apply=apply
         )

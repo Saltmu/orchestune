@@ -812,6 +812,56 @@ def guard_gc_ownership_if_enabled(
     return evaluate_consistency_repair(read_res.ledger, identity, action=action)
 
 
+def resolve_and_guard_gc_ownership_if_enabled(
+    repository_root: str | Path,
+    issue_number: int,
+    claim_id: str,
+    owner_id: str,
+    *,
+    action: str = "gc",
+    target: CrossEpicTarget | None = None,
+    remote: str = "origin",
+) -> ReservationTransitionDecision | None:
+    """Resolve current reservation generation and guard destructive GC actions."""
+    try:
+        resolved = resolve_global_reservation_target(target)
+    except ValueError as exc:
+        return ReservationTransitionDecision(
+            False, GlobalReservationOpStatus.FAILED, None, None, str(exc)
+        )
+    if resolved is None:
+        return None
+    read_res = read_global_ledger(repository_root, resolved, remote=remote)
+    if read_res.ledger is None:
+        return ReservationTransitionDecision(
+            False,
+            read_res.status,
+            None,
+            None,
+            f"consistency repair {action!r} rejected: {read_res.detail}",
+        )
+    rec = next(
+        (
+            r
+            for r in read_res.ledger.reservations
+            if r.issue_number == issue_number
+            and r.claim_id == claim_id
+            and r.state is not ReservationState.RELEASED
+        ),
+        None,
+    )
+    identity = ReservationIdentity(
+        reservation_id=rec.reservation_id if rec is not None else f"res-{claim_id}",
+        owner_id=owner_id,
+        claim_id=claim_id,
+        attempt_id=rec.attempt_id if rec is not None else claim_id,
+        expected_reservation_generation=(
+            rec.reservation_generation if rec is not None else 1
+        ),
+    )
+    return evaluate_consistency_repair(read_res.ledger, identity, action=action)
+
+
 def guard_direct_claim_if_enabled(
     repository_root: str | Path,
     issue_number: int,
