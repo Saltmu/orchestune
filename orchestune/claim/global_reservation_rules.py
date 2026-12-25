@@ -153,12 +153,50 @@ def _check_local_limits(
     return None
 
 
+_HOLD_MODES = frozenset({"migrating", "unknown"})
+
+
+def _check_capacity_limits(
+    ledger: GlobalReservationLedger,
+    parent_issue_number: int,
+    now_dt: datetime,
+) -> ReservationTransitionDecision | None:
+    active_parents = {r.parent_issue_number for r in ledger.active_reservations}
+    if (
+        parent_issue_number not in active_parents
+        and len(active_parents) >= ledger.max_active_epics
+    ):
+        return _deny(
+            GlobalReservationOpStatus.NO_SLOT_AVAILABLE,
+            f"active parent limit ({ledger.max_active_epics}) reached",
+        )
+    if ledger.available_slots <= 0:
+        return _deny(
+            GlobalReservationOpStatus.NO_SLOT_AVAILABLE,
+            "no global Worker slots available",
+        )
+    if (
+        ledger.max_launches_per_window is not None
+        and count_window_launches(ledger, now=now_dt) >= ledger.max_launches_per_window
+    ):
+        return _deny(
+            GlobalReservationOpStatus.LAUNCH_LIMIT_EXCEEDED,
+            "shared launch window limit exceeded",
+        )
+    return None
+
+
 def _check_reserve_preconditions(
     ledger: GlobalReservationLedger,
     request: ReservationRequest,
     normalized_fp: tuple[str, ...],
     now_dt: datetime,
 ) -> ReservationTransitionDecision | None:
+    if ledger.mode in _HOLD_MODES:
+        return _deny(
+            GlobalReservationOpStatus.DENIED,
+            f"ledger mode {ledger.mode!r} holds new acquisitions",
+        )
     gen_err = _check_generations(ledger, request)
     if gen_err is not None:
         return _deny(GlobalReservationOpStatus.GENERATION_MISMATCH, gen_err)
@@ -178,20 +216,7 @@ def _check_reserve_preconditions(
     conflict = _check_active_conflicts(ledger, request.issue_number, normalized_fp)
     if conflict is not None:
         return conflict
-    if ledger.available_slots <= 0:
-        return _deny(
-            GlobalReservationOpStatus.NO_SLOT_AVAILABLE,
-            "no global Worker slots available",
-        )
-    if (
-        ledger.max_launches_per_window is not None
-        and count_window_launches(ledger, now=now_dt) >= ledger.max_launches_per_window
-    ):
-        return _deny(
-            GlobalReservationOpStatus.LAUNCH_LIMIT_EXCEEDED,
-            "shared launch window limit exceeded",
-        )
-    return None
+    return _check_capacity_limits(ledger, request.parent_issue_number, now_dt)
 
 
 def evaluate_and_reserve(
@@ -303,6 +328,31 @@ def _replace_reservation(
     )
 
 
+def _update_launch_history_for_state(
+    history: tuple[LaunchHistoryEntry, ...],
+    reservation_id: str,
+    new_state: ReservationState,
+    updated_at: str,
+) -> tuple[LaunchHistoryEntry, ...]:
+    if new_state is ReservationState.RUNNING:
+        return tuple(
+            replace(entry, status=LaunchStatus.LAUNCHED, launched_at=updated_at)
+            if entry.reservation_id == reservation_id
+            and entry.status is LaunchStatus.PENDING
+            else entry
+            for entry in history
+        )
+    if new_state is ReservationState.RECONCILING:
+        return tuple(
+            replace(entry, status=LaunchStatus.UNKNOWN)
+            if entry.reservation_id == reservation_id
+            and entry.status is LaunchStatus.PENDING
+            else entry
+            for entry in history
+        )
+    return history
+
+
 def advance_reservation_state(
     ledger: GlobalReservationLedger,
     *,
@@ -329,10 +379,6 @@ def advance_reservation_state(
     if isinstance(located, ReservationTransitionDecision):
         return located
     idx, rec = located
-    if rec.state is ReservationState.RELEASED:
-        return _deny(
-            GlobalReservationOpStatus.DENIED, "cannot advance a RELEASED reservation"
-        )
     new_rec = replace(
         rec,
         state=new_state,
@@ -340,7 +386,12 @@ def advance_reservation_state(
         updated_at=updated_at,
         reconcile_reason=reconcile_reason,
     )
-    new_ledger = _replace_reservation(ledger, idx, new_rec, updated_at=updated_at)
+    new_history = _update_launch_history_for_state(
+        ledger.launch_history, reservation_id, new_state, updated_at
+    )
+    new_ledger = _replace_reservation(
+        ledger, idx, new_rec, updated_at=updated_at, launch_history=new_history
+    )
     return ReservationTransitionDecision(
         ok=True,
         status=GlobalReservationOpStatus.UPDATED,
@@ -355,6 +406,8 @@ def _collect_drift_reasons(
     parent_owner: str | None,
 ) -> list[str]:
     reasons: list[str] = []
+    if ledger.mode in _HOLD_MODES:
+        reasons.append(f"ledger mode is {ledger.mode!r}")
     if rec.participation_generation != ledger.participation_generation:
         reasons.append("participation_generation drifted")
     if rec.queue_ownership_generation != ledger.queue_ownership_generation:

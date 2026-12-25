@@ -789,6 +789,143 @@ class TestGlobalReservationContract:
         with pytest.raises(ValueError, match="release_confirmation"):
             GlobalReservationLedger.from_json_text(json.dumps(payload))
 
+    @pytest.mark.parametrize("hold_mode", ["migrating", "unknown"])
+    def test_hold_mode_blocks_acquisition_and_holds_prelaunch(
+        self, hold_mode: str
+    ) -> None:
+        held_ledger = _make_ledger(mode=hold_mode)
+        acq = evaluate_and_reserve(held_ledger, _make_request())
+        assert not acq.ok
+        assert acq.status is GlobalReservationOpStatus.DENIED
+
+        # Same-class: pre-existing reservation is held if mode becomes migrating/unknown.
+        d1 = evaluate_and_reserve(_make_ledger(mode="parallel"), _make_request())
+        assert d1.ok and d1.ledger is not None
+        switched = apply_config_update(d1.ledger, updated_at=NOW, mode=hold_mode)
+        chk = reconcile_before_launch(
+            switched,
+            reservation_id="res-1",
+            owner_id="disp-a",
+            claim_id="claim-101",
+            attempt_id="att-1",
+            expected_reservation_generation=1,
+            parent_owner="disp-a",
+            checked_at=NOW,
+        )
+        assert not chk.ok
+        assert chk.status is GlobalReservationOpStatus.RECONCILING_REQUIRED
+        assert chk.reservation is not None
+        assert chk.reservation.state is ReservationState.RECONCILING
+
+    def test_active_parent_limit_enforced_while_allowing_same_parent(self) -> None:
+        ledger = _make_ledger(max_active_epics=1, max_concurrent=2)
+        d1 = evaluate_and_reserve(
+            ledger,
+            _make_request(
+                reservation_id="res-p1-1",
+                issue_number=101,
+                parent_issue_number=100,
+                claim_id="c-101",
+                footprint=("orchestune/a.py",),
+                local_max_active_epics=1,
+            ),
+        )
+        assert d1.ok and d1.ledger is not None
+
+        # Different parent must be rejected when max_active_epics=1 is reached.
+        d_other = evaluate_and_reserve(
+            d1.ledger,
+            _make_request(
+                reservation_id="res-p2-1",
+                issue_number=201,
+                parent_issue_number=200,
+                claim_id="c-201",
+                parent_owner="disp-a",
+                footprint=("orchestune/b.py",),
+                local_max_active_epics=1,
+            ),
+        )
+        assert not d_other.ok
+        assert d_other.status is GlobalReservationOpStatus.NO_SLOT_AVAILABLE
+
+        # Additional Worker for the already-active parent is still allowed.
+        d_same = evaluate_and_reserve(
+            d1.ledger,
+            _make_request(
+                reservation_id="res-p1-2",
+                issue_number=102,
+                parent_issue_number=100,
+                claim_id="c-102",
+                footprint=("orchestune/c.py",),
+                local_max_active_epics=1,
+            ),
+        )
+        assert d_same.ok and d_same.ledger is not None
+
+    def test_transition_to_running_updates_launch_history_atomically(self) -> None:
+        ledger = _make_ledger(
+            max_concurrent=2, max_launches_per_window=1, window_seconds=60
+        )
+        d1 = evaluate_and_reserve(ledger, _make_request(requested_at=NOW))
+        assert d1.ok and d1.ledger is not None
+        later_dt = NOW_DT + timedelta(seconds=120)
+        later_ts = later_dt.isoformat()
+
+        running = advance_reservation_state(
+            d1.ledger,
+            reservation_id="res-1",
+            owner_id="disp-a",
+            claim_id="claim-101",
+            attempt_id="att-1",
+            expected_reservation_generation=1,
+            new_state=ReservationState.RUNNING,
+            updated_at=later_ts,
+        )
+        assert running.ok and running.ledger is not None
+        entry = running.ledger.launch_history[0]
+        assert entry.status is LaunchStatus.LAUNCHED
+        assert entry.launched_at == later_ts
+        assert count_window_launches(running.ledger, now=later_dt) == 1
+
+        # Releasing a RUNNING (LAUNCHED) reservation with cancel_unlaunched=True
+        # must NOT refund the launch count.
+        rel = release_reservation(
+            running.ledger,
+            reservation_id="res-1",
+            owner_id="disp-a",
+            claim_id="claim-101",
+            attempt_id="att-1",
+            expected_reservation_generation=2,
+            confirmation=ReleaseConfirmation(
+                confirmed_by="disp-a",
+                confirmed_at=later_ts,
+                reason="done",
+                reservation_generation=2,
+            ),
+            cancel_unlaunched=True,
+        )
+        assert rel.ok and rel.ledger is not None
+        assert rel.ledger.launch_history[0].status is LaunchStatus.LAUNCHED
+
+        # Same-class: transitioning PENDING -> RECONCILING marks launch UNKNOWN.
+        d2 = evaluate_and_reserve(
+            _make_ledger(max_launches_per_window=1), _make_request()
+        )
+        assert d2.ok and d2.ledger is not None
+        rec = advance_reservation_state(
+            d2.ledger,
+            reservation_id="res-1",
+            owner_id="disp-a",
+            claim_id="claim-101",
+            attempt_id="att-1",
+            expected_reservation_generation=1,
+            new_state=ReservationState.RECONCILING,
+            updated_at=later_ts,
+            reconcile_reason="launch outcome unknown",
+        )
+        assert rec.ok and rec.ledger is not None
+        assert rec.ledger.launch_history[0].status is LaunchStatus.UNKNOWN
+
 
 @pytest.mark.integration
 class TestGlobalReservationGitCAS:
