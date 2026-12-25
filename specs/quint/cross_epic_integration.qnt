@@ -51,6 +51,7 @@ module cross_epic_integration {
   var protocolGen: int
   var configGen: int
   var participationGen: int
+  var prevParticipationGen: int
   var queueOwnerGen: int
   var queueLockHeld: bool
   var queueLockLost: bool
@@ -65,6 +66,7 @@ module cross_epic_integration {
   var issueParentGen: str -> int
   var issueQueueOwnerGen: str -> int
   var sharedLaunchCount: int
+  var prevSharedLaunchCount: int
 
   // Evidence, conflict state, and C5a classification
   var mainGen: int
@@ -141,6 +143,7 @@ module cross_epic_integration {
       protocolGen' = 1,
       configGen' = 1,
       participationGen' = 1,
+      prevParticipationGen' = 1,
       queueOwnerGen' = 1,
       queueLockHeld' = true,
       queueLockLost' = false,
@@ -151,6 +154,7 @@ module cross_epic_integration {
       issueParentGen' = Map("A1" -> 0, "B1" -> 0, "C1" -> 0),
       issueQueueOwnerGen' = Map("A1" -> 0, "B1" -> 0, "C1" -> 0),
       sharedLaunchCount' = 0,
+      prevSharedLaunchCount' = 0,
       mainGen' = 1,
       evidencePublishedGen' = 1,
       prevEvidencePublishedGen' = 1,
@@ -215,6 +219,7 @@ module cross_epic_integration {
       issueParentGen' = issueParentGen.set(issue, participationGen),
       issueQueueOwnerGen' = issueQueueOwnerGen.set(issue, queueOwnerGen),
       sharedLaunchCount' = sharedLaunchCount + 1,
+      prevSharedLaunchCount' = sharedLaunchCount,
       selectionCount' = selectionCount + 1,
       lastSelectedEpic' = e,
       sharedMode' = sharedMode,
@@ -223,6 +228,7 @@ module cross_epic_integration {
       protocolGen' = protocolGen,
       configGen' = configGen,
       participationGen' = participationGen,
+      prevParticipationGen' = participationGen,
       queueOwnerGen' = queueOwnerGen,
       queueLockHeld' = queueLockHeld,
       queueLockLost' = queueLockLost,
@@ -280,6 +286,7 @@ module cross_epic_integration {
         participating.exclude(Set(e))
       else participating
     all {
+      queueLockHeld,
       issueOwner.get(issue) == e,
       issueOwner' = nextOwners,
       participating' = nextParticipating,
@@ -289,6 +296,7 @@ module cross_epic_integration {
       protocolGen' = protocolGen,
       configGen' = configGen,
       participationGen' = participationGen,
+      prevParticipationGen' = participationGen,
       queueOwnerGen' = queueOwnerGen,
       queueLockHeld' = queueLockHeld,
       queueLockLost' = queueLockLost,
@@ -297,6 +305,7 @@ module cross_epic_integration {
       issueParentGen' = issueParentGen,
       issueQueueOwnerGen' = issueQueueOwnerGen,
       sharedLaunchCount' = sharedLaunchCount,
+      prevSharedLaunchCount' = sharedLaunchCount,
       mainGen' = mainGen,
       evidencePublishedGen' = evidencePublishedGen,
       prevEvidencePublishedGen' = evidencePublishedGen,
@@ -346,6 +355,7 @@ module cross_epic_integration {
   action hold_parent = {
     nondet e = oneOf(EPICS)
     all {
+      queueLockHeld,
       parentState.get(e) == "runnable",
       parentState' = parentState.set(e, "held"),
       sharedMode' = sharedMode,
@@ -354,6 +364,7 @@ module cross_epic_integration {
       protocolGen' = protocolGen,
       configGen' = configGen,
       participationGen' = participationGen,
+      prevParticipationGen' = participationGen,
       queueOwnerGen' = queueOwnerGen,
       queueLockHeld' = queueLockHeld,
       queueLockLost' = queueLockLost,
@@ -363,6 +374,7 @@ module cross_epic_integration {
       issueParentGen' = issueParentGen,
       issueQueueOwnerGen' = issueQueueOwnerGen,
       sharedLaunchCount' = sharedLaunchCount,
+      prevSharedLaunchCount' = sharedLaunchCount,
       mainGen' = mainGen,
       evidencePublishedGen' = evidencePublishedGen,
       prevEvidencePublishedGen' = evidencePublishedGen,
@@ -412,11 +424,13 @@ module cross_epic_integration {
   action quiesce_parent = {
     nondet e = oneOf(EPICS)
     all {
+      queueLockHeld,
       parentState.get(e) == "held",
       countForParent(issueOwner, e) == 0,
       parentState' = parentState.set(e, "quiesced"),
       participating' = participating.exclude(Set(e)),
       participationGen' = participationGen + 1,
+      prevParticipationGen' = participationGen,
       sharedMode' = sharedMode,
       maxActiveEpics' = maxActiveEpics,
       maxConcurrentWorkers' = maxConcurrentWorkers,
@@ -430,6 +444,7 @@ module cross_epic_integration {
       issueParentGen' = issueParentGen,
       issueQueueOwnerGen' = issueQueueOwnerGen,
       sharedLaunchCount' = sharedLaunchCount,
+      prevSharedLaunchCount' = sharedLaunchCount,
       mainGen' = mainGen,
       evidencePublishedGen' = evidencePublishedGen,
       prevEvidencePublishedGen' = evidencePublishedGen,
@@ -494,6 +509,7 @@ module cross_epic_integration {
     protocolGen' = protocolGen,
     configGen' = configGen,
     participationGen' = participationGen,
+    prevParticipationGen' = participationGen,
     queueOwnerGen' = queueOwnerGen,
     queueLockHeld' = queueLockHeld,
     queueLockLost' = queueLockLost,
@@ -504,6 +520,7 @@ module cross_epic_integration {
     issueParentGen' = issueParentGen,
     issueQueueOwnerGen' = issueQueueOwnerGen,
     sharedLaunchCount' = sharedLaunchCount,
+    prevSharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     evidencePublishedGen' = evidencePublishedGen,
     prevEvidencePublishedGen' = evidencePublishedGen,
@@ -557,6 +574,7 @@ module cross_epic_integration {
     protocolGen' = protocolGen,
     configGen' = configGen,
     participationGen' = participationGen,
+    prevParticipationGen' = participationGen,
     queueOwnerGen' = queueOwnerGen,
     queueLockHeld' = queueLockHeld,
     queueLockLost' = queueLockLost,
@@ -567,6 +585,7 @@ module cross_epic_integration {
     issueParentGen' = issueParentGen,
     issueQueueOwnerGen' = issueQueueOwnerGen,
     sharedLaunchCount' = sharedLaunchCount,
+    prevSharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     candidateRequested' = candidateRequested,
     candidateOwner' = candidateOwner,
@@ -623,6 +642,7 @@ module cross_epic_integration {
       protocolGen' = protocolGen,
       configGen' = configGen,
       participationGen' = participationGen,
+      prevParticipationGen' = participationGen,
       queueOwnerGen' = queueOwnerGen,
       queueLockHeld' = queueLockHeld,
       queueLockLost' = queueLockLost,
@@ -633,6 +653,7 @@ module cross_epic_integration {
       issueParentGen' = issueParentGen,
       issueQueueOwnerGen' = issueQueueOwnerGen,
       sharedLaunchCount' = sharedLaunchCount,
+      prevSharedLaunchCount' = sharedLaunchCount,
       mainGen' = mainGen,
       evidencePublishedGen' = evidencePublishedGen,
       prevEvidencePublishedGen' = evidencePublishedGen,
@@ -691,6 +712,7 @@ module cross_epic_integration {
     protocolGen' = protocolGen,
     configGen' = configGen,
     participationGen' = participationGen,
+    prevParticipationGen' = participationGen,
     queueOwnerGen' = queueOwnerGen,
     queueLockHeld' = queueLockHeld,
     queueLockLost' = queueLockLost,
@@ -701,6 +723,7 @@ module cross_epic_integration {
     issueParentGen' = issueParentGen,
     issueQueueOwnerGen' = issueQueueOwnerGen,
     sharedLaunchCount' = sharedLaunchCount,
+    prevSharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     evidencePublishedGen' = evidencePublishedGen,
     prevEvidencePublishedGen' = evidencePublishedGen,
@@ -761,6 +784,7 @@ module cross_epic_integration {
     protocolGen' = protocolGen,
     configGen' = configGen,
     participationGen' = participationGen,
+    prevParticipationGen' = participationGen,
     queueOwnerGen' = queueOwnerGen,
     queueLockHeld' = queueLockHeld,
     queueLockLost' = queueLockLost,
@@ -771,6 +795,7 @@ module cross_epic_integration {
     issueParentGen' = issueParentGen,
     issueQueueOwnerGen' = issueQueueOwnerGen,
     sharedLaunchCount' = sharedLaunchCount,
+    prevSharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     evidencePublishedGen' = evidencePublishedGen,
     prevEvidencePublishedGen' = evidencePublishedGen,
@@ -830,6 +855,7 @@ module cross_epic_integration {
     protocolGen' = protocolGen,
     configGen' = configGen,
     participationGen' = participationGen,
+    prevParticipationGen' = participationGen,
     queueOwnerGen' = queueOwnerGen,
     queueLockHeld' = queueLockHeld,
     queueLockLost' = queueLockLost,
@@ -840,6 +866,7 @@ module cross_epic_integration {
     issueParentGen' = issueParentGen,
     issueQueueOwnerGen' = issueQueueOwnerGen,
     sharedLaunchCount' = sharedLaunchCount,
+    prevSharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     evidencePublishedGen' = evidencePublishedGen,
     prevEvidencePublishedGen' = evidencePublishedGen,
@@ -907,6 +934,7 @@ module cross_epic_integration {
       protocolGen' = protocolGen,
       configGen' = configGen,
       participationGen' = participationGen,
+      prevParticipationGen' = participationGen,
       queueOwnerGen' = queueOwnerGen,
       queueLockHeld' = queueLockHeld,
       queueLockLost' = queueLockLost,
@@ -917,6 +945,7 @@ module cross_epic_integration {
       issueParentGen' = issueParentGen,
       issueQueueOwnerGen' = issueQueueOwnerGen,
       sharedLaunchCount' = sharedLaunchCount,
+      prevSharedLaunchCount' = sharedLaunchCount,
       evidencePublishedGen' = evidencePublishedGen,
       prevEvidencePublishedGen' = evidencePublishedGen,
       expectedSetComplete' = expectedSetComplete,
@@ -964,6 +993,7 @@ module cross_epic_integration {
     protocolGen' = protocolGen,
     configGen' = configGen,
     participationGen' = participationGen,
+    prevParticipationGen' = participationGen,
     queueOwnerGen' = queueOwnerGen,
     queueLockHeld' = queueLockHeld,
     queueLockLost' = queueLockLost,
@@ -974,6 +1004,7 @@ module cross_epic_integration {
     issueParentGen' = issueParentGen,
     issueQueueOwnerGen' = issueQueueOwnerGen,
     sharedLaunchCount' = sharedLaunchCount,
+    prevSharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     evidencePublishedGen' = evidencePublishedGen,
     prevEvidencePublishedGen' = evidencePublishedGen,
@@ -1021,6 +1052,7 @@ module cross_epic_integration {
     val markingDone =
       lastAppliedOwner != "none" and countForParent(issueOwner, lastAppliedOwner) == 0
     all {
+      queueLockHeld,
       mergeEvidencePending,
       not(mergeResultUnknown),
       not(fixWritePendingEval),
@@ -1038,6 +1070,7 @@ module cross_epic_integration {
       participationGen' =
         if (markingDone) participationGen + 1
         else participationGen,
+      prevParticipationGen' = participationGen,
       sharedMode' = sharedMode,
       maxActiveEpics' = maxActiveEpics,
       maxConcurrentWorkers' = maxConcurrentWorkers,
@@ -1051,6 +1084,7 @@ module cross_epic_integration {
       issueParentGen' = issueParentGen,
       issueQueueOwnerGen' = issueQueueOwnerGen,
       sharedLaunchCount' = sharedLaunchCount,
+      prevSharedLaunchCount' = sharedLaunchCount,
       mainGen' = mainGen,
       expectedSetComplete' = expectedSetComplete,
       observedSetComplete' = observedSetComplete,
@@ -1082,7 +1116,8 @@ module cross_epic_integration {
       staleGenMutationObserved' = staleGenMutationObserved,
       crossParentGcObserved' = crossParentGcObserved,
       heldReservationDroppedObserved' = heldReservationDroppedObserved,
-      postLockMutationObserved' = postLockMutationObserved,
+      postLockMutationObserved' =
+        (postLockMutationObserved or not(queueLockHeld)),
       publishedUnevaluatedFixObserved' =
         (publishedUnevaluatedFixObserved or fixWritePendingEval),
       stalePromotionObserved' = stalePromotionObserved,
@@ -1107,6 +1142,7 @@ module cross_epic_integration {
     protocolGen' = protocolGen,
     configGen' = configGen,
     participationGen' = participationGen,
+    prevParticipationGen' = participationGen,
     queueOwnerGen' = queueOwnerGen,
     queueLockHeld' = queueLockHeld,
     queueLockLost' = queueLockLost,
@@ -1117,6 +1153,7 @@ module cross_epic_integration {
     issueParentGen' = issueParentGen,
     issueQueueOwnerGen' = issueQueueOwnerGen,
     sharedLaunchCount' = sharedLaunchCount,
+    prevSharedLaunchCount' = sharedLaunchCount,
     evidencePublishedGen' = evidencePublishedGen,
     prevEvidencePublishedGen' = evidencePublishedGen,
     expectedSetComplete' = expectedSetComplete,
@@ -1167,6 +1204,7 @@ module cross_epic_integration {
     protocolGen' = protocolGen,
     configGen' = configGen,
     participationGen' = participationGen,
+    prevParticipationGen' = participationGen,
     parentState' = parentState,
     participating' = participating,
     issueOwner' = issueOwner,
@@ -1174,6 +1212,7 @@ module cross_epic_integration {
     issueParentGen' = issueParentGen,
     issueQueueOwnerGen' = issueQueueOwnerGen,
     sharedLaunchCount' = sharedLaunchCount,
+    prevSharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     evidencePublishedGen' = evidencePublishedGen,
     prevEvidencePublishedGen' = evidencePublishedGen,
@@ -1192,8 +1231,8 @@ module cross_epic_integration {
     validatedCandidateGen' = validatedCandidateGen,
     validatedEvidenceGen' = validatedEvidenceGen,
     validationPassed' = validationPassed,
-    mergePermitted' = mergePermitted,
-    mergePermitOwner' = mergePermitOwner,
+    mergePermitted' = false,
+    mergePermitOwner' = "none",
     mergeInFlight' = mergeInFlight,
     mergeInFlightOwner' = mergeInFlightOwner,
     mergeResultUnknown' = mergeResultUnknown,
@@ -1238,6 +1277,7 @@ module cross_epic_integration {
     protocolGen' = protocolGen,
     configGen' = configGen,
     participationGen' = participationGen,
+    prevParticipationGen' = participationGen,
     queueOwnerGen' = queueOwnerGen,
     queueLockHeld' = queueLockHeld,
     queueLockLost' = queueLockLost,
@@ -1248,6 +1288,7 @@ module cross_epic_integration {
     issueParentGen' = issueParentGen,
     issueQueueOwnerGen' = issueQueueOwnerGen,
     sharedLaunchCount' = sharedLaunchCount,
+    prevSharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     evidencePublishedGen' = evidencePublishedGen,
     prevEvidencePublishedGen' = evidencePublishedGen,
@@ -1294,6 +1335,7 @@ module cross_epic_integration {
     protocolGen' = protocolGen,
     configGen' = configGen,
     participationGen' = participationGen,
+    prevParticipationGen' = participationGen,
     queueOwnerGen' = queueOwnerGen,
     queueLockHeld' = queueLockHeld,
     queueLockLost' = queueLockLost,
@@ -1304,6 +1346,7 @@ module cross_epic_integration {
     issueParentGen' = issueParentGen,
     issueQueueOwnerGen' = issueQueueOwnerGen,
     sharedLaunchCount' = sharedLaunchCount,
+    prevSharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     evidencePublishedGen' = evidencePublishedGen,
     prevEvidencePublishedGen' = evidencePublishedGen,
@@ -1419,7 +1462,14 @@ module cross_epic_integration {
     not(heldReservationDroppedObserved)
 
   val inv11_no_mutation_after_queue_lock_loss =
-    not(postLockMutationObserved)
+    not(postLockMutationObserved) and (
+      queueLockHeld or (
+        evidencePublishedGen == prevEvidencePublishedGen
+        and sharedLaunchCount == prevSharedLaunchCount
+        and participationGen == prevParticipationGen
+        and not(mergePermitted)
+      )
+    )
 
   val inv12_no_followup_merge_while_prior_unconfirmed =
     not(followupWhileUnconfirmedObserved) and (

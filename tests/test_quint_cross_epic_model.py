@@ -196,3 +196,59 @@ def test_parent_done_releases_participation_for_max_active_one() -> None:
     assert (
         proc.returncode == 0
     ), f"aux_done_or_quiesced_not_participating failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_confirm_merge_evidence_and_queue_mutations_fenced_after_lock_loss() -> None:
+    model_text = MODEL_PATH.read_text(encoding="utf-8")
+    for marker in (
+        "prevSharedLaunchCount",
+        "prevParticipationGen",
+        "evidencePublishedGen == prevEvidencePublishedGen",
+    ):
+        assert (
+            marker in model_text
+        ), f"INV-11 missing post-lock mutation check: {marker}"
+
+    # 1) Codex Round 2 P2 replay: merge -> lose_queue_lock -> confirm_merge_evidence
+    # Must reject confirm_merge_evidence and leave evidencePublishedGen == 1.
+    # Also verify hold_parent is rejected after lock loss.
+    repl_script = """init
+request_candidate
+generate_candidate
+validate_candidate
+permit_merge
+apply_merge
+if (mergeResultUnknown) confirm_merge_result else true
+lose_queue_lock
+confirm_merge_evidence
+hold_parent
+evidencePublishedGen
+queueLockHeld
+.exit
+"""
+    proc = _run_quint_repl(repl_script)
+    assert proc.returncode == 0, f"quint repl failed:\n{proc.stdout}\n{proc.stderr}"
+    lines = [line.strip().lstrip(">").strip() for line in proc.stdout.splitlines()]
+    values = [t for t in lines if t in ("true", "false", "1", "2")]
+    # Last 4 outputs correspond to: confirm_merge_evidence, hold_parent, evidencePublishedGen, queueLockHeld
+    assert (
+        values[-4:] == ["false", "false", "1", "false"]
+    ), f"Expected confirm_merge_evidence and hold_parent fenced after lock loss:\n{proc.stdout}"
+
+    # 2) Same-class check: lose_queue_lock must clear any previously granted mergePermitted.
+    permit_script = """init
+request_candidate
+generate_candidate
+validate_candidate
+permit_merge
+lose_queue_lock
+mergePermitted
+.exit
+"""
+    proc2 = _run_quint_repl(permit_script)
+    assert proc2.returncode == 0, f"quint repl failed:\n{proc2.stdout}\n{proc2.stderr}"
+    lines2 = [line.strip().lstrip(">").strip() for line in proc2.stdout.splitlines()]
+    bools2 = [t for t in lines2 if t in ("true", "false")]
+    assert (
+        bools2[-1] == "false"
+    ), f"lose_queue_lock must clear mergePermitted:\n{proc2.stdout}"
