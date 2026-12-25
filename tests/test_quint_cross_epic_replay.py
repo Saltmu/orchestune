@@ -46,8 +46,10 @@ MAX_RETRIES = 2
 pytestmark = pytest.mark.integration
 
 
-def _generate_itf_trace(root: Path, seed: str) -> list[dict[str, Any]]:
-    itf_path = root / f"cross_epic_replay_{seed}.itf.json"
+def _generate_itf_traces(
+    root: Path, seed: str, samples: int = 1
+) -> list[list[dict[str, Any]]]:
+    itf_path = root / f"cross_epic_replay_{seed}_{{seq}}.itf.json"
     cmd = [
         str(quint_executable()),
         "run",
@@ -55,7 +57,8 @@ def _generate_itf_trace(root: Path, seed: str) -> list[dict[str, Any]]:
         "--backend=typescript",
         f"--seed={seed}",
         "--max-steps=24",
-        "--max-samples=1",
+        f"--max-samples={samples}",
+        f"--n-traces={samples}",
         "--invariant=safety",
         f"--out-itf={itf_path}",
     ]
@@ -68,17 +71,26 @@ def _generate_itf_trace(root: Path, seed: str) -> list[dict[str, Any]]:
         check=False,
     )
     assert proc.returncode == 0, f"quint run failed:\n{proc.stdout}\n{proc.stderr}"
-    raw = json.loads(itf_path.read_text(encoding="utf-8"))
-    return [decode({k: v for k, v in s.items() if k != "#meta"}) for s in raw["states"]]
+    traces = []
+    for seq in range(samples):
+        path = root / itf_path.name.format(seq=seq)
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        traces.append(
+            [
+                decode({k: v for k, v in s.items() if k != "#meta"})
+                for s in raw["states"]
+            ]
+        )
+    return traces
 
 
 def _assert_python_invariants(states: list[dict[str, Any]]) -> None:
-    valid_classes = {member.value for member in CrossEpicStaleClassification}
+    expected = CrossEpicStaleClassification.UNAFFECTED
     for idx, state in enumerate(states):
-        cls_val = state["classification"]
-        assert (
-            cls_val in valid_classes
-        ), f"state[{idx}] classification {cls_val!r} not in CrossEpicStaleClassification"
+        expected = _replay_classification(
+            states[idx - 1] if idx else None, state, expected
+        )
+        assert state["classification"] == expected.value, f"state[{idx}] C5a"
         owners: dict[str, str] = state["issueOwner"]
         active_count = sum(1 for owner in owners.values() if owner != "none")
         # INV-01
@@ -196,11 +208,52 @@ def _eval_c5a_scenario(
     return classify_cross_epic_staleness(state).primary
 
 
+def _replay_classification(
+    prev: dict[str, Any] | None,
+    state: dict[str, Any],
+    previous: CrossEpicStaleClassification,
+) -> CrossEpicStaleClassification:
+    # Only these four actions update classification. Other steps (including
+    # invalidation and restart) retain the last decision, even if CI is reset.
+    generated = validated = recorded = reevaluated = False
+    if prev is not None:
+        generated = state["candidateGen"] > prev["candidateGen"]
+        validated = state["validationGen"] > prev["validationGen"]
+        recorded = state["retryCount"] > prev["retryCount"]
+        reevaluated = prev["fixWritePendingEval"] and not state["fixWritePendingEval"]
+        if not (generated or validated or recorded or reevaluated):
+            return previous
+
+    evidence = state["evidencePublishedGen"]
+    keys = (f"{state['candidateOwner']}:impl:{evidence}",)
+    complete = state["expectedSetComplete"] and state["observedSetComplete"]
+    # Generation requests CI even if a previous fix is still outstanding.
+    passed = prev is None or reevaluated or state["validationPassed"]
+    return _eval_c5a_scenario(
+        expected_digest=compute_expected_set_digest(keys),
+        actual_digest=compute_expected_set_digest(keys if complete else ()),
+        status=VerificationStatus.PASSED if passed else VerificationStatus.PENDING,
+        base_sha=f"{state['mainGen']:040x}",
+        candidate_head_sha=f"{state['candidateGen']:040x}",
+        evidence_generation=evidence,
+        validation_generation=state["validationGen"],
+        has_direct_impact=generated or validated or reevaluated,
+        integration_fix_required=recorded and state["wwUnresolved"],
+    )
+
+
 @pytest.mark.parametrize("seed", ["0x2542", "0x2625", "0x9001"])
 def test_replay_quint_traces_match_python_invariants(seed: str, tmp_path: Path) -> None:
-    states = _generate_itf_trace(tmp_path, seed)
+    (states,) = _generate_itf_traces(tmp_path, seed)
     assert len(states) >= 2
     _assert_python_invariants(states)
+
+
+def test_replay_reaches_candidate_validation(tmp_path: Path) -> None:
+    traces = _generate_itf_traces(tmp_path, "0x1", samples=32)
+    assert any(s["validationGen"] > 0 for trace in traces for s in trace)
+    for trace in traces:
+        _assert_python_invariants(trace)
 
 
 def test_c1_and_c5a_contracts_align_with_quint_classifications() -> None:

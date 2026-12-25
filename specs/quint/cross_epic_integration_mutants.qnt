@@ -89,6 +89,9 @@ module cross_epic_integration_mutants {
       "skip_ww_both_validation",
       "merge_before_evidence_confirm"
     ).contains(fault)
+    // Bind a validated candidate to the pre-fault snapshot. Only one
+    // published generation advances, isolating its INV-05 comparison.
+    val freshness = Set("skip_base_check", "skip_evidence_gen_check").contains(fault)
     val bumpMain = (fault == "skip_base_check" or fault == "promote_stale_on_restart")
     val bumpEvidence = (
       fault == "skip_evidence_gen_check"
@@ -135,18 +138,19 @@ module cross_epic_integration_mutants {
       wwUnresolved' = (fault == "skip_ww_both_validation"),
       classification' =
         if (fault == "no_revalidation_progress") "REVALIDATION_REQUIRED"
+        else if (freshness) "REVALIDATED"
         else classification,
       fixWritePendingEval' = (fault == "skip_fix_write_reeval"),
-      candidateRequested' = candidateRequested,
-      candidateOwner' = candidateOwner,
-      candidateGen' = if (fault == "permit_on_request_only") 0 else candidateGen,
-      candidateBaseGen' = candidateBaseGen,
-      candidateEvidenceGen' = candidateEvidenceGen,
-      validationGen' = validationGen,
-      validatedBaseGen' = validatedBaseGen,
-      validatedCandidateGen' = validatedCandidateGen,
-      validatedEvidenceGen' = validatedEvidenceGen,
-      validationPassed' = (fault == "promote_stale_on_restart"),
+      candidateRequested' = if (freshness) true else candidateRequested,
+      candidateOwner' = if (freshness) "A" else candidateOwner,
+      candidateGen' = if (freshness) 1 else if (fault == "permit_on_request_only") 0 else candidateGen,
+      candidateBaseGen' = if (freshness) mainGen else candidateBaseGen,
+      candidateEvidenceGen' = if (freshness) evidencePublishedGen else candidateEvidenceGen,
+      validationGen' = if (freshness) 1 else validationGen,
+      validatedBaseGen' = if (freshness) mainGen else validatedBaseGen,
+      validatedCandidateGen' = if (freshness) 1 else validatedCandidateGen,
+      validatedEvidenceGen' = if (freshness) evidencePublishedGen else validatedEvidenceGen,
+      validationPassed' = (freshness or fault == "promote_stale_on_restart"),
       mergePermitted' = permFault,
       mergePermitOwner' = if (permFault) "A" else "none",
       mergeInFlight' = (fault == "no_main_merge_exclusion"),
