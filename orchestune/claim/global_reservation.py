@@ -83,6 +83,8 @@ def _read_current_ledger(
         subprocess.CalledProcessError,
         OSError,
         ValueError,
+        KeyError,
+        TypeError,
     ) as exc:
         return (current_sha, None, str(exc))
     return (current_sha, ledger, None)

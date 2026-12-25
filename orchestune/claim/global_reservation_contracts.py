@@ -480,31 +480,36 @@ class GlobalReservationLedger:
         raw_parents = _require_object_list(data, "eligible_parents")
         raw_reservations = _require_object_list(data, "reservations")
         raw_history = _require_object_list(data, "launch_history")
-        return cls(
-            schema_version=data["schema_version"],
-            target=CrossEpicTarget(
-                repository=data["repository"], target_ref=data["target_ref"]
-            ),
-            mode=data["mode"],
-            reservation_protocol_generation=data["reservation_protocol_generation"],
-            config_generation=data["config_generation"],
-            participation_generation=data["participation_generation"],
-            queue_ownership_generation=data["queue_ownership_generation"],
-            ledger_generation=data["ledger_generation"],
-            max_active_epics=data["max_active_epics"],
-            max_concurrent=data["max_concurrent"],
-            pending_max_concurrent=data["pending_max_concurrent"],
-            max_launches_per_window=data["max_launches_per_window"],
-            window_seconds=data["window_seconds"],
-            eligible_parents=tuple(
-                ParentParticipation.from_dict(x) for x in raw_parents
-            ),
-            reservations=tuple(
-                GlobalReservationRecord.from_dict(x) for x in raw_reservations
-            ),
-            launch_history=tuple(LaunchHistoryEntry.from_dict(x) for x in raw_history),
-            updated_at=data["updated_at"],
-        )
+        try:
+            return cls(
+                schema_version=data["schema_version"],
+                target=CrossEpicTarget(
+                    repository=data["repository"], target_ref=data["target_ref"]
+                ),
+                mode=data["mode"],
+                reservation_protocol_generation=data["reservation_protocol_generation"],
+                config_generation=data["config_generation"],
+                participation_generation=data["participation_generation"],
+                queue_ownership_generation=data["queue_ownership_generation"],
+                ledger_generation=data["ledger_generation"],
+                max_active_epics=data["max_active_epics"],
+                max_concurrent=data["max_concurrent"],
+                pending_max_concurrent=data["pending_max_concurrent"],
+                max_launches_per_window=data["max_launches_per_window"],
+                window_seconds=data["window_seconds"],
+                eligible_parents=tuple(
+                    ParentParticipation.from_dict(x) for x in raw_parents
+                ),
+                reservations=tuple(
+                    GlobalReservationRecord.from_dict(x) for x in raw_reservations
+                ),
+                launch_history=tuple(
+                    LaunchHistoryEntry.from_dict(x) for x in raw_history
+                ),
+                updated_at=data["updated_at"],
+            )
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f"invalid global ledger payload: {exc}") from exc
 
 
 def _require_object_list(data: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
