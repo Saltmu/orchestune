@@ -48,7 +48,7 @@ from orchestune.claim.epic_board import (
 from orchestune.claim.global_reservation_wiring import (
     acquire_pull_lease_with_global_guard,
     global_reservation_already_held,
-    rollback_remote_and_global,
+    make_pull_rollback,
     rollback_reservation_if_enabled,
     try_release_global_on_complete,
 )
@@ -543,15 +543,13 @@ def _invoke_claim_with_rollback(
     assert selection.selected is not None
     task = selection.selected
 
-    def _rb(reason: str) -> None:
-        rollback_remote_and_global(
-            repository_root,
-            task.issue_number,
-            lease_claim_id,
-            global_reservation,
-            reason=reason,
-            release_fn=release_remote_lease,
-        )
+    _rb = make_pull_rollback(
+        repository_root,
+        task.issue_number,
+        lease_claim_id,
+        global_reservation,
+        release_remote_lease,
+    )
 
     try:
         with global_reservation_already_held(lease_claim_id):
@@ -566,12 +564,13 @@ def _invoke_claim_with_rollback(
         _rb("pull_claim_exception")
         raise
     if not outcome.success:
-        _rb("pull_claim_failed")
-        retry_next = (
+        _rb("pull_claim_failed", outcome.claim_id is not None)
+        return (
             outcome.failure is not None
-            and outcome.failure.reason is ClaimFailureReason.PARENT_ISSUE_NOT_CLAIMABLE
+            and outcome.failure.reason is ClaimFailureReason.PARENT_ISSUE_NOT_CLAIMABLE,
+            outcome,
+            None,
         )
-        return retry_next, outcome, None
     return (
         False,
         replace(

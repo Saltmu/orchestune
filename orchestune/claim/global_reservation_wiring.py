@@ -351,12 +351,37 @@ def rollback_remote_and_global(
     *,
     reason: str,
     release_fn: Any = None,
+    preserve_global: bool = False,
 ) -> None:
-    """Release both the remote lease and unlaunched global reservation."""
+    """Release remote lease and cancel global reservation unless local ownership retained."""
     (release_fn or release_remote_lease)(
         repository_root, issue_number=issue_number, claim_id=claim_id
     )
-    rollback_reservation_if_enabled(repository_root, decision, reason=reason)
+    if not preserve_global:
+        rollback_reservation_if_enabled(repository_root, decision, reason=reason)
+
+
+def make_pull_rollback(
+    repository_root: str | Path,
+    issue_number: int,
+    claim_id: str,
+    decision: RouteReservationDecision | None,
+    release_fn: Any,
+) -> Any:
+    """Return a compact rollback callable for Pull claim error paths."""
+
+    def _rb(reason: str, preserve_global: bool = False) -> None:
+        rollback_remote_and_global(
+            repository_root,
+            issue_number,
+            claim_id,
+            decision,
+            reason=reason,
+            release_fn=release_fn,
+            preserve_global=preserve_global,
+        )
+
+    return _rb
 
 
 def acquire_pull_lease_with_global_guard(
@@ -441,16 +466,6 @@ def admit_pull_claim_with_record(
         ),
         None,
     )
-
-
-def build_pull_claim_denial_if_any(
-    repository_root: str | Path,
-    selection: Any,
-    lease_rec: Any,
-) -> Any | None:
-    """Return a failing ClaimOutcome if C7 denies Pull admission, else None."""
-    denial, _ = admit_pull_claim_with_record(repository_root, selection, lease_rec)
-    return denial
 
 
 def _mark_running_before_release(

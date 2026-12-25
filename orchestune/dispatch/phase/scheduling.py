@@ -18,6 +18,7 @@ from orchestune.claim.distributed_footprint import (
     collect_distributed_occupancies,
     find_distributed_conflicts,
 )
+from orchestune.claim.global_reservation_prelaunch import filter_reconciled_push_tasks
 from orchestune.claim.global_reservation_wiring import (
     admit_push_lease_if_enabled,
     global_reservations_held_for_issues,
@@ -814,9 +815,14 @@ def _launch_with_held_reservations(
     acquired: dict[int, str],
     stack_bases: tuple[StackBase, ...],
     candidate_tasks: list[TaskMetadata],
+    skips: list[SkipRecord],
 ) -> tuple[TaskMetadata, ...]:
+    repo_root = resolve_dispatch_repo_root(ctx.config.run_state_path)
+    checked = filter_reconciled_push_tasks(
+        repo_root, lease_ready, acquired, skips, skip_factory=_skip_record
+    )
     with global_reservations_held_for_issues(acquired):
-        return ctx.launch_tasks(tuple(lease_ready), stack_bases, tuple(candidate_tasks))
+        return ctx.launch_tasks(tuple(checked), stack_bases, tuple(candidate_tasks))
 
 
 def _execute_scheduling_launches(
@@ -855,7 +861,7 @@ def _execute_scheduling_launches(
             )
             all_acquired.update(acquired)
         res = _launch_with_held_reservations(
-            ctx, lease_ready, acquired, stack_bases, candidate_tasks
+            ctx, lease_ready, acquired, stack_bases, candidate_tasks, skips
         )
         all_selected.extend(res)
         batch_failures = getattr(res, "failure_reasons", None) or {}

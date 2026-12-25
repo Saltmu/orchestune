@@ -632,3 +632,96 @@ def test_rollback_and_return_failure_preserves_retained_local_ownership(
     ledger = read_global_ledger(repo, _TARGET).ledger
     assert ledger is not None
     assert len(ledger.active_reservations) == 1
+
+
+@pytest.mark.integration
+def test_pull_preserves_global_reservation_when_failed_claim_retains_claim_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5054581178: failed Pull claim with claim_id must preserve global slot."""
+    from orchestune.claim.contracts import ClaimFailure, ClaimFailureReason
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    task = SimpleNamespace(
+        issue_number=930,
+        subtask_id="task-930",
+        parent_number=2542,
+        footprint=("src/q.py",),
+        shared_contract=None,
+    )
+    sel = NextClaimSelection(selected=task, ranked_candidates=(), skips=())  # type: ignore[arg-type]
+    _, outcome, _ = _try_acquire_and_claim(
+        repo,
+        sel,
+        ttl_seconds=3600,
+        claim_fn=lambda req: ClaimOutcome(
+            success=False,
+            issue_number=930,
+            claim_id=req.claim_id,
+            failure=ClaimFailure(ClaimFailureReason.STATE_SAVE_FAILED, "save failed"),
+        ),
+    )
+    assert not outcome.success and outcome.claim_id is not None
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 1
+
+
+@pytest.mark.integration
+def test_push_prelaunch_revalidation_blocks_task_when_ledger_migrating(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P2 5054581183: Push must revalidate reservations before launch."""
+    from dataclasses import replace as dc_replace
+
+    from orchestune.claim.global_reservation import mutate_global_ledger_cas
+    from orchestune.claim.global_reservation_contracts import (
+        ReservationTransitionDecision,
+    )
+    from orchestune.claim.global_reservation_prelaunch import (
+        filter_reconciled_push_tasks,
+    )
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DISPATCH_PUSH,
+            issue_number=940,
+            parent_issue_number=2542,
+            claim_id="claim-push-940",
+            attempt_id="claim-push-940",
+            owner_id="w-940",
+            owner_kind="dispatch",
+            worker_id="w-940",
+            footprint=("src/s.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok
+    # Flip ledger mode to migrating after admission.
+    mutate_global_ledger_cas(
+        repo,
+        _TARGET,
+        lambda led: ReservationTransitionDecision(
+            ok=True,
+            status=GlobalReservationOpStatus.UPDATED,
+            ledger=dc_replace(
+                led, mode="migrating", ledger_generation=led.ledger_generation + 1
+            ),
+            reservation=None,
+        ),
+    )
+    task = SimpleNamespace(issue_number=940, subtask_id="task-940")
+    skips: list[object] = []
+    ready = filter_reconciled_push_tasks(repo, [task], {940: "claim-push-940"}, skips)
+    assert ready == []
+    assert len(skips) == 1
