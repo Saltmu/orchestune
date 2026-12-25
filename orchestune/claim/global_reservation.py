@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -199,7 +200,7 @@ def _cas_attempt_once(
         repository_root,
         filename=GLOBAL_LEDGER_BLOB_FILENAME,
         content=decision.ledger.to_canonical_json(),
-        message=f"{message} gen-{decision.ledger.ledger_generation}",
+        message=f"{message} gen-{decision.ledger.ledger_generation} cas-{uuid.uuid4().hex[:12]}",
     )
     push_status, detail = push_remote_ref_cas(
         repository_root,
