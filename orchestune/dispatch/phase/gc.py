@@ -14,7 +14,10 @@ from pathlib import Path
 from typing import Any, cast
 
 from orchestune.claim.global_reservation_contracts import ReservationIdentity
-from orchestune.claim.global_reservation_wiring import guard_gc_ownership_if_enabled
+from orchestune.claim.global_reservation_wiring import (
+    guard_gc_ownership_if_enabled,
+    release_global_reservation_for_claim_if_enabled,
+)
 from orchestune.claim.lease_contracts import (
     LeaseOpStatus,
     RemoteLeaseEntry,
@@ -606,6 +609,12 @@ def _apply_expired_lease_release(
     )
     if requeue_action != "requeue_failed":
         _clear_pending_lease_recovery(repo_root, entry.record.issue_number)
+        release_global_reservation_for_claim_if_enabled(
+            repo_root,
+            entry.record.issue_number,
+            entry.record.claim_id,
+            reason="task_completed",
+        )
     result: dict[str, Any] = {
         "issue_number": entry.record.issue_number,
         "ref": entry.ref,
