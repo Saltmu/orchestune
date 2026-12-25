@@ -9,6 +9,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from orchestune.claim import global_reservation_wiring as _c7_wiring
 from orchestune.claim import next_selector as _next_selector
 from orchestune.claim.admission import (
     _check_resume_identity,
@@ -37,7 +38,6 @@ from orchestune.claim.contracts import (
     OwnerKind,
     ReservationKind,
 )
-from orchestune.claim.global_reservation_wiring import ensure_claim_id_and_check_denial
 from orchestune.claim.ownership import (
     OwnerToken,
     new_owner_token,
@@ -682,8 +682,9 @@ def _apply_claim_side_effects(
         sync_branch=canonical_branch if sync_remote_branch else None,
     )
     if preclaim_err is not None:
-        return _claim_failure(issue.number, preclaim_err)
-
+        return _c7_wiring.rollback_and_return_failure(
+            effects, request, issue.number, preclaim_err, "direct_claim_preclaim_failed"
+        )
     reservation, prep_error = _persist_and_prepare_initial(
         effects.workspace,
         request,
@@ -697,7 +698,9 @@ def _apply_claim_side_effects(
     )
     if prep_error is not None or reservation is None:
         assert prep_error is not None
-        return prep_error
+        return _c7_wiring.rollback_and_return_failure(
+            effects, request, issue.number, prep_error, "direct_claim_prepare_failed"
+        )
 
     return _transition_labels_and_finalize(
         effects,
@@ -721,7 +724,7 @@ def _finalize_adoption_outcome(
     apply: bool,
 ) -> ClaimOutcome:
     preflight, issue, warnings, branch, base, pr = plan
-    request, err_f = ensure_claim_id_and_check_denial(
+    request, err_f = _c7_wiring.ensure_claim_id_and_check_denial(
         effects.workspace, issue, request, preflight, apply, adopt_pr=True
     )
     if err_f is not None:
@@ -873,7 +876,7 @@ def _claim_new_reservation(
         assert err is not None
         return err
     base_ref = preflight.base_ref or default_base
-    request, err_f = ensure_claim_id_and_check_denial(
+    request, err_f = _c7_wiring.ensure_claim_id_and_check_denial(
         workspace, issue, request, preflight, apply
     )
     if err_f is not None:

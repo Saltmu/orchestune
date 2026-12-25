@@ -446,3 +446,106 @@ def test_adopt_pr_route_enforces_shared_admission_and_unique_claim_id(
     )
     assert denial is not None
     assert "Global reservation denied" in denial.message
+
+
+def test_ensure_claim_id_propagates_held_push_claim_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reproduces P1 5054517607: Push held claim_id must be propagated to persisted claim."""
+    from orchestune.claim.contracts import ClaimRequest
+    from orchestune.claim.global_reservation_wiring import (
+        ensure_claim_id_and_check_denial,
+        global_reservations_held_for_issues,
+    )
+
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    req = ClaimRequest(issue_number=701)
+    issue = SimpleNamespace(number=701)
+    workspace = SimpleNamespace()  # skipped because held
+    preflight = SimpleNamespace(task=None)
+    with global_reservations_held_for_issues({701: "push-held-701"}):
+        updated_req, err = ensure_claim_id_and_check_denial(
+            workspace, issue, req, preflight, True
+        )
+    assert err is None
+    assert updated_req.claim_id == "push-held-701"
+
+
+@pytest.mark.integration
+def test_complete_resolves_pending_launch_history_to_launched(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5054517612: completing a reservation must resolve PENDING -> LAUNCHED."""
+    from orchestune.claim.global_reservation_contracts import LaunchStatus
+    from orchestune.claim.global_reservation_rules import count_window_launches
+    from orchestune.claim.next_selector import release_lease_on_complete
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=801,
+            parent_issue_number=2542,
+            claim_id="claim-launch-801",
+            attempt_id="claim-launch-801",
+            owner_id="w-801",
+            owner_kind="interactive",
+            worker_id="w-801",
+            footprint=("src/l.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok
+    release_lease_on_complete(repo, issue_number=801, claim_id="claim-launch-801")
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 0
+    assert all(e.status is LaunchStatus.LAUNCHED for e in ledger.launch_history)
+    # After window elapses, LAUNCHED entry must expire (unlike PENDING).
+    far_future = datetime.now(UTC) + timedelta(hours=2)
+    assert count_window_launches(ledger, now=far_future) == 0
+
+
+@pytest.mark.integration
+def test_rollback_direct_claim_releases_unowned_reservation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5054517617: preclaim failure on direct claim must release global slot."""
+    from orchestune.claim.global_reservation_wiring import (
+        rollback_direct_claim_if_unowned,
+    )
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=901,
+            parent_issue_number=2542,
+            claim_id="claim-direct-901",
+            attempt_id="claim-direct-901",
+            owner_id="w-901",
+            owner_kind="interactive",
+            worker_id="w-901",
+            footprint=("src/m.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok
+    workspace = SimpleNamespace(repository_root=repo)
+    req = SimpleNamespace(claim_id="claim-direct-901")
+    rollback_direct_claim_if_unowned(workspace, req, 901, reason="preclaim_failed")
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 0

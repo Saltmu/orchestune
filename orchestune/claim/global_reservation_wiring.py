@@ -20,6 +20,7 @@ from orchestune.claim.contracts import (
 from orchestune.claim.global_reservation import (
     read_global_ledger,
     release_global_reservation,
+    transition_global_reservation,
 )
 from orchestune.claim.global_reservation_contracts import (
     SUPPORTED_RESERVATION_PROTOCOL_GENERATION,
@@ -89,13 +90,20 @@ def global_reservations_held_for_issues(
         _HELD_ISSUE_CLAIMS.reset(token)
 
 
+def held_claim_id_for_issue(issue_number: int | None) -> str | None:
+    """Return the held Push claim_id for ``issue_number``, if any."""
+    if issue_number is None:
+        return None
+    return _HELD_ISSUE_CLAIMS.get().get(issue_number)
+
+
 def is_global_reservation_held(
     claim_id: str | None, issue_number: int | None = None
 ) -> bool:
     """Return True if the claim or issue was already reserved by an outer caller."""
     if claim_id and claim_id in _HELD_CLAIM_IDS.get():
         return True
-    return issue_number is not None and issue_number in _HELD_ISSUE_CLAIMS.get()
+    return held_claim_id_for_issue(issue_number) is not None
 
 
 def _utc_now_iso() -> str:
@@ -445,13 +453,51 @@ def build_pull_claim_denial_if_any(
     return denial
 
 
+def _mark_running_before_release(
+    repository_root: str | Path,
+    resolved: CrossEpicTarget,
+    rec: Any,
+    now_iso: str,
+) -> tuple[Any | None, ReservationTransitionDecision | None]:
+    init_id = ReservationIdentity(
+        reservation_id=rec.reservation_id,
+        owner_id=rec.owner_id,
+        claim_id=rec.claim_id,
+        attempt_id=rec.attempt_id,
+        expected_reservation_generation=rec.reservation_generation,
+    )
+    tr = transition_global_reservation(
+        repository_root,
+        resolved,
+        init_id,
+        new_state=ReservationState.RUNNING,
+        updated_at=now_iso,
+        max_retries=3,
+    )
+    if tr.status is not GlobalReservationOpStatus.UPDATED or tr.reservation is None:
+        return None, ReservationTransitionDecision(
+            False, tr.status, tr.ledger, tr.reservation, tr.detail
+        )
+    return tr.reservation, None
+
+
 def _release_record(
     repository_root: str | Path,
     resolved: CrossEpicTarget,
     rec: Any,
     *,
     reason: str,
+    cancel_unlaunched: bool = False,
 ) -> ReservationTransitionDecision | None:
+    now_iso = _utc_now_iso()
+    if (
+        not cancel_unlaunched
+        and reason == "task_completed"
+        and rec.state in (ReservationState.RESERVED, ReservationState.STARTING)
+    ):
+        rec, err = _mark_running_before_release(repository_root, resolved, rec, now_iso)
+        if err is not None:
+            return err
     identity = ReservationIdentity(
         reservation_id=rec.reservation_id,
         owner_id=rec.owner_id,
@@ -461,7 +507,7 @@ def _release_record(
     )
     confirmation = ReleaseConfirmation(
         confirmed_by=rec.owner_id,
-        confirmed_at=_utc_now_iso(),
+        confirmed_at=now_iso,
         reason=reason,
         reservation_generation=rec.reservation_generation,
     )
@@ -470,7 +516,7 @@ def _release_record(
         identity,
         confirmation,
         target=resolved,
-        cancel_unlaunched=False,
+        cancel_unlaunched=cancel_unlaunched,
     )
 
 
@@ -480,6 +526,7 @@ def release_global_reservation_for_claim_if_enabled(
     claim_id: str,
     *,
     reason: str = "task_completed",
+    cancel_unlaunched: bool = False,
 ) -> ReservationTransitionDecision | None:
     """Release the active global reservation matching ``(issue_number, claim_id)``."""
     if not claim_id:
@@ -509,7 +556,13 @@ def release_global_reservation_for_claim_if_enabled(
     )
     if rec is None:
         return None
-    return _release_record(repository_root, resolved, rec, reason=reason)
+    return _release_record(
+        repository_root,
+        resolved,
+        rec,
+        reason=reason,
+        cancel_unlaunched=cancel_unlaunched,
+    )
 
 
 def try_release_global_on_complete(
@@ -579,12 +632,56 @@ def ensure_claim_id_and_check_denial(
     *,
     adopt_pr: bool = False,
 ) -> tuple[Any, Any | None]:
-    """Ensure ``request.claim_id`` is populated once, then check C7 admission."""
+    """Ensure ``request.claim_id`` reuses any held Push ID or generates one, then check C7."""
     if not request.claim_id:
-        request = dataclasses.replace(request, claim_id=new_claim_id())
+        held_id = held_claim_id_for_issue(issue.number)
+        request = dataclasses.replace(request, claim_id=held_id or new_claim_id())
     route = ClaimRoute.ADOPT_PR if adopt_pr else ClaimRoute.DIRECT_ISSUE
     return request, build_direct_claim_denial_if_any(
         workspace, issue, request, preflight, apply, route=route
+    )
+
+
+def rollback_direct_claim_if_unowned(
+    workspace: Any,
+    request: Any,
+    issue_number: int,
+    *,
+    reason: str = "direct_claim_prepare_failed",
+) -> None:
+    """Cancel a freshly acquired direct/adopt reservation if preclaim failed."""
+    claim_id = getattr(request, "claim_id", None)
+    if not claim_id or is_global_reservation_held(claim_id, issue_number):
+        return
+    try:
+        resolved = resolve_global_reservation_target()
+    except ValueError:
+        return
+    if resolved is None:
+        return
+    release_global_reservation_for_claim_if_enabled(
+        workspace.repository_root,
+        issue_number,
+        claim_id,
+        reason=reason,
+        cancel_unlaunched=True,
+    )
+
+
+def rollback_and_return_failure(
+    workspace: Any,
+    request: Any,
+    issue_number: int,
+    failure_or_outcome: Any,
+    reason: str,
+) -> ClaimOutcome:
+    """Roll back an unowned direct/adopt reservation and return the failure outcome."""
+    ws = getattr(workspace, "workspace", workspace)
+    rollback_direct_claim_if_unowned(ws, request, issue_number, reason=reason)
+    if isinstance(failure_or_outcome, ClaimOutcome):
+        return failure_or_outcome
+    return ClaimOutcome(
+        success=False, issue_number=issue_number, failure=failure_or_outcome
     )
 
 
