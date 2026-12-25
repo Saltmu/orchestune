@@ -128,7 +128,7 @@ def _run_quint_repl(
         "-r",
         f"{MODEL_PATH.relative_to(ROOT)}::cross_epic_integration",
     ]
-    return subprocess.run(
+    proc = subprocess.run(
         cmd,
         cwd=ROOT,
         input=script,
@@ -137,6 +137,19 @@ def _run_quint_repl(
         timeout=timeout,
         check=False,
     )
+    assert proc.returncode == 0, f"quint repl failed:\n{proc.stdout}\n{proc.stderr}"
+    assert not proc.stderr.strip(), f"quint repl emitted stderr:\n{proc.stderr}"
+    combined = proc.stdout.lower()
+    for marker in (
+        "static analysis error",
+        "error [qnt",
+        "runtime error",
+        "typechecking failed",
+    ):
+        assert (
+            marker not in combined
+        ), f"quint repl emitted diagnostic ({marker}):\n{proc.stdout}"
+    return proc
 
 
 def test_ci_workflow_isolates_cross_epic_quint_test() -> None:
@@ -170,13 +183,13 @@ fixWritePendingEval
 .exit
 """
     proc = _run_quint_repl(repl_script)
-    assert proc.returncode == 0, f"quint repl failed:\n{proc.stdout}\n{proc.stderr}"
     tokens = [line.strip().lstrip(">").strip() for line in proc.stdout.splitlines()]
     bool_outputs = [t for t in tokens if t in ("true", "false")]
-    assert bool_outputs[-2:] == [
+    assert bool_outputs[-3:] == [
+        "true",
         "false",
         "false",
-    ], f"record_fix_write should be blocked while mergeInFlight is true:\n{proc.stdout}"
+    ], f"Expected mergeInFlight=true and record_fix_write blocked:\n{proc.stdout}"
 
 
 def test_parent_done_releases_participation_for_max_active_one() -> None:
@@ -209,16 +222,20 @@ def test_confirm_merge_evidence_and_queue_mutations_fenced_after_lock_loss() -> 
             marker in model_text
         ), f"INV-11 missing post-lock mutation check: {marker}"
 
-    # 1) Codex Round 2 P2 replay: merge -> lose_queue_lock -> confirm_merge_evidence
-    # Must reject confirm_merge_evidence and leave evidencePublishedGen == 1.
-    # Also verify hold_parent is rejected after lock loss.
+    # 1) Codex Round 2 P2 replay: merge -> reconcile -> lose_queue_lock -> confirm_merge_evidence
+    # Calling confirm_merge_result directly reconciles when mergeResultUnknown is true and
+    # is a clean no-op (false) when already known; explicitly verify all preconditions
+    # before lose_queue_lock so confirm_merge_evidence can only be blocked by queueLockHeld.
     repl_script = """init
 request_candidate
 generate_candidate
 validate_candidate
 permit_merge
 apply_merge
-if (mergeResultUnknown) confirm_merge_result else true
+confirm_merge_result
+mergeResultUnknown
+mergeEvidencePending
+fixWritePendingEval
 lose_queue_lock
 confirm_merge_evidence
 hold_parent
@@ -227,13 +244,21 @@ queueLockHeld
 .exit
 """
     proc = _run_quint_repl(repl_script)
-    assert proc.returncode == 0, f"quint repl failed:\n{proc.stdout}\n{proc.stderr}"
     lines = [line.strip().lstrip(">").strip() for line in proc.stdout.splitlines()]
     values = [t for t in lines if t in ("true", "false", "1", "2")]
-    # Last 4 outputs correspond to: confirm_merge_evidence, hold_parent, evidencePublishedGen, queueLockHeld
-    assert (
-        values[-4:] == ["false", "false", "1", "false"]
-    ), f"Expected confirm_merge_evidence and hold_parent fenced after lock loss:\n{proc.stdout}"
+    # Last 8 outputs correspond to:
+    # mergeResultUnknown, mergeEvidencePending, fixWritePendingEval,
+    # lose_queue_lock, confirm_merge_evidence, hold_parent, evidencePublishedGen, queueLockHeld
+    assert values[-8:] == [
+        "false",
+        "true",
+        "false",
+        "true",
+        "false",
+        "false",
+        "1",
+        "false",
+    ], f"Expected reconciled preconditions and post-lock-loss fencing:\n{proc.stdout}"
 
     # 2) Same-class check: lose_queue_lock must clear any previously granted mergePermitted.
     permit_script = """init
@@ -241,14 +266,16 @@ request_candidate
 generate_candidate
 validate_candidate
 permit_merge
+mergePermitted
 lose_queue_lock
 mergePermitted
 .exit
 """
     proc2 = _run_quint_repl(permit_script)
-    assert proc2.returncode == 0, f"quint repl failed:\n{proc2.stdout}\n{proc2.stderr}"
     lines2 = [line.strip().lstrip(">").strip() for line in proc2.stdout.splitlines()]
     bools2 = [t for t in lines2 if t in ("true", "false")]
-    assert (
-        bools2[-1] == "false"
-    ), f"lose_queue_lock must clear mergePermitted:\n{proc2.stdout}"
+    assert bools2[-3:] == [
+        "true",
+        "true",
+        "false",
+    ], f"Expected mergePermitted=true before lock loss and false after:\n{proc2.stdout}"
