@@ -37,7 +37,7 @@ from orchestune.claim.contracts import (
     OwnerKind,
     ReservationKind,
 )
-from orchestune.claim.global_reservation_wiring import build_direct_claim_denial_if_any
+from orchestune.claim.global_reservation_wiring import ensure_claim_id_and_check_denial
 from orchestune.claim.ownership import (
     OwnerToken,
     new_owner_token,
@@ -721,6 +721,11 @@ def _finalize_adoption_outcome(
     apply: bool,
 ) -> ClaimOutcome:
     preflight, issue, warnings, branch, base, pr = plan
+    request, err_f = ensure_claim_id_and_check_denial(
+        effects.workspace, issue, request, preflight, apply, adopt_pr=True
+    )
+    if err_f is not None:
+        return _with_warnings(_claim_failure(issue.number, err_f), warnings)
     if apply:
         result = _apply_claim_side_effects(
             effects,
@@ -739,25 +744,15 @@ def _finalize_adoption_outcome(
 
 
 def _make_effects(
-    workspace: ClaimWorkspace,
-    run_state: RunState,
+    ws: ClaimWorkspace,
+    st: RunState,
     forge: Forge,
-    raw_token: str,
+    tok: str,
     view: Any,
-    default_base: str,
-    observe_external: _ObserveExternal = None,
+    base: str,
+    obs: _ObserveExternal = None,
 ) -> ClaimEffects:
-    return ClaimEffects(
-        workspace,
-        run_state,
-        forge,
-        raw_token,
-        view,
-        default_base,
-        observe_external,
-        is_process_alive,
-        run_git,
-    )
+    return ClaimEffects(ws, st, forge, tok, view, base, obs, is_process_alive, run_git)
 
 
 def _preview_adoption(
@@ -878,7 +873,7 @@ def _claim_new_reservation(
         assert err is not None
         return err
     base_ref = preflight.base_ref or default_base
-    err_f = build_direct_claim_denial_if_any(
+    request, err_f = ensure_claim_id_and_check_denial(
         workspace, issue, request, preflight, apply
     )
     if err_f is not None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import dataclasses
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from orchestune.claim.global_reservation_contracts import (
     ReleaseConfirmation,
     ReservationIdentity,
     ReservationRequest,
+    ReservationState,
     ReservationTransitionDecision,
 )
 from orchestune.claim.global_reservation_gc import (
@@ -42,6 +44,7 @@ from orchestune.claim.global_reservation_routes import (
     execute_route_reservation,
 )
 from orchestune.claim.lease_contracts import LeaseOpStatus
+from orchestune.claim.ownership import new_claim_id
 from orchestune.claim.remote_lease import (
     acquire_remote_lease,
     default_worker_id,
@@ -339,9 +342,12 @@ def rollback_remote_and_global(
     decision: RouteReservationDecision | None,
     *,
     reason: str,
+    release_fn: Any = None,
 ) -> None:
     """Release both the remote lease and unlaunched global reservation."""
-    release_remote_lease(repository_root, issue_number=issue_number, claim_id=claim_id)
+    (release_fn or release_remote_lease)(
+        repository_root, issue_number=issue_number, claim_id=claim_id
+    )
     rollback_reservation_if_enabled(repository_root, decision, reason=reason)
 
 
@@ -349,6 +355,8 @@ def acquire_pull_lease_with_global_guard(
     repository_root: str | Path,
     selection: Any,
     lease_rec: Any,
+    *,
+    acquire_fn: Any = None,
 ) -> tuple[
     tuple[bool, ClaimOutcome, Any] | None,
     Any | None,
@@ -359,7 +367,7 @@ def acquire_pull_lease_with_global_guard(
     denial, gres = admit_pull_claim_with_record(repository_root, selection, lease_rec)
     if denial is not None:
         return (False, denial, None), None, None
-    lease_res = acquire_remote_lease(repository_root, lease_rec)
+    lease_res = (acquire_fn or acquire_remote_lease)(repository_root, lease_rec)
     if lease_res.status is LeaseOpStatus.CONFLICT:
         rollback_reservation_if_enabled(
             repository_root, gres, reason="pull_remote_lease_conflict"
@@ -437,12 +445,100 @@ def build_pull_claim_denial_if_any(
     return denial
 
 
+def _release_record(
+    repository_root: str | Path,
+    resolved: CrossEpicTarget,
+    rec: Any,
+    *,
+    reason: str,
+) -> ReservationTransitionDecision | None:
+    identity = ReservationIdentity(
+        reservation_id=rec.reservation_id,
+        owner_id=rec.owner_id,
+        claim_id=rec.claim_id,
+        attempt_id=rec.attempt_id,
+        expected_reservation_generation=rec.reservation_generation,
+    )
+    confirmation = ReleaseConfirmation(
+        confirmed_by=rec.owner_id,
+        confirmed_at=_utc_now_iso(),
+        reason=reason,
+        reservation_generation=rec.reservation_generation,
+    )
+    return release_reservation_if_enabled(
+        repository_root,
+        identity,
+        confirmation,
+        target=resolved,
+        cancel_unlaunched=False,
+    )
+
+
+def release_global_reservation_for_claim_if_enabled(
+    repository_root: str | Path,
+    issue_number: int,
+    claim_id: str,
+    *,
+    reason: str = "task_completed",
+) -> ReservationTransitionDecision | None:
+    """Release the active global reservation matching ``(issue_number, claim_id)``."""
+    if not claim_id:
+        return None
+    try:
+        resolved = resolve_global_reservation_target()
+    except ValueError as exc:
+        return ReservationTransitionDecision(
+            False, GlobalReservationOpStatus.FAILED, None, None, str(exc)
+        )
+    if resolved is None:
+        return None
+    read_res = read_global_ledger(repository_root, resolved)
+    if read_res.ledger is None:
+        return ReservationTransitionDecision(
+            False, read_res.status, None, None, read_res.detail
+        )
+    rec = next(
+        (
+            r
+            for r in read_res.ledger.reservations
+            if r.issue_number == issue_number
+            and r.claim_id == claim_id
+            and r.state is not ReservationState.RELEASED
+        ),
+        None,
+    )
+    if rec is None:
+        return None
+    return _release_record(repository_root, resolved, rec, reason=reason)
+
+
+def try_release_global_on_complete(
+    repository_root: str | Path,
+    issue_number: int,
+    claim_id: str,
+    warn_logger: Any,
+) -> None:
+    """Best-effort release of a global reservation on task completion."""
+    try:
+        release_global_reservation_for_claim_if_enabled(
+            repository_root, issue_number, claim_id, reason="task_completed"
+        )
+    except Exception as exc:  # noqa: BLE001 best-effort global reservation release
+        warn_logger.warning(
+            "Global reservation release after complete failed for #%s: %s",
+            issue_number,
+            exc,
+        )
+
+
 def build_direct_claim_denial_if_any(
     workspace: Any,
     issue: Any,
     request: Any,
     preflight: Any,
     apply: bool,
+    *,
+    route: ClaimRoute = ClaimRoute.DIRECT_ISSUE,
 ) -> Any | None:
     """Return a ClaimFailure if C7 denies direct-claim admission, else None."""
     if is_global_reservation_held(request.claim_id, issue.number):
@@ -464,12 +560,31 @@ def build_direct_claim_denial_if_any(
         worker_id=default_worker_id(),
         owner_kind="interactive",
         dry_run=not apply,
+        route=route,
     )
     if gres is None or gres.ok:
         return None
     return ClaimFailure(
         ClaimFailureReason.GIT_FETCH_FAILED,
         f"Global reservation denied: {gres.reason}",
+    )
+
+
+def ensure_claim_id_and_check_denial(
+    workspace: Any,
+    issue: Any,
+    request: Any,
+    preflight: Any,
+    apply: bool,
+    *,
+    adopt_pr: bool = False,
+) -> tuple[Any, Any | None]:
+    """Ensure ``request.claim_id`` is populated once, then check C7 admission."""
+    if not request.claim_id:
+        request = dataclasses.replace(request, claim_id=new_claim_id())
+    route = ClaimRoute.ADOPT_PR if adopt_pr else ClaimRoute.DIRECT_ISSUE
+    return request, build_direct_claim_denial_if_any(
+        workspace, issue, request, preflight, apply, route=route
     )
 
 
@@ -569,17 +684,18 @@ def guard_direct_claim_if_enabled(
     worker_id: str,
     owner_kind: str,
     dry_run: bool,
+    route: ClaimRoute = ClaimRoute.DIRECT_ISSUE,
 ) -> RouteReservationDecision | None:
-    """Compact hook for direct claims in service.py."""
+    """Compact hook for direct claims and orphan PR adoptions in service.py."""
     parent_num = (
         getattr(task_meta, "parent_number", 0) or 0 if task_meta is not None else 0
     )
     footprint = tuple(task_meta.footprint) if task_meta is not None else ()
-    claim_id_val = claim_id or f"direct-{issue_number}"
+    claim_id_val = claim_id or new_claim_id()
     return _admit_route_compact(
         repository_root,
         RouteAdmissionInput(
-            route=ClaimRoute.DIRECT_ISSUE,
+            route=route,
             issue_number=issue_number,
             parent_issue_number=parent_num,
             claim_id=claim_id_val,

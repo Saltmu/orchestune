@@ -363,3 +363,86 @@ def test_pull_releases_global_reservation_when_claim_fails(
     ledger = read_global_ledger(repo, _TARGET).ledger
     assert ledger is not None
     assert len(ledger.active_reservations) == 0
+
+
+def test_next_selector_exposes_acquire_remote_lease_for_monkeypatch() -> None:
+    """Reproduces CI regression across test_claim_next*.py and test_claim_parent_guard.py."""
+    from orchestune.claim import next_selector
+
+    assert hasattr(next_selector, "acquire_remote_lease")
+
+
+@pytest.mark.integration
+def test_release_lease_on_complete_releases_global_reservation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5052885136: completion must release the global reservation slot."""
+    from orchestune.claim.next_selector import release_lease_on_complete
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=501,
+            parent_issue_number=2542,
+            claim_id="claim-complete-501",
+            attempt_id="claim-complete-501",
+            owner_id="w-501",
+            owner_kind="interactive",
+            worker_id="w-501",
+            footprint=("src/c.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok
+    release_lease_on_complete(repo, issue_number=501, claim_id="claim-complete-501")
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 0
+
+
+@pytest.mark.integration
+def test_adopt_pr_route_enforces_shared_admission_and_unique_claim_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5052885139 and P2 5052885144."""
+    from orchestune.claim.global_reservation_wiring import (
+        build_direct_claim_denial_if_any,
+        guard_direct_claim_if_enabled,
+    )
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    # Direct claim without explicit claim_id uses a fresh generated claim_id, not direct-<issue>.
+    task_meta = SimpleNamespace(parent_number=2542, footprint=("src/d.py",))
+    res1 = guard_direct_claim_if_enabled(
+        repo,
+        601,
+        None,
+        task_meta,
+        worker_id="w-601",
+        owner_kind="interactive",
+        dry_run=False,
+    )
+    assert res1 is not None and res1.ok and res1.reservation is not None
+    assert res1.reservation.claim_id != "direct-601"
+    # Orphan PR adoption route is denied when global capacity is exhausted.
+    workspace = SimpleNamespace(repository_root=repo)
+    issue = SimpleNamespace(number=602)
+    req = SimpleNamespace(claim_id="claim-adopt-602")
+    preflight = SimpleNamespace(
+        task=SimpleNamespace(parent_number=2542, footprint=("src/e.py",))
+    )
+    denial = build_direct_claim_denial_if_any(
+        workspace, issue, req, preflight, True, route=ClaimRoute.ADOPT_PR
+    )
+    assert denial is not None
+    assert "Global reservation denied" in denial.message

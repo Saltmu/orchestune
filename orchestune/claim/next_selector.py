@@ -50,6 +50,7 @@ from orchestune.claim.global_reservation_wiring import (
     global_reservation_already_held,
     rollback_remote_and_global,
     rollback_reservation_if_enabled,
+    try_release_global_on_complete,
 )
 from orchestune.claim.lease_contracts import (
     DEFAULT_REMOTE_LEASE_TTL_SECONDS,
@@ -62,6 +63,7 @@ from orchestune.claim.lease_contracts import (
 )
 from orchestune.claim.ownership import new_claim_id, new_owner_token
 from orchestune.claim.remote_lease import (
+    acquire_remote_lease,
     default_worker_id,
     list_remote_leases,
     release_remote_lease,
@@ -505,7 +507,7 @@ def _try_acquire_and_claim(
         task, claim_id=lease_claim_id, ttl_seconds=ttl_seconds
     )
     early_res, lease_res, gres = acquire_pull_lease_with_global_guard(
-        repository_root, selection, lease_rec
+        repository_root, selection, lease_rec, acquire_fn=acquire_remote_lease
     )
     if early_res is not None:
         return early_res
@@ -548,6 +550,7 @@ def _invoke_claim_with_rollback(
             lease_claim_id,
             global_reservation,
             reason=reason,
+            release_fn=release_remote_lease,
         )
 
     try:
@@ -797,7 +800,10 @@ def release_lease_on_complete(
     claim_id: str,
 ) -> None:
     """Best-effort CAS release of a remote lease after `orchestune agent complete --apply`."""
-    if not claim_id or not has_origin_remote(repository_root):
+    if not claim_id:
+        return
+    try_release_global_on_complete(repository_root, issue_number, claim_id, logger)
+    if not has_origin_remote(repository_root):
         return
     try:
         res = release_remote_lease(
