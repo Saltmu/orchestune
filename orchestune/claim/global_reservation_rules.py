@@ -98,10 +98,13 @@ def count_window_launches(ledger: GlobalReservationLedger, *, now: datetime) -> 
     for entry in ledger.launch_history:
         if not entry.status.counts_against_window:
             continue
-        ts_text = (
-            entry.launched_at if entry.launched_at is not None else entry.recorded_at
-        )
-        if parse_utc_iso8601(ts_text, "launch_timestamp") >= cutoff:
+        if (
+            entry.status in (LaunchStatus.PENDING, LaunchStatus.UNKNOWN)
+            or entry.launched_at is None
+        ):
+            total += 1
+            continue
+        if parse_utc_iso8601(entry.launched_at, "launch_timestamp") >= cutoff:
             total += 1
     return total
 
