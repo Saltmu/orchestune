@@ -914,3 +914,22 @@ class TestGlobalReservationContract:
         )
         assert rec.ok and rec.ledger is not None
         assert rec.ledger.launch_history[0].status is LaunchStatus.UNKNOWN
+
+    def test_reconcile_before_launch_rejects_protocol_generation_drift(self) -> None:
+        from dataclasses import replace
+
+        d1 = evaluate_and_reserve(_make_ledger(), _make_request())
+        assert d1.ok and d1.ledger is not None
+        bumped = replace(d1.ledger, reservation_protocol_generation=2)
+        chk = reconcile_before_launch(
+            bumped,
+            reservation_id="res-1",
+            owner_id="disp-a",
+            claim_id="claim-101",
+            attempt_id="att-1",
+            expected_reservation_generation=1,
+            parent_owner="disp-a",
+            checked_at=NOW,
+        )
+        assert not chk.ok
+        assert chk.status is GlobalReservationOpStatus.RECONCILING_REQUIRED

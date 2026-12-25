@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from orchestune.claim.global_reservation_contracts import (
+    SUPPORTED_RESERVATION_PROTOCOL_GENERATION,
     AcquisitionOutcome,
     GlobalReservationLedger,
     GlobalReservationOpStatus,
@@ -407,10 +408,17 @@ def _collect_drift_reasons(
     ledger: GlobalReservationLedger,
     rec: GlobalReservationRecord,
     parent_owner: str | None,
+    *,
+    expected_protocol_generation: int = SUPPORTED_RESERVATION_PROTOCOL_GENERATION,
 ) -> list[str]:
     reasons: list[str] = []
     if ledger.mode in _HOLD_MODES:
         reasons.append(f"ledger mode is {ledger.mode!r}")
+    if ledger.reservation_protocol_generation != expected_protocol_generation:
+        reasons.append(
+            f"reservation_protocol_generation mismatch: expected={expected_protocol_generation}, "
+            f"ledger={ledger.reservation_protocol_generation}"
+        )
     if rec.participation_generation != ledger.participation_generation:
         reasons.append("participation_generation drifted")
     if rec.queue_ownership_generation != ledger.queue_ownership_generation:
@@ -483,6 +491,7 @@ def reconcile_before_launch(
     expected_reservation_generation: int,
     parent_owner: str | None,
     checked_at: str,
+    expected_protocol_generation: int = SUPPORTED_RESERVATION_PROTOCOL_GENERATION,
 ) -> ReservationTransitionDecision:
     """Re-verify participation/ownership/config generations right before Worker launch."""
     located = _locate_owned_reservation(
@@ -499,7 +508,12 @@ def reconcile_before_launch(
     ineligible = _check_prelaunch_eligible(rec)
     if ineligible is not None:
         return ineligible
-    drift_reasons = _collect_drift_reasons(ledger, rec, parent_owner)
+    drift_reasons = _collect_drift_reasons(
+        ledger,
+        rec,
+        parent_owner,
+        expected_protocol_generation=expected_protocol_generation,
+    )
     if drift_reasons:
         return _hold_for_reconciliation(
             ledger, idx, rec, "; ".join(drift_reasons), checked_at

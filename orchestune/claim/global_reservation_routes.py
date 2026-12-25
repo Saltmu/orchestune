@@ -28,6 +28,7 @@ from orchestune.claim.global_reservation_rules import (
     parse_utc_iso8601,
     reconcile_before_launch,
 )
+from orchestune.footprint_paths import parse_footprint_value
 from orchestune.read_dependencies.cross_epic_contracts import CrossEpicTarget
 
 
@@ -367,6 +368,35 @@ def _charge_inherited_process_launch(
     return _apply_inherited_launch(ledger, route_req, rec)
 
 
+def _validate_inherited_task_binding(
+    ledger: GlobalReservationLedger,
+    route_req: RouteReservationRequest,
+    rec: GlobalReservationRecord,
+) -> RouteReservationDecision | None:
+    req = route_req.request
+    mismatches: list[str] = []
+    if req.issue_number != rec.issue_number:
+        mismatches.append("issue_number")
+    if req.parent_issue_number != rec.parent_issue_number:
+        mismatches.append("parent_issue_number")
+    if req.claim_id != rec.claim_id:
+        mismatches.append("claim_id")
+    if req.attempt_id != rec.attempt_id:
+        mismatches.append("attempt_id")
+    if req.owner_id != rec.owner_id:
+        mismatches.append("owner_id")
+    if parse_footprint_value(req.footprint) != rec.footprint:
+        mismatches.append("footprint")
+    if mismatches:
+        return _deny_route(
+            route_req,
+            GlobalReservationOpStatus.DENIED,
+            f"inherited reservation task binding mismatch: {', '.join(mismatches)}",
+            ledger,
+        )
+    return None
+
+
 def _check_inherited_reservation(
     ledger: GlobalReservationLedger,
     route_req: RouteReservationRequest,
@@ -380,6 +410,9 @@ def _check_inherited_reservation(
     if err is not None:
         return err
     assert rec is not None
+    binding_err = _validate_inherited_task_binding(ledger, route_req, rec)
+    if binding_err is not None:
+        return binding_err
     if route_req.spawns_new_process:
         return _charge_inherited_process_launch(ledger, route_req, identity, rec)
     return _reused_decision(route_req, ledger, rec, mutated=False)

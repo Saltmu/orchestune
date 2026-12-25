@@ -562,3 +562,41 @@ def test_inherited_process_launch_fences_duplicate_and_stale_release(
     )
     assert not stale_rel.ok
     assert stale_rel.status is GlobalReservationOpStatus.GENERATION_MISMATCH
+
+
+@pytest.mark.parametrize("route", [ClaimRoute.RESUME, ClaimRoute.ADOPT_PR])
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"issue_number": 999},
+        {"parent_issue_number": 999},
+        {"claim_id": "claim-other"},
+        {"attempt_id": "att-other"},
+        {"owner_id": "disp-other"},
+        {"footprint": ("orchestune/other.py",)},
+    ],
+)
+def test_inherited_reuse_rejects_mismatched_task_binding(
+    route: ClaimRoute, override: dict[str, object]
+) -> None:
+    base = _make_ledger(max_concurrent=2, max_launches_per_window=2)
+    acq = evaluate_and_reserve(base, _make_request())
+    assert acq.ok and acq.ledger is not None
+    ident = ReservationIdentity(
+        reservation_id="res-1",
+        owner_id="disp-a",
+        claim_id="claim-101",
+        attempt_id="att-1",
+        expected_reservation_generation=1,
+    )
+    bad = evaluate_route_reservation(
+        acq.ledger,
+        RouteReservationRequest(
+            route=route,
+            request=_make_request(**override),
+            existing_identity=ident,
+            spawns_new_process=False,
+        ),
+    )
+    assert not bad.ok
+    assert bad.status is GlobalReservationOpStatus.DENIED
