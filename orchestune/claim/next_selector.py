@@ -45,6 +45,10 @@ from orchestune.claim.epic_board import (
 from orchestune.claim.epic_board import (
     fetch_missing_native_dependencies as _fetch_missing_native_dependencies,
 )
+from orchestune.claim.global_reservation_wiring import (
+    build_pull_claim_denial_if_any,
+    global_reservation_already_held,
+)
 from orchestune.claim.lease_contracts import (
     DEFAULT_REMOTE_LEASE_TTL_SECONDS,
     LEASE_BLOB_FILENAME,
@@ -499,6 +503,10 @@ def _try_acquire_and_claim(
     lease_rec = _build_lease_record(
         task, claim_id=lease_claim_id, ttl_seconds=ttl_seconds
     )
+    if (
+        denial := build_pull_claim_denial_if_any(repository_root, selection, lease_rec)
+    ) is not None:
+        return False, denial, None
     lease_res = acquire_remote_lease(repository_root, lease_rec)
     if lease_res.status is LeaseOpStatus.CONFLICT:
         return True, ClaimOutcome(success=False, issue_number=task.issue_number), None
@@ -538,13 +546,14 @@ def _invoke_claim_with_rollback(
     assert selection.selected is not None
     task = selection.selected
     try:
-        outcome = claim_fn(
-            ClaimRequest(
-                issue_number=task.issue_number,
-                owner_token=new_owner_token().value,
-                claim_id=lease_claim_id,
+        with global_reservation_already_held(lease_claim_id):
+            outcome = claim_fn(
+                ClaimRequest(
+                    issue_number=task.issue_number,
+                    owner_token=new_owner_token().value,
+                    claim_id=lease_claim_id,
+                )
             )
-        )
     except Exception:
         release_remote_lease(
             repository_root, issue_number=task.issue_number, claim_id=lease_claim_id

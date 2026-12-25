@@ -18,6 +18,7 @@ from orchestune.claim.distributed_footprint import (
     collect_distributed_occupancies,
     find_distributed_conflicts,
 )
+from orchestune.claim.global_reservation_wiring import admit_push_lease_if_enabled
 from orchestune.claim.lease_contracts import (
     LEASE_SCHEMA_VERSION,
     LeaseOpStatus,
@@ -622,35 +623,50 @@ def _acquire_push_leases(
     acquired_claims: dict[int, str] = {}
     launch_ready: list[TaskMetadata] = []
     for task in selected:
-        claim_id = new_claim_id()
-        rec = RemoteLeaseRecord(
-            schema_version=LEASE_SCHEMA_VERSION,
-            issue_number=task.issue_number,
-            parent_issue_number=getattr(
-                task, "parent_number", ctx.config.parent_issue_number
-            ),
-            owner_kind=OwnerKind.DISPATCH.value,
-            claim_id=claim_id,
-            worker_id=default_worker_id(),
-            footprint=tuple(task.footprint),
-            shared_contract=task.shared_contract,
-            acquired_at=now.isoformat().replace("+00:00", "Z"),
-            expires_at=(now + timedelta(seconds=ttl))
-            .isoformat()
-            .replace("+00:00", "Z"),
-        )
-        res = acquire_remote_lease(repo_root, rec)
-        if res.status is LeaseOpStatus.CONFLICT:
-            skips.append(
-                _skip_record(task, "remote_lease_conflict", "remote lease held")
-            )
-            continue
-        if res.status is not LeaseOpStatus.ACQUIRED:
-            skips.append(_skip_record(task, "remote_lease_error", res.detail))
-            continue
-        acquired_claims[task.issue_number] = claim_id
-        launch_ready.append(task)
+        claim_id = _try_acquire_push_lease(repo_root, task, ctx, now, ttl, skips)
+        if claim_id is not None:
+            acquired_claims[task.issue_number] = claim_id
+            launch_ready.append(task)
     return launch_ready, acquired_claims
+
+
+def _try_acquire_push_lease(
+    repo_root: Path,
+    task: TaskMetadata,
+    ctx: CycleContext,
+    now: datetime,
+    ttl: int,
+    skips: list[SkipRecord],
+) -> str | None:
+    claim_id = new_claim_id()
+    parent_num = getattr(task, "parent_number", ctx.config.parent_issue_number)
+    worker_id = default_worker_id()
+    gres = admit_push_lease_if_enabled(
+        repo_root, task, parent_num, claim_id, worker_id, ctx.config.max_concurrent
+    )
+    if gres is not None and not gres.ok:
+        skips.append(_skip_record(task, "global_reservation_denied", gres.reason))
+        return None
+    rec = RemoteLeaseRecord(
+        schema_version=LEASE_SCHEMA_VERSION,
+        issue_number=task.issue_number,
+        parent_issue_number=parent_num,
+        owner_kind=OwnerKind.DISPATCH.value,
+        claim_id=claim_id,
+        worker_id=worker_id,
+        footprint=tuple(task.footprint),
+        shared_contract=task.shared_contract,
+        acquired_at=now.isoformat().replace("+00:00", "Z"),
+        expires_at=(now + timedelta(seconds=ttl)).isoformat().replace("+00:00", "Z"),
+    )
+    res = acquire_remote_lease(repo_root, rec)
+    if res.status is LeaseOpStatus.CONFLICT:
+        skips.append(_skip_record(task, "remote_lease_conflict", "remote lease held"))
+        return None
+    if res.status is not LeaseOpStatus.ACQUIRED:
+        skips.append(_skip_record(task, "remote_lease_error", res.detail))
+        return None
+    return claim_id
 
 
 def _release_unlaunched_leases(

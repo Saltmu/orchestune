@@ -13,6 +13,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
+from orchestune.claim.global_reservation_contracts import ReservationIdentity
+from orchestune.claim.global_reservation_wiring import guard_gc_ownership_if_enabled
 from orchestune.claim.lease_contracts import (
     LeaseOpStatus,
     RemoteLeaseEntry,
@@ -639,6 +641,25 @@ def _process_lease_entry(
             "issue_number": entry.record.issue_number,
             "ref": entry.ref,
             "action": "preview_release",
+        }
+    identity = ReservationIdentity(
+        reservation_id=f"res-{entry.record.claim_id}",
+        owner_id=entry.record.worker_id,
+        claim_id=entry.record.claim_id,
+        attempt_id=entry.record.claim_id,
+        expected_reservation_generation=1,
+    )
+    guard_res = guard_gc_ownership_if_enabled(
+        repo_root,
+        identity,
+        action="expired_lease_release",
+    )
+    if guard_res is not None and not guard_res.ok:
+        return {
+            "issue_number": entry.record.issue_number,
+            "ref": entry.ref,
+            "action": "global_reservation_guard_blocked",
+            "error": guard_res.reason,
         }
     return _apply_expired_lease_release(entry, issue, repo_root, forge, prs)
 

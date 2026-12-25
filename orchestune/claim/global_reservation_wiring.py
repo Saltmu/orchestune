@@ -1,0 +1,446 @@
+"""L2 opt-in wiring helpers connecting existing claim/dispatch/GC callers to C7."""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import os
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from orchestune.claim.contracts import (
+    ClaimFailure,
+    ClaimFailureReason,
+    ClaimOutcome,
+)
+from orchestune.claim.global_reservation import (
+    read_global_ledger,
+    release_global_reservation,
+)
+from orchestune.claim.global_reservation_contracts import (
+    SUPPORTED_RESERVATION_PROTOCOL_GENERATION,
+    GlobalReservationLedger,
+    GlobalReservationOpStatus,
+    ReleaseConfirmation,
+    ReservationIdentity,
+    ReservationRequest,
+    ReservationTransitionDecision,
+)
+from orchestune.claim.global_reservation_gc import (
+    GcGuardDecision,
+    GcProtectionEvidence,
+    evaluate_consistency_repair,
+    evaluate_gc_candidate,
+)
+from orchestune.claim.global_reservation_routes import (
+    ClaimRoute,
+    RouteReservationDecision,
+    RouteReservationRequest,
+    execute_route_reservation,
+)
+from orchestune.claim.remote_lease import default_worker_id
+from orchestune.read_dependencies.cross_epic_contracts import CrossEpicTarget
+
+GLOBAL_RESERVATION_TARGET_ENV = "ORCHESTUNE_GLOBAL_RESERVATION_TARGET"
+
+_HELD_CLAIM_IDS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "_HELD_CLAIM_IDS", default=frozenset()
+)
+
+
+@contextlib.contextmanager
+def global_reservation_already_held(claim_id: str) -> Iterator[None]:
+    """Mark ``claim_id`` as already reserved in the current execution context."""
+    current = _HELD_CLAIM_IDS.get()
+    token = _HELD_CLAIM_IDS.set(current | {claim_id})
+    try:
+        yield
+    finally:
+        _HELD_CLAIM_IDS.reset(token)
+
+
+def is_global_reservation_held(claim_id: str | None) -> bool:
+    """Return True if ``claim_id`` was already reserved by an outer caller in this context."""
+    return bool(claim_id and claim_id in _HELD_CLAIM_IDS.get())
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def parse_target_env(value: str | None) -> CrossEpicTarget | None:
+    """Parse ``owner/repo:target_ref`` into a ``CrossEpicTarget``; reject malformed values."""
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        return None
+    if ":" not in stripped:
+        raise ValueError(
+            f"{GLOBAL_RESERVATION_TARGET_ENV} must be 'owner/repo:target_ref', got {value!r}"
+        )
+    repository, target_ref = stripped.split(":", 1)
+    repository, target_ref = repository.strip(), target_ref.strip()
+    if not repository or not target_ref:
+        raise ValueError(
+            f"{GLOBAL_RESERVATION_TARGET_ENV} must be 'owner/repo:target_ref', got {value!r}"
+        )
+    return CrossEpicTarget(repository=repository, target_ref=target_ref)
+
+
+def resolve_global_reservation_target(
+    target: CrossEpicTarget | None = None,
+) -> CrossEpicTarget | None:
+    """Return explicit target or parse ``ORCHESTUNE_GLOBAL_RESERVATION_TARGET``."""
+    if target is not None:
+        return target
+    return parse_target_env(os.environ.get(GLOBAL_RESERVATION_TARGET_ENV))
+
+
+@dataclass(frozen=True, slots=True)
+class RouteAdmissionInput:
+    """Minimal caller-supplied parameters for route-unified global admission."""
+
+    route: ClaimRoute
+    issue_number: int
+    parent_issue_number: int
+    claim_id: str
+    attempt_id: str
+    owner_id: str
+    owner_kind: str
+    worker_id: str
+    footprint: tuple[str, ...]
+    reservation_id: str | None = None
+    dry_run: bool = False
+    spawns_new_process: bool = True
+    existing_identity: ReservationIdentity | None = None
+    parent_owner: str | None = None
+    local_max_concurrent: int | None = None
+    local_max_active_epics: int | None = None
+    requested_at: str | None = None
+    expected_protocol_generation: int | None = None
+    expected_config_generation: int | None = None
+    expected_participation_generation: int | None = None
+    expected_queue_ownership_generation: int | None = None
+
+
+def _deny_admission(
+    admission: RouteAdmissionInput,
+    status: GlobalReservationOpStatus,
+    reason: str,
+) -> RouteReservationDecision:
+    return RouteReservationDecision(
+        ok=False,
+        route=admission.route,
+        status=status,
+        dry_run=admission.dry_run,
+        reused_existing=False,
+        mutated=False,
+        ledger=None,
+        reservation=None,
+        reason=reason,
+    )
+
+
+def _build_reservation_request(
+    admission: RouteAdmissionInput,
+    ledger: GlobalReservationLedger,
+) -> ReservationRequest:
+    def _pick(explicit: int | None, current: int) -> int:
+        return current if explicit is None else explicit
+
+    return ReservationRequest(
+        reservation_id=admission.reservation_id or f"res-{admission.claim_id}",
+        issue_number=admission.issue_number,
+        parent_issue_number=admission.parent_issue_number,
+        claim_id=admission.claim_id,
+        attempt_id=admission.attempt_id,
+        owner_id=admission.owner_id,
+        owner_kind=admission.owner_kind,
+        worker_id=admission.worker_id,
+        footprint=admission.footprint,
+        expected_protocol_generation=_pick(
+            admission.expected_protocol_generation,
+            SUPPORTED_RESERVATION_PROTOCOL_GENERATION,
+        ),
+        expected_config_generation=_pick(
+            admission.expected_config_generation, ledger.config_generation
+        ),
+        expected_participation_generation=_pick(
+            admission.expected_participation_generation,
+            ledger.participation_generation,
+        ),
+        expected_queue_ownership_generation=_pick(
+            admission.expected_queue_ownership_generation,
+            ledger.queue_ownership_generation,
+        ),
+        requested_at=admission.requested_at or _utc_now_iso(),
+        parent_owner=admission.parent_owner,
+        local_max_concurrent=admission.local_max_concurrent,
+        local_max_active_epics=admission.local_max_active_epics,
+    )
+
+
+def admit_route_if_enabled(
+    repository_root: str | Path,
+    admission: RouteAdmissionInput,
+    *,
+    target: CrossEpicTarget | None = None,
+    remote: str = "origin",
+    max_retries: int = 3,
+) -> RouteReservationDecision | None:
+    """Execute C7 route admission when a global target is configured; fail closed."""
+    try:
+        resolved = resolve_global_reservation_target(target)
+    except ValueError as exc:
+        return _deny_admission(admission, GlobalReservationOpStatus.FAILED, str(exc))
+    if resolved is None:
+        return None
+    read_res = read_global_ledger(repository_root, resolved, remote=remote)
+    if read_res.ledger is None:
+        return _deny_admission(admission, read_res.status, read_res.detail)
+    route_req = RouteReservationRequest(
+        route=admission.route,
+        request=_build_reservation_request(admission, read_res.ledger),
+        existing_identity=admission.existing_identity,
+        dry_run=admission.dry_run,
+        spawns_new_process=admission.spawns_new_process,
+    )
+    return execute_route_reservation(
+        repository_root, resolved, route_req, remote=remote, max_retries=max_retries
+    )
+
+
+def _admit_route_compact(
+    repository_root: str | Path,
+    admission: RouteAdmissionInput,
+) -> RouteReservationDecision | None:
+    if is_global_reservation_held(admission.claim_id):
+        return None
+    return admit_route_if_enabled(repository_root, admission)
+
+
+def admit_push_lease_if_enabled(
+    repository_root: str | Path,
+    task: Any,
+    parent_issue_number: int,
+    claim_id: str,
+    worker_id: str,
+    local_max_concurrent: int | None,
+) -> RouteReservationDecision | None:
+    """Compact C7 admission hook for Dispatcher Push."""
+    return _admit_route_compact(
+        repository_root,
+        RouteAdmissionInput(
+            route=ClaimRoute.DISPATCH_PUSH,
+            issue_number=task.issue_number,
+            parent_issue_number=parent_issue_number,
+            claim_id=claim_id,
+            attempt_id=claim_id,
+            owner_id=worker_id,
+            owner_kind="dispatch",
+            worker_id=worker_id,
+            footprint=tuple(task.footprint),
+            local_max_concurrent=local_max_concurrent,
+        ),
+    )
+
+
+def admit_pull_claim_if_enabled(
+    repository_root: str | Path,
+    task: Any,
+    parent_issue_number: int,
+    claim_id: str,
+    worker_id: str,
+) -> RouteReservationDecision | None:
+    """Compact C7 admission hook for Pull claim next."""
+    return _admit_route_compact(
+        repository_root,
+        RouteAdmissionInput(
+            route=ClaimRoute.PULL_CLAIM_NEXT_PARENT,
+            issue_number=task.issue_number,
+            parent_issue_number=parent_issue_number,
+            claim_id=claim_id,
+            attempt_id=claim_id,
+            owner_id=worker_id,
+            owner_kind="interactive",
+            worker_id=worker_id,
+            footprint=tuple(task.footprint),
+        ),
+    )
+
+
+def build_pull_claim_denial_if_any(
+    repository_root: str | Path,
+    selection: Any,
+    lease_rec: Any,
+) -> Any | None:
+    """Return a failing ClaimOutcome if C7 denies Pull admission, else None."""
+    task = selection.selected
+    gres = admit_pull_claim_if_enabled(
+        repository_root,
+        task,
+        lease_rec.parent_issue_number or 0,
+        lease_rec.claim_id,
+        lease_rec.worker_id,
+    )
+    if gres is None or gres.ok:
+        return None
+    failure = ClaimFailure(
+        ClaimFailureReason.GIT_FETCH_FAILED,
+        f"Global reservation denied: {gres.reason}",
+    )
+    return ClaimOutcome(
+        success=False,
+        issue_number=task.issue_number,
+        skips=selection.skips,
+        failure=failure,
+    )
+
+
+def build_direct_claim_denial_if_any(
+    workspace: Any,
+    issue: Any,
+    request: Any,
+    preflight: Any,
+    apply: bool,
+) -> Any | None:
+    """Return a ClaimFailure if C7 denies direct-claim admission, else None."""
+    gres = guard_direct_claim_if_enabled(
+        workspace.repository_root,
+        issue.number,
+        request.claim_id,
+        preflight.task,
+        worker_id=default_worker_id(),
+        owner_kind="interactive",
+        dry_run=not apply,
+    )
+    if gres is None or gres.ok:
+        return None
+    return ClaimFailure(
+        ClaimFailureReason.GIT_FETCH_FAILED,
+        f"Global reservation denied: {gres.reason}",
+    )
+
+
+def release_reservation_if_enabled(
+    repository_root: str | Path,
+    identity: ReservationIdentity,
+    confirmation: ReleaseConfirmation,
+    *,
+    target: CrossEpicTarget | None = None,
+    remote: str = "origin",
+    max_retries: int = 3,
+    cancel_unlaunched: bool = False,
+) -> ReservationTransitionDecision | None:
+    """Release a global reservation when a global target is configured."""
+    try:
+        resolved = resolve_global_reservation_target(target)
+    except ValueError as exc:
+        return ReservationTransitionDecision(
+            ok=False,
+            status=GlobalReservationOpStatus.FAILED,
+            ledger=None,
+            reservation=None,
+            reason=str(exc),
+        )
+    if resolved is None:
+        return None
+    cas_res = release_global_reservation(
+        repository_root,
+        resolved,
+        identity,
+        confirmation=confirmation,
+        cancel_unlaunched=cancel_unlaunched,
+        remote=remote,
+        max_retries=max_retries,
+    )
+    return ReservationTransitionDecision(
+        ok=cas_res.status is GlobalReservationOpStatus.RELEASED,
+        status=cas_res.status,
+        ledger=cas_res.ledger,
+        reservation=cas_res.reservation,
+        reason=cas_res.detail,
+    )
+
+
+def guard_gc_candidate(evidence: GcProtectionEvidence) -> GcGuardDecision:
+    """Evaluate C7-M3 GC protection rules for a candidate."""
+    return evaluate_gc_candidate(evidence)
+
+
+def guard_gc_ownership_if_enabled(
+    repository_root: str | Path,
+    identity: ReservationIdentity | None,
+    *,
+    action: str = "gc",
+    target: CrossEpicTarget | None = None,
+    remote: str = "origin",
+) -> ReservationTransitionDecision | None:
+    """Verify reservation ownership and generation before destructive GC actions."""
+    try:
+        resolved = resolve_global_reservation_target(target)
+    except ValueError as exc:
+        return ReservationTransitionDecision(
+            ok=False,
+            status=GlobalReservationOpStatus.FAILED,
+            ledger=None,
+            reservation=None,
+            reason=str(exc),
+        )
+    if resolved is None:
+        return None
+    if identity is None:
+        return ReservationTransitionDecision(
+            ok=False,
+            status=GlobalReservationOpStatus.OWNER_MISMATCH,
+            ledger=None,
+            reservation=None,
+            reason=f"consistency repair {action!r} rejected: missing reservation identity",
+        )
+    read_res = read_global_ledger(repository_root, resolved, remote=remote)
+    if read_res.ledger is None:
+        return ReservationTransitionDecision(
+            ok=False,
+            status=read_res.status,
+            ledger=None,
+            reservation=None,
+            reason=f"consistency repair {action!r} rejected: {read_res.detail}",
+        )
+    return evaluate_consistency_repair(read_res.ledger, identity, action=action)
+
+
+def guard_direct_claim_if_enabled(
+    repository_root: str | Path,
+    issue_number: int,
+    claim_id: str | None,
+    task_meta: Any,
+    *,
+    worker_id: str,
+    owner_kind: str,
+    dry_run: bool,
+) -> RouteReservationDecision | None:
+    """Compact hook for direct claims in service.py."""
+    parent_num = (
+        getattr(task_meta, "parent_number", 0) or 0 if task_meta is not None else 0
+    )
+    footprint = tuple(task_meta.footprint) if task_meta is not None else ()
+    claim_id_val = claim_id or f"direct-{issue_number}"
+    return _admit_route_compact(
+        repository_root,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=issue_number,
+            parent_issue_number=parent_num,
+            claim_id=claim_id_val,
+            attempt_id=claim_id_val,
+            owner_id=worker_id,
+            owner_kind=owner_kind,
+            worker_id=worker_id,
+            footprint=footprint,
+            dry_run=dry_run,
+        ),
+    )

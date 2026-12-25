@@ -37,6 +37,7 @@ from orchestune.claim.contracts import (
     OwnerKind,
     ReservationKind,
 )
+from orchestune.claim.global_reservation_wiring import build_direct_claim_denial_if_any
 from orchestune.claim.ownership import (
     OwnerToken,
     new_owner_token,
@@ -737,6 +738,28 @@ def _finalize_adoption_outcome(
     return _with_warnings(result, warnings)
 
 
+def _make_effects(
+    workspace: ClaimWorkspace,
+    run_state: RunState,
+    forge: Forge,
+    raw_token: str,
+    view: Any,
+    default_base: str,
+    observe_external: _ObserveExternal = None,
+) -> ClaimEffects:
+    return ClaimEffects(
+        workspace,
+        run_state,
+        forge,
+        raw_token,
+        view,
+        default_base,
+        observe_external,
+        is_process_alive,
+        run_git,
+    )
+
+
 def _preview_adoption(
     request: ClaimRequest,
     token: str,
@@ -750,16 +773,8 @@ def _preview_adoption(
 ) -> ClaimOutcome:
     """Read-only validation of identity, last escalation, and stopped execution."""
     try:
-        effects = ClaimEffects(
-            workspace,
-            state,
-            forge,
-            token,
-            view,
-            default_base,
-            observe_external,
-            is_process_alive,
-            run_git,
+        effects = _make_effects(
+            workspace, state, forge, token, view, default_base, observe_external
         )
         plan, error = _prepare_adoption(request, effects)
         if error is not None:
@@ -863,16 +878,12 @@ def _claim_new_reservation(
         assert err is not None
         return err
     base_ref = preflight.base_ref or default_base
-    effects = ClaimEffects(
-        workspace,
-        run_state,
-        forge,
-        raw_token,
-        view,
-        default_base,
-        alive=is_process_alive,
-        git=run_git,
+    err_f = build_direct_claim_denial_if_any(
+        workspace, issue, request, preflight, apply
     )
+    if err_f is not None:
+        return _with_warnings(_claim_failure(issue.number, err_f), warnings)
+    effects = _make_effects(workspace, run_state, forge, raw_token, view, default_base)
     outcome = _next_selector.run_with_existing_pr_context(
         forge,
         issue.number,
@@ -991,16 +1002,8 @@ def _resume_from_active(
     if prep_error is not None:
         return prep_error
 
-    effects = ClaimEffects(
-        workspace=workspace,
-        run_state=run_state,
-        forge=forge,
-        raw_token=owner_token,
-        view=view,
-        default_base=default_base,
-        observe_external=observe_external,
-        alive=is_process_alive,
-        git=run_git,
+    effects = _make_effects(
+        workspace, run_state, forge, owner_token, view, default_base, observe_external
     )
     return _transition_labels_and_finalize(
         effects, active, owner_kind, reservation_kind
