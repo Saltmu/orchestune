@@ -549,3 +549,86 @@ def test_rollback_direct_claim_releases_unowned_reservation(
     ledger = read_global_ledger(repo, _TARGET).ledger
     assert ledger is not None
     assert len(ledger.active_reservations) == 0
+
+
+@pytest.mark.integration
+def test_release_unlaunched_push_leases_cancels_global_reservation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5054562025: unlaunched Push reservations must be cancelled."""
+    from orchestune.dispatch.phase.scheduling import _release_unlaunched_leases
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DISPATCH_PUSH,
+            issue_number=910,
+            parent_issue_number=2542,
+            claim_id="claim-push-910",
+            attempt_id="claim-push-910",
+            owner_id="w-910",
+            owner_kind="dispatch",
+            worker_id="w-910",
+            footprint=("src/p.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok
+    _release_unlaunched_leases(repo, {910: "claim-push-910"}, set())
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 0
+
+
+@pytest.mark.integration
+def test_rollback_and_return_failure_preserves_retained_local_ownership(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5054562030: preserve global reservation when local claim is retained."""
+    from orchestune.claim.contracts import ClaimFailure, ClaimFailureReason
+    from orchestune.claim.global_reservation_wiring import rollback_and_return_failure
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=920,
+            parent_issue_number=2542,
+            claim_id="claim-retained-920",
+            attempt_id="claim-retained-920",
+            owner_id="w-920",
+            owner_kind="interactive",
+            worker_id="w-920",
+            footprint=("src/r.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok
+    retained_outcome = ClaimOutcome(
+        success=False,
+        issue_number=920,
+        claim_id="claim-retained-920",
+        failure=ClaimFailure(ClaimFailureReason.STATE_SAVE_FAILED, "save failed"),
+    )
+    effects = SimpleNamespace(
+        workspace=SimpleNamespace(repository_root=repo),
+        run_state=SimpleNamespace(active_worktrees={}),
+    )
+    req = SimpleNamespace(claim_id="claim-retained-920")
+    res = rollback_and_return_failure(
+        effects, req, 920, retained_outcome, "direct_claim_prepare_failed"
+    )
+    assert res is retained_outcome
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 1

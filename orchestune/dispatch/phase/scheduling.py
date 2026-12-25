@@ -21,6 +21,7 @@ from orchestune.claim.distributed_footprint import (
 from orchestune.claim.global_reservation_wiring import (
     admit_push_lease_if_enabled,
     global_reservations_held_for_issues,
+    release_global_reservation_for_claim_if_enabled,
     rollback_reservation_if_enabled,
 )
 from orchestune.claim.lease_contracts import (
@@ -687,6 +688,13 @@ def _release_unlaunched_leases(
     for issue_num, claim_id in acquired_claims.items():
         if issue_num not in retained_ids:
             release_remote_lease(repo_root, issue_number=issue_num, claim_id=claim_id)
+            release_global_reservation_for_claim_if_enabled(
+                repo_root,
+                issue_num,
+                claim_id,
+                reason="push_launch_unlaunched",
+                cancel_unlaunched=True,
+            )
 
 
 def _emit_dry_run_progress(ctx: CycleContext, selected: Sequence[TaskMetadata]) -> None:

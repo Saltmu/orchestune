@@ -668,6 +668,28 @@ def rollback_direct_claim_if_unowned(
     )
 
 
+def _local_ownership_retained(
+    workspace: Any,
+    request: Any,
+    issue_number: int,
+    failure_or_outcome: Any,
+) -> bool:
+    if (
+        isinstance(failure_or_outcome, ClaimOutcome)
+        and failure_or_outcome.claim_id is not None
+    ):
+        return True
+    claim_id = getattr(request, "claim_id", None)
+    run_state = getattr(workspace, "run_state", None)
+    active_map = getattr(run_state, "active_worktrees", None)
+    if claim_id and isinstance(active_map, dict):
+        active = active_map.get(str(issue_number))
+        active_claim = getattr(getattr(active, "claim", None), "claim_id", None)
+        if active_claim == claim_id:
+            return True
+    return False
+
+
 def rollback_and_return_failure(
     workspace: Any,
     request: Any,
@@ -675,9 +697,12 @@ def rollback_and_return_failure(
     failure_or_outcome: Any,
     reason: str,
 ) -> ClaimOutcome:
-    """Roll back an unowned direct/adopt reservation and return the failure outcome."""
-    ws = getattr(workspace, "workspace", workspace)
-    rollback_direct_claim_if_unowned(ws, request, issue_number, reason=reason)
+    """Roll back an unowned direct/adopt reservation only if local ownership is absent."""
+    if not _local_ownership_retained(
+        workspace, request, issue_number, failure_or_outcome
+    ):
+        ws = getattr(workspace, "workspace", workspace)
+        rollback_direct_claim_if_unowned(ws, request, issue_number, reason=reason)
     if isinstance(failure_or_outcome, ClaimOutcome):
         return failure_or_outcome
     return ClaimOutcome(
