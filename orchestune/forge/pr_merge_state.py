@@ -15,6 +15,7 @@ from orchestune.validation import validate_ref_name
 from .graphql_fallback import GhRunner
 from .graphql_fallback import error_detail as _error_detail
 from .issues_rest import is_graphql_unavailable
+from .prs_rest import _pages as _fetch_paginated_list
 
 _BRANCH_PRESENCE_CHUNK = 50
 _BYPASS_PRECEDENCE = {"never": 0, "pull_requests_only": 1, "always": 2}
@@ -499,22 +500,14 @@ class GitHubPullRequestMergeStateMixin:
         validate_ref_name(branch)
         encoded_branch = quote(branch, safe="")
         try:
-            stdout = self._run(
-                [
-                    "gh",
-                    "api",
-                    f"repos/{{owner}}/{{repo}}/rules/branches/{encoded_branch}",
-                ]
+            rules = _fetch_paginated_list(
+                self._run,
+                f"repos/{{owner}}/{{repo}}/rules/branches/{encoded_branch}",
             )
-            parsed = json.loads(stdout)
-        except (subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+        except (subprocess.CalledProcessError, json.JSONDecodeError, ValueError) as exc:
             return _unknown_capabilities(branch, f"rules lookup failed: {exc}")
-        if not isinstance(parsed, list):
-            return _unknown_capabilities(
-                branch, "GitHub returned invalid branch rules payload"
-            )
-        if parsed:
-            return _parse_ruleset_capabilities(branch, parsed, self._run)
+        if rules:
+            return _parse_ruleset_capabilities(branch, rules, self._run)
         try:
             stdout = self._run(
                 [

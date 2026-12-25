@@ -44,21 +44,23 @@ class TestInspectMergeProtectionCapabilities:
     def test_reads_active_ruleset_with_strict_checks_and_no_bypass(self) -> None:
         rules_payload = json.dumps(
             [
-                {"type": "deletion", "ruleset_id": 18755948},
-                {"type": "non_fast_forward", "ruleset_id": 18755948},
-                {"type": "pull_request", "ruleset_id": 18755948, "parameters": {}},
-                {
-                    "type": "required_status_checks",
-                    "ruleset_id": 18755948,
-                    "parameters": {
-                        "strict_required_status_checks_policy": True,
-                        "required_status_checks": [
-                            {"context": "ci (ubuntu-latest)"},
-                            {"context": "ci (windows-latest)"},
-                            {"context": "ci (ubuntu-latest)"},
-                        ],
+                [
+                    {"type": "deletion", "ruleset_id": 18755948},
+                    {"type": "non_fast_forward", "ruleset_id": 18755948},
+                    {"type": "pull_request", "ruleset_id": 18755948, "parameters": {}},
+                    {
+                        "type": "required_status_checks",
+                        "ruleset_id": 18755948,
+                        "parameters": {
+                            "strict_required_status_checks_policy": True,
+                            "required_status_checks": [
+                                {"context": "ci (ubuntu-latest)"},
+                                {"context": "ci (windows-latest)"},
+                                {"context": "ci (ubuntu-latest)"},
+                            ],
+                        },
                     },
-                },
+                ]
             ]
         )
         ruleset_payload = json.dumps(
@@ -70,7 +72,7 @@ class TestInspectMergeProtectionCapabilities:
         )
 
         def _handler(args: list[str]) -> str:
-            endpoint = args[2]
+            endpoint = args[-1]
             if endpoint.endswith("/rules/branches/main"):
                 return rules_payload
             if endpoint.endswith("/rulesets/18755948"):
@@ -79,6 +81,13 @@ class TestInspectMergeProtectionCapabilities:
 
         forge = _StubMergeState(_handler)
         caps = forge.inspect_merge_protection_capabilities("main")
+        assert forge.calls[0] == [
+            "gh",
+            "api",
+            "--paginate",
+            "--slurp",
+            "repos/{owner}/{repo}/rules/branches/main",
+        ]
         assert caps == MergeProtectionCapabilities(
             branch="main",
             source="ruleset",
@@ -94,11 +103,83 @@ class TestInspectMergeProtectionCapabilities:
             errors=(),
         )
 
+    def test_flattens_multiple_paginated_rule_pages_and_inspects_all_rulesets(
+        self,
+    ) -> None:
+        page_1 = [
+            {"type": "deletion", "ruleset_id": 10},
+            *({"type": "pull_request", "ruleset_id": 10} for _ in range(29)),
+        ]
+        page_2 = [
+            {"type": "merge_queue", "ruleset_id": 20},
+            {
+                "type": "required_status_checks",
+                "ruleset_id": 20,
+                "parameters": {
+                    "strict_required_status_checks_policy": True,
+                    "required_status_checks": [{"context": "ci (ubuntu-latest)"}],
+                },
+            },
+        ]
+        rules_payload = json.dumps([page_1, page_2])
+        ruleset_payloads: dict[str, dict[str, Any]] = {
+            "/rulesets/10": {
+                "id": 10,
+                "bypass_actors": [],
+                "current_user_can_bypass": "never",
+            },
+            "/rulesets/20": {
+                "id": 20,
+                "bypass_actors": [{"actor_id": 99}],
+                "current_user_can_bypass": "always",
+            },
+        }
+
+        def _handler(args: list[str]) -> str:
+            endpoint = args[-1]
+            if endpoint.endswith("/rules/branches/main"):
+                return rules_payload
+            for suffix, payload in ruleset_payloads.items():
+                if endpoint.endswith(suffix):
+                    return json.dumps(payload)
+            raise AssertionError(f"Unexpected call: {args}")
+
+        forge = _StubMergeState(_handler)
+        caps = forge.inspect_merge_protection_capabilities("main")
+        assert caps.source == "ruleset"
+        assert caps.deletion_blocked is True
+        assert caps.requires_pull_request is True
+        assert caps.merge_queue_enabled is True
+        assert caps.required_status_checks == ("ci (ubuntu-latest)",)
+        assert caps.strict_required_status_checks is True
+        assert caps.bypass_actors_count == 1
+        assert caps.current_user_can_bypass == "always"
+        assert caps.ruleset_ids == (10, 20)
+        assert caps.errors == ()
+
+    @pytest.mark.parametrize(
+        "bad_payload",
+        [
+            '{"not": "a list"}',
+            '[{"type": "pull_request", "ruleset_id": 1}]',
+            '[[{"type": "pull_request", "ruleset_id": 1}], {"error": "partial"}]',
+        ],
+    )
+    def test_invalid_or_incomplete_rules_pages_return_unknown_fail_closed(
+        self, bad_payload: str
+    ) -> None:
+        forge = _StubMergeState(lambda args: bad_payload)
+        caps = forge.inspect_merge_protection_capabilities("main")
+        assert caps.source == "unknown"
+        assert caps.errors
+
     def test_detects_merge_queue_and_bypass_precedence(self) -> None:
         rules_payload = json.dumps(
             [
-                {"type": "merge_queue", "ruleset_id": 10},
-                {"type": "pull_request", "ruleset_id": 20},
+                [
+                    {"type": "merge_queue", "ruleset_id": 10},
+                    {"type": "pull_request", "ruleset_id": 20},
+                ]
             ]
         )
         ruleset_payloads: dict[str, dict[str, Any]] = {
@@ -115,7 +196,7 @@ class TestInspectMergeProtectionCapabilities:
         }
 
         def _handler(args: list[str]) -> str:
-            endpoint = args[2]
+            endpoint = args[-1]
             if endpoint.endswith("/rules/branches/main"):
                 return rules_payload
             for suffix, payload in ruleset_payloads.items():
@@ -138,12 +219,14 @@ class TestInspectMergeProtectionCapabilities:
     ) -> None:
         rules_payload = json.dumps(
             [
-                {"type": "pull_request", "ruleset_id": 18755948},
+                [
+                    {"type": "pull_request", "ruleset_id": 18755948},
+                ]
             ]
         )
 
         def _handler(args: list[str]) -> str:
-            endpoint = args[2]
+            endpoint = args[-1]
             if endpoint.endswith("/rules/branches/main"):
                 return rules_payload
             raise subprocess.CalledProcessError(1, args, stderr="HTTP 403: Forbidden")
@@ -171,12 +254,6 @@ class TestInspectMergeProtectionCapabilities:
         assert caps.bypass_actors_count is None
         assert caps.errors
 
-    def test_invalid_rules_payload_returns_unknown_fail_closed(self) -> None:
-        forge = _StubMergeState(lambda args: '{"not": "a list"}')
-        caps = forge.inspect_merge_protection_capabilities("main")
-        assert caps.source == "unknown"
-        assert caps.errors
-
     def test_empty_rulesets_falls_back_to_classic_protection(self) -> None:
         classic_payload = json.dumps(
             {
@@ -192,9 +269,9 @@ class TestInspectMergeProtectionCapabilities:
         )
 
         def _handler(args: list[str]) -> str:
-            endpoint = args[2]
+            endpoint = args[-1]
             if endpoint.endswith("/rules/branches/main"):
-                return "[]"
+                return "[[]]"
             if endpoint.endswith("/branches/main/protection"):
                 return classic_payload
             raise AssertionError(f"Unexpected call: {args}")
@@ -214,9 +291,9 @@ class TestInspectMergeProtectionCapabilities:
 
     def test_empty_rulesets_and_classic_404_returns_none(self) -> None:
         def _handler(args: list[str]) -> str:
-            endpoint = args[2]
+            endpoint = args[-1]
             if endpoint.endswith("/rules/branches/main"):
-                return "[]"
+                return "[[]]"
             raise subprocess.CalledProcessError(1, args, stderr="HTTP 404: Not Found")
 
         forge = _StubMergeState(_handler)
