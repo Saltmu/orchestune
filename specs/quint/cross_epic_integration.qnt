@@ -69,6 +69,7 @@ module cross_epic_integration {
   // Evidence, conflict state, and C5a classification
   var mainGen: int
   var evidencePublishedGen: int
+  var prevEvidencePublishedGen: int
   var expectedSetComplete: bool
   var observedSetComplete: bool
   var wwUnresolved: bool
@@ -152,6 +153,7 @@ module cross_epic_integration {
       sharedLaunchCount' = 0,
       mainGen' = 1,
       evidencePublishedGen' = 1,
+      prevEvidencePublishedGen' = 1,
       expectedSetComplete' = true,
       observedSetComplete' = true,
       wwUnresolved' = false,
@@ -227,6 +229,7 @@ module cross_epic_integration {
       parentState' = parentState,
       mainGen' = mainGen,
       evidencePublishedGen' = evidencePublishedGen,
+      prevEvidencePublishedGen' = evidencePublishedGen,
       expectedSetComplete' = expectedSetComplete,
       observedSetComplete' = observedSetComplete,
       wwUnresolved' = wwUnresolved,
@@ -296,6 +299,7 @@ module cross_epic_integration {
       sharedLaunchCount' = sharedLaunchCount,
       mainGen' = mainGen,
       evidencePublishedGen' = evidencePublishedGen,
+      prevEvidencePublishedGen' = evidencePublishedGen,
       expectedSetComplete' = expectedSetComplete,
       observedSetComplete' = observedSetComplete,
       wwUnresolved' = wwUnresolved,
@@ -361,6 +365,7 @@ module cross_epic_integration {
       sharedLaunchCount' = sharedLaunchCount,
       mainGen' = mainGen,
       evidencePublishedGen' = evidencePublishedGen,
+      prevEvidencePublishedGen' = evidencePublishedGen,
       expectedSetComplete' = expectedSetComplete,
       observedSetComplete' = observedSetComplete,
       wwUnresolved' = wwUnresolved,
@@ -427,6 +432,7 @@ module cross_epic_integration {
       sharedLaunchCount' = sharedLaunchCount,
       mainGen' = mainGen,
       evidencePublishedGen' = evidencePublishedGen,
+      prevEvidencePublishedGen' = evidencePublishedGen,
       expectedSetComplete' = expectedSetComplete,
       observedSetComplete' = observedSetComplete,
       wwUnresolved' = wwUnresolved,
@@ -472,6 +478,7 @@ module cross_epic_integration {
   // Record a conflict-fix write that requires re-evaluation before publishing (INV-09, INV-13).
   action record_fix_write = all {
     queueLockHeld,
+    not(hasActiveMergeFence(mergeInFlight, mergeResultUnknown, mergeEvidencePending)),
     retryCount < MAX_RETRIES,
     wwUnresolved' = true,
     fixWritePendingEval' = true,
@@ -499,6 +506,7 @@ module cross_epic_integration {
     sharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     evidencePublishedGen' = evidencePublishedGen,
+    prevEvidencePublishedGen' = evidencePublishedGen,
     expectedSetComplete' = expectedSetComplete,
     observedSetComplete' = observedSetComplete,
     candidateRequested' = candidateRequested,
@@ -540,6 +548,7 @@ module cross_epic_integration {
     wwUnresolved' = false,
     classification' = "REVALIDATED",
     evidencePublishedGen' = evidencePublishedGen + 1,
+    prevEvidencePublishedGen' = evidencePublishedGen,
     expectedSetComplete' = true,
     observedSetComplete' = true,
     sharedMode' = sharedMode,
@@ -626,6 +635,7 @@ module cross_epic_integration {
       sharedLaunchCount' = sharedLaunchCount,
       mainGen' = mainGen,
       evidencePublishedGen' = evidencePublishedGen,
+      prevEvidencePublishedGen' = evidencePublishedGen,
       expectedSetComplete' = expectedSetComplete,
       observedSetComplete' = observedSetComplete,
       wwUnresolved' = wwUnresolved,
@@ -693,6 +703,7 @@ module cross_epic_integration {
     sharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     evidencePublishedGen' = evidencePublishedGen,
+    prevEvidencePublishedGen' = evidencePublishedGen,
     expectedSetComplete' = expectedSetComplete,
     observedSetComplete' = observedSetComplete,
     wwUnresolved' = wwUnresolved,
@@ -762,6 +773,7 @@ module cross_epic_integration {
     sharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     evidencePublishedGen' = evidencePublishedGen,
+    prevEvidencePublishedGen' = evidencePublishedGen,
     expectedSetComplete' = expectedSetComplete,
     observedSetComplete' = observedSetComplete,
     wwUnresolved' = wwUnresolved,
@@ -830,6 +842,7 @@ module cross_epic_integration {
     sharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     evidencePublishedGen' = evidencePublishedGen,
+    prevEvidencePublishedGen' = evidencePublishedGen,
     expectedSetComplete' = expectedSetComplete,
     observedSetComplete' = observedSetComplete,
     wwUnresolved' = wwUnresolved,
@@ -905,6 +918,7 @@ module cross_epic_integration {
       issueQueueOwnerGen' = issueQueueOwnerGen,
       sharedLaunchCount' = sharedLaunchCount,
       evidencePublishedGen' = evidencePublishedGen,
+      prevEvidencePublishedGen' = evidencePublishedGen,
       expectedSetComplete' = expectedSetComplete,
       observedSetComplete' = observedSetComplete,
       wwUnresolved' = wwUnresolved,
@@ -962,6 +976,7 @@ module cross_epic_integration {
     sharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     evidencePublishedGen' = evidencePublishedGen,
+    prevEvidencePublishedGen' = evidencePublishedGen,
     expectedSetComplete' = expectedSetComplete,
     observedSetComplete' = observedSetComplete,
     wwUnresolved' = wwUnresolved,
@@ -1002,69 +1017,79 @@ module cross_epic_integration {
   }
 
   // Finalize merge evidence and index confirmation, releasing the merge fence.
-  action confirm_merge_evidence = all {
-    mergeEvidencePending,
-    not(mergeResultUnknown),
-    mergeEvidencePending' = false,
-    mergeInFlight' = false,
-    mergeInFlightOwner' = "none",
-    evidencePublishedGen' = evidencePublishedGen + 1,
-    parentState' =
-      if (lastAppliedOwner != "none" and countForParent(issueOwner, lastAppliedOwner) == 0)
-        parentState.set(lastAppliedOwner, "done")
-      else parentState,
-    sharedMode' = sharedMode,
-    maxActiveEpics' = maxActiveEpics,
-    maxConcurrentWorkers' = maxConcurrentWorkers,
-    protocolGen' = protocolGen,
-    configGen' = configGen,
-    participationGen' = participationGen,
-    queueOwnerGen' = queueOwnerGen,
-    queueLockHeld' = queueLockHeld,
-    queueLockLost' = queueLockLost,
-    participating' = participating,
-    issueOwner' = issueOwner,
-    issueResGen' = issueResGen,
-    issueParentGen' = issueParentGen,
-    issueQueueOwnerGen' = issueQueueOwnerGen,
-    sharedLaunchCount' = sharedLaunchCount,
-    mainGen' = mainGen,
-    expectedSetComplete' = expectedSetComplete,
-    observedSetComplete' = observedSetComplete,
-    wwUnresolved' = wwUnresolved,
-    classification' = classification,
-    fixWritePendingEval' = fixWritePendingEval,
-    candidateRequested' = candidateRequested,
-    candidateOwner' = candidateOwner,
-    candidateGen' = candidateGen,
-    candidateBaseGen' = candidateBaseGen,
-    candidateEvidenceGen' = candidateEvidenceGen,
-    validationGen' = validationGen,
-    validatedBaseGen' = validatedBaseGen,
-    validatedCandidateGen' = validatedCandidateGen,
-    validatedEvidenceGen' = validatedEvidenceGen,
-    validationPassed' = validationPassed,
-    mergePermitted' = mergePermitted,
-    mergePermitOwner' = mergePermitOwner,
-    mergeResultUnknown' = mergeResultUnknown,
-    lastAppliedMainGen' = lastAppliedMainGen,
-    lastAppliedOwner' = lastAppliedOwner,
-    invalidationsUsed' = invalidationsUsed,
-    prevInvalidationsUsed' = prevInvalidationsUsed,
-    retryCount' = retryCount,
-    prevRetryCount' = prevRetryCount,
-    selectionCount' = selectionCount,
-    lastSelectedEpic' = lastSelectedEpic,
-    doubleOwnerObserved' = doubleOwnerObserved,
-    staleGenMutationObserved' = staleGenMutationObserved,
-    crossParentGcObserved' = crossParentGcObserved,
-    heldReservationDroppedObserved' = heldReservationDroppedObserved,
-    postLockMutationObserved' = postLockMutationObserved,
-    publishedUnevaluatedFixObserved' = publishedUnevaluatedFixObserved,
-    stalePromotionObserved' = stalePromotionObserved,
-    concurrentMergeObserved' = concurrentMergeObserved,
-    followupWhileUnconfirmedObserved' = followupWhileUnconfirmedObserved,
-    legacyBypassObserved' = legacyBypassObserved,
+  action confirm_merge_evidence = {
+    val markingDone =
+      lastAppliedOwner != "none" and countForParent(issueOwner, lastAppliedOwner) == 0
+    all {
+      mergeEvidencePending,
+      not(mergeResultUnknown),
+      not(fixWritePendingEval),
+      mergeEvidencePending' = false,
+      mergeInFlight' = false,
+      mergeInFlightOwner' = "none",
+      evidencePublishedGen' = evidencePublishedGen + 1,
+      prevEvidencePublishedGen' = evidencePublishedGen,
+      parentState' =
+        if (markingDone) parentState.set(lastAppliedOwner, "done")
+        else parentState,
+      participating' =
+        if (markingDone) participating.exclude(Set(lastAppliedOwner))
+        else participating,
+      participationGen' =
+        if (markingDone) participationGen + 1
+        else participationGen,
+      sharedMode' = sharedMode,
+      maxActiveEpics' = maxActiveEpics,
+      maxConcurrentWorkers' = maxConcurrentWorkers,
+      protocolGen' = protocolGen,
+      configGen' = configGen,
+      queueOwnerGen' = queueOwnerGen,
+      queueLockHeld' = queueLockHeld,
+      queueLockLost' = queueLockLost,
+      issueOwner' = issueOwner,
+      issueResGen' = issueResGen,
+      issueParentGen' = issueParentGen,
+      issueQueueOwnerGen' = issueQueueOwnerGen,
+      sharedLaunchCount' = sharedLaunchCount,
+      mainGen' = mainGen,
+      expectedSetComplete' = expectedSetComplete,
+      observedSetComplete' = observedSetComplete,
+      wwUnresolved' = wwUnresolved,
+      classification' = classification,
+      fixWritePendingEval' = fixWritePendingEval,
+      candidateRequested' = candidateRequested,
+      candidateOwner' = candidateOwner,
+      candidateGen' = candidateGen,
+      candidateBaseGen' = candidateBaseGen,
+      candidateEvidenceGen' = candidateEvidenceGen,
+      validationGen' = validationGen,
+      validatedBaseGen' = validatedBaseGen,
+      validatedCandidateGen' = validatedCandidateGen,
+      validatedEvidenceGen' = validatedEvidenceGen,
+      validationPassed' = validationPassed,
+      mergePermitted' = mergePermitted,
+      mergePermitOwner' = mergePermitOwner,
+      mergeResultUnknown' = mergeResultUnknown,
+      lastAppliedMainGen' = lastAppliedMainGen,
+      lastAppliedOwner' = lastAppliedOwner,
+      invalidationsUsed' = invalidationsUsed,
+      prevInvalidationsUsed' = prevInvalidationsUsed,
+      retryCount' = retryCount,
+      prevRetryCount' = prevRetryCount,
+      selectionCount' = selectionCount,
+      lastSelectedEpic' = lastSelectedEpic,
+      doubleOwnerObserved' = doubleOwnerObserved,
+      staleGenMutationObserved' = staleGenMutationObserved,
+      crossParentGcObserved' = crossParentGcObserved,
+      heldReservationDroppedObserved' = heldReservationDroppedObserved,
+      postLockMutationObserved' = postLockMutationObserved,
+      publishedUnevaluatedFixObserved' =
+        (publishedUnevaluatedFixObserved or fixWritePendingEval),
+      stalePromotionObserved' = stalePromotionObserved,
+      concurrentMergeObserved' = concurrentMergeObserved,
+      followupWhileUnconfirmedObserved' = followupWhileUnconfirmedObserved,
+      legacyBypassObserved' = legacyBypassObserved,
+    }
   }
 
   // External main advance invalidates existing validation & consumes invalidation budget.
@@ -1093,6 +1118,7 @@ module cross_epic_integration {
     issueQueueOwnerGen' = issueQueueOwnerGen,
     sharedLaunchCount' = sharedLaunchCount,
     evidencePublishedGen' = evidencePublishedGen,
+    prevEvidencePublishedGen' = evidencePublishedGen,
     expectedSetComplete' = expectedSetComplete,
     observedSetComplete' = observedSetComplete,
     wwUnresolved' = wwUnresolved,
@@ -1150,6 +1176,7 @@ module cross_epic_integration {
     sharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     evidencePublishedGen' = evidencePublishedGen,
+    prevEvidencePublishedGen' = evidencePublishedGen,
     expectedSetComplete' = expectedSetComplete,
     observedSetComplete' = observedSetComplete,
     wwUnresolved' = wwUnresolved,
@@ -1223,6 +1250,7 @@ module cross_epic_integration {
     sharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     evidencePublishedGen' = evidencePublishedGen,
+    prevEvidencePublishedGen' = evidencePublishedGen,
     expectedSetComplete' = expectedSetComplete,
     observedSetComplete' = observedSetComplete,
     wwUnresolved' = wwUnresolved,
@@ -1278,6 +1306,7 @@ module cross_epic_integration {
     sharedLaunchCount' = sharedLaunchCount,
     mainGen' = mainGen,
     evidencePublishedGen' = evidencePublishedGen,
+    prevEvidencePublishedGen' = evidencePublishedGen,
     expectedSetComplete' = expectedSetComplete,
     observedSetComplete' = observedSetComplete,
     wwUnresolved' = wwUnresolved,
@@ -1384,6 +1413,7 @@ module cross_epic_integration {
 
   val inv09_no_publish_with_unevaluated_fix_write =
     not(publishedUnevaluatedFixObserved)
+    and not(fixWritePendingEval and evidencePublishedGen > prevEvidencePublishedGen)
 
   val inv10_held_parent_reservations_not_free =
     not(heldReservationDroppedObserved)
@@ -1412,6 +1442,12 @@ module cross_epic_integration {
 
   val aux_legacy_client_blocked =
     not(legacyBypassObserved)
+
+  val aux_done_or_quiesced_not_participating =
+    EPICS.forall(e =>
+      (parentState.get(e) != "done" and parentState.get(e) != "quiesced")
+      or not(participating.contains(e))
+    )
 
   // ---- Progress / liveness helper predicates (for C9-M2 temporal checks) ----
 
@@ -1444,5 +1480,6 @@ module cross_epic_integration {
     aux_parent_participation_cap,
     aux_invalidation_budget_monotonic,
     aux_legacy_client_blocked,
+    aux_done_or_quiesced_not_participating,
   }
 }

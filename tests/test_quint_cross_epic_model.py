@@ -34,6 +34,7 @@ AUX_INVARIANTS = (
     "aux_parent_participation_cap",
     "aux_invalidation_budget_monotonic",
     "aux_legacy_client_blocked",
+    "aux_done_or_quiesced_not_participating",
 )
 
 C5A_CLASSIFICATIONS = (
@@ -116,3 +117,82 @@ def test_cross_epic_individual_invariant_holds(invariant: str) -> None:
     assert (
         proc.returncode == 0
     ), f"quint invariant {invariant} failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def _run_quint_repl(
+    script: str, timeout: int = 120
+) -> subprocess.CompletedProcess[str]:
+    cmd = [
+        str(quint_executable()),
+        "--backend=typescript",
+        "-r",
+        f"{MODEL_PATH.relative_to(ROOT)}::cross_epic_integration",
+    ]
+    return subprocess.run(
+        cmd,
+        cwd=ROOT,
+        input=script,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def test_ci_workflow_isolates_cross_epic_quint_test() -> None:
+    ci_yml = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    target = "tests/test_quint_cross_epic_model.py"
+    assert (
+        ci_yml.count(target) >= 3
+    ), f"Expected {target} in ci-ubuntu-static and both Ubuntu/Windows shard excludes"
+    assert f"--exclude {target}" in ci_yml
+    local_ci = (ROOT / "scripts" / "local-ci.sh").read_text(encoding="utf-8")
+    assert f"--ignore={target}" in local_ci
+
+
+def test_fix_write_cannot_interleave_with_merge_evidence_publication() -> None:
+    model_text = MODEL_PATH.read_text(encoding="utf-8")
+    assert (
+        "prevEvidencePublishedGen" in model_text
+    ), "INV-09 should track prevEvidencePublishedGen to detect prohibited publications"
+    # Replay sequence from Codex P2 #1: apply_merge -> record_fix_write -> confirm_merge_evidence.
+    # apply_merge always sets mergeInFlight = true regardless of nondet resultKnown,
+    # so record_fix_write must return false and leave fixWritePendingEval == false.
+    repl_script = """init
+request_candidate
+generate_candidate
+validate_candidate
+permit_merge
+apply_merge
+mergeInFlight
+record_fix_write
+fixWritePendingEval
+.exit
+"""
+    proc = _run_quint_repl(repl_script)
+    assert proc.returncode == 0, f"quint repl failed:\n{proc.stdout}\n{proc.stderr}"
+    tokens = [line.strip().lstrip(">").strip() for line in proc.stdout.splitlines()]
+    bool_outputs = [t for t in tokens if t in ("true", "false")]
+    assert bool_outputs[-2:] == [
+        "false",
+        "false",
+    ], f"record_fix_write should be blocked while mergeInFlight is true:\n{proc.stdout}"
+
+
+def test_parent_done_releases_participation_for_max_active_one() -> None:
+    model_text = MODEL_PATH.read_text(encoding="utf-8")
+    assert (
+        "participating.exclude(Set(lastAppliedOwner))" in model_text
+    ), "confirm_merge_evidence must remove lastAppliedOwner from participating when marking done"
+    proc = _run_quint(
+        "run",
+        str(MODEL_PATH.relative_to(ROOT)),
+        "--backend=typescript",
+        "--seed=0x2542",
+        "--max-steps=30",
+        "--max-samples=200",
+        "--invariant=aux_done_or_quiesced_not_participating",
+    )
+    assert (
+        proc.returncode == 0
+    ), f"aux_done_or_quiesced_not_participating failed:\n{proc.stdout}\n{proc.stderr}"
