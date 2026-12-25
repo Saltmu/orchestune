@@ -292,6 +292,51 @@ def _reused_decision(
     )
 
 
+def _has_outstanding_launch(
+    ledger: GlobalReservationLedger,
+    rec: GlobalReservationRecord,
+) -> bool:
+    if rec.state in (ReservationState.RESERVED, ReservationState.STARTING):
+        return True
+    return any(
+        e.reservation_id == rec.reservation_id
+        and e.status in (LaunchStatus.PENDING, LaunchStatus.UNKNOWN)
+        for e in ledger.launch_history
+    )
+
+
+def _apply_inherited_launch(
+    ledger: GlobalReservationLedger,
+    route_req: RouteReservationRequest,
+    rec: GlobalReservationRecord,
+) -> RouteReservationDecision:
+    new_rec = replace(
+        rec,
+        state=ReservationState.STARTING,
+        reservation_generation=rec.reservation_generation + 1,
+        updated_at=route_req.request.requested_at,
+    )
+    reservations = tuple(
+        new_rec if r.reservation_id == rec.reservation_id else r
+        for r in ledger.reservations
+    )
+    entry = LaunchHistoryEntry(
+        reservation_id=new_rec.reservation_id,
+        issue_number=new_rec.issue_number,
+        reservation_generation=new_rec.reservation_generation,
+        recorded_at=route_req.request.requested_at,
+        status=LaunchStatus.PENDING,
+    )
+    updated_ledger = replace(
+        ledger,
+        ledger_generation=ledger.ledger_generation + 1,
+        reservations=reservations,
+        launch_history=ledger.launch_history + (entry,),
+        updated_at=route_req.request.requested_at,
+    )
+    return _reused_decision(route_req, updated_ledger, new_rec, mutated=True)
+
+
 def _charge_inherited_process_launch(
     ledger: GlobalReservationLedger,
     route_req: RouteReservationRequest,
@@ -301,6 +346,13 @@ def _charge_inherited_process_launch(
     guard_err = _recheck_inherited_prelaunch(ledger, route_req, identity)
     if guard_err is not None:
         return guard_err
+    if _has_outstanding_launch(ledger, rec):
+        return _deny_route(
+            route_req,
+            GlobalReservationOpStatus.RECONCILING_REQUIRED,
+            f"reservation {rec.reservation_id!r} already has an outstanding launch",
+            ledger,
+        )
     if ledger.max_launches_per_window is not None:
         now_dt = parse_utc_iso8601(route_req.request.requested_at, "requested_at")
         if count_window_launches(ledger, now=now_dt) >= ledger.max_launches_per_window:
@@ -312,20 +364,7 @@ def _charge_inherited_process_launch(
             )
     if route_req.dry_run:
         return _reused_decision(route_req, ledger, rec, mutated=False)
-    entry = LaunchHistoryEntry(
-        reservation_id=rec.reservation_id,
-        issue_number=rec.issue_number,
-        reservation_generation=rec.reservation_generation,
-        recorded_at=route_req.request.requested_at,
-        status=LaunchStatus.PENDING,
-    )
-    updated_ledger = replace(
-        ledger,
-        ledger_generation=ledger.ledger_generation + 1,
-        launch_history=ledger.launch_history + (entry,),
-        updated_at=route_req.request.requested_at,
-    )
-    return _reused_decision(route_req, updated_ledger, rec, mutated=True)
+    return _apply_inherited_launch(ledger, route_req, rec)
 
 
 def _check_inherited_reservation(

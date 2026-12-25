@@ -431,7 +431,7 @@ def test_inherited_new_process_charges_launch_and_rechecks_shared_guards(
     assert len(first.ledger.launch_history) == 2
     assert first.ledger.launch_history[-1].status is LaunchStatus.PENDING
 
-    # Repeated request immediately hits LAUNCH_LIMIT_EXCEEDED.
+    # Repeated request with old identity is fenced out by the bumped generation.
     second = evaluate_route_reservation(
         first.ledger,
         RouteReservationRequest(
@@ -442,7 +442,7 @@ def test_inherited_new_process_charges_launch_and_rechecks_shared_guards(
         ),
     )
     assert not second.ok
-    assert second.status is GlobalReservationOpStatus.LAUNCH_LIMIT_EXCEEDED
+    assert second.status is GlobalReservationOpStatus.GENERATION_MISMATCH
 
     # Drifted mode / participation generation blocks inherited process launch.
     drifted = apply_config_update(
@@ -462,3 +462,103 @@ def test_inherited_new_process_charges_launch_and_rechecks_shared_guards(
     )
     assert not blocked.ok
     assert blocked.status is GlobalReservationOpStatus.RECONCILING_REQUIRED
+
+
+@pytest.mark.parametrize("route", [ClaimRoute.RESUME, ClaimRoute.ADOPT_PR])
+def test_inherited_process_launch_fences_duplicate_and_stale_release(
+    route: ClaimRoute,
+) -> None:
+    from datetime import timedelta
+
+    from tests.test_global_reservation import NOW_DT
+
+    base = _make_ledger(max_concurrent=1, max_launches_per_window=2, window_seconds=60)
+    acq = evaluate_and_reserve(
+        base, _make_request(requested_at=NOW, local_max_concurrent=1)
+    )
+    assert acq.ok and acq.ledger is not None
+    running = advance_reservation_state(
+        acq.ledger,
+        reservation_id="res-1",
+        owner_id="disp-a",
+        claim_id="claim-101",
+        attempt_id="att-1",
+        expected_reservation_generation=1,
+        new_state=ReservationState.RUNNING,
+        updated_at=NOW,
+    )
+    assert running.ok and running.ledger is not None
+
+    later_ts = (NOW_DT + timedelta(seconds=120)).isoformat()
+    old_ident = ReservationIdentity(
+        reservation_id="res-1",
+        owner_id="disp-a",
+        claim_id="claim-101",
+        attempt_id="att-1",
+        expected_reservation_generation=2,
+    )
+    first = evaluate_route_reservation(
+        running.ledger,
+        RouteReservationRequest(
+            route=route,
+            request=_make_request(requested_at=later_ts, local_max_concurrent=1),
+            existing_identity=old_ident,
+            spawns_new_process=True,
+        ),
+    )
+    assert first.ok and first.ledger is not None and first.reservation is not None
+    assert first.reservation.reservation_generation == 3
+    assert first.reservation.state is ReservationState.STARTING
+    assert first.ledger.launch_history[-1].reservation_generation == 3
+    assert first.ledger.launch_history[-1].status is LaunchStatus.PENDING
+
+    # Reusing the old generation is rejected even with spare launch budget.
+    dup_old = evaluate_route_reservation(
+        first.ledger,
+        RouteReservationRequest(
+            route=route,
+            request=_make_request(requested_at=later_ts, local_max_concurrent=1),
+            existing_identity=old_ident,
+            spawns_new_process=True,
+        ),
+    )
+    assert not dup_old.ok
+    assert dup_old.status is GlobalReservationOpStatus.GENERATION_MISMATCH
+
+    # Reusing the new generation while the launch is still outstanding is rejected.
+    new_ident = ReservationIdentity(
+        reservation_id="res-1",
+        owner_id="disp-a",
+        claim_id="claim-101",
+        attempt_id="att-1",
+        expected_reservation_generation=3,
+    )
+    dup_new = evaluate_route_reservation(
+        first.ledger,
+        RouteReservationRequest(
+            route=route,
+            request=_make_request(requested_at=later_ts, local_max_concurrent=1),
+            existing_identity=new_ident,
+            spawns_new_process=True,
+        ),
+    )
+    assert not dup_new.ok
+    assert dup_new.status is GlobalReservationOpStatus.RECONCILING_REQUIRED
+
+    # A stale release from the previous execution (gen=2) is fenced out.
+    stale_rel = release_reservation(
+        first.ledger,
+        reservation_id="res-1",
+        owner_id="disp-a",
+        claim_id="claim-101",
+        attempt_id="att-1",
+        expected_reservation_generation=2,
+        confirmation=ReleaseConfirmation(
+            confirmed_by="disp-a",
+            confirmed_at=later_ts,
+            reason="stale release",
+            reservation_generation=2,
+        ),
+    )
+    assert not stale_rel.ok
+    assert stale_rel.status is GlobalReservationOpStatus.GENERATION_MISMATCH
