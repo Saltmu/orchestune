@@ -699,6 +699,96 @@ class TestGlobalReservationContract:
             reservation_generation=released_gen,
         )
 
+    def test_reconciling_and_unknown_outcome_blocked_at_prelaunch_gate(self) -> None:
+        d1 = evaluate_and_reserve(_make_ledger(), _make_request())
+        assert d1.ok and d1.ledger is not None
+        held = advance_reservation_state(
+            d1.ledger,
+            reservation_id="res-1",
+            owner_id="disp-a",
+            claim_id="claim-101",
+            attempt_id="att-1",
+            expected_reservation_generation=1,
+            new_state=ReservationState.RECONCILING,
+            updated_at=NOW,
+            reconcile_reason="launch outcome unknown",
+        )
+        assert held.ok and held.ledger is not None
+        assert held.reservation is not None
+        gen = held.reservation.reservation_generation
+
+        chk = reconcile_before_launch(
+            held.ledger,
+            reservation_id="res-1",
+            owner_id="disp-a",
+            claim_id="claim-101",
+            attempt_id="att-1",
+            expected_reservation_generation=gen,
+            parent_owner="disp-a",
+            checked_at=NOW,
+        )
+        assert not chk.ok
+        assert chk.status is GlobalReservationOpStatus.RECONCILING_REQUIRED
+        assert chk.ledger is None
+
+        # Same-class: unconfirmed acquisition_outcome is also blocked at prelaunch.
+        orig = d1.ledger.reservations[0]
+        unknown_rec = GlobalReservationRecord(
+            reservation_id=orig.reservation_id,
+            issue_number=orig.issue_number,
+            parent_issue_number=orig.parent_issue_number,
+            claim_id=orig.claim_id,
+            attempt_id=orig.attempt_id,
+            owner_id=orig.owner_id,
+            owner_kind=orig.owner_kind,
+            worker_id=orig.worker_id,
+            reservation_generation=orig.reservation_generation,
+            participation_generation=orig.participation_generation,
+            queue_ownership_generation=orig.queue_ownership_generation,
+            config_generation=orig.config_generation,
+            footprint=orig.footprint,
+            state=ReservationState.RESERVED,
+            acquisition_outcome=AcquisitionOutcome.UNKNOWN,
+            updated_at=orig.updated_at,
+        )
+        unknown_ledger = _make_ledger(reservations=(unknown_rec,))
+        chk_unknown = reconcile_before_launch(
+            unknown_ledger,
+            reservation_id="res-1",
+            owner_id="disp-a",
+            claim_id="claim-101",
+            attempt_id="att-1",
+            expected_reservation_generation=1,
+            parent_owner="disp-a",
+            checked_at=NOW,
+        )
+        assert not chk_unknown.ok
+        assert chk_unknown.status is GlobalReservationOpStatus.RECONCILING_REQUIRED
+
+    @pytest.mark.parametrize(
+        "field", ["eligible_parents", "reservations", "launch_history"]
+    )
+    @pytest.mark.parametrize("bad_value", [{}, "", "abc", 123, None])
+    def test_from_json_rejects_non_array_ledger_collections(
+        self, field: str, bad_value: object
+    ) -> None:
+        import json
+
+        payload = _make_ledger().to_json_dict()
+        payload[field] = bad_value
+        with pytest.raises(ValueError, match="JSON array"):
+            GlobalReservationLedger.from_json_text(json.dumps(payload))
+
+    def test_from_json_rejects_non_object_release_confirmation(self) -> None:
+        import json
+
+        d1 = evaluate_and_reserve(_make_ledger(), _make_request())
+        assert d1.ok and d1.ledger is not None
+        payload = d1.ledger.to_json_dict()
+        payload["reservations"][0]["release_confirmation"] = []
+        with pytest.raises(ValueError, match="release_confirmation"):
+            GlobalReservationLedger.from_json_text(json.dumps(payload))
+
 
 @pytest.mark.integration
 class TestGlobalReservationGitCAS:

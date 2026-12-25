@@ -369,6 +369,46 @@ def _collect_drift_reasons(
     return reasons
 
 
+def _check_prelaunch_eligible(
+    rec: GlobalReservationRecord,
+) -> ReservationTransitionDecision | None:
+    if rec.state is ReservationState.RECONCILING:
+        return _deny(
+            GlobalReservationOpStatus.RECONCILING_REQUIRED,
+            f"reservation {rec.reservation_id!r} is held in RECONCILING",
+        )
+    if rec.acquisition_outcome is not AcquisitionOutcome.CONFIRMED:
+        return _deny(
+            GlobalReservationOpStatus.RECONCILING_REQUIRED,
+            f"reservation {rec.reservation_id!r} has unconfirmed acquisition outcome",
+        )
+    return None
+
+
+def _hold_for_reconciliation(
+    ledger: GlobalReservationLedger,
+    idx: int,
+    rec: GlobalReservationRecord,
+    reason: str,
+    checked_at: str,
+) -> ReservationTransitionDecision:
+    reconciling = replace(
+        rec,
+        state=ReservationState.RECONCILING,
+        reservation_generation=rec.reservation_generation + 1,
+        updated_at=checked_at,
+        reconcile_reason=reason,
+    )
+    held_ledger = _replace_reservation(ledger, idx, reconciling, updated_at=checked_at)
+    return ReservationTransitionDecision(
+        ok=False,
+        status=GlobalReservationOpStatus.RECONCILING_REQUIRED,
+        ledger=held_ledger,
+        reservation=reconciling,
+        reason=reason,
+    )
+
+
 def reconcile_before_launch(
     ledger: GlobalReservationLedger,
     *,
@@ -392,25 +432,13 @@ def reconcile_before_launch(
     if isinstance(located, ReservationTransitionDecision):
         return located
     idx, rec = located
+    ineligible = _check_prelaunch_eligible(rec)
+    if ineligible is not None:
+        return ineligible
     drift_reasons = _collect_drift_reasons(ledger, rec, parent_owner)
     if drift_reasons:
-        reason = "; ".join(drift_reasons)
-        reconciling = replace(
-            rec,
-            state=ReservationState.RECONCILING,
-            reservation_generation=rec.reservation_generation + 1,
-            updated_at=checked_at,
-            reconcile_reason=reason,
-        )
-        held_ledger = _replace_reservation(
-            ledger, idx, reconciling, updated_at=checked_at
-        )
-        return ReservationTransitionDecision(
-            ok=False,
-            status=GlobalReservationOpStatus.RECONCILING_REQUIRED,
-            ledger=held_ledger,
-            reservation=reconciling,
-            reason=reason,
+        return _hold_for_reconciliation(
+            ledger, idx, rec, "; ".join(drift_reasons), checked_at
         )
     return ReservationTransitionDecision(
         ok=True,

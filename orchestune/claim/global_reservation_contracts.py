@@ -338,6 +338,8 @@ class GlobalReservationRecord:
         if not isinstance(raw_fp, list) or not all(isinstance(x, str) for x in raw_fp):
             raise ValueError("footprint must be a list of strings")
         raw_conf = data.get("release_confirmation")
+        if raw_conf is not None and not isinstance(raw_conf, Mapping):
+            raise ValueError("release_confirmation must be a JSON object or null")
         return cls(
             reservation_id=data["reservation_id"],
             issue_number=data["issue_number"],
@@ -357,7 +359,7 @@ class GlobalReservationRecord:
             updated_at=data["updated_at"],
             release_confirmation=(
                 ReleaseConfirmation.from_dict(raw_conf)
-                if isinstance(raw_conf, Mapping)
+                if raw_conf is not None
                 else None
             ),
             reconcile_reason=data.get("reconcile_reason"),
@@ -475,6 +477,9 @@ class GlobalReservationLedger:
         missing = _REQUIRED_LEDGER_KEYS - data.keys()
         if missing:
             raise ValueError(f"missing required global ledger keys: {sorted(missing)}")
+        raw_parents = _require_object_list(data, "eligible_parents")
+        raw_reservations = _require_object_list(data, "reservations")
+        raw_history = _require_object_list(data, "launch_history")
         return cls(
             schema_version=data["schema_version"],
             target=CrossEpicTarget(
@@ -492,16 +497,21 @@ class GlobalReservationLedger:
             max_launches_per_window=data["max_launches_per_window"],
             window_seconds=data["window_seconds"],
             eligible_parents=tuple(
-                ParentParticipation.from_dict(x) for x in data["eligible_parents"]
+                ParentParticipation.from_dict(x) for x in raw_parents
             ),
             reservations=tuple(
-                GlobalReservationRecord.from_dict(x) for x in data["reservations"]
+                GlobalReservationRecord.from_dict(x) for x in raw_reservations
             ),
-            launch_history=tuple(
-                LaunchHistoryEntry.from_dict(x) for x in data["launch_history"]
-            ),
+            launch_history=tuple(LaunchHistoryEntry.from_dict(x) for x in raw_history),
             updated_at=data["updated_at"],
         )
+
+
+def _require_object_list(data: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
+    raw = data[key]
+    if not isinstance(raw, list) or not all(isinstance(item, dict) for item in raw):
+        raise ValueError(f"{key} must be a JSON array of objects")
+    return raw
 
 
 @dataclass(frozen=True, slots=True)
