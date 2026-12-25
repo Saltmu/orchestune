@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 
@@ -15,6 +15,8 @@ from orchestune.claim.global_reservation_contracts import (
     GlobalReservationLedger,
     GlobalReservationOpStatus,
     GlobalReservationRecord,
+    LaunchHistoryEntry,
+    LaunchStatus,
     ReservationIdentity,
     ReservationRequest,
     ReservationState,
@@ -24,6 +26,7 @@ from orchestune.claim.global_reservation_rules import (
     count_window_launches,
     evaluate_and_reserve,
     parse_utc_iso8601,
+    reconcile_before_launch,
 )
 from orchestune.read_dependencies.cross_epic_contracts import CrossEpicTarget
 
@@ -225,6 +228,106 @@ def _validate_inherited_state(
     return None
 
 
+def _recheck_inherited_prelaunch(
+    ledger: GlobalReservationLedger,
+    route_req: RouteReservationRequest,
+    identity: ReservationIdentity,
+) -> RouteReservationDecision | None:
+    if (
+        route_req.request.expected_protocol_generation
+        != ledger.reservation_protocol_generation
+    ):
+        return _deny_route(
+            route_req,
+            GlobalReservationOpStatus.GENERATION_MISMATCH,
+            "reservation_protocol_generation mismatch",
+            ledger,
+        )
+    reconciled = reconcile_before_launch(
+        ledger,
+        reservation_id=identity.reservation_id,
+        owner_id=identity.owner_id,
+        claim_id=identity.claim_id,
+        attempt_id=identity.attempt_id,
+        expected_reservation_generation=identity.expected_reservation_generation,
+        parent_owner=route_req.request.parent_owner,
+        checked_at=route_req.request.requested_at,
+    )
+    if reconciled.ok:
+        return None
+    held = (
+        not route_req.dry_run
+        and reconciled.ledger is not None
+        and reconciled.ledger != ledger
+    )
+    return RouteReservationDecision(
+        ok=False,
+        route=route_req.route,
+        status=reconciled.status,
+        dry_run=route_req.dry_run,
+        reused_existing=False,
+        mutated=held,
+        ledger=(ledger if route_req.dry_run else reconciled.ledger),
+        reservation=reconciled.reservation,
+        reason=reconciled.reason,
+    )
+
+
+def _reused_decision(
+    route_req: RouteReservationRequest,
+    ledger: GlobalReservationLedger,
+    rec: GlobalReservationRecord,
+    *,
+    mutated: bool,
+) -> RouteReservationDecision:
+    return RouteReservationDecision(
+        ok=True,
+        route=route_req.route,
+        status=GlobalReservationOpStatus.UPDATED,
+        dry_run=route_req.dry_run,
+        reused_existing=True,
+        mutated=mutated,
+        ledger=ledger,
+        reservation=rec,
+    )
+
+
+def _charge_inherited_process_launch(
+    ledger: GlobalReservationLedger,
+    route_req: RouteReservationRequest,
+    identity: ReservationIdentity,
+    rec: GlobalReservationRecord,
+) -> RouteReservationDecision:
+    guard_err = _recheck_inherited_prelaunch(ledger, route_req, identity)
+    if guard_err is not None:
+        return guard_err
+    if ledger.max_launches_per_window is not None:
+        now_dt = parse_utc_iso8601(route_req.request.requested_at, "requested_at")
+        if count_window_launches(ledger, now=now_dt) >= ledger.max_launches_per_window:
+            return _deny_route(
+                route_req,
+                GlobalReservationOpStatus.LAUNCH_LIMIT_EXCEEDED,
+                "shared launch window limit exceeded for new Worker process",
+                ledger,
+            )
+    if route_req.dry_run:
+        return _reused_decision(route_req, ledger, rec, mutated=False)
+    entry = LaunchHistoryEntry(
+        reservation_id=rec.reservation_id,
+        issue_number=rec.issue_number,
+        reservation_generation=rec.reservation_generation,
+        recorded_at=route_req.request.requested_at,
+        status=LaunchStatus.PENDING,
+    )
+    updated_ledger = replace(
+        ledger,
+        ledger_generation=ledger.ledger_generation + 1,
+        launch_history=ledger.launch_history + (entry,),
+        updated_at=route_req.request.requested_at,
+    )
+    return _reused_decision(route_req, updated_ledger, rec, mutated=True)
+
+
 def _check_inherited_reservation(
     ledger: GlobalReservationLedger,
     route_req: RouteReservationRequest,
@@ -238,25 +341,9 @@ def _check_inherited_reservation(
     if err is not None:
         return err
     assert rec is not None
-    if route_req.spawns_new_process and ledger.max_launches_per_window is not None:
-        now_dt = parse_utc_iso8601(route_req.request.requested_at, "requested_at")
-        if count_window_launches(ledger, now=now_dt) >= ledger.max_launches_per_window:
-            return _deny_route(
-                route_req,
-                GlobalReservationOpStatus.LAUNCH_LIMIT_EXCEEDED,
-                "shared launch window limit exceeded for new Worker process",
-                ledger,
-            )
-    return RouteReservationDecision(
-        ok=True,
-        route=route_req.route,
-        status=GlobalReservationOpStatus.UPDATED,
-        dry_run=route_req.dry_run,
-        reused_existing=True,
-        mutated=False,
-        ledger=ledger,
-        reservation=rec,
-    )
+    if route_req.spawns_new_process:
+        return _charge_inherited_process_launch(ledger, route_req, identity, rec)
+    return _reused_decision(route_req, ledger, rec, mutated=False)
 
 
 def evaluate_route_reservation(
@@ -299,6 +386,54 @@ def evaluate_route_reservation(
     )
 
 
+def _run_route_cas(
+    repository_root: str | Path,
+    target: CrossEpicTarget,
+    route_req: RouteReservationRequest,
+    *,
+    remote: str,
+    max_retries: int,
+) -> RouteReservationDecision:
+    is_inherited = (
+        route_req.route.inherits_existing_reservation
+        and route_req.existing_identity is not None
+    )
+    outcome: dict[str, RouteReservationDecision] = {}
+
+    def _mutate(ledger: GlobalReservationLedger) -> ReservationTransitionDecision:
+        d = evaluate_route_reservation(ledger, route_req)
+        outcome["decision"] = d
+        return ReservationTransitionDecision(
+            ok=d.ok,
+            status=d.status,
+            ledger=d.ledger,
+            reservation=d.reservation,
+            reason=d.reason,
+        )
+
+    cas_res = mutate_global_ledger_cas(
+        repository_root,
+        target,
+        _mutate,
+        remote=remote,
+        max_retries=max_retries,
+        message=f"route {route_req.route.value} {route_req.request.reservation_id}",
+    )
+    last = outcome.get("decision")
+    ok = last is not None and last.ok and cas_res.status is last.status
+    return RouteReservationDecision(
+        ok=ok,
+        route=route_req.route,
+        status=cas_res.status,
+        dry_run=False,
+        reused_existing=(is_inherited and ok),
+        mutated=bool(last.mutated and ok) if last is not None else False,
+        ledger=cas_res.ledger,
+        reservation=cas_res.reservation,
+        reason=cas_res.detail,
+    )
+
+
 def execute_route_reservation(
     repository_root: str | Path,
     target: CrossEpicTarget,
@@ -308,31 +443,20 @@ def execute_route_reservation(
     max_retries: int = 0,
 ) -> RouteReservationDecision:
     """Execute a C7-M2 reservation route against the target's CAS ledger ref."""
-    if route_req.dry_run or (
+    inherits_no_spawn = (
         route_req.route.inherits_existing_reservation
         and route_req.existing_identity is not None
-    ):
+        and not route_req.spawns_new_process
+    )
+    if route_req.dry_run or inherits_no_spawn:
         read_res = read_global_ledger(repository_root, target, remote=remote)
         if read_res.ledger is None:
             return _deny_route(route_req, read_res.status, read_res.detail, None)
         return evaluate_route_reservation(read_res.ledger, route_req)
-    cas_res = mutate_global_ledger_cas(
+    return _run_route_cas(
         repository_root,
         target,
-        lambda ledger: evaluate_and_reserve(ledger, route_req.request),
+        route_req,
         remote=remote,
         max_retries=max_retries,
-        message=f"route {route_req.route.value} {route_req.request.reservation_id}",
-    )
-    ok = cas_res.status is GlobalReservationOpStatus.ACQUIRED
-    return RouteReservationDecision(
-        ok=ok,
-        route=route_req.route,
-        status=cas_res.status,
-        dry_run=False,
-        reused_existing=False,
-        mutated=ok,
-        ledger=cas_res.ledger,
-        reservation=cas_res.reservation,
-        reason=cas_res.detail,
     )

@@ -310,3 +310,155 @@ class TestRouteReservationGitCAS:
         final = read_global_ledger(clones[0], TARGET)
         assert final.ledger is not None
         assert len(final.ledger.launch_history) == 1
+
+    def test_concurrent_inherited_new_process_resume_allows_one_winner(
+        self, tmp_path: Path
+    ) -> None:
+        from datetime import timedelta
+
+        from orchestune.claim.global_reservation_rules import (
+            advance_reservation_state,
+        )
+        from tests.test_global_reservation import NOW_DT
+
+        _, clones = _init_bare_and_clones(tmp_path, count=2)
+        base = _make_ledger(
+            max_concurrent=1, max_launches_per_window=1, window_seconds=60
+        )
+        acq = evaluate_and_reserve(
+            base, _make_request(requested_at=NOW, local_max_concurrent=1)
+        )
+        assert acq.ok and acq.ledger is not None
+        running = advance_reservation_state(
+            acq.ledger,
+            reservation_id="res-1",
+            owner_id="disp-a",
+            claim_id="claim-101",
+            attempt_id="att-1",
+            expected_reservation_generation=1,
+            new_state=ReservationState.RUNNING,
+            updated_at=NOW,
+        )
+        assert running.ok and running.ledger is not None
+        init = initialize_global_ledger(clones[0], running.ledger)
+        assert init.status is GlobalReservationOpStatus.ACQUIRED
+
+        later_ts = (NOW_DT + timedelta(seconds=120)).isoformat()
+        ident = ReservationIdentity(
+            reservation_id="res-1",
+            owner_id="disp-a",
+            claim_id="claim-101",
+            attempt_id="att-1",
+            expected_reservation_generation=2,
+        )
+        barrier = Barrier(2)
+
+        def _race(idx: int) -> bool:
+            barrier.wait()
+            res = execute_route_reservation(
+                clones[idx],
+                TARGET,
+                RouteReservationRequest(
+                    route=ClaimRoute.RESUME,
+                    request=_make_request(
+                        requested_at=later_ts, local_max_concurrent=1
+                    ),
+                    existing_identity=ident,
+                    spawns_new_process=True,
+                ),
+                max_retries=1,
+            )
+            return res.ok
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(_race, (0, 1)))
+        assert outcomes.count(True) == 1
+        final = read_global_ledger(clones[0], TARGET)
+        assert final.ledger is not None
+        assert len(final.ledger.reservations) == 1
+        assert len(final.ledger.launch_history) == 2
+
+
+@pytest.mark.parametrize("route", [ClaimRoute.RESUME, ClaimRoute.ADOPT_PR])
+def test_inherited_new_process_charges_launch_and_rechecks_shared_guards(
+    route: ClaimRoute,
+) -> None:
+    from datetime import timedelta
+
+    from orchestune.claim.global_reservation_rules import apply_config_update
+    from tests.test_global_reservation import NOW_DT
+
+    base = _make_ledger(max_concurrent=1, max_launches_per_window=1, window_seconds=60)
+    acq = evaluate_and_reserve(
+        base, _make_request(requested_at=NOW, local_max_concurrent=1)
+    )
+    assert acq.ok and acq.ledger is not None
+    running = advance_reservation_state(
+        acq.ledger,
+        reservation_id="res-1",
+        owner_id="disp-a",
+        claim_id="claim-101",
+        attempt_id="att-1",
+        expected_reservation_generation=1,
+        new_state=ReservationState.RUNNING,
+        updated_at=NOW,
+    )
+    assert running.ok and running.ledger is not None
+
+    later_ts = (NOW_DT + timedelta(seconds=120)).isoformat()
+    ident = ReservationIdentity(
+        reservation_id="res-1",
+        owner_id="disp-a",
+        claim_id="claim-101",
+        attempt_id="att-1",
+        expected_reservation_generation=2,
+    )
+
+    # First inherited new-process launch charges launch history without adding a slot.
+    first = evaluate_route_reservation(
+        running.ledger,
+        RouteReservationRequest(
+            route=route,
+            request=_make_request(requested_at=later_ts, local_max_concurrent=1),
+            existing_identity=ident,
+            spawns_new_process=True,
+        ),
+    )
+    assert first.ok and first.ledger is not None
+    assert first.reused_existing is True
+    assert first.mutated is True
+    assert len(first.ledger.reservations) == 1
+    assert len(first.ledger.launch_history) == 2
+    assert first.ledger.launch_history[-1].status is LaunchStatus.PENDING
+
+    # Repeated request immediately hits LAUNCH_LIMIT_EXCEEDED.
+    second = evaluate_route_reservation(
+        first.ledger,
+        RouteReservationRequest(
+            route=route,
+            request=_make_request(requested_at=later_ts, local_max_concurrent=1),
+            existing_identity=ident,
+            spawns_new_process=True,
+        ),
+    )
+    assert not second.ok
+    assert second.status is GlobalReservationOpStatus.LAUNCH_LIMIT_EXCEEDED
+
+    # Drifted mode / participation generation blocks inherited process launch.
+    drifted = apply_config_update(
+        running.ledger,
+        updated_at=later_ts,
+        mode="migrating",
+        participation_generation=2,
+    )
+    blocked = evaluate_route_reservation(
+        drifted,
+        RouteReservationRequest(
+            route=route,
+            request=_make_request(requested_at=later_ts, local_max_concurrent=1),
+            existing_identity=ident,
+            spawns_new_process=True,
+        ),
+    )
+    assert not blocked.ok
+    assert blocked.status is GlobalReservationOpStatus.RECONCILING_REQUIRED
