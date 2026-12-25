@@ -6,6 +6,8 @@ import json
 import re
 import subprocess
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
 from urllib.parse import quote
 
 from orchestune.validation import validate_ref_name
@@ -15,6 +17,178 @@ from .graphql_fallback import error_detail as _error_detail
 from .issues_rest import is_graphql_unavailable
 
 _BRANCH_PRESENCE_CHUNK = 50
+_BYPASS_PRECEDENCE = {"never": 0, "pull_requests_only": 1, "always": 2}
+ProtectionSource = Literal["ruleset", "classic_protection", "none", "unknown"]
+
+
+@dataclass(frozen=True)
+class MergeProtectionCapabilities:
+    """Read-only snapshot of branch merge protection capabilities (C6a / CAP-11)."""
+
+    branch: str
+    source: ProtectionSource
+    required_status_checks: tuple[str, ...] = ()
+    strict_required_status_checks: bool = False
+    requires_pull_request: bool = False
+    merge_queue_enabled: bool = False
+    non_fast_forward_blocked: bool = False
+    deletion_blocked: bool = False
+    bypass_actors_count: int | None = None
+    current_user_can_bypass: str | None = None
+    ruleset_ids: tuple[int, ...] = ()
+    errors: tuple[str, ...] = ()
+
+
+def _unknown_capabilities(branch: str, message: str) -> MergeProtectionCapabilities:
+    return MergeProtectionCapabilities(
+        branch=branch,
+        source="unknown",
+        errors=(message,),
+    )
+
+
+def _extract_check_names(raw: Mapping[str, Any]) -> tuple[str, ...]:
+    names: list[str] = []
+    raw_contexts = raw.get("contexts")
+    if isinstance(raw_contexts, list):
+        names.extend(
+            c.strip() for c in raw_contexts if isinstance(c, str) and c.strip()
+        )
+    for key in ("checks", "required_status_checks"):
+        entries = raw.get(key)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if isinstance(entry, Mapping):
+                ctx = entry.get("context")
+                if isinstance(ctx, str) and ctx.strip():
+                    names.append(ctx.strip())
+    return tuple(dict.fromkeys(names))
+
+
+def _is_not_found_error(exc: subprocess.CalledProcessError) -> bool:
+    detail = (exc.stderr or "").lower()
+    return "404" in detail or "not found" in detail
+
+
+def _parse_classic_protection(
+    branch: str, payload: object
+) -> MergeProtectionCapabilities:
+    if not isinstance(payload, Mapping):
+        return _unknown_capabilities(
+            branch, "GitHub returned invalid branch protection payload"
+        )
+    status_checks = payload.get("required_status_checks")
+    checks: tuple[str, ...] = ()
+    strict = False
+    if isinstance(status_checks, Mapping):
+        checks = _extract_check_names(status_checks)
+        strict = bool(status_checks.get("strict"))
+    force_pushes = payload.get("allow_force_pushes")
+    deletions = payload.get("allow_deletions")
+    return MergeProtectionCapabilities(
+        branch=branch,
+        source="classic_protection",
+        required_status_checks=checks,
+        strict_required_status_checks=strict,
+        requires_pull_request=payload.get("required_pull_request_reviews") is not None,
+        non_fast_forward_blocked=(
+            isinstance(force_pushes, Mapping) and force_pushes.get("enabled") is False
+        ),
+        deletion_blocked=(
+            isinstance(deletions, Mapping) and deletions.get("enabled") is False
+        ),
+    )
+
+
+def _collect_ruleset_metadata(
+    run: GhRunner, ruleset_ids: Sequence[int]
+) -> tuple[int | None, str | None, tuple[str, ...]]:
+    total_bypass: int | None = 0
+    highest_bypass: str | None = None
+    errors: list[str] = []
+    for ruleset_id in ruleset_ids:
+        try:
+            stdout = run(
+                ["gh", "api", f"repos/{{owner}}/{{repo}}/rulesets/{ruleset_id}"]
+            )
+            meta = json.loads(stdout)
+            if not isinstance(meta, Mapping):
+                raise ValueError("ruleset metadata must be an object")
+        except (subprocess.CalledProcessError, json.JSONDecodeError, ValueError) as exc:
+            total_bypass = None
+            highest_bypass = None
+            errors.append(f"ruleset {ruleset_id} metadata unreadable: {exc}")
+            continue
+        actors = meta.get("bypass_actors")
+        if total_bypass is not None and isinstance(actors, list):
+            total_bypass += len(actors)
+        else:
+            total_bypass = None
+        can_bypass = meta.get("current_user_can_bypass")
+        if (
+            not errors
+            and isinstance(can_bypass, str)
+            and can_bypass in _BYPASS_PRECEDENCE
+        ):
+            if (
+                highest_bypass is None
+                or _BYPASS_PRECEDENCE[can_bypass] > _BYPASS_PRECEDENCE[highest_bypass]
+            ):
+                highest_bypass = can_bypass
+    return total_bypass, highest_bypass, tuple(errors)
+
+
+def _parse_ruleset_capabilities(
+    branch: str, rules: Sequence[object], run: GhRunner
+) -> MergeProtectionCapabilities:
+    checks: list[str] = []
+    ruleset_ids: list[int] = []
+    strict = False
+    requires_pr = False
+    merge_queue = False
+    non_ff_blocked = False
+    deletion_blocked = False
+    for entry in rules:
+        if not isinstance(entry, Mapping):
+            return _unknown_capabilities(branch, "GitHub returned invalid rule entry")
+        rule_type = entry.get("type")
+        rid = entry.get("ruleset_id")
+        if (
+            isinstance(rid, int)
+            and not isinstance(rid, bool)
+            and rid not in ruleset_ids
+        ):
+            ruleset_ids.append(rid)
+        if rule_type == "required_status_checks":
+            params = entry.get("parameters")
+            if isinstance(params, Mapping):
+                checks.extend(_extract_check_names(params))
+                if params.get("strict_required_status_checks_policy") is True:
+                    strict = True
+        elif rule_type == "pull_request":
+            requires_pr = True
+        elif rule_type == "merge_queue":
+            merge_queue = True
+        elif rule_type == "non_fast_forward":
+            non_ff_blocked = True
+        elif rule_type == "deletion":
+            deletion_blocked = True
+    bypass_count, can_bypass, errors = _collect_ruleset_metadata(run, ruleset_ids)
+    return MergeProtectionCapabilities(
+        branch=branch,
+        source="ruleset",
+        required_status_checks=tuple(dict.fromkeys(checks)),
+        strict_required_status_checks=strict,
+        requires_pull_request=requires_pr,
+        merge_queue_enabled=merge_queue,
+        non_fast_forward_blocked=non_ff_blocked,
+        deletion_blocked=deletion_blocked,
+        bypass_actors_count=bypass_count,
+        current_user_can_bypass=can_bypass,
+        ruleset_ids=tuple(ruleset_ids),
+        errors=errors,
+    )
 
 
 def _partition_branch_names(
@@ -317,3 +491,47 @@ class GitHubPullRequestMergeStateMixin:
                     if isinstance(ctx, str) and ctx.strip():
                         names.append(ctx.strip())
         return tuple(dict.fromkeys(names))
+
+    def inspect_merge_protection_capabilities(
+        self, branch: str
+    ) -> MergeProtectionCapabilities:
+        """Inspect active rulesets (or classic protection) for ``branch`` fail-closed."""
+        validate_ref_name(branch)
+        encoded_branch = quote(branch, safe="")
+        try:
+            stdout = self._run(
+                [
+                    "gh",
+                    "api",
+                    f"repos/{{owner}}/{{repo}}/rules/branches/{encoded_branch}",
+                ]
+            )
+            parsed = json.loads(stdout)
+        except (subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+            return _unknown_capabilities(branch, f"rules lookup failed: {exc}")
+        if not isinstance(parsed, list):
+            return _unknown_capabilities(
+                branch, "GitHub returned invalid branch rules payload"
+            )
+        if parsed:
+            return _parse_ruleset_capabilities(branch, parsed, self._run)
+        try:
+            stdout = self._run(
+                [
+                    "gh",
+                    "api",
+                    f"repos/{{owner}}/{{repo}}/branches/{encoded_branch}/protection",
+                ]
+            )
+            classic = json.loads(stdout)
+        except subprocess.CalledProcessError as exc:
+            if _is_not_found_error(exc):
+                return MergeProtectionCapabilities(branch=branch, source="none")
+            return _unknown_capabilities(
+                branch, f"branch protection lookup failed: {exc}"
+            )
+        except json.JSONDecodeError as exc:
+            return _unknown_capabilities(
+                branch, f"branch protection payload invalid: {exc}"
+            )
+        return _parse_classic_protection(branch, classic)
