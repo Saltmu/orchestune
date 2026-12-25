@@ -91,6 +91,24 @@ def test_mutant_model_reuses_normal_model_and_windowed_fairness() -> None:
     assert (
         "pickedA" not in text and "pickedB" not in text
     ), "Latched pickedA/pickedB flags must be removed"
+    normal_section = text.split("action normal_step =", 1)[1].split(
+        "action m2_step =", 1
+    )[0]
+    assert (
+        "revalWaitTicks' = 0," not in normal_section
+    ), "normal_step must not unconditionally reset revalWaitTicks to 0"
+    assert (
+        "pickCount % 2 == 0" not in normal_section
+    ), "normal_step must not use a synthetic alternating schedule"
+    for expr in (
+        'classification == "REVALIDATION_REQUIRED"',
+        "selectionCount > prevSelectionCount",
+        'lastSelectedEpic == "A"',
+        'lastSelectedEpic == "B"',
+    ):
+        assert (
+            expr in normal_section
+        ), f"normal_step must drive liveness monitors from actual transition state: {expr}"
 
 
 def test_mutant_model_exists_and_typechecks() -> None:
@@ -111,11 +129,33 @@ def test_normal_model_satisfies_all_m2_invariants() -> None:
         "--seed=0x2625",
         "--max-steps=16",
         "--max-samples=100",
-        "--invariant=m2_safety",
+        "--invariant=normal_safety",
     )
     assert (
         proc.returncode == 0
-    ), f"Normal C9-M2 model failed m2_safety:\n{proc.stdout}\n{proc.stderr}"
+    ), f"Normal C9-M2 model failed normal_safety:\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_normal_liveness_monitors_detect_real_unfair_traces() -> None:
+    # Unconstrained cross_epic_integration::step has no fairness scheduler, so
+    # transition-driven liveness monitors must report a real violation rather than
+    # passing via hardcoded resets or synthetic alternation.
+    proc = _run_quint(
+        "run",
+        str(MODEL_PATH.relative_to(ROOT)),
+        "--backend=typescript",
+        "--init=init_normal",
+        "--step=m2_step",
+        "--seed=0x2625",
+        "--max-steps=16",
+        "--max-samples=100",
+        "--invariant=m2_safety",
+    )
+    combined = (proc.stdout + "\n" + proc.stderr).lower()
+    assert proc.returncode != 0 and "violation" in combined, (
+        "Expected transition-driven liveness monitors to detect real unfairness/stall "
+        f"on unconstrained step:\n{proc.stdout}\n{proc.stderr}"
+    )
 
 
 @pytest.mark.parametrize(("fault", "invariant"), FAULT_CASES)

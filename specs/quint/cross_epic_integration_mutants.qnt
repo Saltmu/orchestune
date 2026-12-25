@@ -20,6 +20,7 @@ module cross_epic_integration_mutants {
   var cycleCount: int
   var revalWaitTicks: int
   var pickCount: int
+  var prevSelectionCount: int
   var sincePickA: int
   var sincePickB: int
 
@@ -29,6 +30,7 @@ module cross_epic_integration_mutants {
     cycleCount' = 0,
     revalWaitTicks' = 0,
     pickCount' = 0,
+    prevSelectionCount' = 0,
     sincePickA' = 0,
     sincePickB' = 0,
   }
@@ -98,6 +100,7 @@ module cross_epic_integration_mutants {
       cycleCount' = nextCycleCount,
       revalWaitTicks' = nextRevalTicks,
       pickCount' = nextPickCount,
+      prevSelectionCount' = selectionCount,
       sincePickA' = nextSinceA,
       sincePickB' = nextSinceB,
       // Imported cross_epic_integration state variables
@@ -172,16 +175,26 @@ module cross_epic_integration_mutants {
   }
 
   action normal_step = {
-    val nextPickCount = pickCount + 1
-    val chooseA = (pickCount % 2 == 0)
+    val didAllocate = selectionCount > prevSelectionCount
+    val nextSinceA =
+      if (not(didAllocate)) sincePickA
+      else if (lastSelectedEpic == "A") 0
+      else sincePickA + 1
+    val nextSinceB =
+      if (not(didAllocate)) sincePickB
+      else if (lastSelectedEpic == "B") 0
+      else sincePickB + 1
     all {
       step,
       fault' = fault,
       cycleCount' = if (cycleCount < MAX_CYCLES) cycleCount + 1 else cycleCount,
-      revalWaitTicks' = 0,
-      pickCount' = nextPickCount,
-      sincePickA' = if (chooseA) 0 else sincePickA + 1,
-      sincePickB' = if (chooseA) sincePickB + 1 else 0,
+      revalWaitTicks' =
+        if (classification == "REVALIDATION_REQUIRED") revalWaitTicks + 1
+        else 0,
+      pickCount' = if (didAllocate) pickCount + 1 else pickCount,
+      prevSelectionCount' = selectionCount,
+      sincePickA' = nextSinceA,
+      sincePickB' = nextSinceB,
     }
   }
 
@@ -201,10 +214,16 @@ module cross_epic_integration_mutants {
   val liveness_n_within_n_fairness =
     sincePickA < 2 and sincePickB < 2
 
-  // Reuses imported cross_epic_integration `safety` directly plus suite-level invariants.
-  val m2_safety = all {
+  // Safety properties that hold without fairness assumptions on unconstrained `step`.
+  val normal_safety = all {
     safety,
     aux_cycle_budget_cap,
+  }
+
+  // Reuses imported cross_epic_integration `safety` directly plus suite-level invariants
+  // (requires fair scheduling for the liveness monitors).
+  val m2_safety = all {
+    normal_safety,
     liveness_revalidation_progress,
     liveness_n_within_n_fairness,
   }
