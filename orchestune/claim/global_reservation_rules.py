@@ -89,6 +89,9 @@ def _check_generations(
     return None
 
 
+_UNCONFIRMED_LAUNCH_STATUSES = (LaunchStatus.PENDING, LaunchStatus.UNKNOWN)
+
+
 def count_window_launches(ledger: GlobalReservationLedger, *, now: datetime) -> int:
     """Count shared launch entries active inside the ledger's accounting window."""
     if now.tzinfo is None:
@@ -98,10 +101,7 @@ def count_window_launches(ledger: GlobalReservationLedger, *, now: datetime) -> 
     for entry in ledger.launch_history:
         if not entry.status.counts_against_window:
             continue
-        if (
-            entry.status in (LaunchStatus.PENDING, LaunchStatus.UNKNOWN)
-            or entry.launched_at is None
-        ):
+        if entry.status in _UNCONFIRMED_LAUNCH_STATUSES or entry.launched_at is None:
             total += 1
             continue
         if parse_utc_iso8601(entry.launched_at, "launch_timestamp") >= cutoff:
@@ -341,7 +341,7 @@ def _update_launch_history_for_state(
         return tuple(
             replace(entry, status=LaunchStatus.LAUNCHED, launched_at=updated_at)
             if entry.reservation_id == reservation_id
-            and entry.status is LaunchStatus.PENDING
+            and entry.status in _UNCONFIRMED_LAUNCH_STATUSES
             else entry
             for entry in history
         )
@@ -455,7 +455,15 @@ def _hold_for_reconciliation(
         updated_at=checked_at,
         reconcile_reason=reason,
     )
-    held_ledger = _replace_reservation(ledger, idx, reconciling, updated_at=checked_at)
+    new_history = _update_launch_history_for_state(
+        ledger.launch_history,
+        rec.reservation_id,
+        ReservationState.RECONCILING,
+        checked_at,
+    )
+    held_ledger = _replace_reservation(
+        ledger, idx, reconciling, updated_at=checked_at, launch_history=new_history
+    )
     return ReservationTransitionDecision(
         ok=False,
         status=GlobalReservationOpStatus.RECONCILING_REQUIRED,
@@ -516,7 +524,7 @@ def _mark_launch_cancelled(
             cancellation_confirmed_by=confirmed_by,
         )
         if entry.reservation_id == reservation_id
-        and entry.status is LaunchStatus.PENDING
+        and entry.status in _UNCONFIRMED_LAUNCH_STATUSES
         else entry
         for entry in history
     )
