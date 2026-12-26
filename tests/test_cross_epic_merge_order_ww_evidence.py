@@ -477,3 +477,37 @@ def test_direct_policy_rejects_wrong_or_swapped_acceptance_parents() -> None:
             graph=graph, candidates=cands, ww_resolutions=(bad,)
         )
         assert plan.groups[0].ww_unresolved is True
+
+
+def test_coordinator_forwards_ww_resolutions_and_checks_drift() -> None:
+    from orchestune.integrator.coordinator import evaluate_cross_epic_integration_order
+
+    graph = build_cross_epic_conflict_graph(
+        target=TARGET,
+        comparison_main_sha=MAIN_SHA,
+        nodes=[_node(10, 11, ("x",)), _node(20, 21, ("x",))],
+        completeness=_complete_check(),
+    )
+    cands = {10: _facts(10), 20: _facts(20)}
+    ev = _ww_ev(10, 20)
+
+    resolved_plan = evaluate_cross_epic_integration_order(
+        graph=graph,
+        candidates=cands,
+        current_main_sha=MAIN_SHA,
+        current_publication_generation=1,
+        current_expected_set_digest=EXPECTED_DIGEST,
+        ww_resolutions=(ev,),
+    )
+    assert resolved_plan.plan_invalidated is False
+    assert resolved_plan.groups[0].ww_unresolved is False
+
+    drifted_plan = evaluate_cross_epic_integration_order(
+        graph=graph,
+        candidates=cands,
+        current_main_sha="b" * 40,
+        current_publication_generation=1,
+        current_expected_set_digest=EXPECTED_DIGEST,
+        ww_resolutions=(ev,),
+    )
+    assert drifted_plan.plan_invalidated is True
