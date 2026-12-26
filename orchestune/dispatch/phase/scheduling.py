@@ -18,6 +18,13 @@ from orchestune.claim.distributed_footprint import (
     collect_distributed_occupancies,
     find_distributed_conflicts,
 )
+from orchestune.claim.global_reservation_prelaunch import filter_reconciled_push_tasks
+from orchestune.claim.global_reservation_wiring import (
+    admit_push_lease_if_enabled,
+    global_reservations_held_for_issues,
+    release_global_reservation_for_claim_if_enabled,
+    rollback_reservation_if_enabled,
+)
 from orchestune.claim.lease_contracts import (
     LEASE_SCHEMA_VERSION,
     LeaseOpStatus,
@@ -622,35 +629,56 @@ def _acquire_push_leases(
     acquired_claims: dict[int, str] = {}
     launch_ready: list[TaskMetadata] = []
     for task in selected:
-        claim_id = new_claim_id()
-        rec = RemoteLeaseRecord(
-            schema_version=LEASE_SCHEMA_VERSION,
-            issue_number=task.issue_number,
-            parent_issue_number=getattr(
-                task, "parent_number", ctx.config.parent_issue_number
-            ),
-            owner_kind=OwnerKind.DISPATCH.value,
-            claim_id=claim_id,
-            worker_id=default_worker_id(),
-            footprint=tuple(task.footprint),
-            shared_contract=task.shared_contract,
-            acquired_at=now.isoformat().replace("+00:00", "Z"),
-            expires_at=(now + timedelta(seconds=ttl))
-            .isoformat()
-            .replace("+00:00", "Z"),
-        )
-        res = acquire_remote_lease(repo_root, rec)
-        if res.status is LeaseOpStatus.CONFLICT:
-            skips.append(
-                _skip_record(task, "remote_lease_conflict", "remote lease held")
-            )
-            continue
-        if res.status is not LeaseOpStatus.ACQUIRED:
-            skips.append(_skip_record(task, "remote_lease_error", res.detail))
-            continue
-        acquired_claims[task.issue_number] = claim_id
-        launch_ready.append(task)
+        claim_id = _try_acquire_push_lease(repo_root, task, ctx, now, ttl, skips)
+        if claim_id is not None:
+            acquired_claims[task.issue_number] = claim_id
+            launch_ready.append(task)
     return launch_ready, acquired_claims
+
+
+def _try_acquire_push_lease(
+    repo_root: Path,
+    task: TaskMetadata,
+    ctx: CycleContext,
+    now: datetime,
+    ttl: int,
+    skips: list[SkipRecord],
+) -> str | None:
+    claim_id = new_claim_id()
+    parent_num = getattr(task, "parent_number", ctx.config.parent_issue_number)
+    worker_id = default_worker_id()
+    gres = admit_push_lease_if_enabled(
+        repo_root, task, parent_num, claim_id, worker_id, ctx.config.max_concurrent
+    )
+    if gres is not None and not gres.ok:
+        skips.append(_skip_record(task, "global_reservation_denied", gres.reason))
+        return None
+    rec = RemoteLeaseRecord(
+        schema_version=LEASE_SCHEMA_VERSION,
+        issue_number=task.issue_number,
+        parent_issue_number=parent_num,
+        owner_kind=OwnerKind.DISPATCH.value,
+        claim_id=claim_id,
+        worker_id=worker_id,
+        footprint=tuple(task.footprint),
+        shared_contract=task.shared_contract,
+        acquired_at=now.isoformat().replace("+00:00", "Z"),
+        expires_at=(now + timedelta(seconds=ttl)).isoformat().replace("+00:00", "Z"),
+    )
+    res = acquire_remote_lease(repo_root, rec)
+    if res.status is LeaseOpStatus.CONFLICT:
+        rollback_reservation_if_enabled(
+            repo_root, gres, reason="push_remote_lease_conflict"
+        )
+        skips.append(_skip_record(task, "remote_lease_conflict", "remote lease held"))
+        return None
+    if res.status is not LeaseOpStatus.ACQUIRED:
+        rollback_reservation_if_enabled(
+            repo_root, gres, reason="push_remote_lease_error"
+        )
+        skips.append(_skip_record(task, "remote_lease_error", res.detail))
+        return None
+    return claim_id
 
 
 def _release_unlaunched_leases(
@@ -661,6 +689,13 @@ def _release_unlaunched_leases(
     for issue_num, claim_id in acquired_claims.items():
         if issue_num not in retained_ids:
             release_remote_lease(repo_root, issue_number=issue_num, claim_id=claim_id)
+            release_global_reservation_for_claim_if_enabled(
+                repo_root,
+                issue_num,
+                claim_id,
+                reason="push_launch_unlaunched",
+                cancel_unlaunched=True,
+            )
 
 
 def _emit_dry_run_progress(ctx: CycleContext, selected: Sequence[TaskMetadata]) -> None:
@@ -774,6 +809,22 @@ def _next_backfill_batch(
     return batch
 
 
+def _launch_with_held_reservations(
+    ctx: CycleContext,
+    lease_ready: list[TaskMetadata],
+    acquired: dict[int, str],
+    stack_bases: tuple[StackBase, ...],
+    candidate_tasks: list[TaskMetadata],
+    skips: list[SkipRecord],
+) -> tuple[TaskMetadata, ...]:
+    repo_root = resolve_dispatch_repo_root(ctx.config.run_state_path)
+    checked = filter_reconciled_push_tasks(
+        repo_root, lease_ready, acquired, skips, skip_factory=_skip_record
+    )
+    with global_reservations_held_for_issues(acquired):
+        return ctx.launch_tasks(tuple(checked), stack_bases, tuple(candidate_tasks))
+
+
 def _execute_scheduling_launches(
     ctx: CycleContext,
     scheduling: SchedulingResult,
@@ -803,18 +854,20 @@ def _execute_scheduling_launches(
             break
         attempted_issues.update(t.issue_number for t in batch)
         lease_ready = batch
+        acquired: dict[int, str] = {}
         if batch:
             lease_ready, acquired = _acquire_push_leases(
                 ctx, batch, skips, origin_available=origin_available
             )
             all_acquired.update(acquired)
-        res = ctx.launch_tasks(tuple(lease_ready), stack_bases, tuple(candidate_tasks))
-        launched = list(res)
-        all_selected.extend(launched)
+        res = _launch_with_held_reservations(
+            ctx, lease_ready, acquired, stack_bases, candidate_tasks, skips
+        )
+        all_selected.extend(res)
         batch_failures = getattr(res, "failure_reasons", None) or {}
         all_failure_reasons.update(batch_failures)
         vacated = _count_vacated_slots(
-            batch, lease_ready, launched, skips, batch_failures, _active_issue_ids(ctx)
+            batch, lease_ready, list(res), skips, batch_failures, _active_issue_ids(ctx)
         )
         if vacated <= 0 or round_idx >= _MAX_BACKFILL_ROUNDS:
             break
