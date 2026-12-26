@@ -780,6 +780,16 @@ def _check_ww_ref(
         or rec.evidence_set_digest != ww.expected_set_digest
     ):
         return False
+    if (
+        name == "predecessor_acceptance_ref"
+        and rec.record_id.parent_issue_number != ww.predecessor_parent_issue_number
+    ):
+        return False
+    if (
+        name == "successor_acceptance_ref"
+        and rec.record_id.parent_issue_number != ww.successor_parent_issue_number
+    ):
+        return False
     if name == "ci_ref":
         return rec.ci_result == "passed"
     if name == "review_ref":

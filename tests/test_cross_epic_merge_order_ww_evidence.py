@@ -428,3 +428,52 @@ def test_ww_storage_round_trip_verification_and_conflicts(tmp_path: Path) -> Non
     assert (
         verify_ww_resolutions_from_storage([wrapper, wrapper_bad], cwd=tmp_path) == ()
     )
+
+    # Acceptance record belonging to another parent (99) is rejected for 10->20.
+    other_acc = _make_val(99, "other-acc")
+    assert other_acc.digest is not None
+    other_ref = ValidationRecordRef(
+        record_id=other_acc.record_id, record_digest=other_acc.digest
+    )
+    ww_wrong_parents = replace(
+        ww,
+        predecessor_acceptance_ref=other_ref,
+        successor_acceptance_ref=other_ref,
+    )
+    wrapper_wrong = seal_cross_epic_record(
+        replace(
+            wrapper,
+            record_id=replace(wrapper.record_id, attempt_id="ww-wrong-parent"),
+            ww_resolution=ww_wrong_parents,
+        )
+    )
+    verified_wrong = verify_ww_resolutions_from_storage([wrapper_wrong], cwd=tmp_path)
+    assert len(verified_wrong) == 1
+    assert verified_wrong[0].predecessor_acceptance_ref is None
+    assert verified_wrong[0].successor_acceptance_ref is None
+
+
+def test_direct_policy_rejects_wrong_or_swapped_acceptance_parents() -> None:
+    graph = build_cross_epic_conflict_graph(
+        target=TARGET,
+        comparison_main_sha=MAIN_SHA,
+        nodes=[_node(10, 11, ("x",)), _node(20, 21, ("x",))],
+        completeness=_complete_check(),
+    )
+    cands = {10: _facts(10), 20: _facts(20)}
+    base = _ww_ev(10, 20)
+    wrong_parent = replace(
+        base,
+        predecessor_acceptance_ref=_ref(99, "pa-99", "9"),
+        successor_acceptance_ref=_ref(99, "sa-99", "9"),
+    )
+    swapped = replace(
+        base,
+        predecessor_acceptance_ref=_ref(20, "pa-20", "8"),
+        successor_acceptance_ref=_ref(10, "sa-10", "7"),
+    )
+    for bad in (wrong_parent, swapped):
+        plan = plan_cross_epic_integration_order(
+            graph=graph, candidates=cands, ww_resolutions=(bad,)
+        )
+        assert plan.groups[0].ww_unresolved is True

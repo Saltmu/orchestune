@@ -81,6 +81,52 @@ def _match_ww_resolution(
     return matches[0] if len(matches) == 1 else None
 
 
+def _ref_matches_parent(ref: object, parent: int) -> bool:
+    record_id = getattr(ref, "record_id", None)
+    return record_id is not None and record_id.parent_issue_number == parent
+
+
+def _pair_candidates_ready(
+    fa: _WWCandidateLike | None,
+    fb: _WWCandidateLike | None,
+    graph: ConflictGraphV1,
+    viable_value: object,
+) -> bool:
+    return (
+        fa is not None
+        and fb is not None
+        and graph.publication_generation is not None
+        and graph.expected_set_digest is not None
+        and fa.preconditions_met()
+        and fb.preconditions_met()
+        and fa.effective_viability() is viable_value
+        and fb.effective_viability() is viable_value
+    )
+
+
+def _build_scope_key(
+    pred: int,
+    succ: int,
+    fa: _WWCandidateLike,
+    fb: _WWCandidateLike,
+    graph: ConflictGraphV1,
+    pub_gen: int,
+    expected_digest: str,
+) -> WWPairScopeKey:
+    return (
+        graph.target.repository,
+        graph.target.target_ref,
+        pred,
+        succ,
+        fa.parent_head_sha,
+        fb.parent_head_sha,
+        graph.comparison_main_sha,
+        pub_gen,
+        expected_digest,
+        _ww_pair_resources_digest(pred, succ, graph),
+    )
+
+
 def _is_ww_pair_resolved(
     pred: int,
     succ: int,
@@ -91,26 +137,21 @@ def _is_ww_pair_resolved(
 ) -> bool:
     fa, fb = candidates.get(pred), candidates.get(succ)
     if (
-        fa is None
+        not _pair_candidates_ready(fa, fb, graph, viable_value)
+        or fa is None
         or fb is None
         or graph.publication_generation is None
         or graph.expected_set_digest is None
-        or not (fa.preconditions_met() and fb.preconditions_met())
-        or fa.effective_viability() is not viable_value
-        or fb.effective_viability() is not viable_value
     ):
         return False
-    scope_key: WWPairScopeKey = (
-        graph.target.repository,
-        graph.target.target_ref,
+    scope_key = _build_scope_key(
         pred,
         succ,
-        fa.parent_head_sha,
-        fb.parent_head_sha,
-        graph.comparison_main_sha,
+        fa,
+        fb,
+        graph,
         graph.publication_generation,
         graph.expected_set_digest,
-        _ww_pair_resources_digest(pred, succ, graph),
     )
     ev = _match_ww_resolution(scope_key, ww_resolutions)
     if ev is None:
@@ -119,8 +160,12 @@ def _is_ww_pair_resolved(
         order_decided=True,
         git_automerge_succeeded=False,
         successor_rebased_on_predecessor=(ev.rebased_on_sha == fa.parent_head_sha),
-        predecessor_acceptance_verified=ev.predecessor_acceptance_ref is not None,
-        successor_acceptance_verified=ev.successor_acceptance_ref is not None,
+        predecessor_acceptance_verified=_ref_matches_parent(
+            ev.predecessor_acceptance_ref, pred
+        ),
+        successor_acceptance_verified=_ref_matches_parent(
+            ev.successor_acceptance_ref, succ
+        ),
         shared_contracts_verified=ev.shared_contracts_ref is not None,
         required_review_passed=(
             ev.review_ref is not None
