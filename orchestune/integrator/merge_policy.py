@@ -9,8 +9,17 @@ from dataclasses import dataclass, replace
 from enum import Enum, StrEnum
 
 from orchestune.infra.git_cli import ConditionalBranchDeletionResult
+from orchestune.integrator.ww_resolution import (
+    group_ww_unresolved as _group_ww_unresolved,
+)
+from orchestune.integrator.ww_resolution import (
+    is_ww_conflict_resolved,
+)
 from orchestune.read_dependencies.contracts import canonical_json_sha256
-from orchestune.read_dependencies.cross_epic_contracts import CompletenessStatus
+from orchestune.read_dependencies.cross_epic_contracts import (
+    CompletenessStatus,
+    WWResolutionEvidence,
+)
 from orchestune.read_dependencies.detection import (
     ConflictGraphV1,
     ConflictRelationKind,
@@ -361,30 +370,6 @@ def tarjan_sccs(
     return tuple(sorted(sccs, key=lambda c: c[0]))
 
 
-def is_ww_conflict_resolved(
-    *,
-    order_decided: bool,
-    git_automerge_succeeded: bool,
-    successor_rebased_on_predecessor: bool,
-    predecessor_acceptance_verified: bool,
-    successor_acceptance_verified: bool,
-    shared_contracts_verified: bool,
-    required_review_passed: bool,
-    required_ci_passed: bool,
-) -> bool:
-    """§4.4: W/W is resolved only when dual acceptance & gates pass on combined head."""
-    _ = git_automerge_succeeded  # Never sufficient on its own.
-    return (
-        order_decided
-        and successor_rebased_on_predecessor
-        and predecessor_acceptance_verified
-        and successor_acceptance_verified
-        and shared_contracts_verified
-        and required_review_passed
-        and required_ci_passed
-    )
-
-
 def _extract_parent_relations(
     graph: ConflictGraphV1,
 ) -> tuple[
@@ -645,44 +630,6 @@ def _resolve_independent_group(
     )
 
 
-def _group_ww_unresolved(
-    group_ww: tuple[tuple[int, int], ...],
-    candidates: Mapping[int, EpicCandidateFacts],
-    *,
-    order_decided: bool = True,
-) -> bool:
-    for a, b in group_ww:
-        fa, fb = candidates.get(a), candidates.get(b)
-        if (
-            fa is None
-            or fb is None
-            or not (fa.preconditions_met() and fb.preconditions_met())
-            or fa.effective_viability() is not StandaloneViability.VIABLE
-            or fb.effective_viability() is not StandaloneViability.VIABLE
-        ):
-            return True
-        resolved = is_ww_conflict_resolved(
-            order_decided=order_decided,
-            git_automerge_succeeded=False,
-            successor_rebased_on_predecessor=(
-                fa.ww_successor_rebased_on_predecessor
-                and fb.ww_successor_rebased_on_predecessor
-            ),
-            predecessor_acceptance_verified=fa.ww_dual_acceptance_verified,
-            successor_acceptance_verified=fb.ww_dual_acceptance_verified,
-            shared_contracts_verified=(
-                fa.ww_shared_contracts_verified and fb.ww_shared_contracts_verified
-            ),
-            required_review_passed=(
-                fa.required_review_passed and fb.required_review_passed
-            ),
-            required_ci_passed=fa.required_ci_passed and fb.required_ci_passed,
-        )
-        if not resolved:
-            return True
-    return False
-
-
 def _hold_group_plan(
     members: tuple[int, ...],
     *,
@@ -867,16 +814,13 @@ def _viable_group_members(
     ]
 
 
-def _hold_or_order_group(
+def _hold_group_for_reason(
     members: tuple[int, ...],
     *,
+    viable: list[int] | None,
     kind: ConflictGroupKind,
     sccs: tuple[tuple[int, ...], ...],
-    group_dir: set[tuple[int, int]],
     group_ww: tuple[tuple[int, int], ...],
-    ww_unresolved: bool,
-    viable: list[int] | None,
-    candidates: Mapping[int, EpicCandidateFacts],
 ) -> ConflictGroupPlan:
     if viable is None:
         return _hold_group_plan(
@@ -885,34 +829,59 @@ def _hold_or_order_group(
             kind=ConflictGroupKind.UNKNOWN_SCOPE,
             sccs=sccs,
             ww_pairs=group_ww,
-            ww_unresolved=bool(group_ww) or ww_unresolved,
+            ww_unresolved=bool(group_ww),
             reason="unknown_viability_or_incomplete_evidence",
         )
+    reason = (
+        "no_viable_candidate_or_preconditions_unmet"
+        if not viable
+        else "eligible_candidate_blocked_by_predecessor"
+    )
+    return _hold_group_plan(
+        members,
+        action=ConflictOrderAction.HOLD_HUMAN_REVIEW,
+        kind=kind,
+        sccs=sccs,
+        ww_pairs=group_ww,
+        ww_unresolved=bool(group_ww),
+        reason=reason,
+    )
+
+
+def _hold_or_order_group(
+    members: tuple[int, ...],
+    *,
+    kind: ConflictGroupKind,
+    sccs: tuple[tuple[int, ...], ...],
+    group_dir: set[tuple[int, int]],
+    group_ww: tuple[tuple[int, int], ...],
+    viable: list[int] | None,
+    candidates: Mapping[int, EpicCandidateFacts],
+    graph: ConflictGraphV1,
+    ww_resolutions: Collection[WWResolutionEvidence],
+) -> ConflictGroupPlan:
     ordered = (
         _compute_group_order(sccs, viable, group_dir, candidates) if viable else None
     )
-    if ordered is None:
-        reason = (
-            "no_viable_candidate_or_preconditions_unmet"
-            if not viable
-            else "eligible_candidate_blocked_by_predecessor"
+    if viable is None or ordered is None:
+        return _hold_group_for_reason(
+            members, viable=viable, kind=kind, sccs=sccs, group_ww=group_ww
         )
-        return _hold_group_plan(
-            members,
-            action=ConflictOrderAction.HOLD_HUMAN_REVIEW,
-            kind=kind,
-            sccs=sccs,
-            ww_pairs=group_ww,
-            ww_unresolved=bool(group_ww) or ww_unresolved,
-            reason=reason,
-        )
+    unresolved = _group_ww_unresolved(
+        group_ww,
+        ordered,
+        candidates,
+        graph,
+        ww_resolutions,
+        viable_value=StandaloneViability.VIABLE,
+    )
     return _build_ordered_group_plan(
         members,
         kind=kind,
         sccs=sccs,
         ordered=ordered,
         ww_pairs=group_ww,
-        ww_unresolved=ww_unresolved,
+        ww_unresolved=unresolved,
     )
 
 
@@ -924,6 +893,7 @@ def _resolve_conflict_group(
     unknown_parents: set[int],
     candidates: Mapping[int, EpicCandidateFacts],
     graph: ConflictGraphV1,
+    ww_resolutions: Collection[WWResolutionEvidence],
 ) -> ConflictGroupPlan:
     member_set = set(members)
     group_dir = {(a, b) for a, b in directed if a in member_set and b in member_set}
@@ -938,9 +908,10 @@ def _resolve_conflict_group(
         sccs=sccs,
         group_dir=group_dir,
         group_ww=group_ww,
-        ww_unresolved=_group_ww_unresolved(group_ww, candidates),
         viable=_viable_group_members(members, unknown_parents, candidates, graph),
         candidates=candidates,
+        graph=graph,
+        ww_resolutions=ww_resolutions,
     )
 
 
@@ -1029,6 +1000,7 @@ def plan_cross_epic_integration_order(
     *,
     graph: ConflictGraphV1,
     candidates: Mapping[int, EpicCandidateFacts],
+    ww_resolutions: Collection[WWResolutionEvidence] = (),
 ) -> CrossEpicOrderPlan:
     """Compute a deterministic, fail-closed cross-EPIC integration order plan."""
     all_parents = tuple(
@@ -1067,6 +1039,7 @@ def plan_cross_epic_integration_order(
             unknown_parents=unknown_parents,
             candidates=candidates,
             graph=graph,
+            ww_resolutions=ww_resolutions,
         )
         for members in _connected_parent_groups(all_parents, undirected)
     ]

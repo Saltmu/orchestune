@@ -21,8 +21,10 @@ from orchestune.read_dependencies.cross_epic_contracts import (
     ParentIntegrationEvidenceV2,
     RecoveryEvidenceV2,
     ValidationEvidenceV2,
+    ValidationRecordRef,
     WriteEntry,
     WriteSet,
+    WWResolutionEvidence,
     seal_cross_epic_record,
     seal_history_entry,
     seal_index,
@@ -210,22 +212,98 @@ def _parse_parent_int(raw: Mapping[str, Any]) -> ParentIntegrationEvidenceV2:
     )
 
 
+_WW_RESOLUTION_KEYS = {
+    "target",
+    "predecessor_parent_issue_number",
+    "successor_parent_issue_number",
+    "predecessor_head_sha",
+    "successor_head_sha",
+    "comparison_main_sha",
+    "publication_generation",
+    "expected_set_digest",
+    "conflict_resources_digest",
+    "combined_candidate_sha",
+    "rebased_on_sha",
+    "predecessor_acceptance_ref",
+    "successor_acceptance_ref",
+    "shared_contracts_ref",
+    "review_ref",
+    "ci_ref",
+}
+
+
+def _parse_opt_validation_ref(value: object, label: str) -> ValidationRecordRef | None:
+    if value is None:
+        return None
+    raw = _require_mapping(value, label)
+    _require_exact_keys(raw, {"record_id", "record_digest"}, label)
+    return ValidationRecordRef(
+        record_id=_parse_record_id(raw["record_id"]),
+        record_digest=raw["record_digest"],
+    )
+
+
+def ww_resolution_to_dict(ww: WWResolutionEvidence) -> dict[str, Any]:
+    """Serialize a WWResolutionEvidence payload without altering pair order."""
+    return ww.to_payload()
+
+
+def parse_ww_resolution(value: object) -> WWResolutionEvidence:
+    """Strictly parse a WWResolutionEvidence mapping."""
+    raw = _require_mapping(value, "ww_resolution")
+    _require_exact_keys(raw, _WW_RESOLUTION_KEYS, "ww_resolution")
+    return WWResolutionEvidence(
+        target=_parse_target(raw["target"]),
+        predecessor_parent_issue_number=raw["predecessor_parent_issue_number"],
+        successor_parent_issue_number=raw["successor_parent_issue_number"],
+        predecessor_head_sha=raw["predecessor_head_sha"],
+        successor_head_sha=raw["successor_head_sha"],
+        comparison_main_sha=raw["comparison_main_sha"],
+        publication_generation=raw["publication_generation"],
+        expected_set_digest=raw["expected_set_digest"],
+        conflict_resources_digest=raw["conflict_resources_digest"],
+        combined_candidate_sha=raw["combined_candidate_sha"],
+        rebased_on_sha=raw["rebased_on_sha"],
+        predecessor_acceptance_ref=_parse_opt_validation_ref(
+            raw["predecessor_acceptance_ref"], "predecessor_acceptance_ref"
+        ),
+        successor_acceptance_ref=_parse_opt_validation_ref(
+            raw["successor_acceptance_ref"], "successor_acceptance_ref"
+        ),
+        shared_contracts_ref=_parse_opt_validation_ref(
+            raw["shared_contracts_ref"], "shared_contracts_ref"
+        ),
+        review_ref=_parse_opt_validation_ref(raw["review_ref"], "review_ref"),
+        ci_ref=_parse_opt_validation_ref(raw["ci_ref"], "ci_ref"),
+    )
+
+
+_VALIDATION_BASE_KEYS = {
+    "schema",
+    "version",
+    "record_id",
+    "base_sha",
+    "candidate_head_sha",
+    "evidence_set_digest",
+    "required_checks",
+    "ci_result",
+    "review_result",
+    "acceptance_result",
+    "prior_digests",
+    "digest",
+}
+
+
 def _parse_validation(raw: Mapping[str, Any]) -> ValidationEvidenceV2:
-    keys = {
-        "schema",
-        "version",
-        "record_id",
-        "base_sha",
-        "candidate_head_sha",
-        "evidence_set_digest",
-        "required_checks",
-        "ci_result",
-        "review_result",
-        "acceptance_result",
-        "prior_digests",
-        "digest",
-    }
-    _require_exact_keys(raw, keys, "validation record")
+    allowed_with_ww = _VALIDATION_BASE_KEYS | {"ww_resolution"}
+    if set(raw) not in (_VALIDATION_BASE_KEYS, allowed_with_ww):
+        missing = sorted(_VALIDATION_BASE_KEYS - set(raw))
+        unknown = sorted(set(raw) - allowed_with_ww)
+        raise ValueError(
+            f"validation record fields mismatch: missing={missing} unknown={unknown}"
+        )
+    ww_raw = raw.get("ww_resolution")
+    ww = None if ww_raw is None else parse_ww_resolution(ww_raw)
     return ValidationEvidenceV2(
         version=raw["version"],
         record_id=_parse_record_id(raw["record_id"]),
@@ -236,6 +314,7 @@ def _parse_validation(raw: Mapping[str, Any]) -> ValidationEvidenceV2:
         ci_result=raw["ci_result"],
         review_result=raw["review_result"],
         acceptance_result=raw["acceptance_result"],
+        ww_resolution=ww,
         prior_digests=_str_tuple(raw["prior_digests"], "prior_digests"),
     )
 

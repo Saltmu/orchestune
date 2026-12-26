@@ -38,6 +38,9 @@ from orchestune.read_dependencies.cross_epic_contracts import (
     ReaderRetentionRecord,
     RetentionStatus,
     ValidationEvidenceV2,
+    ValidationRecordRef,
+    WWPairScopeKey,
+    WWResolutionEvidence,
     compute_expected_set_digest,
     evidence_record_ref,
     history_generation_ref,
@@ -164,7 +167,19 @@ def _referenced_commits(record: CrossEpicRecord) -> set[str]:
             commits.add(record.integration_fix_sha)
         return commits
     if isinstance(record, ValidationEvidenceV2):
-        return {record.base_sha, record.candidate_head_sha}
+        commits = {record.base_sha, record.candidate_head_sha}
+        if record.ww_resolution is not None:
+            ww = record.ww_resolution
+            commits.update(
+                (
+                    ww.predecessor_head_sha,
+                    ww.successor_head_sha,
+                    ww.comparison_main_sha,
+                    ww.combined_candidate_sha,
+                    ww.rebased_on_sha,
+                )
+            )
+        return commits
     if isinstance(record, MergeRequestEvidenceV2):
         return {record.candidate_head_sha}
     if isinstance(record, MergeResultEvidenceV2):
@@ -742,3 +757,89 @@ def is_evidence_protected(
     if retention.status is RetentionStatus.RETAINED or retention.protected:
         return True
     return bool(retention.unresolved_related_parents)
+
+
+def _check_ww_ref(
+    name: str,
+    ref: ValidationRecordRef | None,
+    ww: WWResolutionEvidence,
+    cwd: str | Path,
+) -> bool:
+    if ref is None:
+        return False
+    try:
+        rec = read_evidence_record(ref.record_id, cwd=cwd)
+    except CrossEpicStorageError:
+        return False
+    if not isinstance(rec, ValidationEvidenceV2) or rec.digest != ref.record_digest:
+        return False
+    if (
+        rec.record_id.target != ww.target
+        or rec.base_sha != ww.comparison_main_sha
+        or rec.candidate_head_sha != ww.combined_candidate_sha
+        or rec.evidence_set_digest != ww.expected_set_digest
+    ):
+        return False
+    if (
+        name == "predecessor_acceptance_ref"
+        and rec.record_id.parent_issue_number != ww.predecessor_parent_issue_number
+    ):
+        return False
+    if (
+        name == "successor_acceptance_ref"
+        and rec.record_id.parent_issue_number != ww.successor_parent_issue_number
+    ):
+        return False
+    if name == "ci_ref":
+        return rec.ci_result == "passed"
+    if name == "review_ref":
+        return rec.review_result == "passed"
+    return rec.acceptance_result == "passed"
+
+
+def verify_ww_resolutions_from_storage(
+    records: Sequence[CrossEpicRecord],
+    *,
+    cwd: str | Path,
+) -> tuple[WWResolutionEvidence, ...]:
+    """Restore WW resolution entries and keep only non-conflicting verified refs.
+
+    Entries whose referenced validation record is missing, mismatched in
+    generation/candidate/target/digest, or failing have the invalid ref cleared
+    so downstream policy fails closed. Conflicting entries sharing the same
+    ordered ``pair_scope_key`` are all dropped so the group stays held.
+    """
+    by_scope: dict[WWPairScopeKey, list[WWResolutionEvidence]] = {}
+    for record in records:
+        if not isinstance(record, ValidationEvidenceV2) or record.ww_resolution is None:
+            continue
+        ww = record.ww_resolution
+        checked = {
+            name: ref if _check_ww_ref(name, ref, ww, cwd) else None
+            for name, ref in ww.all_refs()
+        }
+        verified = WWResolutionEvidence(
+            target=ww.target,
+            predecessor_parent_issue_number=ww.predecessor_parent_issue_number,
+            successor_parent_issue_number=ww.successor_parent_issue_number,
+            predecessor_head_sha=ww.predecessor_head_sha,
+            successor_head_sha=ww.successor_head_sha,
+            comparison_main_sha=ww.comparison_main_sha,
+            publication_generation=ww.publication_generation,
+            expected_set_digest=ww.expected_set_digest,
+            conflict_resources_digest=ww.conflict_resources_digest,
+            combined_candidate_sha=ww.combined_candidate_sha,
+            rebased_on_sha=ww.rebased_on_sha,
+            predecessor_acceptance_ref=checked["predecessor_acceptance_ref"],
+            successor_acceptance_ref=checked["successor_acceptance_ref"],
+            shared_contracts_ref=checked["shared_contracts_ref"],
+            review_ref=checked["review_ref"],
+            ci_ref=checked["ci_ref"],
+        )
+        by_scope.setdefault(verified.pair_scope_key(), []).append(verified)
+    result: list[WWResolutionEvidence] = []
+    for entries in by_scope.values():
+        unique = list(dict.fromkeys(entries))
+        if len(unique) == 1:
+            result.append(unique[0])
+    return tuple(result)

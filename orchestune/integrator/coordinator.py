@@ -26,7 +26,7 @@ from __future__ import annotations
 import os
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -48,6 +48,7 @@ from orchestune.integrator.not_needed_review_state import (
 )
 from orchestune.labels import StatusLabel
 from orchestune.ledger.escalation import apply_human_review_escalation
+from orchestune.read_dependencies.cross_epic_contracts import WWResolutionEvidence
 from orchestune.read_dependencies.detection import ConflictGraphV1
 from orchestune.targets.cloud_routine import (
     ROUTINE_ID_ENV_VAR,
@@ -399,9 +400,14 @@ def evaluate_cross_epic_integration_order(
     current_main_sha: str,
     current_publication_generation: int | None,
     current_expected_set_digest: str | None,
+    ww_resolutions: Collection[WWResolutionEvidence] = (),
 ) -> CrossEpicOrderPlan:
     """Compute a C4 order plan and immediately invalidate it if generation drifted."""
-    plan = plan_cross_epic_integration_order(graph=graph, candidates=candidates)
+    plan = plan_cross_epic_integration_order(
+        graph=graph,
+        candidates=candidates,
+        ww_resolutions=ww_resolutions,
+    )
     stale, reason = is_order_plan_stale(
         plan,
         current_main_sha=current_main_sha,
