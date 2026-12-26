@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any, TypeVar
@@ -441,6 +442,148 @@ class ParentIntegrationEvidenceV2:
         }
 
 
+def compute_conflict_resources_digest(resources: Iterable[str]) -> str:
+    """Canonical SHA-256 digest of a normalized conflict resource set."""
+    return canonical_json_sha256(
+        {
+            "schema": "ww-conflict-resources-v2",
+            "resources": sorted({r.strip() for r in resources if r.strip()}),
+        }
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ValidationRecordRef:
+    """Pointer to an immutable C1 validation evidence record."""
+
+    record_id: EvidenceRecordId
+    record_digest: str
+
+    def __post_init__(self) -> None:
+        if self.record_id.kind is not EvidenceRecordKind.VALIDATION:
+            raise ValueError("record_id.kind must be validation")
+        _require_digest(self.record_digest, "record_digest")
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "record_id": _record_id_payload(self.record_id),
+            "record_digest": self.record_digest,
+        }
+
+
+WWPairScopeKey = tuple[str, str, int, int, str, str, str, int, str, str]
+WWBindingKey = tuple[str, str, int, int, str, str, str, int, str, str, str]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WWResolutionEvidence:
+    """Immutable W/W resolution evidence bound to an ordered parent pair and heads.
+
+    Ordered parent numbers ``(predecessor, successor)`` are never sorted.
+    """
+
+    target: CrossEpicTarget
+    predecessor_parent_issue_number: int
+    successor_parent_issue_number: int
+    predecessor_head_sha: str
+    successor_head_sha: str
+    comparison_main_sha: str
+    publication_generation: int
+    expected_set_digest: str
+    conflict_resources_digest: str
+    combined_candidate_sha: str
+    rebased_on_sha: str
+    predecessor_acceptance_ref: ValidationRecordRef | None = None
+    successor_acceptance_ref: ValidationRecordRef | None = None
+    shared_contracts_ref: ValidationRecordRef | None = None
+    review_ref: ValidationRecordRef | None = None
+    ci_ref: ValidationRecordRef | None = None
+
+    def __post_init__(self) -> None:
+        _require_pos_int(
+            self.predecessor_parent_issue_number, "predecessor_parent_issue_number"
+        )
+        _require_pos_int(
+            self.successor_parent_issue_number, "successor_parent_issue_number"
+        )
+        if self.predecessor_parent_issue_number == self.successor_parent_issue_number:
+            raise ValueError("predecessor and successor parent numbers must differ")
+        _require_sha(self.predecessor_head_sha, "predecessor_head_sha")
+        _require_sha(self.successor_head_sha, "successor_head_sha")
+        _require_sha(self.comparison_main_sha, "comparison_main_sha")
+        _require_pos_int(self.publication_generation, "publication_generation")
+        _require_digest(self.expected_set_digest, "expected_set_digest")
+        _require_digest(self.conflict_resources_digest, "conflict_resources_digest")
+        _require_sha(self.combined_candidate_sha, "combined_candidate_sha")
+        _require_sha(self.rebased_on_sha, "rebased_on_sha")
+
+    def pair_scope_key(self) -> WWPairScopeKey:
+        """Ordered identity key excluding combined_candidate_sha (conflict detection)."""
+        return (
+            self.target.repository,
+            self.target.target_ref,
+            self.predecessor_parent_issue_number,
+            self.successor_parent_issue_number,
+            self.predecessor_head_sha,
+            self.successor_head_sha,
+            self.comparison_main_sha,
+            self.publication_generation,
+            self.expected_set_digest,
+            self.conflict_resources_digest,
+        )
+
+    def binding_key(self) -> WWBindingKey:
+        """Full ordered binding key including combined_candidate_sha."""
+        return (*self.pair_scope_key(), self.combined_candidate_sha)
+
+    def all_refs(self) -> tuple[tuple[str, ValidationRecordRef | None], ...]:
+        """Return named verification record references."""
+        return (
+            ("predecessor_acceptance_ref", self.predecessor_acceptance_ref),
+            ("successor_acceptance_ref", self.successor_acceptance_ref),
+            ("shared_contracts_ref", self.shared_contracts_ref),
+            ("review_ref", self.review_ref),
+            ("ci_ref", self.ci_ref),
+        )
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "target": {
+                "repository": self.target.repository,
+                "target_ref": self.target.target_ref,
+            },
+            "predecessor_parent_issue_number": self.predecessor_parent_issue_number,
+            "successor_parent_issue_number": self.successor_parent_issue_number,
+            "predecessor_head_sha": self.predecessor_head_sha,
+            "successor_head_sha": self.successor_head_sha,
+            "comparison_main_sha": self.comparison_main_sha,
+            "publication_generation": self.publication_generation,
+            "expected_set_digest": self.expected_set_digest,
+            "conflict_resources_digest": self.conflict_resources_digest,
+            "combined_candidate_sha": self.combined_candidate_sha,
+            "rebased_on_sha": self.rebased_on_sha,
+            "predecessor_acceptance_ref": (
+                None
+                if self.predecessor_acceptance_ref is None
+                else self.predecessor_acceptance_ref.to_payload()
+            ),
+            "successor_acceptance_ref": (
+                None
+                if self.successor_acceptance_ref is None
+                else self.successor_acceptance_ref.to_payload()
+            ),
+            "shared_contracts_ref": (
+                None
+                if self.shared_contracts_ref is None
+                else self.shared_contracts_ref.to_payload()
+            ),
+            "review_ref": (
+                None if self.review_ref is None else self.review_ref.to_payload()
+            ),
+            "ci_ref": None if self.ci_ref is None else self.ci_ref.to_payload(),
+        }
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ValidationEvidenceV2:
     """Immutable validation record bound to base, candidate, and evidence set."""
@@ -454,6 +597,7 @@ class ValidationEvidenceV2:
     ci_result: str
     review_result: str
     acceptance_result: str
+    ww_resolution: WWResolutionEvidence | None = None
     prior_digests: tuple[str, ...] = ()
     digest: str | None = None
 
@@ -470,7 +614,7 @@ class ValidationEvidenceV2:
         object.__setattr__(self, "prior_digests", _canon_strs(self.prior_digests))
 
     def digest_input(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "schema": "cross-epic-validation-v2",
             "version": self.version,
             "record_id": _record_id_payload(self.record_id),
@@ -483,6 +627,9 @@ class ValidationEvidenceV2:
             "acceptance_result": self.acceptance_result,
             "prior_digests": list(self.prior_digests),
         }
+        if self.ww_resolution is not None:
+            payload["ww_resolution"] = self.ww_resolution.to_payload()
+        return payload
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

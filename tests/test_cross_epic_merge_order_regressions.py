@@ -572,13 +572,7 @@ class TestCodexReviewFixes:
             assert plan.groups[0].ww_unresolved is True
             assert all(d.ww_unresolved for d in plan.decisions)
 
-    @pytest.mark.parametrize(
-        ("f100_contract", "f100_rebase", "expect_unresolved"),
-        [(False, True, True), (True, False, True), (True, True, False)],
-    )
-    def test_ww_conflict_requires_full_section_4_4_gates(
-        self, f100_contract: bool, f100_rebase: bool, expect_unresolved: bool
-    ) -> None:
+    def test_ww_conflict_requires_full_section_4_4_gates(self) -> None:
         graph = build_cross_epic_conflict_graph(
             target=TARGET,
             comparison_main_sha=MAIN_SHA,
@@ -589,7 +583,7 @@ class TestCodexReviewFixes:
             completeness=_complete_check(),
         )
 
-        def _full_facts(p: int, contract: bool, rebase: bool) -> EpicCandidateFacts:
+        def _full_facts(p: int) -> EpicCandidateFacts:
             return EpicCandidateFacts(
                 parent_issue_number=p,
                 target_main_sha=MAIN_SHA,
@@ -605,19 +599,16 @@ class TestCodexReviewFixes:
                 is_started=False,
                 priority=p,
                 ww_dual_acceptance_verified=True,
-                ww_shared_contracts_verified=contract,
-                ww_successor_rebased_on_predecessor=rebase,
+                ww_shared_contracts_verified=True,
+                ww_successor_rebased_on_predecessor=True,
             )
 
         plan = plan_cross_epic_integration_order(
             graph=graph,
-            candidates={
-                100: _full_facts(100, f100_contract, f100_rebase),
-                200: _full_facts(200, True, True),
-            },
+            candidates={100: _full_facts(100), 200: _full_facts(200)},
         )
-        assert plan.groups[0].ww_unresolved is expect_unresolved
-        assert all(d.ww_unresolved is expect_unresolved for d in plan.decisions)
+        assert plan.groups[0].ww_unresolved is True
+        assert all(d.ww_unresolved is True for d in plan.decisions)
 
     def test_same_parent_wr_conflict_is_independent_at_parent_scope(self) -> None:
         writer = _make_node(100, 101, reads=(), writes=("shared.py",))
@@ -966,3 +957,61 @@ class TestCodexReviewFixes:
         by_parent = {d.parent_issue_number: d for d in plan.decisions}
         assert by_parent[100].action is ConflictOrderAction.PROCEED_FIRST
         assert by_parent[200].action is ConflictOrderAction.WAIT_FOR_PREDECESSOR
+
+    def test_ww_three_parents_legacy_flags_and_partial_evidence_stay_unresolved(
+        self,
+    ) -> None:
+        from orchestune.read_dependencies.cross_epic_contracts import (
+            WWResolutionEvidence,
+            compute_conflict_resources_digest,
+        )
+
+        nodes = [
+            _make_node(10, 11, writes=("x",)),
+            _make_node(20, 21, writes=("x",)),
+            _make_node(30, 31, writes=("x",)),
+        ]
+        graph = build_cross_epic_conflict_graph(
+            target=TARGET,
+            comparison_main_sha=MAIN_SHA,
+            nodes=nodes,
+            completeness=_complete_check(),
+        )
+        cands = {
+            p: EpicCandidateFacts(
+                parent_issue_number=p,
+                target_main_sha=MAIN_SHA,
+                parent_head_sha=f"{p:040x}",
+                publication_generation=1,
+                expected_set_digest=EXPECTED_DIGEST,
+                evidence_complete=True,
+                plan_dag_ready=True,
+                approved=True,
+                required_review_passed=True,
+                required_ci_passed=True,
+                viability=StandaloneViability.VIABLE,
+                is_started=False,
+                priority=p,
+                ww_dual_acceptance_verified=True,
+                ww_shared_contracts_verified=True,
+                ww_successor_rebased_on_predecessor=True,
+            )
+            for p in (10, 20, 30)
+        }
+        only_ab = WWResolutionEvidence(
+            target=TARGET,
+            predecessor_parent_issue_number=10,
+            successor_parent_issue_number=20,
+            predecessor_head_sha=f"{10:040x}",
+            successor_head_sha=f"{20:040x}",
+            comparison_main_sha=MAIN_SHA,
+            publication_generation=1,
+            expected_set_digest=EXPECTED_DIGEST,
+            conflict_resources_digest=compute_conflict_resources_digest(("x",)),
+            combined_candidate_sha="d" * 40,
+            rebased_on_sha=f"{10:040x}",
+        )
+        plan = plan_cross_epic_integration_order(
+            graph=graph, candidates=cands, ww_resolutions=(only_ab,)
+        )
+        assert plan.groups[0].ww_unresolved is True
