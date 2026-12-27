@@ -159,6 +159,9 @@ def evaluate_c6a_verdict(
                 f"mixed environment IDs for {mismatched} "
                 f"(expected {expected_environment_id!r})"
             )
+    env_ids = {rec.environment_id for rec in records}
+    if len(env_ids) > 1:
+        raise ValueError(f"mixed environment IDs: {sorted(env_ids)}")
 
     if any(rec.status == "UNSUPPORTED" for rec in records):
         return "UNSUPPORTED"
@@ -284,6 +287,19 @@ class TestC6aCapabilityVerdict:
         with pytest.raises(ValueError, match="mixed or unexpected environment kinds"):
             evaluate_c6a_verdict(records, expected_environment_kind="target")
 
+    def test_rejects_mixed_environment_ids_without_expected_id(self) -> None:
+        records = _make_records(
+            overrides={
+                "CAP-06": (
+                    "SUPPORTED",
+                    "target",
+                    "Saltmu/orchestune#ruleset-99999999",
+                ),
+            }
+        )
+        with pytest.raises(ValueError, match="mixed environment IDs"):
+            evaluate_c6a_verdict(records, expected_environment_kind="target")
+
     def test_rejects_mixed_environment_ids_within_same_kind(self) -> None:
         records = _make_records(
             overrides={
@@ -312,7 +328,11 @@ class TestFeasibilityDocumentVerdict:
         assert "未許可" in markdown
         # Live target environment is missing required_status_checks and CAP-05 proof,
         # so the checked-in document MUST evaluate to CONDITIONAL (never SUPPORTED).
-        verdict = evaluate_c6a_verdict(records, expected_environment_kind="target")
+        verdict = evaluate_c6a_verdict(
+            records,
+            expected_environment_kind="target",
+            expected_environment_id="Saltmu/orchestune#ruleset-18755948",
+        )
         assert verdict == "CONDITIONAL"
         cap05 = next(r for r in records if r.cap_id == "CAP-05")
         assert cap05.status == "CONDITIONAL"

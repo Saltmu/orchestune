@@ -8,8 +8,8 @@ verification on the target repository (`Saltmu/orchestune`).
 from __future__ import annotations
 
 import json
-import os
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,8 +20,6 @@ from orchestune.forge.pr_merge_state import (
     MergeProtectionCapabilities,
 )
 from orchestune.forge.prs import GitHubPullRequestMixin
-
-_PROBE_REPO = os.environ.get("ORCHESTUNE_C6A_PROBE_REPO", "").strip()
 
 
 @dataclass(frozen=True)
@@ -378,31 +376,47 @@ class TestC6aMinimalServerContract:
         assert ancestor.returncode == 0
 
 
-@pytest.mark.skipif(
-    not _PROBE_REPO,
-    reason=(
-        "No approved isolated disposable probe repository configured "
-        "(set ORCHESTUNE_C6A_PROBE_REPO to run live GitHub C6a-3 probes)."
-    ),
-)
-def test_live_probe_repository_capabilities_read_only() -> None:
-    """Opt-in read-only probe against an explicitly approved disposable repository."""
+def run_read_only_probe(
+    repo: str,
+    *,
+    runner: Callable[[list[str]], str],
+) -> MergeProtectionCapabilities:
+    """Inspect a probe repository through an explicit runner.
 
-    def _run(args: list[str], input_text: str | None = None) -> str:
-        resolved = [a.replace("{owner}/{repo}", _PROBE_REPO) for a in args]
-        proc = subprocess.run(
-            resolved,
-            input=input_text,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        return proc.stdout
+    Live GitHub probes must run in a separately approved shell command outside
+    pytest's ``github_access_isolation`` fixture.
+    """
+    target = repo.strip()
+    if not target or "/" not in target:
+        raise ValueError("probe repository must be specified as 'owner/repo'")
 
-    class _LiveForge(GitHubPullRequestMergeStateMixin):
+    class _ProbeForge(GitHubPullRequestMergeStateMixin):
         def __init__(self) -> None:
-            self._run = _run
+            def _run_impl(args: list[str], input_text: str | None = None) -> str:
+                resolved = [a.replace("{owner}/{repo}", target) for a in args]
+                return runner(resolved)
 
-    caps = _LiveForge().inspect_merge_protection_capabilities("main")
-    assert caps.source != "unknown"
-    assert caps.errors == ()
+            self._run = _run_impl
+
+    return _ProbeForge().inspect_merge_protection_capabilities("main")
+
+
+def test_read_only_probe_requires_repo_and_uses_injected_runner() -> None:
+    with pytest.raises(ValueError, match="owner/repo"):
+        run_read_only_probe("", runner=lambda args: "")
+
+    recorded: list[list[str]] = []
+    rules = json.dumps([[{"type": "pull_request", "ruleset_id": 10}]])
+    meta = json.dumps(
+        {"id": 10, "bypass_actors": [], "current_user_can_bypass": "never"}
+    )
+
+    def _stub_runner(args: list[str]) -> str:
+        recorded.append(args)
+        return rules if args[-1].endswith("/rules/branches/main") else meta
+
+    caps = run_read_only_probe("Saltmu/approved-probe", runner=_stub_runner)
+    assert caps.source == "ruleset"
+    assert caps.is_unbypassable is True
+    assert recorded[0][-1] == "repos/Saltmu/approved-probe/rules/branches/main"
+    assert recorded[1][-1] == "repos/Saltmu/approved-probe/rulesets/10"

@@ -153,7 +153,7 @@
 
 ### 7.4 再実証手順（承認済み隔離環境および対象環境適用時）
 
-1. 人間承認済みの隔離リポジトリを作成し、`ORCHESTUNE_C6A_PROBE_REPO=<owner/repo>` を設定する（既存アーカイブ環境は再開しない）。
+1. 人間承認済みの隔離リポジトリを作成し、pytest の隔離フィクスチャ（`github_access_isolation`）を弱めずに、別途承認されたシェル実行（`gh api`）から実プローブを実行する（既存アーカイブ環境は再開しない）。
 2. `required_status_checks`（`strict_required_status_checks_policy: true`、`ci (ubuntu-latest)`、`ci (windows-latest)`、および `orchestune/evidence-gate`）と `bypass_actors: []` を設定し、`inspect_merge_protection_capabilities("main")` が `source == "ruleset"` かつ `is_unbypassable is True` であることを確認する。
 3. **正常系 & CAP-05**: 独立した候補 PR で許可 `G1` を取得後、`base`・`HEAD` を固定したまま外部証跡を `G2` へ更新し、非同期チェック更新前を含め旧許可 `G1` でのサーバー側反映が拒否され `main` が不変であることを確認する。`G2` 再検証後の正常反映も確認する。
 4. **CAP-03/04/06/07/09/10/11**: `base` 更新、`HEAD` 更新（`--match-head-commit`）、必須チェック pending/未実行、旧経路マージ、保護喪失、同時要求、応答喪失（再送前に PR 状態・`main` 履歴を照合）をそれぞれ実行し、本表の `target` 行を更新する。
