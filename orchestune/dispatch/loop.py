@@ -126,6 +126,7 @@ class _LoopRuntime:
         find_children_by_parent
     )
     open_lock: Callable[[DispatcherConfig], DispatchLockSession | None] | None = None
+    before_cycle_guard: Callable[[], LoopStopReason | None] | None = None
 
 
 def resolve_loop_options(
@@ -738,6 +739,9 @@ def _run_cycles(
     while not session.interrupt.is_set():
         if runtime.monotonic() >= deadline:
             return LoopStopReason.LIMIT_REACHED
+        if runtime.before_cycle_guard is not None:
+            if (guard_reason := runtime.before_cycle_guard()) is not None:
+                return guard_reason
         if lock_session is not None:
             try:
                 lock_session.renew_if_needed()

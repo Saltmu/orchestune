@@ -1,0 +1,439 @@
+"""TDD tests for C8b single-Dispatcher multi-EPIC allocation (#2624)."""
+
+from __future__ import annotations
+
+import io
+from dataclasses import replace
+from pathlib import Path
+
+from orchestune.dispatch.config.multi_epic import (
+    MULTI_EPIC_MODE_PARALLEL,
+    MultiEpicCapabilities,
+    SharedMultiEpicState,
+)
+from orchestune.dispatch.loop import (
+    CycleExecutionOutcome,
+    DispatchLoopExitCode,
+    DispatchLoopOptions,
+    LoopStopReason,
+    _LoopRuntime,
+    run_dispatch_loop,
+)
+from orchestune.dispatch.queue import (
+    QueueRuntime,
+    run_auto_epic_queue,
+    run_explicit_epic_queue,
+)
+from orchestune.dispatch.queue_contracts import (
+    AllocationHistoryEntry,
+    BudgetOverrunRecord,
+    MultiEpicSchedulerState,
+    ParentRuntimeState,
+    SafePauseEvidence,
+    SharedBudgetSnapshot,
+    load_scheduler_state,
+    reconcile_scheduler_state,
+    save_scheduler_state,
+    select_next_epic_for_allocation,
+)
+from orchestune.issue_parsing import ChildDiscoveryResult
+from orchestune.models import IssueRecord
+from tests.test_epic_queue import _AutoDiscoveryFakeForge, _base_config
+
+_PARENT_BODY = "<!-- orchestune:decomposition-plan-parent -->\n"
+
+
+def _epic(
+    number: int, priority: str = "medium", labels: tuple[str, ...] = ()
+) -> IssueRecord:
+    return IssueRecord(
+        number=number,
+        title=f"[EPIC] Parent {number}",
+        body=_PARENT_BODY,
+        state="OPEN",
+        labels=(f"priority:{priority}", *labels),
+        blocked_by=(),
+        created_at="2026-12-27T00:00:00Z",
+    )
+
+
+def _all_ready_caps() -> MultiEpicCapabilities:
+    return MultiEpicCapabilities(
+        c6a_supported=True,
+        c6b_ready=True,
+        c7_ready=True,
+        c8b_ready=True,
+        legacy_paths_excluded=True,
+        existing_state_reconciled=True,
+    )
+
+
+def _parallel_shared_state(
+    *,
+    max_active_epics: int = 2,
+    max_concurrent: int = 2,
+    config_generation: int = 1,
+    caps: MultiEpicCapabilities | None = None,
+) -> SharedMultiEpicState:
+    return SharedMultiEpicState(
+        repository="Saltmu/orchestune",
+        target_branch="main",
+        mode=MULTI_EPIC_MODE_PARALLEL,
+        reservation_protocol_generation=1,
+        config_generation=config_generation,
+        max_active_epics=max_active_epics,
+        max_concurrent=max_concurrent,
+        max_launches_per_window=10,
+        window_seconds=7200,
+        stale_read_gate="required",
+        capabilities=caps if caps is not None else _all_ready_caps(),
+    )
+
+
+def test_round_robin_bounded_fairness_survives_restart(tmp_path: Path) -> None:
+    """Fixed clock, equal-tier A/B/C, 1 slot: recreated state selects each once in 3."""
+    state_path = tmp_path / "scheduler.json"
+    candidates = [_epic(10), _epic(20), _epic(30)]
+    budget = SharedBudgetSnapshot(max_active_epics=3, max_concurrent=3)
+
+    picked: list[int | None] = []
+    for _ in range(3):
+        state = load_scheduler_state(state_path)
+        choice = select_next_epic_for_allocation(
+            candidates,
+            resolve_blocker_state=lambda _n: "CLOSED",
+            state=state,
+            free_slots=1,
+            budget=budget,
+        )
+        assert choice.selected_parent is not None
+        assert choice.opportunity_id is not None
+        picked.append(choice.selected_parent)
+        entry = AllocationHistoryEntry(
+            opportunity_id=choice.opportunity_id,
+            parent_issue_number=choice.selected_parent,
+            tier_key=choice.tier_key or "",
+            reason=choice.reason,
+            launch_status="launched",
+            participation_generation=state.participation_generation,
+            candidate_set=choice.candidate_set,
+            recorded_at="2026-12-27T00:00:00Z",
+        )
+        next_state = replace(
+            state,
+            tier_cursors=tuple(sorted(choice.next_cursors.items())),
+            opportunity_counter=choice.opportunity_id,
+            allocation_history=(*state.allocation_history, entry),
+        )
+        save_scheduler_state(state_path, next_state)
+
+    assert picked == [10, 20, 30]
+    reloaded = load_scheduler_state(state_path)
+    assert reloaded.opportunity_counter == 3
+    assert len(reloaded.allocation_history) == 3
+
+
+def test_skipped_opportunity_does_not_advance_cursor() -> None:
+    candidates = [_epic(10), _epic(20)]
+    cursors = {"1:-2.0": 10}
+    state = MultiEpicSchedulerState(
+        tier_cursors=tuple(cursors.items()), opportunity_counter=5
+    )
+
+    no_slot = select_next_epic_for_allocation(
+        candidates,
+        resolve_blocker_state=lambda _n: "CLOSED",
+        state=state,
+        free_slots=0,
+    )
+    assert no_slot.selected_parent is None
+    assert no_slot.reason == "no_free_slots"
+    assert no_slot.next_cursors == cursors
+    assert no_slot.opportunity_id is None
+
+    no_budget = select_next_epic_for_allocation(
+        candidates,
+        resolve_blocker_state=lambda _n: "CLOSED",
+        state=state,
+        free_slots=1,
+        budget=SharedBudgetSnapshot(
+            max_active_epics=2, max_concurrent=2, remaining_cycles=0
+        ),
+    )
+    assert no_budget.selected_parent is None
+    assert no_budget.reason == "cycle_budget_exhausted"
+    assert no_budget.next_cursors == cursors
+    assert no_budget.opportunity_id is None
+
+
+def test_falls_back_to_parent_b_when_parent_a_has_no_runnable_child() -> None:
+    candidates = [_epic(10), _epic(20)]
+    choice = select_next_epic_for_allocation(
+        candidates,
+        resolve_blocker_state=lambda _n: "CLOSED",
+        in_progress_parents={10},
+        state=MultiEpicSchedulerState(active_parents=(10,)),
+        unavailable_parents={10},
+        free_slots=1,
+        budget=SharedBudgetSnapshot(max_active_epics=2, max_concurrent=2),
+    )
+    assert choice.selected_parent == 20
+
+
+def test_max_active_epics_caps_new_parents_but_allows_active_parent() -> None:
+    candidates = [_epic(10), _epic(20), _epic(30)]
+    budget = SharedBudgetSnapshot(max_active_epics=2, max_concurrent=3)
+
+    capped = select_next_epic_for_allocation(
+        candidates,
+        resolve_blocker_state=lambda _n: "CLOSED",
+        state=MultiEpicSchedulerState(active_parents=(10, 20)),
+        unavailable_parents={10, 20},
+        free_slots=1,
+        budget=budget,
+    )
+    assert capped.selected_parent is None
+    assert capped.reason == "max_active_epics_reached"
+
+    reuse = select_next_epic_for_allocation(
+        candidates,
+        resolve_blocker_state=lambda _n: "CLOSED",
+        state=MultiEpicSchedulerState(active_parents=(10, 20)),
+        unavailable_parents={10},
+        free_slots=1,
+        budget=budget,
+    )
+    assert reuse.selected_parent == 20
+
+
+def test_explicit_only_never_expands_outside_specified_parents() -> None:
+    candidates = [_epic(10, priority="high"), _epic(20, priority="low")]
+    choice = select_next_epic_for_allocation(
+        candidates,
+        resolve_blocker_state=lambda _n: "CLOSED",
+        explicit_only_parents={20},
+        free_slots=1,
+        budget=SharedBudgetSnapshot(max_active_epics=2, max_concurrent=2),
+    )
+    assert choice.selected_parent == 20
+
+
+def test_unknown_token_usage_fails_closed() -> None:
+    budget = SharedBudgetSnapshot(
+        max_active_epics=2,
+        max_concurrent=2,
+        token_budget=1000,
+        tokens_consumed=None,
+    )
+    allowed, reason = budget.can_allocate_worker()
+    assert not allowed
+    assert reason == "token_usage_unknown"
+
+    exhausted = SharedBudgetSnapshot(
+        max_active_epics=2,
+        max_concurrent=2,
+        token_budget=1000,
+        tokens_consumed=700,
+        tokens_reserved=300,
+    )
+    allowed2, reason2 = exhausted.can_allocate_worker()
+    assert not allowed2
+    assert reason2 == "token_budget_exhausted"
+
+
+def test_safe_pause_requires_all_five_conditions() -> None:
+    hold_only = SafePauseEvidence(
+        stop_and_generation_bumped=False,
+        no_active_or_pending_workers=True,
+        completions_and_releases_reconciled=True,
+        pending_publish_checked=True,
+        evidence_preserved=True,
+    )
+    ok, missing = hold_only.can_safely_pause()
+    assert not ok
+    assert "stop_and_generation_bumped" in missing
+
+    complete = SafePauseEvidence(
+        stop_and_generation_bumped=True,
+        no_active_or_pending_workers=True,
+        completions_and_releases_reconciled=True,
+        pending_publish_checked=True,
+        evidence_preserved=True,
+    )
+    ok2, missing2 = complete.can_safely_pause()
+    assert ok2
+    assert missing2 == ()
+
+
+def test_scheduler_state_persistence_and_restart_reconciliation(tmp_path: Path) -> None:
+    state_path = tmp_path / "scheduler.json"
+    state = MultiEpicSchedulerState(
+        participation_generation=2,
+        active_parents=(10,),
+        paused_parents=(20,),
+        completed_parents=(30,),
+        parent_states=((10, ParentRuntimeState.RUNNING.value),),
+        tier_cursors=(("0:-2.0", 10),),
+        opportunity_counter=4,
+        cycles_consumed=7,
+        consumed_cycle_ids=("c-1", "c-2"),
+        tokens_consumed=500,
+        budget_overruns=(
+            BudgetOverrunRecord(
+                budget_kind="token",
+                overrun_amount=42,
+                observed_at="2026-12-27T00:01:00Z",
+                worker_id="w-1",
+                remaining_at_launch=100,
+                stopped_at="2026-12-27T00:01:05Z",
+            ),
+        ),
+        allocation_history=(
+            AllocationHistoryEntry(
+                opportunity_id=4,
+                parent_issue_number=10,
+                tier_key="0:-2.0",
+                reason="round_robin",
+                reservation_id="res-unknown",
+                launch_status="unknown",
+                participation_generation=2,
+                candidate_set=(10, 20),
+                recorded_at="2026-12-27T00:00:50Z",
+            ),
+        ),
+    )
+    save_scheduler_state(state_path, state)
+    loaded = load_scheduler_state(state_path)
+    assert loaded == state
+
+    unknown_entries = reconcile_scheduler_state(loaded)
+    assert [e.reservation_id for e in unknown_entries] == ["res-unknown"]
+
+
+def test_queue_stops_on_generation_mismatch_or_capability_loss_on_recheck(
+    tmp_path: Path,
+) -> None:
+    shared_v1 = _parallel_shared_state(config_generation=1)
+    shared_v2 = _parallel_shared_state(config_generation=2)
+    calls = 0
+
+    def get_shared() -> SharedMultiEpicState:
+        nonlocal calls
+        calls += 1
+        return shared_v1 if calls == 1 else shared_v2
+
+    cfg = replace(
+        _base_config(
+            tmp_path, (101, 102), {101: "OPEN", 102: "OPEN"}, dispatch_remote_lock="off"
+        ),
+        max_active_epics=2,
+        max_concurrent=2,
+        max_launches_per_window=10,
+        window_seconds=7200,
+        stale_read_gate="required",
+        semantic_review_mode="required",
+    )
+    err = io.StringIO()
+    code = run_explicit_epic_queue(
+        cfg,
+        loop_options=DispatchLoopOptions(max_cycles=1),
+        run_cycle=lambda _c: CycleExecutionOutcome(0),
+        cwd=tmp_path,
+        runtime=QueueRuntime(
+            stderr=err,
+            shared_state=shared_v1,
+            capabilities=shared_v1.capabilities,
+            local_config_generation=1,
+            get_shared_state=get_shared,
+        ),
+    )
+    assert code == int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+    assert "generation" in err.getvalue().lower()
+
+
+def test_queue_capability_fetch_failure_stops_new_allocation(tmp_path: Path) -> None:
+    shared = _parallel_shared_state(config_generation=1)
+
+    def broken_caps() -> MultiEpicCapabilities | None:
+        raise RuntimeError("capability probe failed")
+
+    cfg = replace(
+        _base_config(tmp_path, (101,), {101: "OPEN"}, dispatch_remote_lock="off"),
+        max_active_epics=2,
+        max_concurrent=2,
+        max_launches_per_window=10,
+        window_seconds=7200,
+        stale_read_gate="required",
+        semantic_review_mode="required",
+    )
+    err = io.StringIO()
+    code = run_auto_epic_queue(
+        cfg,
+        loop_options=DispatchLoopOptions(max_cycles=1),
+        run_cycle=lambda _c: CycleExecutionOutcome(0),
+        cwd=tmp_path,
+        runtime=QueueRuntime(
+            stderr=err,
+            shared_state=shared,
+            capabilities=shared.capabilities,
+            local_config_generation=1,
+            get_capabilities=broken_caps,
+            list_in_progress_parents=lambda _: (),
+        ),
+    )
+    assert code == int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+    assert "capability" in err.getvalue().lower()
+
+
+def test_queue_unmanaged_serial_stays_compatible(tmp_path: Path) -> None:
+    cfg = replace(
+        _base_config(tmp_path, (101,), {101: "OPEN"}, dispatch_remote_lock="off"),
+        max_active_epics=1,
+    )
+    seen: list[int] = []
+
+    def fake_cycle(c):
+        seen.append(c.parent_issue_number)
+        return CycleExecutionOutcome(0)
+
+    code = run_explicit_epic_queue(
+        cfg,
+        loop_options=None,
+        run_cycle=fake_cycle,
+        cwd=tmp_path,
+        runtime=QueueRuntime(stderr=io.StringIO()),
+    )
+    assert code == 0
+    assert seen == [101]
+
+
+def test_loop_before_cycle_guard_stops_new_cycle(tmp_path: Path) -> None:
+    forge = _AutoDiscoveryFakeForge(labeled_epics=[])
+    cfg = replace(
+        _base_config(tmp_path, (101,), {101: "OPEN"}, dispatch_remote_lock="off"),
+        forge=forge,  # type: ignore[arg-type]
+        parent_issue_number=101,
+    )
+    called = False
+
+    def fake_cycle(_c):
+        nonlocal called
+        called = True
+        return CycleExecutionOutcome(0)
+
+    err = io.StringIO()
+    rt = _LoopRuntime(
+        stderr=err,
+        find_children_by_parent=lambda _f, _p: ChildDiscoveryResult(
+            issues=[_epic(102)], metadata_search_supported=True
+        ),
+        before_cycle_guard=lambda: LoopStopReason.LIMIT_REACHED,
+    )
+    code = run_dispatch_loop(
+        cfg,
+        DispatchLoopOptions(max_cycles=3),
+        run_cycle=fake_cycle,
+        runtime=rt,
+    )
+    assert code == int(DispatchLoopExitCode.LIMIT_REACHED), err.getvalue()
+    assert not called
