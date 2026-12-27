@@ -542,6 +542,17 @@ def publish_parent_under_claim(
     )
     if read_error is not None:
         return ParentPublishResult(True, False, read_error)
+    order_error = _check_order_plan_if_gated(ctx, order_plan, load_current_generation)
+    if order_error is not None:
+        return ParentPublishResult(True, False, order_error)
+    return _publish_parent_refs(ctx, acquired.claim)
+
+
+def _check_order_plan_if_gated(
+    ctx: Any,
+    order_plan: Any,
+    load_current_generation: Callable[[], Any] | None,
+) -> str | None:
     resolved_plan = (
         order_plan if order_plan is not None else getattr(ctx, "order_plan", None)
     )
@@ -554,15 +565,10 @@ def publish_parent_under_claim(
         getattr(ctx.config, "cross_epic_order_gate", False)
         or getattr(ctx.config, "require_order_revalidation", False)
     )
-    if order_required or resolved_plan is not None or resolved_loader is not None:
-        reason = _revalidate_order_plan_reason(resolved_plan, resolved_loader)
-        if reason is not None:
-            return ParentPublishResult(
-                True,
-                False,
-                f"order_plan_revalidation_failed:{reason}",
-            )
-    return _publish_parent_refs(ctx, acquired.claim)
+    if not (order_required or resolved_plan is not None or resolved_loader is not None):
+        return None
+    reason = _revalidate_order_plan_reason(resolved_plan, resolved_loader)
+    return f"order_plan_revalidation_failed:{reason}" if reason is not None else None
 
 
 def _revalidate_order_plan_reason(

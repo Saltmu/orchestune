@@ -795,6 +795,52 @@ def _hold_revalidation_task(
     return held, False, reasons
 
 
+def _merge_verification_items(
+    base_items: tuple[VerificationEvidenceItem, ...],
+    collected_items: tuple[VerificationEvidenceItem, ...],
+) -> tuple[VerificationEvidenceItem, ...]:
+    merged = {(i.requirement_id, i.kind.value): i for i in base_items}
+    merged.update({(i.requirement_id, i.kind.value): i for i in collected_items})
+    return tuple(merged.values())
+
+
+def _apply_reclassification(
+    task: PartialRecoveryTaskState,
+    decision: StaleClassificationDecision,
+) -> PartialRecoveryTaskState:
+    action = route_stale_classification(decision)
+    updated_req = (
+        replace(
+            task.revalidation_request,
+            status="collected",
+            resume_point=RecoveryCheckpoint.RESULT_COLLECTED.value,
+            hold_reason=None,
+        )
+        if task.revalidation_request
+        else None
+    )
+    cp = (
+        RecoveryCheckpoint.HELD
+        if action is PartialRecoveryAction.HOLD_FOR_RECOVERY_OR_REVIEW
+        else RecoveryCheckpoint.RESULT_COLLECTED
+    )
+    ng = (
+        decision.next_validation_generation
+        if decision.advance_validation_generation
+        else task.attached_validation_generation
+    )
+    return replace(
+        task,
+        classification=decision.primary.value,
+        action=action,
+        reasons=decision.reasons,
+        resume_point=cp,
+        revalidation_request=updated_req,
+        attached_validation_generation=ng,
+        hold_reason=decision.hold_reason,
+    )
+
+
 def collect_and_reclassify_revalidation(
     task: PartialRecoveryTaskState,
     *,
@@ -809,9 +855,8 @@ def collect_and_reclassify_revalidation(
         return _hold_revalidation_task(
             task, status="unknown", reasons=("collected_results_empty",)
         )
-    req = build_revalidation_request(spec)
     ok, mismatches = verify_collected_verification_result(
-        req,
+        build_revalidation_request(spec),
         collected_items,
         expected_validation_generation=expected_validation_generation,
         expected_evidence_digest=expected_evidence_digest,
@@ -820,50 +865,11 @@ def collect_and_reclassify_revalidation(
         return _hold_revalidation_task(
             task, status="stale_rejected", reasons=mismatches
         )
-    merged_by_key: dict[tuple[str, str], VerificationEvidenceItem] = {
-        (item.requirement_id, item.kind.value): item
-        for item in base_evaluation.verifications
-    }
-    for item in collected_items:
-        merged_by_key[(item.requirement_id, item.kind.value)] = item
+    merged = _merge_verification_items(base_evaluation.verifications, collected_items)
     decision = classify_cross_epic_staleness(
-        replace(base_evaluation, verifications=tuple(merged_by_key.values()))
+        replace(base_evaluation, verifications=merged)
     )
-    action = route_stale_classification(decision)
-    updated_req = (
-        replace(
-            task.revalidation_request,
-            status="collected",
-            resume_point=RecoveryCheckpoint.RESULT_COLLECTED.value,
-            hold_reason=None,
-        )
-        if task.revalidation_request is not None
-        else None
-    )
-    checkpoint = (
-        RecoveryCheckpoint.HELD
-        if action is PartialRecoveryAction.HOLD_FOR_RECOVERY_OR_REVIEW
-        else RecoveryCheckpoint.RESULT_COLLECTED
-    )
-    next_gen = (
-        decision.next_validation_generation
-        if decision.advance_validation_generation
-        else task.attached_validation_generation
-    )
-    return (
-        replace(
-            task,
-            classification=decision.primary.value,
-            action=action,
-            reasons=decision.reasons,
-            resume_point=checkpoint,
-            revalidation_request=updated_req,
-            attached_validation_generation=next_gen,
-            hold_reason=decision.hold_reason,
-        ),
-        True,
-        (),
-    )
+    return _apply_reclassification(task, decision), True, ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -897,51 +903,46 @@ def _build_repair_record(
 ) -> tuple[RepairAttemptRecord | None, str | None]:
     if not spec.approval_ref or not spec.footprint_approved:
         return None, "repair_approval_or_footprint_missing"
-    reval = spec.revalidation_spec
-    record = RepairAttemptRecord(
-        target_subtask_id=spec.subtask_id,
-        is_integration_fix=is_integration_fix,
-        origin_artifact_id=spec.origin_artifact_id,
-        target_generation=spec.evaluation.validation_generation,
-        reason=";".join(decision.reasons) or decision.primary.value,
-        origin_resources=reval.origin_resources if reval is not None else (),
-        propagation_paths=reval.propagation_paths if reval is not None else (),
-        base_sha=spec.base_sha or (reval.base_sha if reval is not None else ""),
-        start_head_sha=spec.origin_head_sha,
-        approval_ref=spec.approval_ref,
-        footprint_approved=spec.footprint_approved,
-        validation_conditions=(
-            spec.validation_conditions or decision.required_verifications
+    rv = spec.revalidation_spec
+    return (
+        RepairAttemptRecord(
+            target_subtask_id=spec.subtask_id,
+            is_integration_fix=is_integration_fix,
+            origin_artifact_id=spec.origin_artifact_id,
+            target_generation=spec.evaluation.validation_generation,
+            reason=";".join(decision.reasons) or decision.primary.value,
+            origin_resources=rv.origin_resources if rv else (),
+            propagation_paths=rv.propagation_paths if rv else (),
+            base_sha=spec.base_sha or (rv.base_sha if rv else ""),
+            start_head_sha=spec.origin_head_sha,
+            approval_ref=spec.approval_ref,
+            footprint_approved=spec.footprint_approved,
+            validation_conditions=spec.validation_conditions
+            or decision.required_verifications,
+            reservation_id=spec.reservation_id,
+            ownership_generation=spec.ownership_generation,
+            lineage_id=spec.lineage_id or f"lineage:{spec.subtask_id}",
+            attempt_number=spec.attempt_number,
+            resume_point=RecoveryCheckpoint.FIX_PLANNED.value,
         ),
-        reservation_id=spec.reservation_id,
-        ownership_generation=spec.ownership_generation,
-        lineage_id=spec.lineage_id or f"lineage:{spec.subtask_id}",
-        attempt_number=spec.attempt_number,
-        resume_point=RecoveryCheckpoint.FIX_PLANNED.value,
+        None,
     )
-    return record, None
 
 
 def _plan_action_artifacts(
     spec: PartialRecoveryTaskSpec,
-    decision: StaleClassificationDecision,
-    action: PartialRecoveryAction,
-) -> tuple[
-    RevalidationRequestRecord | None,
-    RepairAttemptRecord | None,
-    RecoveryCheckpoint,
-    int | None,
-    str | None,
-]:
-    if action is PartialRecoveryAction.ATTACH_REVALIDATION:
+    dec: StaleClassificationDecision,
+    act: PartialRecoveryAction,
+) -> tuple[Any, Any, RecoveryCheckpoint, int | None, str | None]:
+    if act is PartialRecoveryAction.ATTACH_REVALIDATION:
         return (
             None,
             None,
             RecoveryCheckpoint.CLASSIFIED,
-            decision.next_validation_generation,
-            decision.hold_reason,
+            dec.next_validation_generation,
+            dec.hold_reason,
         )
-    if action is PartialRecoveryAction.REVALIDATE:
+    if act is PartialRecoveryAction.REVALIDATE:
         if spec.revalidation_spec is None:
             return (
                 None,
@@ -950,62 +951,49 @@ def _plan_action_artifacts(
                 None,
                 "revalidation_spec_missing",
             )
-        reval_record, _ = build_or_reuse_revalidation_record(
+        rec, _ = build_or_reuse_revalidation_record(
             spec.revalidation_spec,
             executor_ref=spec.executor_ref,
             reservation_id=spec.reservation_id,
         )
-        return reval_record, None, RecoveryCheckpoint.REQUEST_PERSISTED, None, None
-    if action in {
+        return rec, None, RecoveryCheckpoint.REQUEST_PERSISTED, None, None
+    if act in {
         PartialRecoveryAction.REIMPLEMENT_TASK,
         PartialRecoveryAction.FIX_INTEGRATION_CANDIDATE,
     }:
-        repair_record, hold_reason = _build_repair_record(
-            spec,
-            decision,
-            is_integration_fix=(
-                action is PartialRecoveryAction.FIX_INTEGRATION_CANDIDATE
-            ),
-        )
-        checkpoint = (
-            RecoveryCheckpoint.FIX_PLANNED
-            if repair_record is not None
-            else RecoveryCheckpoint.HELD
-        )
-        return None, repair_record, checkpoint, None, hold_reason
-    if action is PartialRecoveryAction.HOLD_FOR_RECOVERY_OR_REVIEW:
-        reason = (
-            decision.hold_reason or ";".join(decision.reasons) or "evidence_incomplete"
-        )
-        return None, None, RecoveryCheckpoint.HELD, None, reason
-    return None, None, RecoveryCheckpoint.CLASSIFIED, None, decision.hold_reason
+        is_fix = act is PartialRecoveryAction.FIX_INTEGRATION_CANDIDATE
+        rep, hld = _build_repair_record(spec, dec, is_integration_fix=is_fix)
+        cp = RecoveryCheckpoint.FIX_PLANNED if rep else RecoveryCheckpoint.HELD
+        return None, rep, cp, None, hld
+    if act is PartialRecoveryAction.HOLD_FOR_RECOVERY_OR_REVIEW:
+        rsn = dec.hold_reason or ";".join(dec.reasons) or "evidence_incomplete"
+        return None, None, RecoveryCheckpoint.HELD, None, rsn
+    return None, None, RecoveryCheckpoint.CLASSIFIED, None, dec.hold_reason
 
 
 def plan_partial_recovery_task(
     spec: PartialRecoveryTaskSpec,
 ) -> PartialRecoveryTaskState:
     """Classify one task and build only the required revalidation or repair record."""
-    decision = classify_cross_epic_staleness(spec.evaluation)
-    action = route_stale_classification(decision)
-    reval_record, repair_record, checkpoint, attached_gen, hold_reason = (
-        _plan_action_artifacts(spec, decision, action)
-    )
+    dec = classify_cross_epic_staleness(spec.evaluation)
+    act = route_stale_classification(dec)
+    reval, repair, cp, agen, hold = _plan_action_artifacts(spec, dec, act)
     return PartialRecoveryTaskState(
         subtask_id=spec.subtask_id,
         issue_number=spec.issue_number,
         origin_artifact_id=spec.origin_artifact_id,
         origin_head_sha=spec.origin_head_sha,
         target_generation=spec.evaluation.validation_generation,
-        classification=decision.primary.value,
-        action=action,
-        reasons=decision.reasons,
+        classification=dec.primary.value,
+        action=act,
+        reasons=dec.reasons,
         claim_history=spec.claim_history,
         implementation_attempts=spec.implementation_attempts,
-        resume_point=checkpoint,
-        revalidation_request=reval_record,
-        repair_attempt=repair_record,
-        attached_validation_generation=attached_gen,
-        hold_reason=hold_reason,
+        resume_point=cp,
+        revalidation_request=reval,
+        repair_attempt=repair,
+        attached_validation_generation=agen,
+        hold_reason=hold,
     )
 
 
@@ -1022,6 +1010,13 @@ class IntegrationFixFollowupResult:
     hold_reason: str | None
 
 
+def _extract_write_paths(wr: Any) -> tuple[str, ...] | None:
+    if str(wr.status) != "complete" or wr.failure_reason or wr.entries is None:
+        return None
+    found = {p for e in wr.entries for p in (e.new_path, e.old_path) if p}
+    return tuple(sorted(found))
+
+
 def evaluate_integration_fix_followup(
     *,
     before_sha: str,
@@ -1032,14 +1027,11 @@ def evaluate_integration_fix_followup(
     reevaluate_staleness: Callable[[tuple[str, ...]], StaleClassificationDecision],
 ) -> IntegrationFixFollowupResult:
     """Collect integration-fix write set and halt if unapproved paths appear."""
-    write_result = collect_integration_fix_write_set(before_sha, after_sha, cwd=cwd)
-    if (
-        str(write_result.status) != "complete"
-        or write_result.failure_reason
-        or write_result.entries is None
-    ):
+    wr = collect_integration_fix_write_set(before_sha, after_sha, cwd=cwd)
+    paths = _extract_write_paths(wr)
+    if paths is None:
         return IntegrationFixFollowupResult(
-            write_result=write_result,
+            write_result=wr,
             scope_expanded=False,
             new_unapproved_paths=(),
             order_valid=False,
@@ -1047,18 +1039,10 @@ def evaluate_integration_fix_followup(
             staleness=None,
             hold_reason="integration_fix_write_set_incomplete",
         )
-    collected: set[str] = set()
-    for entry in write_result.entries:
-        if entry.new_path:
-            collected.add(entry.new_path)
-        if entry.old_path:
-            collected.add(entry.old_path)
-    paths = tuple(sorted(collected))
-    approved = set(approved_paths)
-    unapproved = tuple(p for p in paths if p not in approved)
+    unapproved = tuple(p for p in paths if p not in set(approved_paths))
     if unapproved:
         return IntegrationFixFollowupResult(
-            write_result=write_result,
+            write_result=wr,
             scope_expanded=True,
             new_unapproved_paths=unapproved,
             order_valid=False,
@@ -1066,17 +1050,15 @@ def evaluate_integration_fix_followup(
             staleness=None,
             hold_reason="integration_fix_scope_expanded",
         )
-    order_valid, order_reason = reevaluate_order(paths)
-    staleness = reevaluate_staleness(paths)
-    hold_reason = None if order_valid else (order_reason or "order_revalidation_failed")
+    ok, rsn = reevaluate_order(paths)
     return IntegrationFixFollowupResult(
-        write_result=write_result,
+        write_result=wr,
         scope_expanded=False,
         new_unapproved_paths=(),
-        order_valid=order_valid,
-        order_reason=order_reason,
-        staleness=staleness,
-        hold_reason=hold_reason,
+        order_valid=ok,
+        order_reason=rsn,
+        staleness=reevaluate_staleness(paths),
+        hold_reason=None if ok else (rsn or "order_revalidation_failed"),
     )
 
 

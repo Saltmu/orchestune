@@ -316,6 +316,14 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
                 file=sys.stderr,
             )
 
+    @staticmethod
+    def _publish_parent_with_order_gate(ctx: IntegrationContext):
+        return publish_parent_under_claim(
+            ctx,
+            order_plan=getattr(ctx, "order_plan", None),
+            load_current_generation=getattr(ctx, "load_current_generation", None),
+        )
+
     def _update_parent_branch(
         self, ctx: IntegrationContext
     ) -> IntegrationReport | None:
@@ -327,11 +335,7 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
             read_error = validate_read_finalization(ctx)
             if read_error:
                 return self.handle_read_gate_block(ctx, read_error)
-            claimed = publish_parent_under_claim(
-                ctx,
-                order_plan=getattr(ctx, "order_plan", None),
-                load_current_generation=getattr(ctx, "load_current_generation", None),
-            )
+            claimed = self._publish_parent_with_order_gate(ctx)
             if claimed.handled:
                 if claimed.pushed:
                     return None
