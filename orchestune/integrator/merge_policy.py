@@ -212,6 +212,9 @@ class EpicCandidateFacts:
         return self.viability
 
 
+ORDER_PLAN_DIGEST_VERSION = 2
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class OrderSelectionGeneration:
     """Pinned generation snapshot under which an order plan was computed."""
@@ -221,6 +224,48 @@ class OrderSelectionGeneration:
     expected_set_digest: str | None
     graph_digest: str
     parent_head_shas: tuple[tuple[int, str], ...]
+
+    def normalized(self) -> OrderSelectionGeneration:
+        """Return a copy with ``parent_head_shas`` sorted by parent issue number."""
+        return replace(
+            self,
+            parent_head_shas=tuple(sorted(self.parent_head_shas)),
+        )
+
+    def missing_required_reason(self, *, prefix: str = "current") -> str | None:
+        """Return a machine-readable reason if any required generation field is missing."""
+        if not self.comparison_main_sha or not self.comparison_main_sha.strip():
+            return f"{prefix}_main_sha_missing"
+        if self.publication_generation is None:
+            return f"{prefix}_publication_generation_missing"
+        if not self.expected_set_digest or not self.expected_set_digest.strip():
+            return f"{prefix}_expected_set_digest_missing"
+        if not self.graph_digest or not self.graph_digest.strip():
+            return f"{prefix}_graph_digest_missing"
+        seen_parents: set[int] = set()
+        for parent_issue, head_sha in self.parent_head_shas:
+            if not head_sha or not head_sha.strip():
+                return f"{prefix}_parent_head_sha_missing"
+            if parent_issue in seen_parents:
+                return f"{prefix}_parent_head_shas_duplicate"
+            seen_parents.add(parent_issue)
+        return None
+
+    def compare(self, current: OrderSelectionGeneration) -> tuple[bool, str | None]:
+        """Compare this pinned generation against ``current`` with fixed precedence."""
+        if self.comparison_main_sha != current.comparison_main_sha:
+            return (True, "main_sha_changed")
+        if self.publication_generation != current.publication_generation:
+            return (True, "publication_generation_changed")
+        if self.expected_set_digest != current.expected_set_digest:
+            return (True, "expected_set_digest_changed")
+        if self.graph_digest != current.graph_digest:
+            return (True, "graph_digest_changed")
+        if tuple(sorted(self.parent_head_shas)) != tuple(
+            sorted(current.parent_head_shas)
+        ):
+            return (True, "parent_head_sha_changed")
+        return (False, None)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -262,6 +307,7 @@ class CrossEpicOrderPlan:
     selection_digest: str
     plan_invalidated: bool = False
     invalidation_reason: str | None = None
+    digest_version: int = ORDER_PLAN_DIGEST_VERSION
 
 
 def _priority_key(facts: EpicCandidateFacts) -> tuple[bool, int, int]:
@@ -918,20 +964,46 @@ def _resolve_conflict_group(
 def _order_digest_payload(
     selection_gen: OrderSelectionGeneration,
     ordered_groups: tuple[ConflictGroupPlan, ...],
+    *,
+    plan_invalidated: bool = False,
+    invalidation_reason: str | None = None,
 ) -> dict[str, object]:
     return {
+        "digest_version": ORDER_PLAN_DIGEST_VERSION,
         "main_sha": selection_gen.comparison_main_sha,
         "publication_generation": selection_gen.publication_generation,
         "expected_set_digest": selection_gen.expected_set_digest,
         "graph_digest": selection_gen.graph_digest,
-        "parent_head_shas": [[p, sha] for p, sha in selection_gen.parent_head_shas],
+        "parent_head_shas": [
+            [p, sha] for p, sha in sorted(selection_gen.parent_head_shas)
+        ],
+        "plan_invalidated": "true" if plan_invalidated else "false",
+        "invalidation_reason": invalidation_reason,
         "groups": [
             {
                 "group_id": g.group_id,
                 "kind": g.kind.value,
-                "parents": list(g.parent_issue_numbers),
+                "reason": g.reason,
+                "parents": sorted(g.parent_issue_numbers),
                 "ordered": list(g.ordered_parents),
+                "ww_pairs": [
+                    [a, b]
+                    for a, b in sorted((min(x, y), max(x, y)) for x, y in g.ww_pairs)
+                ],
                 "ww_unresolved": "true" if g.ww_unresolved else "false",
+                "decisions": [
+                    {
+                        "parent_issue_number": d.parent_issue_number,
+                        "action": d.action.value,
+                        "reason": d.reason,
+                        "group_kind": d.group_kind.value,
+                        "predecessor_parent_issue_numbers": sorted(
+                            d.predecessor_parent_issue_numbers
+                        ),
+                        "ww_unresolved": "true" if d.ww_unresolved else "false",
+                    }
+                    for d in sorted(g.decisions, key=lambda d: d.parent_issue_number)
+                ],
             }
             for g in ordered_groups
         ],
@@ -945,6 +1017,7 @@ def _seal_order_plan(
     plan_invalidated: bool = False,
     invalidation_reason: str | None = None,
 ) -> CrossEpicOrderPlan:
+    normalized_gen = selection_gen.normalized()
     ordered_groups = tuple(sorted(groups, key=lambda g: g.parent_issue_numbers))
     decisions = tuple(
         sorted(
@@ -964,17 +1037,38 @@ def _seal_order_plan(
         in (ConflictOrderAction.HOLD_HUMAN_REVIEW, ConflictOrderAction.HOLD_UNKNOWN)
     )
     return CrossEpicOrderPlan(
-        selection_generation=selection_gen,
+        selection_generation=normalized_gen,
         groups=ordered_groups,
         decisions=decisions,
         independent_parents=independent,
         held_parents=held,
         selection_digest=canonical_json_sha256(
-            _order_digest_payload(selection_gen, ordered_groups)
+            _order_digest_payload(
+                normalized_gen,
+                ordered_groups,
+                plan_invalidated=plan_invalidated,
+                invalidation_reason=invalidation_reason,
+            )
         ),
         plan_invalidated=plan_invalidated,
         invalidation_reason=invalidation_reason,
+        digest_version=ORDER_PLAN_DIGEST_VERSION,
     )
+
+
+def order_plan_digest_matches(plan: CrossEpicOrderPlan) -> bool:
+    """Return True when ``plan.selection_digest`` matches the current v2 payload."""
+    if plan.digest_version != ORDER_PLAN_DIGEST_VERSION:
+        return False
+    expected = canonical_json_sha256(
+        _order_digest_payload(
+            plan.selection_generation,
+            plan.groups,
+            plan_invalidated=plan.plan_invalidated,
+            invalidation_reason=plan.invalidation_reason,
+        )
+    )
+    return plan.selection_digest == expected
 
 
 def _build_selection_generation(
@@ -1056,25 +1150,25 @@ def is_order_plan_stale(
     current_parent_head_shas: Mapping[int, str],
 ) -> tuple[bool, str | None]:
     """Return ``(True, reason)`` if any generation field changed since selection."""
-    gen = plan.selection_generation
-    if gen.comparison_main_sha != current_main_sha:
-        return (True, "main_sha_changed")
-    if gen.publication_generation != current_publication_generation:
-        return (True, "publication_generation_changed")
-    if gen.expected_set_digest != current_expected_set_digest:
-        return (True, "expected_set_digest_changed")
-    if gen.graph_digest != current_graph_digest:
-        return (True, "graph_digest_changed")
-    current_heads = tuple(sorted(current_parent_head_shas.items()))
-    if gen.parent_head_shas != current_heads:
-        return (True, "parent_head_sha_changed")
-    return (False, None)
+    current = OrderSelectionGeneration(
+        comparison_main_sha=current_main_sha,
+        publication_generation=current_publication_generation,
+        expected_set_digest=current_expected_set_digest,
+        graph_digest=current_graph_digest,
+        parent_head_shas=tuple(sorted(current_parent_head_shas.items())),
+    )
+    return plan.selection_generation.compare(current)
 
 
 def invalidate_order_plan(
     plan: CrossEpicOrderPlan, *, reason: str
 ) -> CrossEpicOrderPlan:
     """Invalidate a previously chosen order plan so callers must re-evaluate."""
+    effective_reason = (
+        plan.invalidation_reason
+        if plan.plan_invalidated and plan.invalidation_reason
+        else reason
+    )
     updated_groups = tuple(
         replace(
             g,
@@ -1083,12 +1177,12 @@ def invalidate_order_plan(
                 replace(
                     d,
                     action=ConflictOrderAction.INVALIDATED_RE_EVALUATE,
-                    reason=f"invalidated:{reason}",
+                    reason=f"invalidated:{effective_reason}",
                     predecessor_parent_issue_numbers=(),
                 )
                 for d in g.decisions
             ),
-            reason=f"invalidated:{reason}",
+            reason=f"invalidated:{effective_reason}",
         )
         for g in plan.groups
     )
@@ -1096,7 +1190,7 @@ def invalidate_order_plan(
         plan.selection_generation,
         list(updated_groups),
         plan_invalidated=True,
-        invalidation_reason=reason,
+        invalidation_reason=effective_reason,
     )
 
 
@@ -1109,6 +1203,7 @@ __all__ = [
     "CrossEpicOrderPlan",
     "EpicCandidateFacts",
     "EpicOrderDecision",
+    "ORDER_PLAN_DIGEST_VERSION",
     "OrderSelectionGeneration",
     "PARENT_BRANCH_STALE_LABEL",
     "ParentBranchStalenessAction",
@@ -1120,6 +1215,7 @@ __all__ = [
     "is_order_plan_stale",
     "is_parent_branch_cas_rejection",
     "is_ww_conflict_resolved",
+    "order_plan_digest_matches",
     "plan_cross_epic_integration_order",
     "should_clear_parent_branch_stale_marker",
     "should_escalate_stale_read_gate",

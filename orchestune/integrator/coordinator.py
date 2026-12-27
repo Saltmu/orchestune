@@ -27,6 +27,7 @@ import os
 import sys
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -34,10 +35,12 @@ from orchestune.bounded_limit import exceeds_limit
 from orchestune.forge import Forge, GitHubForge
 from orchestune.infra.process_utils import file_lock
 from orchestune.integrator.merge_policy import (
+    ORDER_PLAN_DIGEST_VERSION,
     CrossEpicOrderPlan,
     EpicCandidateFacts,
+    OrderSelectionGeneration,
     invalidate_order_plan,
-    is_order_plan_stale,
+    order_plan_digest_matches,
     plan_cross_epic_integration_order,
 )
 from orchestune.integrator.not_needed_review_state import (
@@ -393,31 +396,109 @@ def _escalate_timed_out_review(
     )
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrderPlanRevalidationResult:
+    """Verified generation and order decision contract for C5b (#2619) / C6b (#2621)."""
+
+    plan: CrossEpicOrderPlan
+    verified_generation: OrderSelectionGeneration | None
+    valid: bool
+    reason: str | None = None
+
+
+def revalidate_order_plan(
+    plan: CrossEpicOrderPlan,
+    load_current: Callable[[], OrderSelectionGeneration],
+) -> OrderPlanRevalidationResult:
+    """Re-read the latest generation via ``load_current`` and invalidate on any drift."""
+    if plan.plan_invalidated:
+        reason = plan.invalidation_reason or "plan_already_invalidated"
+        return OrderPlanRevalidationResult(
+            plan=invalidate_order_plan(plan, reason=reason),
+            verified_generation=None,
+            valid=False,
+            reason=reason,
+        )
+    if plan.digest_version != ORDER_PLAN_DIGEST_VERSION:
+        reason = "order_plan_digest_version_mismatch"
+        return OrderPlanRevalidationResult(
+            plan=invalidate_order_plan(plan, reason=reason),
+            verified_generation=None,
+            valid=False,
+            reason=reason,
+        )
+    if not order_plan_digest_matches(plan):
+        reason = "order_plan_digest_mismatch"
+        return OrderPlanRevalidationResult(
+            plan=invalidate_order_plan(plan, reason=reason),
+            verified_generation=None,
+            valid=False,
+            reason=reason,
+        )
+    expected_missing = plan.selection_generation.missing_required_reason(
+        prefix="selection"
+    )
+    if expected_missing is not None:
+        return OrderPlanRevalidationResult(
+            plan=invalidate_order_plan(plan, reason=expected_missing),
+            verified_generation=None,
+            valid=False,
+            reason=expected_missing,
+        )
+    try:
+        current = load_current()
+    except Exception:  # noqa: BLE001 - fail-closed: treat unreadable generation as invalid
+        reason = "current_generation_unavailable"
+        return OrderPlanRevalidationResult(
+            plan=invalidate_order_plan(plan, reason=reason),
+            verified_generation=None,
+            valid=False,
+            reason=reason,
+        )
+    if not isinstance(current, OrderSelectionGeneration):
+        reason = "current_generation_unavailable"
+        return OrderPlanRevalidationResult(
+            plan=invalidate_order_plan(plan, reason=reason),
+            verified_generation=None,
+            valid=False,
+            reason=reason,
+        )
+    missing = current.missing_required_reason(prefix="current")
+    if missing is not None:
+        return OrderPlanRevalidationResult(
+            plan=invalidate_order_plan(plan, reason=missing),
+            verified_generation=None,
+            valid=False,
+            reason=missing,
+        )
+    stale, compare_reason = plan.selection_generation.compare(current)
+    if stale:
+        effective_reason = compare_reason or "generation_changed"
+        return OrderPlanRevalidationResult(
+            plan=invalidate_order_plan(plan, reason=effective_reason),
+            verified_generation=None,
+            valid=False,
+            reason=effective_reason,
+        )
+    return OrderPlanRevalidationResult(
+        plan=plan,
+        verified_generation=current.normalized(),
+        valid=True,
+        reason=None,
+    )
+
+
 def evaluate_cross_epic_integration_order(
     *,
     graph: ConflictGraphV1,
     candidates: Mapping[int, EpicCandidateFacts],
-    current_main_sha: str,
-    current_publication_generation: int | None,
-    current_expected_set_digest: str | None,
+    load_current: Callable[[], OrderSelectionGeneration],
     ww_resolutions: Collection[WWResolutionEvidence] = (),
 ) -> CrossEpicOrderPlan:
-    """Compute a C4 order plan and immediately invalidate it if generation drifted."""
+    """Compute a C4 order plan and revalidate it via an independent ``load_current``."""
     plan = plan_cross_epic_integration_order(
         graph=graph,
         candidates=candidates,
         ww_resolutions=ww_resolutions,
     )
-    stale, reason = is_order_plan_stale(
-        plan,
-        current_main_sha=current_main_sha,
-        current_publication_generation=current_publication_generation,
-        current_expected_set_digest=current_expected_set_digest,
-        current_graph_digest=graph.graph_digest,
-        current_parent_head_shas={
-            p: facts.parent_head_sha for p, facts in candidates.items()
-        },
-    )
-    if stale:
-        return invalidate_order_plan(plan, reason=reason or "generation_changed")
-    return plan
+    return revalidate_order_plan(plan, load_current).plan
