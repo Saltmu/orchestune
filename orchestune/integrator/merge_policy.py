@@ -9,6 +9,15 @@ from dataclasses import dataclass, replace
 from enum import Enum, StrEnum
 
 from orchestune.infra.git_cli import ConditionalBranchDeletionResult
+from orchestune.integrator.order_plan_types import (
+    ORDER_PLAN_DIGEST_VERSION,
+    ConflictGroupKind,
+    ConflictGroupPlan,
+    ConflictOrderAction,
+    CrossEpicOrderPlan,
+    EpicOrderDecision,
+    OrderSelectionGeneration,
+)
 from orchestune.integrator.ww_resolution import (
     group_ww_unresolved as _group_ww_unresolved,
 )
@@ -154,27 +163,6 @@ class StandaloneViability(StrEnum):
     UNKNOWN = "unknown"
 
 
-class ConflictOrderAction(StrEnum):
-    """Resolution action assigned to a parent EPIC by C4 ordering rules."""
-
-    PROCEED_FIRST = "proceed_first"
-    WAIT_FOR_PREDECESSOR = "wait_for_predecessor"
-    HOLD_HUMAN_REVIEW = "hold_human_review"
-    HOLD_UNKNOWN = "hold_unknown"
-    CONTINUE_INDEPENDENT = "continue_independent"
-    INVALIDATED_RE_EVALUATE = "invalidated_re_evaluate"
-
-
-class ConflictGroupKind(StrEnum):
-    """Structural classification of a connected parent conflict group."""
-
-    INDEPENDENT = "independent"
-    WW_CONFLICT = "w_w_conflict"
-    DIRECTED_DEPENDENCY = "directed_dependency"
-    MUTUAL_DEPENDENCY = "mutual_dependency"
-    UNKNOWN_SCOPE = "unknown_scope"
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
 class EpicCandidateFacts:
     """Verified preconditions and viability metadata for one parent EPIC."""
@@ -210,58 +198,6 @@ class EpicCandidateFacts:
         if not self.evidence_complete:
             return StandaloneViability.UNKNOWN
         return self.viability
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class OrderSelectionGeneration:
-    """Pinned generation snapshot under which an order plan was computed."""
-
-    comparison_main_sha: str
-    publication_generation: int | None
-    expected_set_digest: str | None
-    graph_digest: str
-    parent_head_shas: tuple[tuple[int, str], ...]
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class EpicOrderDecision:
-    """Order decision and rationale for one parent EPIC."""
-
-    parent_issue_number: int
-    action: ConflictOrderAction
-    reason: str
-    group_kind: ConflictGroupKind
-    predecessor_parent_issue_numbers: tuple[int, ...]
-    ww_unresolved: bool
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ConflictGroupPlan:
-    """Ordering result for one connected conflict group."""
-
-    group_id: str
-    kind: ConflictGroupKind
-    parent_issue_numbers: tuple[int, ...]
-    sccs: tuple[tuple[int, ...], ...]
-    ordered_parents: tuple[int, ...]
-    ww_pairs: tuple[tuple[int, int], ...]
-    ww_unresolved: bool
-    decisions: tuple[EpicOrderDecision, ...]
-    reason: str
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class CrossEpicOrderPlan:
-    """Sealed, deterministic cross-EPIC merge ordering plan (C4)."""
-
-    selection_generation: OrderSelectionGeneration
-    groups: tuple[ConflictGroupPlan, ...]
-    decisions: tuple[EpicOrderDecision, ...]
-    independent_parents: tuple[int, ...]
-    held_parents: tuple[int, ...]
-    selection_digest: str
-    plan_invalidated: bool = False
-    invalidation_reason: str | None = None
 
 
 def _priority_key(facts: EpicCandidateFacts) -> tuple[bool, int, int]:
@@ -918,20 +854,46 @@ def _resolve_conflict_group(
 def _order_digest_payload(
     selection_gen: OrderSelectionGeneration,
     ordered_groups: tuple[ConflictGroupPlan, ...],
+    *,
+    plan_invalidated: bool = False,
+    invalidation_reason: str | None = None,
 ) -> dict[str, object]:
     return {
+        "digest_version": ORDER_PLAN_DIGEST_VERSION,
         "main_sha": selection_gen.comparison_main_sha,
         "publication_generation": selection_gen.publication_generation,
         "expected_set_digest": selection_gen.expected_set_digest,
         "graph_digest": selection_gen.graph_digest,
-        "parent_head_shas": [[p, sha] for p, sha in selection_gen.parent_head_shas],
+        "parent_head_shas": [
+            [p, sha] for p, sha in sorted(selection_gen.parent_head_shas)
+        ],
+        "plan_invalidated": "true" if plan_invalidated else "false",
+        "invalidation_reason": invalidation_reason,
         "groups": [
             {
                 "group_id": g.group_id,
                 "kind": g.kind.value,
-                "parents": list(g.parent_issue_numbers),
+                "reason": g.reason,
+                "parents": sorted(g.parent_issue_numbers),
                 "ordered": list(g.ordered_parents),
+                "ww_pairs": [
+                    [a, b]
+                    for a, b in sorted((min(x, y), max(x, y)) for x, y in g.ww_pairs)
+                ],
                 "ww_unresolved": "true" if g.ww_unresolved else "false",
+                "decisions": [
+                    {
+                        "parent_issue_number": d.parent_issue_number,
+                        "action": d.action.value,
+                        "reason": d.reason,
+                        "group_kind": d.group_kind.value,
+                        "predecessor_parent_issue_numbers": sorted(
+                            d.predecessor_parent_issue_numbers
+                        ),
+                        "ww_unresolved": "true" if d.ww_unresolved else "false",
+                    }
+                    for d in sorted(g.decisions, key=lambda d: d.parent_issue_number)
+                ],
             }
             for g in ordered_groups
         ],
@@ -945,10 +907,36 @@ def _seal_order_plan(
     plan_invalidated: bool = False,
     invalidation_reason: str | None = None,
 ) -> CrossEpicOrderPlan:
+    normalized_gen = selection_gen.normalized()
     ordered_groups = tuple(sorted(groups, key=lambda g: g.parent_issue_numbers))
+    decisions, independent, held = _derive_plan_views(ordered_groups)
+    return CrossEpicOrderPlan(
+        selection_generation=normalized_gen,
+        groups=ordered_groups,
+        decisions=decisions,
+        independent_parents=independent,
+        held_parents=held,
+        selection_digest=canonical_json_sha256(
+            _order_digest_payload(
+                normalized_gen,
+                ordered_groups,
+                plan_invalidated=plan_invalidated,
+                invalidation_reason=invalidation_reason,
+            )
+        ),
+        plan_invalidated=plan_invalidated,
+        invalidation_reason=invalidation_reason,
+        digest_version=ORDER_PLAN_DIGEST_VERSION,
+    )
+
+
+def _derive_plan_views(
+    groups: tuple[ConflictGroupPlan, ...],
+) -> tuple[tuple[EpicOrderDecision, ...], tuple[int, ...], tuple[int, ...]]:
+    """Derive the top-level decisions / independent / held views from groups."""
     decisions = tuple(
         sorted(
-            (d for g in ordered_groups for d in g.decisions),
+            (d for g in groups for d in g.decisions),
             key=lambda d: d.parent_issue_number,
         )
     )
@@ -963,18 +951,33 @@ def _seal_order_plan(
         if d.action
         in (ConflictOrderAction.HOLD_HUMAN_REVIEW, ConflictOrderAction.HOLD_UNKNOWN)
     )
-    return CrossEpicOrderPlan(
-        selection_generation=selection_gen,
-        groups=ordered_groups,
-        decisions=decisions,
-        independent_parents=independent,
-        held_parents=held,
-        selection_digest=canonical_json_sha256(
-            _order_digest_payload(selection_gen, ordered_groups)
-        ),
-        plan_invalidated=plan_invalidated,
-        invalidation_reason=invalidation_reason,
+    return decisions, independent, held
+
+
+def order_plan_digest_matches(plan: CrossEpicOrderPlan) -> bool:
+    """Return True when ``plan.selection_digest`` matches the current v2 payload.
+
+    The top-level decisions / independent / held views must also match the
+    views derived from the sealed groups; a plan whose top-level views were
+    changed independently of its groups does not match.
+    """
+    if plan.digest_version != ORDER_PLAN_DIGEST_VERSION:
+        return False
+    if _derive_plan_views(plan.groups) != (
+        plan.decisions,
+        plan.independent_parents,
+        plan.held_parents,
+    ):
+        return False
+    expected = canonical_json_sha256(
+        _order_digest_payload(
+            plan.selection_generation,
+            plan.groups,
+            plan_invalidated=plan.plan_invalidated,
+            invalidation_reason=plan.invalidation_reason,
+        )
     )
+    return plan.selection_digest == expected
 
 
 def _build_selection_generation(
@@ -1056,25 +1059,25 @@ def is_order_plan_stale(
     current_parent_head_shas: Mapping[int, str],
 ) -> tuple[bool, str | None]:
     """Return ``(True, reason)`` if any generation field changed since selection."""
-    gen = plan.selection_generation
-    if gen.comparison_main_sha != current_main_sha:
-        return (True, "main_sha_changed")
-    if gen.publication_generation != current_publication_generation:
-        return (True, "publication_generation_changed")
-    if gen.expected_set_digest != current_expected_set_digest:
-        return (True, "expected_set_digest_changed")
-    if gen.graph_digest != current_graph_digest:
-        return (True, "graph_digest_changed")
-    current_heads = tuple(sorted(current_parent_head_shas.items()))
-    if gen.parent_head_shas != current_heads:
-        return (True, "parent_head_sha_changed")
-    return (False, None)
+    current = OrderSelectionGeneration(
+        comparison_main_sha=current_main_sha,
+        publication_generation=current_publication_generation,
+        expected_set_digest=current_expected_set_digest,
+        graph_digest=current_graph_digest,
+        parent_head_shas=tuple(sorted(current_parent_head_shas.items())),
+    )
+    return plan.selection_generation.compare(current)
 
 
 def invalidate_order_plan(
     plan: CrossEpicOrderPlan, *, reason: str
 ) -> CrossEpicOrderPlan:
     """Invalidate a previously chosen order plan so callers must re-evaluate."""
+    effective_reason = (
+        plan.invalidation_reason
+        if plan.plan_invalidated and plan.invalidation_reason
+        else reason
+    )
     updated_groups = tuple(
         replace(
             g,
@@ -1083,12 +1086,12 @@ def invalidate_order_plan(
                 replace(
                     d,
                     action=ConflictOrderAction.INVALIDATED_RE_EVALUATE,
-                    reason=f"invalidated:{reason}",
+                    reason=f"invalidated:{effective_reason}",
                     predecessor_parent_issue_numbers=(),
                 )
                 for d in g.decisions
             ),
-            reason=f"invalidated:{reason}",
+            reason=f"invalidated:{effective_reason}",
         )
         for g in plan.groups
     )
@@ -1096,7 +1099,7 @@ def invalidate_order_plan(
         plan.selection_generation,
         list(updated_groups),
         plan_invalidated=True,
-        invalidation_reason=reason,
+        invalidation_reason=effective_reason,
     )
 
 
@@ -1109,6 +1112,7 @@ __all__ = [
     "CrossEpicOrderPlan",
     "EpicCandidateFacts",
     "EpicOrderDecision",
+    "ORDER_PLAN_DIGEST_VERSION",
     "OrderSelectionGeneration",
     "PARENT_BRANCH_STALE_LABEL",
     "ParentBranchStalenessAction",
@@ -1120,6 +1124,7 @@ __all__ = [
     "is_order_plan_stale",
     "is_parent_branch_cas_rejection",
     "is_ww_conflict_resolved",
+    "order_plan_digest_matches",
     "plan_cross_epic_integration_order",
     "should_clear_parent_branch_stale_marker",
     "should_escalate_stale_read_gate",

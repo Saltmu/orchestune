@@ -491,12 +491,20 @@ def test_coordinator_forwards_ww_resolutions_and_checks_drift() -> None:
     cands = {10: _facts(10), 20: _facts(20)}
     ev = _ww_ev(10, 20)
 
+    from orchestune.integrator.merge_policy import OrderSelectionGeneration
+
     resolved_plan = evaluate_cross_epic_integration_order(
         graph=graph,
         candidates=cands,
-        current_main_sha=MAIN_SHA,
-        current_publication_generation=1,
-        current_expected_set_digest=EXPECTED_DIGEST,
+        load_current=lambda: OrderSelectionGeneration(
+            comparison_main_sha=MAIN_SHA,
+            publication_generation=1,
+            expected_set_digest=EXPECTED_DIGEST,
+            graph_digest=graph.graph_digest,
+            parent_head_shas=tuple(
+                sorted((p, f.parent_head_sha) for p, f in cands.items())
+            ),
+        ),
         ww_resolutions=(ev,),
     )
     assert resolved_plan.plan_invalidated is False
@@ -505,9 +513,15 @@ def test_coordinator_forwards_ww_resolutions_and_checks_drift() -> None:
     drifted_plan = evaluate_cross_epic_integration_order(
         graph=graph,
         candidates=cands,
-        current_main_sha="b" * 40,
-        current_publication_generation=1,
-        current_expected_set_digest=EXPECTED_DIGEST,
+        load_current=lambda: OrderSelectionGeneration(
+            comparison_main_sha="b" * 40,
+            publication_generation=1,
+            expected_set_digest=EXPECTED_DIGEST,
+            graph_digest=graph.graph_digest,
+            parent_head_shas=tuple(
+                sorted((p, f.parent_head_sha) for p, f in cands.items())
+            ),
+        ),
         ww_resolutions=(ev,),
     )
     assert drifted_plan.plan_invalidated is True

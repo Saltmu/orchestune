@@ -255,12 +255,21 @@ class TestCodexReviewFixes:
             is_started=False,
             priority=1,
         )
+        from orchestune.integrator.merge_policy import OrderSelectionGeneration
+
         plan = evaluate_cross_epic_integration_order(
             graph=graph,
             candidates={100: stale_100, 200: _make_facts(200)},
-            current_main_sha=MAIN_SHA,
-            current_publication_generation=1,
-            current_expected_set_digest=EXPECTED_DIGEST,
+            load_current=lambda: OrderSelectionGeneration(
+                comparison_main_sha=MAIN_SHA,
+                publication_generation=1,
+                expected_set_digest=EXPECTED_DIGEST,
+                graph_digest=graph.graph_digest,
+                parent_head_shas=(
+                    (100, stale_100.parent_head_sha),
+                    (200, f"{200:040x}"),
+                ),
+            ),
         )
         assert all(d.action is ConflictOrderAction.HOLD_UNKNOWN for d in plan.decisions)
 
@@ -417,12 +426,18 @@ class TestCodexReviewFixes:
             nodes=[_make_node(300, 3, reads=("c.py",), writes=("d.py",))],
             completeness=_complete_check(),
         )
+        from orchestune.integrator.merge_policy import OrderSelectionGeneration
+
         plan = evaluate_cross_epic_integration_order(
             graph=graph,
             candidates={300: _make_facts(300)},
-            current_main_sha="f" * 40,
-            current_publication_generation=1,
-            current_expected_set_digest=EXPECTED_DIGEST,
+            load_current=lambda: OrderSelectionGeneration(
+                comparison_main_sha="f" * 40,
+                publication_generation=1,
+                expected_set_digest=EXPECTED_DIGEST,
+                graph_digest=graph.graph_digest,
+                parent_head_shas=((300, f"{300:040x}"),),
+            ),
         )
         assert plan.plan_invalidated is True
         assert plan.independent_parents == ()
@@ -434,6 +449,8 @@ class TestCodexReviewFixes:
     def test_evaluate_invalidates_independent_decision_on_publication_drift(
         self,
     ) -> None:
+        from orchestune.integrator.merge_policy import OrderSelectionGeneration
+
         graph = build_cross_epic_conflict_graph(
             target=TARGET,
             comparison_main_sha=MAIN_SHA,
@@ -443,9 +460,13 @@ class TestCodexReviewFixes:
         plan = evaluate_cross_epic_integration_order(
             graph=graph,
             candidates={300: _make_facts(300)},
-            current_main_sha=MAIN_SHA,
-            current_publication_generation=2,
-            current_expected_set_digest=EXPECTED_DIGEST,
+            load_current=lambda: OrderSelectionGeneration(
+                comparison_main_sha=MAIN_SHA,
+                publication_generation=2,
+                expected_set_digest=EXPECTED_DIGEST,
+                graph_digest=graph.graph_digest,
+                parent_head_shas=((300, f"{300:040x}"),),
+            ),
         )
         assert plan.plan_invalidated is True
         assert plan.independent_parents == ()

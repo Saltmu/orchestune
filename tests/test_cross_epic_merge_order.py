@@ -596,12 +596,18 @@ class TestCoordinatorCrossEpicHelpers:
             ],
             completeness=_complete_check(),
         )
+        from orchestune.integrator.merge_policy import OrderSelectionGeneration
+
         plan = evaluate_cross_epic_integration_order(
             graph=graph,
             candidates={100: _make_facts(100), 200: _make_facts(200)},
-            current_main_sha=MAIN_SHA,
-            current_publication_generation=1,
-            current_expected_set_digest=EXPECTED_DIGEST,
+            load_current=lambda: OrderSelectionGeneration(
+                comparison_main_sha=MAIN_SHA,
+                publication_generation=1,
+                expected_set_digest=EXPECTED_DIGEST,
+                graph_digest=graph.graph_digest,
+                parent_head_shas=((100, f"{100:040x}"), (200, f"{200:040x}")),
+            ),
         )
         assert not plan.plan_invalidated
         lineage = compute_conflict_lineage_id("mutual_wr", ("p100:i1", "p200:i2"), "g1")
