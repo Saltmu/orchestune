@@ -327,7 +327,11 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
             read_error = validate_read_finalization(ctx)
             if read_error:
                 return self.handle_read_gate_block(ctx, read_error)
-            claimed = publish_parent_under_claim(ctx)
+            claimed = publish_parent_under_claim(
+                ctx,
+                order_plan=getattr(ctx, "order_plan", None),
+                load_current_generation=getattr(ctx, "load_current_generation", None),
+            )
             if claimed.handled:
                 if claimed.pushed:
                     return None

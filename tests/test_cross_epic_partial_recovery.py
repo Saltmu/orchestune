@@ -717,3 +717,98 @@ def test_publish_parent_under_claim_rejects_drifted_order_plan_before_push(
     assert "order_plan_revalidation_failed" in res.detail
     assert "publication_generation_changed" in res.detail
     push_mock.assert_not_called()
+
+
+def test_collect_and_reclassify_preserves_uncollected_same_kind_requirement() -> None:
+    spec = _spec(gen=2)
+    req_rec, _ = build_or_reuse_revalidation_record(spec, executor_ref="worker-1")
+    task = PartialRecoveryTaskState(
+        subtask_id="task-a",
+        issue_number=101,
+        origin_artifact_id="art-a",
+        origin_head_sha="a" * 40,
+        target_generation=2,
+        classification=CrossEpicStaleClassification.REVALIDATION_REQUIRED.value,
+        action=PartialRecoveryAction.REVALIDATE,
+        reasons=("pending",),
+        claim_history=("claim-a1",),
+        implementation_attempts=1,
+        resume_point=RecoveryCheckpoint.EXTERNAL_LAUNCHED,
+        revalidation_request=req_rec,
+    )
+    req1_pending = VerificationEvidenceItem(
+        kind=VerificationKind.ACCEPTANCE_TEST,
+        status=VerificationStatus.PENDING,
+        requirement_id="req-1",
+        target_head_sha="c" * 40,
+        candidate_id="cand-1",
+        base_sha="b" * 40,
+        validation_generation=2,
+        evidence_digest="ev-2",
+        expected_set_digest="exp-digest-1",
+        identity_verified=True,
+    )
+    req2_pending = replace(req1_pending, requirement_id="req-2")
+    base_eval = CandidateEvaluationState(
+        candidate_id="cand-1",
+        candidate_head_sha="c" * 40,
+        base_sha="b" * 40,
+        has_indirect_impact=True,
+        validation_generation=2,
+        expected_set_digest="exp-digest-1",
+        actual_expected_set_digest="exp-digest-1",
+        comparison_input_digest="cmp-digest-1",
+        evidence_generation=2,
+        verifications=(req1_pending, req2_pending),
+    )
+    req1_passed = replace(req1_pending, status=VerificationStatus.PASSED)
+    updated, ok, reasons = collect_and_reclassify_revalidation(
+        task,
+        spec=spec,
+        collected_items=(req1_passed,),
+        expected_validation_generation=2,
+        expected_evidence_digest="ev-2",
+        base_evaluation=base_eval,
+    )
+    assert ok is True
+    assert reasons == ()
+    assert (
+        updated.classification
+        == CrossEpicStaleClassification.REVALIDATION_REQUIRED.value
+    )
+    assert updated.action is PartialRecoveryAction.REVALIDATE
+    assert updated.attached_validation_generation is None
+
+
+def test_publish_parent_under_claim_fails_closed_when_order_gate_lacks_plan(
+    tmp_path: Path,
+) -> None:
+    from orchestune.integrator.semantic_claim import ClaimStatus
+
+    ctx = SimpleNamespace(
+        repository_root=tmp_path,
+        config=SimpleNamespace(stale_read_gate="required", cross_epic_order_gate=True),
+        attempt_identity=SimpleNamespace(
+            parent_issue_number=2542,
+            attempt_id="att-1",
+        ),
+        semantic_review_state=SimpleNamespace(base_sha="1" * 40, head_sha="2" * 40),
+        forge=SimpleNamespace(get_authenticated_user=lambda: "bot"),
+    )
+    with (
+        patch(
+            "orchestune.integrator.attempt.acquire_semantic_claim",
+            return_value=SimpleNamespace(
+                status=ClaimStatus.ACQUIRED, claim=object(), detail=""
+            ),
+        ),
+        patch(
+            "orchestune.integrator.attempt.validate_finalization_context",
+            return_value=None,
+        ),
+        patch("orchestune.integrator.attempt._publish_parent_refs") as push_mock,
+    ):
+        res = publish_parent_under_claim(ctx)
+    assert res.pushed is False
+    assert res.detail == "order_plan_revalidation_failed:missing_plan_or_loader"
+    push_mock.assert_not_called()

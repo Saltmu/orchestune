@@ -820,8 +820,14 @@ def collect_and_reclassify_revalidation(
         return _hold_revalidation_task(
             task, status="stale_rejected", reasons=mismatches
         )
+    merged_by_key: dict[tuple[str, str], VerificationEvidenceItem] = {
+        (item.requirement_id, item.kind.value): item
+        for item in base_evaluation.verifications
+    }
+    for item in collected_items:
+        merged_by_key[(item.requirement_id, item.kind.value)] = item
     decision = classify_cross_epic_staleness(
-        replace(base_evaluation, verifications=collected_items)
+        replace(base_evaluation, verifications=tuple(merged_by_key.values()))
     )
     action = route_stale_classification(decision)
     updated_req = (

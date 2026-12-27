@@ -538,14 +538,26 @@ def publish_parent_under_claim(
     )
     if read_error is not None:
         return ParentPublishResult(True, False, read_error)
-    if order_plan is not None or load_current_generation is not None:
-        if order_plan is None or load_current_generation is None:
+    resolved_plan = (
+        order_plan if order_plan is not None else getattr(ctx, "order_plan", None)
+    )
+    resolved_loader = (
+        load_current_generation
+        if load_current_generation is not None
+        else getattr(ctx, "load_current_generation", None)
+    )
+    order_required = bool(
+        getattr(ctx.config, "cross_epic_order_gate", False)
+        or getattr(ctx.config, "require_order_revalidation", False)
+    )
+    if order_required or resolved_plan is not None or resolved_loader is not None:
+        if resolved_plan is None or resolved_loader is None:
             return ParentPublishResult(
                 True,
                 False,
                 "order_plan_revalidation_failed:missing_plan_or_loader",
             )
-        revalidation = revalidate_order_plan(order_plan, load_current_generation)
+        revalidation = revalidate_order_plan(resolved_plan, resolved_loader)
         if not revalidation.valid:
             return ParentPublishResult(
                 True,
