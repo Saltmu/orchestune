@@ -110,3 +110,59 @@
 3. **CAP-04 必須指定（C6b）**: 実装済みの `merge_pull_request(..., match_head_commit=...)` を最終 PR マージ経路から必須呼び出しし、PR HEAD 変更時の拒否を契約試験で実証する。
 4. **CAP-05 独立実証**: 同一 `base`・`HEAD` 上で外部証跡世代のみを更新した際に旧許可でのマージが拒否されることを使い捨てリポジトリ等で実証し、C6a を `SUPPORTED` へ再判定する。
 5. **将来の選択肢（任意）**: 組織アカウントへ移管する場合は、第一候補（GitHub マージキュー + `merge_group` トリガー）を再評価できる。
+
+---
+
+## 7. C6a-3 再実証手順・結果記録（Issue #2654）
+
+- **判定報告の完成**: 完了（`docs/plans/c6a-merge-queue-feasibility-2620.md`、`tests/test_c6a_capability_verdict.py`、`tests/e2e/test_c6a_merge_queue.py`）
+- **C6b 着手許可**: **未許可**（総合判定が `CONDITIONAL` のため、`#2621` と通常並行運用は引き続き保留）
+- **実測日（読取専用確認）**: `2026-12-27T09:21:00Z`
+- **基準リビジョン**: `parent/issue-2542@515acfb2`
+- **設定変更・本番反映**: 未実施（承認済みの隔離環境が未指定のため、破壊的・変更系の実操作は保留。既存のアーカイブ済み `Saltmu/orchestune-c6a-probe` は無断再開しない）
+
+### 7.1 読取専用スナップショット（対象環境 `Saltmu/orchestune`）
+
+- `GET /repos/Saltmu/orchestune/rules/branches/main`: ruleset `18755948` のみ（`deletion`, `non_fast_forward`, `pull_request`）。`required_status_checks`・`merge_queue` なし。
+- `GET /repos/Saltmu/orchestune/rulesets/18755948`: `enforcement: "active"`, `bypass_actors: []`, `current_user_can_bypass: "never"`。
+- `GET /repos/Saltmu/orchestune/branches/main/protection`: HTTP `404`（`Branch not protected`）。
+- 隔離環境: 承認済みリポジトリ未指定（`ORCHESTUNE_C6A_PROBE_REPO` 未設定）。`Saltmu/orchestune-c6a-probe`（ruleset `30191841`）はアーカイブ済みの参照実績として分離管理し、対象環境の判定へ混在させない。
+
+### 7.2 対象環境 CAP-01〜CAP-12 再判定結果表
+
+| CAP | 環境・設定識別子 | 実行日時 | 権限区分 | base/head/候補 | 証跡世代 | 期待値 | 実測 | 確認先 | 判定 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| CAP-01 | target: Saltmu/orchestune#ruleset-18755948 | 2026-12-27T09:21:00Z | repo-owner (read-only) | `main` / n/a | n/a | 必須ルール構成が有効 | `merge_queue` なし、`required_status_checks` 未設定 | `gh api rules/branches/main` | `CONDITIONAL` |
+| CAP-02 | target: Saltmu/orchestune#ruleset-18755948 | 2026-12-27T09:21:00Z | repo-owner (read-only) | `main` / n/a | n/a | `(main_tip_sha, pr_head_sha)` 候補固定 | 必須チェック・専用ゲート未登録 | `gh api rulesets/18755948` | `CONDITIONAL` |
+| CAP-03 | target: Saltmu/orchestune#ruleset-18755948 | 2026-12-27T09:21:00Z | repo-owner (read-only) | `main` / n/a | n/a | `strict: true` で旧 base を拒否 | ruleset に `strict` 未設定（隔離プローブ実績のみ） | `gh api rulesets/18755948` | `CONDITIONAL` |
+| CAP-04 | target: Saltmu/orchestune#ruleset-18755948 | 2026-12-27T09:21:00Z | repo-owner (read-only) | `main` / n/a | n/a | `--match-head-commit` 不一致を拒否 | CLI 基盤は実装済み。対象環境での実反映拒否実証は未実施 | `orchestune/forge/prs.py` | `CONDITIONAL` |
+| CAP-05 | target: Saltmu/orchestune#ruleset-18755948 | 2026-12-27T09:21:00Z | repo-owner (read-only) | `main` / fixed | G1→G2 | 同一 base・HEAD のまま G2 更新で旧 G1 許可をサーバー側拒否 | 外部証跡世代に結合された必須 check 未導入・実環境未実証 | `tests/e2e/test_c6a_merge_queue.py`（契約試験のみ） | `CONDITIONAL` |
+| CAP-06 | target: Saltmu/orchestune#ruleset-18755948 | 2026-12-27T09:21:00Z | repo-owner (read-only) | `main` / n/a | n/a | 必須 CI・証跡チェック未完を拒否 | `required_status_checks` 未登録 | `gh api rulesets/18755948` | `CONDITIONAL` |
+| CAP-07 | target: Saltmu/orchestune#ruleset-18755948 | 2026-12-27T09:21:00Z | repo-owner (read-only) | `main` / n/a | n/a | 同時要求の直列化・後続旧 base 拒否 | GitHub 側の直列マージ前提。`strict` 未設定のため再検証必須 | `gh api rulesets/18755948` | `CONDITIONAL` |
+| CAP-08 | target: Saltmu/orchestune#ruleset-18755948 | 2026-12-27T09:21:00Z | repo-owner (read-only) | `main` / n/a | n/a | PR 必須・non-ff・deletion 禁止を維持 | ruleset `18755948` で 3 ルールとも `active` を実測確認 | `gh api rulesets/18755948` | `SUPPORTED` |
+| CAP-09 | target: Saltmu/orchestune#ruleset-18755948 | 2026-12-27T09:21:00Z | repo-owner (read-only) | `main` / n/a | n/a | 旧経路・迂回権限での反映を拒否 | `bypass_actors: []` / `never` は確認済み。必須証跡 check 未導入のため旧経路迂回は未遮断 | `gh api rulesets/18755948` | `CONDITIONAL` |
+| CAP-10 | target: Saltmu/orchestune#ruleset-18755948 | 2026-12-27T09:21:00Z | repo-owner (read-only) | `main` / n/a | n/a | 応答喪失時に PR・main 履歴照合を先に行い再送しない | 照合用 API は存在。C6b 永続化・実環境試験は未実施 | `orchestune/forge/prs_rest.py` | `CONDITIONAL` |
+| CAP-11 | target: Saltmu/orchestune#ruleset-18755948 | 2026-12-27T09:21:00Z | repo-owner (read-only) | `main` / n/a | n/a | 保護喪失・取得失敗時に fail-closed 停止 | `inspect_merge_protection_capabilities()` 基盤あり（#2653 完了）。C6b 接続未完了 | `orchestune/forge/pr_merge_state.py` | `CONDITIONAL` |
+| CAP-12 | target: Saltmu/orchestune#ruleset-18755948 | 2026-12-27T09:21:00Z | repo-owner (read-only) | `main` / n/a | n/a | 承認済み隔離環境で再実証可能 | 承認済み隔離環境が未指定（既存 probe はアーカイブ済みで再開せず） | 環境確認ログ（2026-12-27） | `CONDITIONAL` |
+
+### 7.3 隔離環境の参照記録（対象環境の判定には混在させない）
+
+| 環境識別子 | 状態 | 確認済み内容 | 制約 |
+| --- | --- | --- | --- |
+| `isolated: Saltmu/orchestune-c6a-probe#30191841` | アーカイブ済み（無断再開しない） | 2026-12-22 時点で `strict_required_status_checks_policy: true` により古い `base` のマージ拒否を確認 | 対象環境 `Saltmu/orchestune` の `SUPPORTED` 根拠へ流用禁止。CAP-05 実証は未実施 |
+
+### 7.4 再実証手順（承認済み隔離環境および対象環境適用時）
+
+1. 人間承認済みの隔離リポジトリを作成し、pytest の隔離フィクスチャ（`github_access_isolation`）を弱めずに、別途承認されたシェル実行（`gh api`）から実プローブを実行する（既存アーカイブ環境は再開しない）。
+2. `required_status_checks`（`strict_required_status_checks_policy: true`、`ci (ubuntu-latest)`、`ci (windows-latest)`、および `orchestune/evidence-gate`）と `bypass_actors: []` を設定し、`inspect_merge_protection_capabilities("main")` が `source == "ruleset"` かつ `is_unbypassable is True` であることを確認する。
+3. **正常系 & CAP-05**: 独立した候補 PR で許可 `G1` を取得後、`base`・`HEAD` を固定したまま外部証跡を `G2` へ更新し、非同期チェック更新前を含め旧許可 `G1` でのサーバー側反映が拒否され `main` が不変であることを確認する。`G2` 再検証後の正常反映も確認する。
+4. **CAP-03/04/06/07/09/10/11**: `base` 更新、`HEAD` 更新（`--match-head-commit`）、必須チェック pending/未実行、旧経路マージ、保護喪失、同時要求、応答喪失（再送前に PR 状態・`main` 履歴を照合）をそれぞれ実行し、本表の `target` 行を更新する。
+5. `uv --cache-dir .orchestune/uv-cache run pytest -q tests/test_c6a_capability_verdict.py tests/test_c6a_merge_capabilities.py` が全件成功し、全 CAP-01〜12 が対象環境で `SUPPORTED` になった場合のみ C6a を `SUPPORTED` へ昇格させる。単体試験・契約試験の成功で実環境実証を代替しない。
+
+### 7.5 `#2621`（C6b）への引継ぎ事項（未許可のまま保持）
+
+- **採用候補方式**: Ruleset `required_status_checks` + `strict_required_status_checks_policy: true` + `bypass_actors: []` + `--match-head-commit` + 証跡世代結合必須チェック（`orchestune/evidence-gate`）。
+- **候補同一性**: `(main_tip_sha, pr_head_sha, evidence_generation, evidence_digest)` の 4 点組。
+- **失効方法**: `main` 前進（Ruleset `strict`）、`pr_head_sha` 移動（`--match-head-commit`）、外部証跡世代変更（`evidence-gate` 同期照合）。
+- **結果照会方法**: `get_pull_request`（`merged_at`, `merge_commit_oid`）と `compare/{oid}...main` による読取専用照合を先に行い、結果不明時は再送しない。
+- **未完了の前提**: 対象環境での ruleset 設定変更承認、CAP-05 サーバー側拒否の実証、`inspect_merge_protection_capabilities("main")` の C6b ゲート接続。これらが完了するまで `#2621` は着手保留とする。
