@@ -32,10 +32,12 @@ from orchestune.integrator.attempt_state import (
     check_validation_generation_compat,
     classify_binding_error,
     format_remote_ci_state_marker,
+    restore_latest_partial_recovery_state,
     restore_latest_remote_ci_state,
     select_attempt_children,
     trusted_state_authors,
 )
+from orchestune.integrator.coordinator import revalidate_order_plan
 from orchestune.integrator.finalization import get_cycle_comment_cache
 from orchestune.integrator.pr import list_open_attempt_prs
 from orchestune.integrator.proofs import TaskIntegrationProof
@@ -150,10 +152,12 @@ def restore_attempt_for_recovery(
     comments = forge.list_comments(pr.number)
     trusted = trusted_state_authors(forge, trust)
     remote_ci_state: RemoteCiAttemptStateV1 | None = None
+    partial_recovery_state = None
     recovered_state: SemanticReviewStateV1 | None = None
     mismatch_kind: str | None = None
     try:
         bodies = _state_bodies(comments, trust, trusted)
+        partial_recovery_state = restore_latest_partial_recovery_state(bodies)
         state = restore_latest_semantic_review_state(bodies)
         error = "trusted semantic review state is missing" if state is None else None
         if state is not None:
@@ -186,6 +190,7 @@ def restore_attempt_for_recovery(
         override=override,
         state_error=error,
         remote_ci_state=remote_ci_state if error is None else None,
+        partial_recovery_state=partial_recovery_state,
     )
     return attempt, recovered_state, mismatch_kind
 
@@ -499,7 +504,12 @@ def validate_finalization_context(ctx: Any) -> str | None:
     return _reject_skipped_review(ctx, state) or validate_read_finalization(ctx)
 
 
-def publish_parent_under_claim(ctx: Any) -> ParentPublishResult:
+def publish_parent_under_claim(
+    ctx: Any,
+    *,
+    order_plan: Any = None,
+    load_current_generation: Callable[[], Any] | None = None,
+) -> ParentPublishResult:
     """Atomically advance the parent ref and the semantic claim."""
     state, identity = ctx.semantic_review_state, ctx.attempt_identity
     if state is None or identity is None:
@@ -528,6 +538,20 @@ def publish_parent_under_claim(ctx: Any) -> ParentPublishResult:
     )
     if read_error is not None:
         return ParentPublishResult(True, False, read_error)
+    if order_plan is not None or load_current_generation is not None:
+        if order_plan is None or load_current_generation is None:
+            return ParentPublishResult(
+                True,
+                False,
+                "order_plan_revalidation_failed:missing_plan_or_loader",
+            )
+        revalidation = revalidate_order_plan(order_plan, load_current_generation)
+        if not revalidation.valid:
+            return ParentPublishResult(
+                True,
+                False,
+                f"order_plan_revalidation_failed:{revalidation.reason or 'unknown'}",
+            )
     return _publish_parent_refs(ctx, acquired.claim)
 
 

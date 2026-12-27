@@ -12,7 +12,8 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, TypeVar
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
     from orchestune.read_dependencies.git import WriteCollectionResult
@@ -43,6 +44,14 @@ from orchestune.integrator.attempt import (
 )
 from orchestune.integrator.attempt_cleanup import (
     cleanup_orphaned_open_attempts,
+)
+from orchestune.integrator.attempt_state import (
+    PartialRecoveryAction,
+    PartialRecoveryTaskState,
+    RecoveryCheckpoint,
+    RepairAttemptRecord,
+    RevalidationRequestRecord,
+    route_stale_classification,
 )
 from orchestune.integrator.automerge_step import (
     AutoMergeChildIntegrationStep,
@@ -103,6 +112,15 @@ from orchestune.integrator.types import (
 )
 from orchestune.integrator.worktree import IntegrationWorktree
 from orchestune.read_dependencies.git import WriteDiffKind, collect_write_set
+from orchestune.read_dependencies.validation import (
+    CandidateEvaluationState,
+    RevalidationRequestSpec,
+    StaleClassificationDecision,
+    VerificationEvidenceItem,
+    build_revalidation_request,
+    classify_cross_epic_staleness,
+    verify_collected_verification_result,
+)
 from orchestune.remote_ci_checks import normalize_required_checks
 from orchestune.task_branch_resolution import TaskBranchResolver
 from orchestune.worktree_ops.temp_branches import (
@@ -725,15 +743,352 @@ def _decide_child_review_gate(ctx: IntegrationContext) -> ChildReviewGateDecisio
     )
 
 
+def build_or_reuse_revalidation_record(
+    spec: RevalidationRequestSpec,
+    *,
+    executor_ref: str,
+    reservation_id: str | None = None,
+    existing: RevalidationRequestRecord | None = None,
+) -> tuple[RevalidationRequestRecord, bool]:
+    """Fix an idempotent request record and reuse it instead of relaunching."""
+    req = build_revalidation_request(spec)
+    if existing is not None and existing.idempotency_key == req.identity_binding:
+        return existing, True
+    record = RevalidationRequestRecord(
+        request_id=req.request_id,
+        idempotency_key=req.identity_binding,
+        target_subtask_id=spec.subtask_id,
+        origin_artifact_id=f"{spec.issue_number}:{spec.attempt_id}",
+        target_generation=spec.evidence_generation,
+        required_kinds=tuple(k.value for k in req.required_kinds),
+        executor_ref=executor_ref,
+        status="persisted",
+        resume_point=RecoveryCheckpoint.REQUEST_PERSISTED.value,
+        reservation_id=reservation_id,
+    )
+    return record, False
+
+
+def _hold_revalidation_task(
+    task: PartialRecoveryTaskState,
+    *,
+    status: str,
+    reasons: tuple[str, ...],
+) -> tuple[PartialRecoveryTaskState, bool, tuple[str, ...]]:
+    reason = ";".join(reasons) if reasons else status
+    req = (
+        replace(
+            task.revalidation_request,
+            status=status,
+            resume_point=RecoveryCheckpoint.HELD.value,
+            hold_reason=reason,
+        )
+        if task.revalidation_request is not None
+        else None
+    )
+    held = replace(
+        task,
+        resume_point=RecoveryCheckpoint.HELD,
+        revalidation_request=req,
+        hold_reason=reason,
+    )
+    return held, False, reasons
+
+
+def collect_and_reclassify_revalidation(
+    task: PartialRecoveryTaskState,
+    *,
+    spec: RevalidationRequestSpec,
+    collected_items: tuple[VerificationEvidenceItem, ...],
+    expected_validation_generation: int,
+    expected_evidence_digest: str,
+    base_evaluation: CandidateEvaluationState,
+) -> tuple[PartialRecoveryTaskState, bool, tuple[str, ...]]:
+    """Verify collected results against generation binding before reclassifying."""
+    if not collected_items:
+        return _hold_revalidation_task(
+            task, status="unknown", reasons=("collected_results_empty",)
+        )
+    req = build_revalidation_request(spec)
+    ok, mismatches = verify_collected_verification_result(
+        req,
+        collected_items,
+        expected_validation_generation=expected_validation_generation,
+        expected_evidence_digest=expected_evidence_digest,
+    )
+    if not ok:
+        return _hold_revalidation_task(
+            task, status="stale_rejected", reasons=mismatches
+        )
+    decision = classify_cross_epic_staleness(
+        replace(base_evaluation, verifications=collected_items)
+    )
+    action = route_stale_classification(decision)
+    updated_req = (
+        replace(
+            task.revalidation_request,
+            status="collected",
+            resume_point=RecoveryCheckpoint.RESULT_COLLECTED.value,
+            hold_reason=None,
+        )
+        if task.revalidation_request is not None
+        else None
+    )
+    checkpoint = (
+        RecoveryCheckpoint.HELD
+        if action is PartialRecoveryAction.HOLD_FOR_RECOVERY_OR_REVIEW
+        else RecoveryCheckpoint.RESULT_COLLECTED
+    )
+    next_gen = (
+        decision.next_validation_generation
+        if decision.advance_validation_generation
+        else task.attached_validation_generation
+    )
+    return (
+        replace(
+            task,
+            classification=decision.primary.value,
+            action=action,
+            reasons=decision.reasons,
+            resume_point=checkpoint,
+            revalidation_request=updated_req,
+            attached_validation_generation=next_gen,
+            hold_reason=decision.hold_reason,
+        ),
+        True,
+        (),
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PartialRecoveryTaskSpec:
+    """Inputs for classifying and planning recovery for a single task."""
+
+    subtask_id: str
+    issue_number: int
+    origin_artifact_id: str
+    origin_head_sha: str
+    claim_history: tuple[str, ...]
+    implementation_attempts: int
+    evaluation: CandidateEvaluationState
+    revalidation_spec: RevalidationRequestSpec | None = None
+    executor_ref: str = "revalidation-worker"
+    approval_ref: str | None = None
+    footprint_approved: bool = False
+    reservation_id: str | None = None
+    ownership_generation: int | None = None
+    lineage_id: str | None = None
+    base_sha: str = ""
+    attempt_number: int = 1
+    validation_conditions: tuple[str, ...] = ()
+
+
+def _build_repair_record(
+    spec: PartialRecoveryTaskSpec,
+    decision: StaleClassificationDecision,
+    *,
+    is_integration_fix: bool,
+) -> tuple[RepairAttemptRecord | None, str | None]:
+    if not spec.approval_ref or not spec.footprint_approved:
+        return None, "repair_approval_or_footprint_missing"
+    reval = spec.revalidation_spec
+    record = RepairAttemptRecord(
+        target_subtask_id=spec.subtask_id,
+        is_integration_fix=is_integration_fix,
+        origin_artifact_id=spec.origin_artifact_id,
+        target_generation=spec.evaluation.validation_generation,
+        reason=";".join(decision.reasons) or decision.primary.value,
+        origin_resources=reval.origin_resources if reval is not None else (),
+        propagation_paths=reval.propagation_paths if reval is not None else (),
+        base_sha=spec.base_sha or (reval.base_sha if reval is not None else ""),
+        start_head_sha=spec.origin_head_sha,
+        approval_ref=spec.approval_ref,
+        footprint_approved=spec.footprint_approved,
+        validation_conditions=(
+            spec.validation_conditions or decision.required_verifications
+        ),
+        reservation_id=spec.reservation_id,
+        ownership_generation=spec.ownership_generation,
+        lineage_id=spec.lineage_id or f"lineage:{spec.subtask_id}",
+        attempt_number=spec.attempt_number,
+        resume_point=RecoveryCheckpoint.FIX_PLANNED.value,
+    )
+    return record, None
+
+
+def _plan_action_artifacts(
+    spec: PartialRecoveryTaskSpec,
+    decision: StaleClassificationDecision,
+    action: PartialRecoveryAction,
+) -> tuple[
+    RevalidationRequestRecord | None,
+    RepairAttemptRecord | None,
+    RecoveryCheckpoint,
+    int | None,
+    str | None,
+]:
+    if action is PartialRecoveryAction.ATTACH_REVALIDATION:
+        return (
+            None,
+            None,
+            RecoveryCheckpoint.CLASSIFIED,
+            decision.next_validation_generation,
+            decision.hold_reason,
+        )
+    if action is PartialRecoveryAction.REVALIDATE:
+        if spec.revalidation_spec is None:
+            return (
+                None,
+                None,
+                RecoveryCheckpoint.HELD,
+                None,
+                "revalidation_spec_missing",
+            )
+        reval_record, _ = build_or_reuse_revalidation_record(
+            spec.revalidation_spec,
+            executor_ref=spec.executor_ref,
+            reservation_id=spec.reservation_id,
+        )
+        return reval_record, None, RecoveryCheckpoint.REQUEST_PERSISTED, None, None
+    if action in {
+        PartialRecoveryAction.REIMPLEMENT_TASK,
+        PartialRecoveryAction.FIX_INTEGRATION_CANDIDATE,
+    }:
+        repair_record, hold_reason = _build_repair_record(
+            spec,
+            decision,
+            is_integration_fix=(
+                action is PartialRecoveryAction.FIX_INTEGRATION_CANDIDATE
+            ),
+        )
+        checkpoint = (
+            RecoveryCheckpoint.FIX_PLANNED
+            if repair_record is not None
+            else RecoveryCheckpoint.HELD
+        )
+        return None, repair_record, checkpoint, None, hold_reason
+    if action is PartialRecoveryAction.HOLD_FOR_RECOVERY_OR_REVIEW:
+        reason = (
+            decision.hold_reason or ";".join(decision.reasons) or "evidence_incomplete"
+        )
+        return None, None, RecoveryCheckpoint.HELD, None, reason
+    return None, None, RecoveryCheckpoint.CLASSIFIED, None, decision.hold_reason
+
+
+def plan_partial_recovery_task(
+    spec: PartialRecoveryTaskSpec,
+) -> PartialRecoveryTaskState:
+    """Classify one task and build only the required revalidation or repair record."""
+    decision = classify_cross_epic_staleness(spec.evaluation)
+    action = route_stale_classification(decision)
+    reval_record, repair_record, checkpoint, attached_gen, hold_reason = (
+        _plan_action_artifacts(spec, decision, action)
+    )
+    return PartialRecoveryTaskState(
+        subtask_id=spec.subtask_id,
+        issue_number=spec.issue_number,
+        origin_artifact_id=spec.origin_artifact_id,
+        origin_head_sha=spec.origin_head_sha,
+        target_generation=spec.evaluation.validation_generation,
+        classification=decision.primary.value,
+        action=action,
+        reasons=decision.reasons,
+        claim_history=spec.claim_history,
+        implementation_attempts=spec.implementation_attempts,
+        resume_point=checkpoint,
+        revalidation_request=reval_record,
+        repair_attempt=repair_record,
+        attached_validation_generation=attached_gen,
+        hold_reason=hold_reason,
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class IntegrationFixFollowupResult:
+    """Result of re-collecting W and re-running C3/C4/C5a after an integration fix."""
+
+    write_result: Any
+    scope_expanded: bool
+    new_unapproved_paths: tuple[str, ...]
+    order_valid: bool
+    order_reason: str | None
+    staleness: StaleClassificationDecision | None
+    hold_reason: str | None
+
+
+def evaluate_integration_fix_followup(
+    *,
+    before_sha: str,
+    after_sha: str,
+    cwd: object,
+    approved_paths: tuple[str, ...],
+    reevaluate_order: Callable[[tuple[str, ...]], tuple[bool, str | None]],
+    reevaluate_staleness: Callable[[tuple[str, ...]], StaleClassificationDecision],
+) -> IntegrationFixFollowupResult:
+    """Collect integration-fix write set and halt if unapproved paths appear."""
+    write_result = collect_integration_fix_write_set(before_sha, after_sha, cwd=cwd)
+    if (
+        str(write_result.status) != "complete"
+        or write_result.failure_reason
+        or write_result.entries is None
+    ):
+        return IntegrationFixFollowupResult(
+            write_result=write_result,
+            scope_expanded=False,
+            new_unapproved_paths=(),
+            order_valid=False,
+            order_reason="write_set_incomplete",
+            staleness=None,
+            hold_reason="integration_fix_write_set_incomplete",
+        )
+    collected: set[str] = set()
+    for entry in write_result.entries:
+        if entry.new_path:
+            collected.add(entry.new_path)
+        if entry.old_path:
+            collected.add(entry.old_path)
+    paths = tuple(sorted(collected))
+    approved = set(approved_paths)
+    unapproved = tuple(p for p in paths if p not in approved)
+    if unapproved:
+        return IntegrationFixFollowupResult(
+            write_result=write_result,
+            scope_expanded=True,
+            new_unapproved_paths=unapproved,
+            order_valid=False,
+            order_reason="scope_expanded",
+            staleness=None,
+            hold_reason="integration_fix_scope_expanded",
+        )
+    order_valid, order_reason = reevaluate_order(paths)
+    staleness = reevaluate_staleness(paths)
+    hold_reason = None if order_valid else (order_reason or "order_revalidation_failed")
+    return IntegrationFixFollowupResult(
+        write_result=write_result,
+        scope_expanded=False,
+        new_unapproved_paths=(),
+        order_valid=order_valid,
+        order_reason=order_reason,
+        staleness=staleness,
+        hold_reason=hold_reason,
+    )
+
+
 __all__ = [
     "AutoMergeChildIntegrationStep",
     "EnsureIntegrationPrStep",
+    "IntegrationFixFollowupResult",
     "LabelIncludedStep",
     "MergeAndTestStep",
+    "PartialRecoveryTaskSpec",
     "PrepareTasksStep",
     "PushTempBranchStep",
     "RetryChildIssueCloseStep",
     "SemanticReviewStep",
     "SetupWorktreeStep",
+    "build_or_reuse_revalidation_record",
     "clear_parent_branch_stale_marker",
+    "collect_and_reclassify_revalidation",
+    "evaluate_integration_fix_followup",
+    "plan_partial_recovery_task",
 ]
