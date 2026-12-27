@@ -978,10 +978,25 @@ def _recheck_multi_epic(
                 ),
             )
         caps = fetched_caps
+    pinned_gen = rt.local_config_generation
+    if pinned_gen is None:
+        if rt.shared_state is not None:
+            pinned_gen = rt.shared_state.config_generation
+        elif shared is not None:
+            pinned_gen = shared.config_generation
     checked = (
         rt
-        if shared is rt.shared_state and caps is rt.capabilities
-        else replace(rt, shared_state=shared, capabilities=caps)
+        if (
+            shared is rt.shared_state
+            and caps is rt.capabilities
+            and pinned_gen == rt.local_config_generation
+        )
+        else replace(
+            rt,
+            shared_state=shared,
+            capabilities=caps,
+            local_config_generation=pinned_gen,
+        )
     )
     eff_cfg, guard_err = _check_multi_epic_guard(config, checked, output, started)
     if guard_err is not None or eff_cfg is None:

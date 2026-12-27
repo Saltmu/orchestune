@@ -714,3 +714,35 @@ def test_queue_preserves_refreshed_shared_state_across_parent_switches(
     assert code2 == int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
     assert seen == [(101, "required")]
     assert "unavailable" in err.getvalue().lower()
+
+
+def test_recheck_pins_observed_shared_generation_when_local_unset(
+    tmp_path: Path,
+) -> None:
+    shared_v1 = _parallel_shared_state(config_generation=1)
+    shared_v2 = _parallel_shared_state(config_generation=2)
+    cfg = replace(
+        _base_config(tmp_path, (101,), {101: "OPEN"}, dispatch_remote_lock="off"),
+        max_active_epics=2,
+        max_concurrent=2,
+        max_launches_per_window=10,
+        window_seconds=7200,
+        stale_read_gate="required",
+        semantic_review_mode="required",
+    )
+    err = io.StringIO()
+    code = run_explicit_epic_queue(
+        cfg,
+        loop_options=None,
+        run_cycle=lambda _c: CycleExecutionOutcome(0),
+        cwd=tmp_path,
+        runtime=QueueRuntime(
+            stderr=err,
+            shared_state=shared_v1,
+            capabilities=shared_v1.capabilities,
+            local_config_generation=None,
+            get_shared_state=lambda: shared_v2,
+        ),
+    )
+    assert code == int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+    assert "generation" in err.getvalue().lower()
