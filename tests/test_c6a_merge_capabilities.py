@@ -12,6 +12,7 @@ import pytest
 from orchestune.forge.pr_merge_state import (
     GitHubPullRequestMergeStateMixin,
     MergeProtectionCapabilities,
+    RulesetObservation,
 )
 from orchestune.forge.prs import GitHubPullRequestMixin
 
@@ -100,8 +101,17 @@ class TestInspectMergeProtectionCapabilities:
             bypass_actors_count=0,
             current_user_can_bypass="never",
             ruleset_ids=(18755948,),
+            ruleset_observations=(
+                RulesetObservation(
+                    ruleset_id=18755948,
+                    bypass_actors_count=0,
+                    current_user_can_bypass="never",
+                    error=None,
+                ),
+            ),
             errors=(),
         )
+        assert caps.is_unbypassable is True
 
     def test_flattens_multiple_paginated_rule_pages_and_inspects_all_rulesets(
         self,
@@ -325,3 +335,391 @@ class TestConditionalMergePullRequest:
         with pytest.raises(ValueError, match="head commit SHA"):
             forge.merge_pull_request(2620, match_head_commit=bad_sha)
         assert forge.calls == []
+
+
+class TestMergeProtectionUnknownAndMissing:
+    def test_missing_ruleset_id_on_second_rule_returns_unknown(self) -> None:
+        rules_payload = json.dumps(
+            [
+                [
+                    {"type": "pull_request", "ruleset_id": 10},
+                    {"type": "deletion"},
+                ]
+            ]
+        )
+
+        def _handler(args: list[str]) -> str:
+            if args[-1].endswith("/rules/branches/main"):
+                return rules_payload
+            raise AssertionError(f"Unexpected call: {args}")
+
+        forge = _StubMergeState(_handler)
+        caps = forge.inspect_merge_protection_capabilities("main")
+        assert caps.source == "unknown"
+        assert caps.errors
+        assert caps.bypass_actors_count is None
+        assert caps.current_user_can_bypass is None
+        assert caps.is_unbypassable is False
+        assert len(forge.calls) == 1
+        assert "ruleset_id" in caps.errors[0]
+
+    @pytest.mark.parametrize(
+        "bad_id",
+        [None, True, False, 0, -5, "10"],
+    )
+    def test_invalid_ruleset_id_values_return_unknown(self, bad_id: Any) -> None:
+        rules_payload = json.dumps([[{"type": "pull_request", "ruleset_id": bad_id}]])
+        forge = _StubMergeState(lambda args: rules_payload)
+        caps = forge.inspect_merge_protection_capabilities("main")
+        assert caps.source == "unknown"
+        assert caps.errors
+        assert caps.bypass_actors_count is None
+        assert "ruleset_id" in caps.errors[0]
+        assert len(forge.calls) == 1
+
+    @pytest.mark.parametrize("bad_type", [None, "", "   ", 123])
+    def test_missing_or_invalid_rule_type_returns_unknown(self, bad_type: Any) -> None:
+        rules_payload = json.dumps([[{"type": bad_type, "ruleset_id": 10}]])
+        forge = _StubMergeState(lambda args: rules_payload)
+        caps = forge.inspect_merge_protection_capabilities("main")
+        assert caps.source == "unknown"
+        assert caps.errors
+        assert "type" in caps.errors[0]
+        assert len(forge.calls) == 1
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            None,
+            "not-a-mapping",
+            {
+                "strict_required_status_checks_policy": "false",
+                "required_status_checks": [{"context": "ci"}],
+            },
+            {
+                "strict_required_status_checks_policy": "true",
+                "required_status_checks": [{"context": "ci"}],
+            },
+            {
+                "strict_required_status_checks_policy": 1,
+                "required_status_checks": [{"context": "ci"}],
+            },
+            {
+                "required_status_checks": [{"context": "ci"}],
+            },
+            {
+                "strict_required_status_checks_policy": True,
+            },
+            {
+                "strict_required_status_checks_policy": True,
+                "required_status_checks": "not-a-list",
+            },
+            {
+                "strict_required_status_checks_policy": True,
+                "required_status_checks": [{"context": ""}],
+            },
+            {
+                "strict_required_status_checks_policy": True,
+                "required_status_checks": [{"context": "ci", "integration_id": True}],
+            },
+            {
+                "strict_required_status_checks_policy": True,
+                "required_status_checks": [{"context": "ci", "integration_id": 0}],
+            },
+            {
+                "strict_required_status_checks_policy": True,
+                "required_status_checks": [
+                    {"context": "ci", "integration_id": "15368"}
+                ],
+            },
+        ],
+    )
+    def test_invalid_required_status_checks_parameters_return_unknown(
+        self, params: Any
+    ) -> None:
+        rules_payload = json.dumps(
+            [
+                [
+                    {
+                        "type": "required_status_checks",
+                        "ruleset_id": 10,
+                        "parameters": params,
+                    }
+                ]
+            ]
+        )
+        forge = _StubMergeState(lambda args: rules_payload)
+        caps = forge.inspect_merge_protection_capabilities("main")
+        assert caps.source == "unknown"
+        assert caps.errors
+        assert len(forge.calls) == 1
+
+    def test_duplicate_ruleset_id_preserves_rules_and_deduplicates_metadata_fetch(
+        self,
+    ) -> None:
+        rules_payload = json.dumps(
+            [
+                [
+                    {"type": "deletion", "ruleset_id": 10},
+                    {"type": "pull_request", "ruleset_id": 10},
+                    {
+                        "type": "required_status_checks",
+                        "ruleset_id": 10,
+                        "parameters": {
+                            "strict_required_status_checks_policy": True,
+                            "required_status_checks": [
+                                {
+                                    "context": "ci (ubuntu-latest)",
+                                    "integration_id": 15368,
+                                }
+                            ],
+                        },
+                    },
+                ]
+            ]
+        )
+        metadata_payload = json.dumps(
+            {
+                "id": 10,
+                "bypass_actors": [],
+                "current_user_can_bypass": "never",
+            }
+        )
+
+        def _handler(args: list[str]) -> str:
+            if args[-1].endswith("/rules/branches/main"):
+                return rules_payload
+            if args[-1].endswith("/rulesets/10"):
+                return metadata_payload
+            raise AssertionError(f"Unexpected call: {args}")
+
+        forge = _StubMergeState(_handler)
+        caps = forge.inspect_merge_protection_capabilities("main")
+        assert caps.source == "ruleset"
+        assert caps.deletion_blocked is True
+        assert caps.requires_pull_request is True
+        assert caps.required_status_checks == ("ci (ubuntu-latest)",)
+        assert caps.strict_required_status_checks is True
+        assert caps.ruleset_ids == (10,)
+        assert len([c for c in forge.calls if c[-1].endswith("/rulesets/10")]) == 1
+        assert caps.is_unbypassable is True
+
+    def test_page_two_failure_returns_unknown_without_classic_fallback(self) -> None:
+        rules_payload = json.dumps(
+            [
+                [{"type": "pull_request", "ruleset_id": 10}],
+                {"message": "Bad Gateway"},
+            ]
+        )
+        forge = _StubMergeState(lambda args: rules_payload)
+        caps = forge.inspect_merge_protection_capabilities("main")
+        assert caps.source == "unknown"
+        assert caps.errors
+        assert all("/protection" not in c[-1] for c in forge.calls)
+
+    @pytest.mark.parametrize(
+        (
+            "meta_10",
+            "meta_20",
+            "expected_count",
+            "expected_bypass",
+            "expected_unbypassable",
+            "expect_error",
+        ),
+        [
+            (
+                {"id": 10, "bypass_actors": [], "current_user_can_bypass": "never"},
+                {"id": 20, "bypass_actors": [], "current_user_can_bypass": "never"},
+                0,
+                "never",
+                True,
+                False,
+            ),
+            (
+                {"id": 10, "bypass_actors": [], "current_user_can_bypass": "never"},
+                {
+                    "id": 20,
+                    "bypass_actors": [{"actor_id": 1}],
+                    "current_user_can_bypass": "always",
+                },
+                1,
+                "always",
+                False,
+                False,
+            ),
+            (
+                {"id": 10, "bypass_actors": [], "current_user_can_bypass": "never"},
+                {"id": 20, "current_user_can_bypass": "never"},
+                None,
+                "never",
+                False,
+                True,
+            ),
+            (
+                {"id": 10, "bypass_actors": [], "current_user_can_bypass": "never"},
+                {
+                    "id": 20,
+                    "bypass_actors": "invalid",
+                    "current_user_can_bypass": "never",
+                },
+                None,
+                "never",
+                False,
+                True,
+            ),
+            (
+                {"id": 10, "bypass_actors": [], "current_user_can_bypass": "never"},
+                {"id": 20, "bypass_actors": [], "current_user_can_bypass": "maybe"},
+                0,
+                None,
+                False,
+                True,
+            ),
+            (
+                {"id": 10, "bypass_actors": [], "current_user_can_bypass": "never"},
+                {"id": 20, "bypass_actors": []},
+                0,
+                None,
+                False,
+                True,
+            ),
+        ],
+    )
+    def test_ruleset_metadata_observations_distinguish_empty_and_missing(
+        self,
+        meta_10: dict[str, Any],
+        meta_20: dict[str, Any],
+        expected_count: int | None,
+        expected_bypass: str | None,
+        expected_unbypassable: bool,
+        expect_error: bool,
+    ) -> None:
+        rules_payload = json.dumps(
+            [
+                [
+                    {"type": "pull_request", "ruleset_id": 10},
+                    {"type": "pull_request", "ruleset_id": 20},
+                ]
+            ]
+        )
+
+        def _handler(args: list[str]) -> str:
+            if args[-1].endswith("/rules/branches/main"):
+                return rules_payload
+            if args[-1].endswith("/rulesets/10"):
+                return json.dumps(meta_10)
+            if args[-1].endswith("/rulesets/20"):
+                return json.dumps(meta_20)
+            raise AssertionError(f"Unexpected call: {args}")
+
+        forge = _StubMergeState(_handler)
+        caps = forge.inspect_merge_protection_capabilities("main")
+        assert caps.source == "ruleset"
+        assert caps.bypass_actors_count == expected_count
+        assert caps.current_user_can_bypass == expected_bypass
+        assert caps.is_unbypassable is expected_unbypassable
+        assert bool(caps.errors) is expect_error
+        assert len(caps.ruleset_observations) == 2
+        assert caps.ruleset_observations[0].ruleset_id == 10
+        assert caps.ruleset_observations[1].ruleset_id == 20
+        assert caps.ruleset_observations[0].current_user_can_bypass == "never"
+
+    def test_metadata_error_reason_omits_raw_payload(self) -> None:
+        rules_payload = json.dumps([[{"type": "pull_request", "ruleset_id": 42}]])
+        marker = "unexpected-raw-body-marker-42"
+
+        def _handler(args: list[str]) -> str:
+            if args[-1].endswith("/rules/branches/main"):
+                return rules_payload
+            return json.dumps({"unexpected": marker})
+
+        forge = _StubMergeState(_handler)
+        caps = forge.inspect_merge_protection_capabilities("main")
+        assert caps.bypass_actors_count is None
+        assert caps.current_user_can_bypass is None
+        assert caps.is_unbypassable is False
+        assert caps.errors
+        joined = " ".join(caps.errors)
+        assert "42" in joined
+        assert "ruleset_metadata" in joined
+        assert marker not in joined
+
+    @pytest.mark.parametrize("strict_val", ["false", "true", 1, 0, None])
+    def test_classic_protection_rejects_non_bool_strict(self, strict_val: Any) -> None:
+        classic = json.dumps(
+            {
+                "required_status_checks": {
+                    "strict": strict_val,
+                    "contexts": ["ci (ubuntu-latest)"],
+                },
+            }
+        )
+
+        def _handler(args: list[str]) -> str:
+            if args[-1].endswith("/rules/branches/main"):
+                return "[[]]"
+            if args[-1].endswith("/branches/main/protection"):
+                return classic
+            raise AssertionError(f"Unexpected call: {args}")
+
+        forge = _StubMergeState(_handler)
+        caps = forge.inspect_merge_protection_capabilities("main")
+        assert caps.source == "unknown"
+        assert caps.errors
+        assert "strict" in caps.errors[0]
+
+    @pytest.mark.parametrize(
+        "stderr",
+        [
+            "gh: command not found",
+            "HTTP 403: Resource not found by integration",
+            "HTTP 401: Not Found",
+            "HTTP 500: error 4040 upstream",
+        ],
+    )
+    def test_ambiguous_not_found_does_not_report_none(self, stderr: str) -> None:
+        def _handler(args: list[str]) -> str:
+            if args[-1].endswith("/rules/branches/main"):
+                return "[[]]"
+            raise subprocess.CalledProcessError(1, args, stderr=stderr)
+
+        forge = _StubMergeState(_handler)
+        caps = forge.inspect_merge_protection_capabilities("main")
+        assert caps.source == "unknown"
+        assert caps.errors
+
+    def test_classic_protection_strict_false_is_preserved(self) -> None:
+        classic = json.dumps(
+            {
+                "required_status_checks": {
+                    "strict": False,
+                    "contexts": ["ci (ubuntu-latest)"],
+                },
+                "allow_force_pushes": {"enabled": False},
+                "allow_deletions": {"enabled": False},
+            }
+        )
+
+        def _handler(args: list[str]) -> str:
+            if args[-1].endswith("/rules/branches/main"):
+                return "[[]]"
+            if args[-1].endswith("/branches/main/protection"):
+                return classic
+            raise AssertionError(f"Unexpected call: {args}")
+
+        forge = _StubMergeState(_handler)
+        caps = forge.inspect_merge_protection_capabilities("main")
+        assert caps.source == "classic_protection"
+        assert caps.strict_required_status_checks is False
+        assert caps.required_status_checks == ("ci (ubuntu-latest)",)
+        assert caps.errors == ()
+
+    def test_invalid_json_on_rules_endpoint_does_not_fall_back_to_classic(
+        self,
+    ) -> None:
+        forge = _StubMergeState(lambda args: "{not json")
+        caps = forge.inspect_merge_protection_capabilities("main")
+        assert caps.source == "unknown"
+        assert caps.errors
+        assert len(forge.calls) == 1
+        assert all("/protection" not in c[-1] for c in forge.calls)
