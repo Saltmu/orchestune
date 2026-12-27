@@ -406,80 +406,47 @@ class OrderPlanRevalidationResult:
     reason: str | None = None
 
 
+def _invalid_revalidation(
+    plan: CrossEpicOrderPlan, reason: str
+) -> OrderPlanRevalidationResult:
+    return OrderPlanRevalidationResult(
+        plan=invalidate_order_plan(plan, reason=reason),
+        verified_generation=None,
+        valid=False,
+        reason=reason,
+    )
+
+
 def revalidate_order_plan(
     plan: CrossEpicOrderPlan,
     load_current: Callable[[], OrderSelectionGeneration],
 ) -> OrderPlanRevalidationResult:
     """Re-read the latest generation via ``load_current`` and invalidate on any drift."""
     if plan.plan_invalidated:
-        reason = plan.invalidation_reason or "plan_already_invalidated"
-        return OrderPlanRevalidationResult(
-            plan=invalidate_order_plan(plan, reason=reason),
-            verified_generation=None,
-            valid=False,
-            reason=reason,
+        return _invalid_revalidation(
+            plan, plan.invalidation_reason or "plan_already_invalidated"
         )
     if plan.digest_version != ORDER_PLAN_DIGEST_VERSION:
-        reason = "order_plan_digest_version_mismatch"
-        return OrderPlanRevalidationResult(
-            plan=invalidate_order_plan(plan, reason=reason),
-            verified_generation=None,
-            valid=False,
-            reason=reason,
-        )
+        return _invalid_revalidation(plan, "order_plan_digest_version_mismatch")
     if not order_plan_digest_matches(plan):
-        reason = "order_plan_digest_mismatch"
-        return OrderPlanRevalidationResult(
-            plan=invalidate_order_plan(plan, reason=reason),
-            verified_generation=None,
-            valid=False,
-            reason=reason,
-        )
+        return _invalid_revalidation(plan, "order_plan_digest_mismatch")
     expected_missing = plan.selection_generation.missing_required_reason(
         prefix="selection"
     )
     if expected_missing is not None:
-        return OrderPlanRevalidationResult(
-            plan=invalidate_order_plan(plan, reason=expected_missing),
-            verified_generation=None,
-            valid=False,
-            reason=expected_missing,
-        )
+        return _invalid_revalidation(plan, expected_missing)
     try:
         current = load_current()
     except Exception:  # noqa: BLE001 - fail-closed: treat unreadable generation as invalid
-        reason = "current_generation_unavailable"
-        return OrderPlanRevalidationResult(
-            plan=invalidate_order_plan(plan, reason=reason),
-            verified_generation=None,
-            valid=False,
-            reason=reason,
-        )
+        return _invalid_revalidation(plan, "current_generation_unavailable")
     if not isinstance(current, OrderSelectionGeneration):
-        reason = "current_generation_unavailable"
-        return OrderPlanRevalidationResult(
-            plan=invalidate_order_plan(plan, reason=reason),
-            verified_generation=None,
-            valid=False,
-            reason=reason,
-        )
+        return _invalid_revalidation(plan, "current_generation_unavailable")
     missing = current.missing_required_reason(prefix="current")
     if missing is not None:
-        return OrderPlanRevalidationResult(
-            plan=invalidate_order_plan(plan, reason=missing),
-            verified_generation=None,
-            valid=False,
-            reason=missing,
-        )
+        return _invalid_revalidation(plan, missing)
     stale, compare_reason = plan.selection_generation.compare(current)
     if stale:
-        effective_reason = compare_reason or "generation_changed"
-        return OrderPlanRevalidationResult(
-            plan=invalidate_order_plan(plan, reason=effective_reason),
-            verified_generation=None,
-            valid=False,
-            reason=effective_reason,
-        )
+        return _invalid_revalidation(plan, compare_reason or "generation_changed")
     return OrderPlanRevalidationResult(
         plan=plan,
         verified_generation=current.normalized(),

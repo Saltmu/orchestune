@@ -9,6 +9,15 @@ from dataclasses import dataclass, replace
 from enum import Enum, StrEnum
 
 from orchestune.infra.git_cli import ConditionalBranchDeletionResult
+from orchestune.integrator.order_plan_types import (
+    ORDER_PLAN_DIGEST_VERSION,
+    ConflictGroupKind,
+    ConflictGroupPlan,
+    ConflictOrderAction,
+    CrossEpicOrderPlan,
+    EpicOrderDecision,
+    OrderSelectionGeneration,
+)
 from orchestune.integrator.ww_resolution import (
     group_ww_unresolved as _group_ww_unresolved,
 )
@@ -154,27 +163,6 @@ class StandaloneViability(StrEnum):
     UNKNOWN = "unknown"
 
 
-class ConflictOrderAction(StrEnum):
-    """Resolution action assigned to a parent EPIC by C4 ordering rules."""
-
-    PROCEED_FIRST = "proceed_first"
-    WAIT_FOR_PREDECESSOR = "wait_for_predecessor"
-    HOLD_HUMAN_REVIEW = "hold_human_review"
-    HOLD_UNKNOWN = "hold_unknown"
-    CONTINUE_INDEPENDENT = "continue_independent"
-    INVALIDATED_RE_EVALUATE = "invalidated_re_evaluate"
-
-
-class ConflictGroupKind(StrEnum):
-    """Structural classification of a connected parent conflict group."""
-
-    INDEPENDENT = "independent"
-    WW_CONFLICT = "w_w_conflict"
-    DIRECTED_DEPENDENCY = "directed_dependency"
-    MUTUAL_DEPENDENCY = "mutual_dependency"
-    UNKNOWN_SCOPE = "unknown_scope"
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
 class EpicCandidateFacts:
     """Verified preconditions and viability metadata for one parent EPIC."""
@@ -210,104 +198,6 @@ class EpicCandidateFacts:
         if not self.evidence_complete:
             return StandaloneViability.UNKNOWN
         return self.viability
-
-
-ORDER_PLAN_DIGEST_VERSION = 2
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class OrderSelectionGeneration:
-    """Pinned generation snapshot under which an order plan was computed."""
-
-    comparison_main_sha: str
-    publication_generation: int | None
-    expected_set_digest: str | None
-    graph_digest: str
-    parent_head_shas: tuple[tuple[int, str], ...]
-
-    def normalized(self) -> OrderSelectionGeneration:
-        """Return a copy with ``parent_head_shas`` sorted by parent issue number."""
-        return replace(
-            self,
-            parent_head_shas=tuple(sorted(self.parent_head_shas)),
-        )
-
-    def missing_required_reason(self, *, prefix: str = "current") -> str | None:
-        """Return a machine-readable reason if any required generation field is missing."""
-        if not self.comparison_main_sha or not self.comparison_main_sha.strip():
-            return f"{prefix}_main_sha_missing"
-        if self.publication_generation is None:
-            return f"{prefix}_publication_generation_missing"
-        if not self.expected_set_digest or not self.expected_set_digest.strip():
-            return f"{prefix}_expected_set_digest_missing"
-        if not self.graph_digest or not self.graph_digest.strip():
-            return f"{prefix}_graph_digest_missing"
-        seen_parents: set[int] = set()
-        for parent_issue, head_sha in self.parent_head_shas:
-            if not head_sha or not head_sha.strip():
-                return f"{prefix}_parent_head_sha_missing"
-            if parent_issue in seen_parents:
-                return f"{prefix}_parent_head_shas_duplicate"
-            seen_parents.add(parent_issue)
-        return None
-
-    def compare(self, current: OrderSelectionGeneration) -> tuple[bool, str | None]:
-        """Compare this pinned generation against ``current`` with fixed precedence."""
-        if self.comparison_main_sha != current.comparison_main_sha:
-            return (True, "main_sha_changed")
-        if self.publication_generation != current.publication_generation:
-            return (True, "publication_generation_changed")
-        if self.expected_set_digest != current.expected_set_digest:
-            return (True, "expected_set_digest_changed")
-        if self.graph_digest != current.graph_digest:
-            return (True, "graph_digest_changed")
-        if tuple(sorted(self.parent_head_shas)) != tuple(
-            sorted(current.parent_head_shas)
-        ):
-            return (True, "parent_head_sha_changed")
-        return (False, None)
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class EpicOrderDecision:
-    """Order decision and rationale for one parent EPIC."""
-
-    parent_issue_number: int
-    action: ConflictOrderAction
-    reason: str
-    group_kind: ConflictGroupKind
-    predecessor_parent_issue_numbers: tuple[int, ...]
-    ww_unresolved: bool
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ConflictGroupPlan:
-    """Ordering result for one connected conflict group."""
-
-    group_id: str
-    kind: ConflictGroupKind
-    parent_issue_numbers: tuple[int, ...]
-    sccs: tuple[tuple[int, ...], ...]
-    ordered_parents: tuple[int, ...]
-    ww_pairs: tuple[tuple[int, int], ...]
-    ww_unresolved: bool
-    decisions: tuple[EpicOrderDecision, ...]
-    reason: str
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class CrossEpicOrderPlan:
-    """Sealed, deterministic cross-EPIC merge ordering plan (C4)."""
-
-    selection_generation: OrderSelectionGeneration
-    groups: tuple[ConflictGroupPlan, ...]
-    decisions: tuple[EpicOrderDecision, ...]
-    independent_parents: tuple[int, ...]
-    held_parents: tuple[int, ...]
-    selection_digest: str
-    plan_invalidated: bool = False
-    invalidation_reason: str | None = None
-    digest_version: int = ORDER_PLAN_DIGEST_VERSION
 
 
 def _priority_key(facts: EpicCandidateFacts) -> tuple[bool, int, int]:
@@ -1019,23 +909,7 @@ def _seal_order_plan(
 ) -> CrossEpicOrderPlan:
     normalized_gen = selection_gen.normalized()
     ordered_groups = tuple(sorted(groups, key=lambda g: g.parent_issue_numbers))
-    decisions = tuple(
-        sorted(
-            (d for g in ordered_groups for d in g.decisions),
-            key=lambda d: d.parent_issue_number,
-        )
-    )
-    independent = tuple(
-        d.parent_issue_number
-        for d in decisions
-        if d.action is ConflictOrderAction.CONTINUE_INDEPENDENT
-    )
-    held = tuple(
-        d.parent_issue_number
-        for d in decisions
-        if d.action
-        in (ConflictOrderAction.HOLD_HUMAN_REVIEW, ConflictOrderAction.HOLD_UNKNOWN)
-    )
+    decisions, independent, held = _derive_plan_views(ordered_groups)
     return CrossEpicOrderPlan(
         selection_generation=normalized_gen,
         groups=ordered_groups,
@@ -1056,9 +930,44 @@ def _seal_order_plan(
     )
 
 
+def _derive_plan_views(
+    groups: tuple[ConflictGroupPlan, ...],
+) -> tuple[tuple[EpicOrderDecision, ...], tuple[int, ...], tuple[int, ...]]:
+    """Derive the top-level decisions / independent / held views from groups."""
+    decisions = tuple(
+        sorted(
+            (d for g in groups for d in g.decisions),
+            key=lambda d: d.parent_issue_number,
+        )
+    )
+    independent = tuple(
+        d.parent_issue_number
+        for d in decisions
+        if d.action is ConflictOrderAction.CONTINUE_INDEPENDENT
+    )
+    held = tuple(
+        d.parent_issue_number
+        for d in decisions
+        if d.action
+        in (ConflictOrderAction.HOLD_HUMAN_REVIEW, ConflictOrderAction.HOLD_UNKNOWN)
+    )
+    return decisions, independent, held
+
+
 def order_plan_digest_matches(plan: CrossEpicOrderPlan) -> bool:
-    """Return True when ``plan.selection_digest`` matches the current v2 payload."""
+    """Return True when ``plan.selection_digest`` matches the current v2 payload.
+
+    The top-level decisions / independent / held views must also match the
+    views derived from the sealed groups; a plan whose top-level views were
+    changed independently of its groups does not match.
+    """
     if plan.digest_version != ORDER_PLAN_DIGEST_VERSION:
+        return False
+    if _derive_plan_views(plan.groups) != (
+        plan.decisions,
+        plan.independent_parents,
+        plan.held_parents,
+    ):
         return False
     expected = canonical_json_sha256(
         _order_digest_payload(
