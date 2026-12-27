@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from dataclasses import dataclass
 
 from orchestune.forge import Forge
 
@@ -92,3 +93,32 @@ def is_current_parent_branch_merged(
             file=sys.stderr,
         )
         return False
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedMergeState:
+    """Verified final-PR merge snapshot required to close a guarded parent."""
+
+    state: str
+    generation: str | None
+    evidence_verified: bool
+
+
+def is_verified_parent_merge(
+    parent_branch: str,
+    parent_issue_number: int,
+    forge: Forge,
+    *,
+    expected_generation: str,
+    verified_merge: VerifiedMergeState | None,
+) -> bool:
+    """Require MERGED_VERIFIED, confirmed evidence, and matching generation."""
+    if verified_merge is None:
+        return False
+    if verified_merge.state != "MERGED_VERIFIED":
+        return False
+    if not verified_merge.evidence_verified:
+        return False
+    if not expected_generation or verified_merge.generation != expected_generation:
+        return False
+    return is_current_parent_branch_merged(parent_branch, parent_issue_number, forge)
