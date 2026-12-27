@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,15 @@ from orchestune.read_dependencies.contracts import (
 from orchestune.read_dependencies.detection import detect_stale_reads
 from orchestune.read_dependencies.report_codec import normalize_report
 from orchestune.read_dependencies.storage import prepare_snapshot_write, read_snapshot
+
+
+class PublicationReconcileStatus(StrEnum):
+    """Distinguished outcomes when reconciling parent and snapshot refs."""
+
+    CONFIRMED_BOTH = "confirmed_both"
+    PARTIAL_MISMATCH = "partial_mismatch"
+    UNPUBLISHED = "unpublished"
+    UNKNOWN = "unknown"
 
 
 @dataclass(frozen=True)
@@ -285,15 +295,40 @@ def prepare_parent_read_publication(ctx: Any) -> ReadPublication:
     return ReadPublication(write=write)
 
 
+def reconcile_parent_publication_state(
+    ctx: Any, write: SnapshotWrite
+) -> PublicationReconcileStatus:
+    """Inspect both remote refs after publish to distinguish all four outcomes."""
+    try:
+        report = _passed_report(ctx)
+        expected_new = (write.parent_head_sha, write.new_commit_oid)
+        expected_old = (report.parent_sha, write.expected_oid)
+        root, parent = ctx.repository_root, report.parent_issue_number
+        observed = _remote_pair(root, parent)
+    except Exception:  # noqa: BLE001 - fail-closed: unreadable remote refs are unknown
+        return PublicationReconcileStatus.UNKNOWN
+    if observed == expected_new:
+        try:
+            snapshot = read_snapshot(
+                report.repository, parent, write.parent_head_sha, cwd=root
+            )
+            _verify_published(snapshot, report)
+            if (
+                snapshot.digest == write.snapshot_digest
+                and _remote_pair(root, parent) == expected_new
+            ):
+                return PublicationReconcileStatus.CONFIRMED_BOTH
+        except Exception:  # noqa: BLE001 - fail-closed: invalid snapshot pair is held
+            return PublicationReconcileStatus.PARTIAL_MISMATCH
+        return PublicationReconcileStatus.PARTIAL_MISMATCH
+    if observed == expected_old:
+        return PublicationReconcileStatus.UNPUBLISHED
+    return PublicationReconcileStatus.PARTIAL_MISMATCH
+
+
 def reconcile_parent_read_publication(ctx: Any, write: SnapshotWrite) -> bool:
     """Confirm both remote refs, snapshot digest and retained objects after push."""
-    report = _passed_report(ctx)
-    pair = (write.parent_head_sha, write.new_commit_oid)
-    root, parent = ctx.repository_root, report.parent_issue_number
-    if _remote_pair(root, parent) != pair:
-        return False
-    snapshot = read_snapshot(report.repository, parent, write.parent_head_sha, cwd=root)
-    _verify_published(snapshot, report)
     return (
-        snapshot.digest == write.snapshot_digest and _remote_pair(root, parent) == pair
+        reconcile_parent_publication_state(ctx, write)
+        is PublicationReconcileStatus.CONFIRMED_BOTH
     )

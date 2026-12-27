@@ -32,11 +32,17 @@ from orchestune.integrator.attempt_state import (
     check_validation_generation_compat,
     classify_binding_error,
     format_remote_ci_state_marker,
+    restore_latest_partial_recovery_state,
     restore_latest_remote_ci_state,
     select_attempt_children,
     trusted_state_authors,
 )
 from orchestune.integrator.finalization import get_cycle_comment_cache
+from orchestune.integrator.merge_policy import order_plan_digest_matches
+from orchestune.integrator.order_plan_types import (
+    ORDER_PLAN_DIGEST_VERSION,
+    OrderSelectionGeneration,
+)
 from orchestune.integrator.pr import list_open_attempt_prs
 from orchestune.integrator.proofs import TaskIntegrationProof
 from orchestune.integrator.read_gate import (
@@ -150,10 +156,12 @@ def restore_attempt_for_recovery(
     comments = forge.list_comments(pr.number)
     trusted = trusted_state_authors(forge, trust)
     remote_ci_state: RemoteCiAttemptStateV1 | None = None
+    partial_recovery_state = None
     recovered_state: SemanticReviewStateV1 | None = None
     mismatch_kind: str | None = None
     try:
         bodies = _state_bodies(comments, trust, trusted)
+        partial_recovery_state = restore_latest_partial_recovery_state(bodies)
         state = restore_latest_semantic_review_state(bodies)
         error = "trusted semantic review state is missing" if state is None else None
         if state is not None:
@@ -186,6 +194,7 @@ def restore_attempt_for_recovery(
         override=override,
         state_error=error,
         remote_ci_state=remote_ci_state if error is None else None,
+        partial_recovery_state=partial_recovery_state,
     )
     return attempt, recovered_state, mismatch_kind
 
@@ -499,7 +508,12 @@ def validate_finalization_context(ctx: Any) -> str | None:
     return _reject_skipped_review(ctx, state) or validate_read_finalization(ctx)
 
 
-def publish_parent_under_claim(ctx: Any) -> ParentPublishResult:
+def publish_parent_under_claim(
+    ctx: Any,
+    *,
+    order_plan: Any = None,
+    load_current_generation: Callable[[], Any] | None = None,
+) -> ParentPublishResult:
     """Atomically advance the parent ref and the semantic claim."""
     state, identity = ctx.semantic_review_state, ctx.attempt_identity
     if state is None or identity is None:
@@ -528,7 +542,62 @@ def publish_parent_under_claim(ctx: Any) -> ParentPublishResult:
     )
     if read_error is not None:
         return ParentPublishResult(True, False, read_error)
+    order_error = _check_order_plan_if_gated(ctx, order_plan, load_current_generation)
+    if order_error is not None:
+        return ParentPublishResult(True, False, order_error)
     return _publish_parent_refs(ctx, acquired.claim)
+
+
+def _check_order_plan_if_gated(
+    ctx: Any,
+    order_plan: Any,
+    load_current_generation: Callable[[], Any] | None,
+) -> str | None:
+    resolved_plan = (
+        order_plan if order_plan is not None else getattr(ctx, "order_plan", None)
+    )
+    resolved_loader = (
+        load_current_generation
+        if load_current_generation is not None
+        else getattr(ctx, "load_current_generation", None)
+    )
+    order_required = bool(
+        getattr(ctx.config, "cross_epic_order_gate", False)
+        or getattr(ctx.config, "require_order_revalidation", False)
+    )
+    if not (order_required or resolved_plan is not None or resolved_loader is not None):
+        return None
+    reason = _revalidate_order_plan_reason(resolved_plan, resolved_loader)
+    return f"order_plan_revalidation_failed:{reason}" if reason is not None else None
+
+
+def _revalidate_order_plan_reason(
+    plan: Any, load_current: Callable[[], Any] | None
+) -> str | None:
+    if plan is None or load_current is None:
+        return "missing_plan_or_loader"
+    if plan.plan_invalidated:
+        return str(plan.invalidation_reason or "plan_already_invalidated")
+    if plan.digest_version != ORDER_PLAN_DIGEST_VERSION:
+        return "order_plan_digest_version_mismatch"
+    if not order_plan_digest_matches(plan):
+        return "order_plan_digest_mismatch"
+    expected_missing = plan.selection_generation.missing_required_reason(
+        prefix="selection"
+    )
+    if expected_missing is not None:
+        return str(expected_missing)
+    try:
+        current = load_current()
+    except Exception:  # noqa: BLE001 - fail-closed: unreadable generation is invalid
+        return "current_generation_unavailable"
+    if not isinstance(current, OrderSelectionGeneration):
+        return "current_generation_unavailable"
+    missing = current.missing_required_reason(prefix="current")
+    if missing is not None:
+        return missing
+    stale, compare_reason = plan.selection_generation.compare(current)
+    return (compare_reason or "generation_changed") if stale else None
 
 
 def _publish_parent_refs(ctx: Any, claim: Any) -> ParentPublishResult:
