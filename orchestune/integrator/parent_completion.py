@@ -463,14 +463,10 @@ def _reconcile_unknown_merge(
             context,
         )
     if outcome == "unmerged_invalidated":
-        return _persist_merge_record(
-            replace(
-                record,
-                state=FinalPrMergeState.INVALIDATED,
-                evidence_verified=False,
-                hold_reason=None,
-            ),
+        return _invalidate_for_generation_change(
+            replace(record, evidence_verified=False),
             context,
+            reason="reconciled_merge_invalidated",
         )
     if outcome == "mismatch":
         return _persist_merge_record(
@@ -512,6 +508,8 @@ def _check_merge_prerequisites(
 def _invalidate_for_generation_change(
     record: FinalPrMergeRecord,
     context: GuardedMergeContext,
+    *,
+    reason: str = "validation_generation_changed",
 ) -> FinalPrMergeRecord:
     budget = record.invalidation_budget or InvalidationBudget(
         lineage_key=f"pr-{record.pr_number}-{record.base_branch}",
@@ -519,7 +517,7 @@ def _invalidate_for_generation_change(
         limit=context.max_invalidations,
     )
     updated_budget, exhausted = budget.consume(
-        reason="validation_generation_changed",
+        reason=reason,
         previous_generation=record.generation.fingerprint(),
         current_generation=context.current_generation.fingerprint(),
     )

@@ -440,3 +440,41 @@ class TestC6bGuardedFinalPrMerge:
         fake_forge.merge_pull_request.assert_not_called()
         assert updated.state == parent_completion.FinalPrMergeState.MERGED_VERIFIED
         assert updated.evidence_verified is True
+
+    def test_reconciled_unmerged_invalidated_consumes_budget_and_holds_at_limit(
+        self, fake_forge: MagicMock
+    ) -> None:
+        gen = _generation()
+        budget = parent_completion.InvalidationBudget(
+            lineage_key="pr-55-main", count=2, limit=3
+        )
+        record = parent_completion.FinalPrMergeRecord(
+            pr_number=55,
+            base_branch="main",
+            state=parent_completion.FinalPrMergeState.MERGE_UNKNOWN,
+            generation=gen,
+            operation_id="op-55-recon",
+            invalidation_budget=budget,
+        )
+        ctx = parent_completion.GuardedMergeContext(
+            target_supported=True,
+            current_generation=gen,
+            expected_generation_fingerprint=gen.fingerprint(),
+            operation_id="op-55-recon",
+            capabilities_ok=True,
+            required_checks_passed=True,
+            queue_lock_held=True,
+            record_store=_noop_store,
+            reconcile_outcome="unmerged_invalidated",
+        )
+
+        updated = parent_completion.advance_final_pr_merge_state(
+            record, ctx, fake_forge
+        )
+
+        fake_forge.merge_pull_request.assert_not_called()
+        assert updated.state == parent_completion.FinalPrMergeState.HELD
+        assert updated.hold_reason == "invalidation_budget_exhausted"
+        assert updated.invalidation_budget is not None
+        assert updated.invalidation_budget.count == 3
+        assert updated.invalidation_budget.last_reason == "reconciled_merge_invalidated"
