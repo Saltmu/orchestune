@@ -1169,6 +1169,7 @@ class TestCrossEpicOrderRevalidationC4b:
         from dataclasses import replace
 
         from orchestune.integrator.coordinator import revalidate_order_plan
+        from orchestune.integrator.merge_policy import OrderSelectionGeneration
 
         graph, cands = self._ab_graph_and_candidates()
         base_gen = self._matching_gen(graph, cands)
@@ -1217,7 +1218,13 @@ class TestCrossEpicOrderRevalidationC4b:
             ),
         ]
         for bad_gen, expected_reason in bad_cases:
-            res = revalidate_order_plan(plan, lambda g=bad_gen: g)
+
+            def _load_bad(
+                bad: OrderSelectionGeneration = bad_gen,
+            ) -> OrderSelectionGeneration:
+                return bad
+
+            res = revalidate_order_plan(plan, _load_bad)
             assert res.valid is False
             assert res.reason == expected_reason
             assert res.plan.plan_invalidated is True
