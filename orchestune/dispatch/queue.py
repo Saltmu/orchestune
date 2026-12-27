@@ -319,11 +319,34 @@ def _run_one_epic_in_loop(
         max_cycles=remaining_cycles,
         max_duration_seconds=max(1, remaining_duration),
     )
+    base_rt = ctx.rt.loop_runtime or _LoopRuntime()
+    prev_guard = base_rt.before_cycle_guard
+    has_shared = (
+        ctx.rt.get_shared_state is not None
+        or ctx.rt.get_capabilities is not None
+        or ctx.rt.shared_state is not None
+        or ctx.config.max_active_epics >= 2
+    )
+
+    def _cycle_guard() -> LoopStopReason | None:
+        if prev_guard is not None and (r := prev_guard()) is not None:
+            return r
+        if has_shared:
+            _, _, err = _recheck_multi_epic(ctx.config, ctx.rt, ctx.output, ctx.started)
+            if err is not None:
+                return LoopStopReason.LOCK_CONTENDED
+        return None
+
+    guarded_rt = (
+        replace(base_rt, before_cycle_guard=_cycle_guard)
+        if has_shared
+        else ctx.rt.loop_runtime
+    )
     loop_exit = run_dispatch_loop(
         replace(ctx.config, parent_issue_number=active_parent),
         epic_options,
         run_cycle=_counting_cycle,
-        runtime=ctx.rt.loop_runtime,
+        runtime=guarded_rt,
         check_queue_lock=False,
     )
     return loop_exit, epic_cycles, last_outcome
@@ -898,26 +921,47 @@ def _recheck_multi_epic(
     config: DispatcherConfig, rt: QueueRuntime, output: CliOutput, started: float
 ) -> tuple[QueueRuntime | None, DispatcherConfig | None, int | None]:
     shared, caps = rt.shared_state, rt.capabilities
-    for label, getter in (
-        ("shared state", rt.get_shared_state),
-        ("capability", rt.get_capabilities),
-    ):
-        if getter is None:
-            continue
+    was_managed = rt.shared_state is not None or config.max_active_epics >= 2
+    if rt.get_shared_state is not None:
         try:
-            value = getter()
+            fetched_shared = rt.get_shared_state()
         except Exception as exc:  # noqa: BLE001 - fail closed on state fetch errors
             return (
                 None,
                 None,
                 _emit_multi_epic_block(
-                    output, rt, started, f"{label} fetch failed: {exc}"
+                    output, rt, started, f"shared state fetch failed: {exc}"
                 ),
             )
-        if label == "shared state":
-            shared = value  # type: ignore[assignment]
-        else:
-            caps = value  # type: ignore[assignment]
+        if fetched_shared is None and was_managed:
+            return (
+                None,
+                None,
+                _emit_multi_epic_block(output, rt, started, "shared state unavailable"),
+            )
+        shared = fetched_shared
+        if rt.get_capabilities is None and shared is not None:
+            caps = shared.capabilities
+    if rt.get_capabilities is not None:
+        try:
+            fetched_caps = rt.get_capabilities()
+        except Exception as exc:  # noqa: BLE001 - fail closed on capability fetch errors
+            return (
+                None,
+                None,
+                _emit_multi_epic_block(
+                    output, rt, started, f"capability fetch failed: {exc}"
+                ),
+            )
+        if fetched_caps is None and (was_managed or rt.capabilities is not None):
+            return (
+                None,
+                None,
+                _emit_multi_epic_block(
+                    output, rt, started, "capability state unavailable"
+                ),
+            )
+        caps = fetched_caps
     checked = (
         rt
         if shared is rt.shared_state and caps is rt.capabilities
