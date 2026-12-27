@@ -634,3 +634,83 @@ def test_queue_applies_effective_config_from_cycle_recheck(tmp_path: Path) -> No
     )
     assert code == int(DispatchLoopExitCode.LIMIT_REACHED), err.getvalue()
     assert seen == [("required", 7200)]
+
+
+def test_queue_preserves_refreshed_shared_state_across_parent_switches(
+    tmp_path: Path,
+) -> None:
+    parallel = _parallel_shared_state(config_generation=1, caps=_all_ready_caps())
+    calls = 0
+
+    def get_shared() -> SharedMultiEpicState | None:
+        nonlocal calls
+        calls += 1
+        # 1-2: startup checks (None -> unmanaged serial)
+        # 3: parent 101 first cycle check (adopts parallel)
+        # 4+: parent 102 check (returns None -> must fail closed!)
+        if calls <= 2:
+            return None
+        if calls == 3:
+            return parallel
+        return None
+
+    cfg = replace(
+        _base_config(
+            tmp_path, (101, 102), {101: "OPEN", 102: "OPEN"}, dispatch_remote_lock="off"
+        ),
+        max_active_epics=1,
+        max_concurrent=2,
+        max_launches_per_window=10,
+        window_seconds=7200,
+        stale_read_gate="advisory",
+        semantic_review_mode="required",
+    )
+    seen: list[tuple[int, str]] = []
+
+    def fake_cycle(epic_cfg):
+        seen.append((epic_cfg.parent_issue_number, epic_cfg.stale_read_gate))
+        return CycleExecutionOutcome(0)
+
+    def fake_children(_f, _p: int) -> ChildDiscoveryResult:
+        return ChildDiscoveryResult(issues=[_epic(201)], metadata_search_supported=True)
+
+    loop_rt = _LoopRuntime(
+        stderr=io.StringIO(),
+        find_children_by_parent=fake_children,
+    )
+    # Use parent_completed check via fake _run_one_epic_in_loop? Instead run two epics directly
+    from orchestune.dispatch.queue import _QueueContext, _run_one_epic_in_loop
+    from orchestune.infra.cli_output import make_output
+
+    err = io.StringIO()
+    ctx = _QueueContext(
+        config=cfg,
+        queue_lock=None,
+        run_cycle=fake_cycle,
+        cwd=tmp_path,
+        rt=QueueRuntime(
+            stderr=err,
+            local_config_generation=1,
+            get_shared_state=get_shared,
+            loop_runtime=loop_rt,
+        ),
+        output=make_output(err),
+        started=0.0,
+    )
+    # Simulate startup checks
+    calls = 2
+    code1, _, _ = _run_one_epic_in_loop(
+        ctx, DispatchLoopOptions(max_cycles=1), 101, 60, 2
+    )
+    assert code1 == int(DispatchLoopExitCode.LIMIT_REACHED)
+    assert seen == [(101, "required")]
+    assert ctx.rt.shared_state is parallel
+    assert ctx.config.stale_read_gate == "required"
+
+    # Switch to parent 102: getter now returns None -> must fail closed!
+    code2, _, _ = _run_one_epic_in_loop(
+        ctx, DispatchLoopOptions(max_cycles=1), 102, 60, 1
+    )
+    assert code2 == int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+    assert seen == [(101, "required")]
+    assert "unavailable" in err.getvalue().lower()

@@ -81,7 +81,7 @@ class _QueueState:
     remaining_cycles: int | None = None
 
 
-@dataclass(frozen=True)
+@dataclass
 class _QueueContext:
     config: DispatcherConfig
     queue_lock: DispatchLockSession | None
@@ -296,8 +296,6 @@ def _run_one_epic_in_loop(
 ) -> tuple[int, int, CycleExecutionOutcome | None]:
     epic_cycles = 0
     last_outcome: CycleExecutionOutcome | None = None
-    current_rt = ctx.rt
-    current_cfg = ctx.config
 
     def _counting_cycle(epic_cfg: DispatcherConfig) -> CycleExecutionOutcome:
         nonlocal epic_cycles, last_outcome
@@ -316,12 +314,12 @@ def _run_one_epic_in_loop(
         effective_cfg = (
             replace(
                 epic_cfg,
-                stale_read_gate=current_cfg.stale_read_gate,
-                window_seconds=current_cfg.window_seconds,
+                stale_read_gate=ctx.config.stale_read_gate,
+                window_seconds=ctx.config.window_seconds,
             )
             if (
-                epic_cfg.stale_read_gate != current_cfg.stale_read_gate
-                or epic_cfg.window_seconds != current_cfg.window_seconds
+                epic_cfg.stale_read_gate != ctx.config.stale_read_gate
+                or epic_cfg.window_seconds != ctx.config.window_seconds
             )
             else epic_cfg
         )
@@ -343,17 +341,16 @@ def _run_one_epic_in_loop(
     )
 
     def _cycle_guard() -> LoopStopReason | None:
-        nonlocal current_rt, current_cfg
         if prev_guard is not None and (r := prev_guard()) is not None:
             return r
         if has_shared:
             checked_rt, eff_cfg, err = _recheck_multi_epic(
-                current_cfg, current_rt, ctx.output, ctx.started
+                ctx.config, ctx.rt, ctx.output, ctx.started
             )
             if err is not None or checked_rt is None or eff_cfg is None:
                 return LoopStopReason.LOCK_CONTENDED
-            current_rt = checked_rt
-            current_cfg = eff_cfg
+            ctx.rt = checked_rt
+            ctx.config = eff_cfg
         return None
 
     guarded_rt = (
