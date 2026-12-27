@@ -289,11 +289,8 @@ class TestC6bGuardedFinalPrMerge:
         assert persisted == [
             parent_completion.FinalPrMergeState.MERGE_AUTHORIZED,
             parent_completion.FinalPrMergeState.MERGE_PENDING,
-            parent_completion.FinalPrMergeState.MERGED_EVIDENCE_PENDING,
         ]
-        assert (
-            updated.state == parent_completion.FinalPrMergeState.MERGED_EVIDENCE_PENDING
-        )
+        assert updated.state == parent_completion.FinalPrMergeState.MERGE_PENDING
         assert updated.operation_id == "op-55-ok"
 
     @pytest.mark.parametrize(

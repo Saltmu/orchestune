@@ -575,14 +575,9 @@ def _execute_authorized_merge(
             replace(pending, state=FinalPrMergeState.MERGE_UNKNOWN),
             context,
         )
-    return _persist_merge_record(
-        replace(
-            pending,
-            state=FinalPrMergeState.MERGED_EVIDENCE_PENDING,
-            evidence_verified=False,
-        ),
-        context,
-    )
+    # A successful CLI/API call may enqueue the PR instead of merging immediately;
+    # only read-only reconciliation promotes MERGE_PENDING to MERGED_EVIDENCE_PENDING.
+    return pending
 
 
 def _recover_inflight_merge(
