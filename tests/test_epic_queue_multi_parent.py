@@ -587,3 +587,50 @@ def test_queue_rechecks_shared_state_before_every_cycle_and_preserves_caller_gua
     assert code == int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
     assert caller_guard_calls == 1
     assert not cycle_called
+
+
+def test_queue_applies_effective_config_from_cycle_recheck(tmp_path: Path) -> None:
+    parallel = _parallel_shared_state(config_generation=1, caps=_all_ready_caps())
+    calls = 0
+
+    def get_shared() -> SharedMultiEpicState | None:
+        nonlocal calls
+        calls += 1
+        return None if calls <= 2 else parallel
+
+    cfg = replace(
+        _base_config(tmp_path, (101,), {101: "OPEN"}, dispatch_remote_lock="off"),
+        max_active_epics=1,
+        max_concurrent=2,
+        max_launches_per_window=10,
+        window_seconds=7200,
+        stale_read_gate="advisory",
+        semantic_review_mode="required",
+    )
+    seen: list[tuple[str, int]] = []
+
+    def fake_cycle(epic_cfg):
+        seen.append((epic_cfg.stale_read_gate, epic_cfg.window_seconds))
+        return CycleExecutionOutcome(0)
+
+    loop_rt = _LoopRuntime(
+        stderr=io.StringIO(),
+        find_children_by_parent=lambda _f, _p: ChildDiscoveryResult(
+            issues=[_epic(102)], metadata_search_supported=True
+        ),
+    )
+    err = io.StringIO()
+    code = run_explicit_epic_queue(
+        cfg,
+        loop_options=DispatchLoopOptions(max_cycles=1),
+        run_cycle=fake_cycle,
+        cwd=tmp_path,
+        runtime=QueueRuntime(
+            stderr=err,
+            local_config_generation=1,
+            get_shared_state=get_shared,
+            loop_runtime=loop_rt,
+        ),
+    )
+    assert code == int(DispatchLoopExitCode.LIMIT_REACHED), err.getvalue()
+    assert seen == [("required", 7200)]
