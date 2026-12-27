@@ -301,6 +301,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "integrator.final_pr_body",
             "integrator.git_ops",
             "integrator.merge_policy",
+            "integrator.order_plan_types",
             "integrator.ww_resolution",
             "integrator.merge_workspace",
             "integrator.merged_recovery",
