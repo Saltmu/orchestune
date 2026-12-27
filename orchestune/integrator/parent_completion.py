@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -127,6 +128,31 @@ def process_parent_completion(
     return result
 
 
+def _verified_merge_gate_failure(
+    parent_branch: str,
+    parent: int,
+    forge: Forge,
+    expected_generation: str | None,
+    verified_merge: VerifiedMergeState | None,
+) -> dict | None:
+    if expected_generation is None and verified_merge is None:
+        return None
+    if is_verified_parent_merge(
+        parent_branch,
+        parent,
+        forge,
+        expected_generation=expected_generation or "",
+        verified_merge=verified_merge,
+    ):
+        return None
+    return {
+        "status": "merge_unverified",
+        "parent_issue_number": parent,
+        "expected_generation": expected_generation,
+        "merge_state": verified_merge.state if verified_merge is not None else None,
+    }
+
+
 def _process_parent_completion(
     parent: int,
     forge: Forge,
@@ -153,22 +179,11 @@ def _process_parent_completion(
         return {"status": "waiting_on_children", "open_children": open_children}
     parent_branch = f"parent/issue-{parent}"
     if is_current_parent_branch_merged(parent_branch, parent, forge):
-        if expected_generation is not None or verified_merge is not None:
-            if not is_verified_parent_merge(
-                parent_branch,
-                parent,
-                forge,
-                expected_generation=expected_generation or "",
-                verified_merge=verified_merge,
-            ):
-                return {
-                    "status": "merge_unverified",
-                    "parent_issue_number": parent,
-                    "expected_generation": expected_generation,
-                    "merge_state": (
-                        verified_merge.state if verified_merge is not None else None
-                    ),
-                }
+        failure = _verified_merge_gate_failure(
+            parent_branch, parent, forge, expected_generation, verified_merge
+        )
+        if failure is not None:
+            return failure
         return _close_merged_parent(parent, forge)
     if children:
         return _prepare_final_pr(
@@ -475,6 +490,7 @@ def _check_merge_prerequisites(
     context: GuardedMergeContext,
 ) -> FinalPrMergeRecord | None:
     checks = (
+        (context.record_store is not None, "record_store_missing"),
         (context.target_supported, "target_environment_not_supported"),
         (context.capabilities_ok, "merge_capabilities_unavailable"),
         (context.queue_lock_held, "queue_lock_lost"),
@@ -528,42 +544,11 @@ def _invalidate_for_generation_change(
     )
 
 
-def advance_final_pr_merge_state(
+def _execute_authorized_merge(
     record: FinalPrMergeRecord,
     context: GuardedMergeContext,
     forge: Forge,
 ) -> FinalPrMergeRecord:
-    """Advance one guarded final-PR merge step fail-closed without blind retries."""
-    if record.state is FinalPrMergeState.MERGED_VERIFIED:
-        return record
-    if record.state is FinalPrMergeState.MERGED_EVIDENCE_PENDING:
-        if context.evidence_complete:
-            return _persist_merge_record(
-                replace(
-                    record,
-                    state=FinalPrMergeState.MERGED_VERIFIED,
-                    evidence_verified=True,
-                    hold_reason=None,
-                ),
-                context,
-            )
-        return record
-    if record.state is FinalPrMergeState.MERGE_UNKNOWN:
-        return _reconcile_unknown_merge(record, context)
-    if record.state is not FinalPrMergeState.VALIDATED:
-        return record
-
-    held = _check_merge_prerequisites(record, context)
-    if held is not None:
-        return held
-
-    expected = context.expected_generation_fingerprint
-    if (
-        record.generation.fingerprint() != expected
-        or context.current_generation.fingerprint() != expected
-    ):
-        return _invalidate_for_generation_change(record, context)
-
     authorized = _persist_merge_record(
         replace(
             record,
@@ -582,7 +567,12 @@ def advance_final_pr_merge_state(
             pending.pr_number,
             match_head_commit=pending.generation.pr_head_sha,  # type: ignore[call-arg]
         )
-    except (TimeoutError, OSError):
+    except (
+        TimeoutError,
+        OSError,
+        subprocess.TimeoutExpired,
+        subprocess.CalledProcessError,
+    ):
         return _persist_merge_record(
             replace(pending, state=FinalPrMergeState.MERGE_UNKNOWN),
             context,
@@ -595,3 +585,59 @@ def advance_final_pr_merge_state(
         ),
         context,
     )
+
+
+def _recover_inflight_merge(
+    record: FinalPrMergeRecord,
+    context: GuardedMergeContext,
+) -> FinalPrMergeRecord:
+    reconciled = _reconcile_unknown_merge(record, context)
+    if reconciled.state in {
+        FinalPrMergeState.MERGE_AUTHORIZED,
+        FinalPrMergeState.MERGE_PENDING,
+    }:
+        return _persist_merge_record(
+            replace(reconciled, state=FinalPrMergeState.MERGE_UNKNOWN),
+            context,
+        )
+    return reconciled
+
+
+def advance_final_pr_merge_state(
+    record: FinalPrMergeRecord,
+    context: GuardedMergeContext,
+    forge: Forge,
+) -> FinalPrMergeRecord:
+    """Advance one guarded final-PR merge step fail-closed without blind retries."""
+    if record.state is FinalPrMergeState.MERGED_VERIFIED:
+        return record
+    if record.state is FinalPrMergeState.MERGED_EVIDENCE_PENDING:
+        if not context.evidence_complete:
+            return record
+        return _persist_merge_record(
+            replace(
+                record,
+                state=FinalPrMergeState.MERGED_VERIFIED,
+                evidence_verified=True,
+                hold_reason=None,
+            ),
+            context,
+        )
+    if record.state in {
+        FinalPrMergeState.MERGE_UNKNOWN,
+        FinalPrMergeState.MERGE_AUTHORIZED,
+        FinalPrMergeState.MERGE_PENDING,
+    }:
+        return _recover_inflight_merge(record, context)
+    if record.state is not FinalPrMergeState.VALIDATED:
+        return record
+    held = _check_merge_prerequisites(record, context)
+    if held is not None:
+        return held
+    expected = context.expected_generation_fingerprint
+    if (
+        record.generation.fingerprint() != expected
+        or context.current_generation.fingerprint() != expected
+    ):
+        return _invalidate_for_generation_change(record, context)
+    return _execute_authorized_merge(record, context, forge)
