@@ -37,8 +37,12 @@ from orchestune.integrator.attempt_state import (
     select_attempt_children,
     trusted_state_authors,
 )
-from orchestune.integrator.coordinator import revalidate_order_plan
 from orchestune.integrator.finalization import get_cycle_comment_cache
+from orchestune.integrator.merge_policy import order_plan_digest_matches
+from orchestune.integrator.order_plan_types import (
+    ORDER_PLAN_DIGEST_VERSION,
+    OrderSelectionGeneration,
+)
 from orchestune.integrator.pr import list_open_attempt_prs
 from orchestune.integrator.proofs import TaskIntegrationProof
 from orchestune.integrator.read_gate import (
@@ -551,20 +555,43 @@ def publish_parent_under_claim(
         or getattr(ctx.config, "require_order_revalidation", False)
     )
     if order_required or resolved_plan is not None or resolved_loader is not None:
-        if resolved_plan is None or resolved_loader is None:
+        reason = _revalidate_order_plan_reason(resolved_plan, resolved_loader)
+        if reason is not None:
             return ParentPublishResult(
                 True,
                 False,
-                "order_plan_revalidation_failed:missing_plan_or_loader",
-            )
-        revalidation = revalidate_order_plan(resolved_plan, resolved_loader)
-        if not revalidation.valid:
-            return ParentPublishResult(
-                True,
-                False,
-                f"order_plan_revalidation_failed:{revalidation.reason or 'unknown'}",
+                f"order_plan_revalidation_failed:{reason}",
             )
     return _publish_parent_refs(ctx, acquired.claim)
+
+
+def _revalidate_order_plan_reason(
+    plan: Any, load_current: Callable[[], Any] | None
+) -> str | None:
+    if plan is None or load_current is None:
+        return "missing_plan_or_loader"
+    if plan.plan_invalidated:
+        return str(plan.invalidation_reason or "plan_already_invalidated")
+    if plan.digest_version != ORDER_PLAN_DIGEST_VERSION:
+        return "order_plan_digest_version_mismatch"
+    if not order_plan_digest_matches(plan):
+        return "order_plan_digest_mismatch"
+    expected_missing = plan.selection_generation.missing_required_reason(
+        prefix="selection"
+    )
+    if expected_missing is not None:
+        return str(expected_missing)
+    try:
+        current = load_current()
+    except Exception:  # noqa: BLE001 - fail-closed: unreadable generation is invalid
+        return "current_generation_unavailable"
+    if not isinstance(current, OrderSelectionGeneration):
+        return "current_generation_unavailable"
+    missing = current.missing_required_reason(prefix="current")
+    if missing is not None:
+        return missing
+    stale, compare_reason = plan.selection_generation.compare(current)
+    return (compare_reason or "generation_changed") if stale else None
 
 
 def _publish_parent_refs(ctx: Any, claim: Any) -> ParentPublishResult:

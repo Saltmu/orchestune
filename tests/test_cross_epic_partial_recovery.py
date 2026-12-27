@@ -14,6 +14,9 @@ from orchestune.dispatch.retry_policy import (
     consume_conflict_retry_attempt,
     merge_persisted_conflict_budget,
 )
+from orchestune.integrator import attempt as attempt_mod
+from orchestune.integrator import read_publish as read_publish_mod
+from orchestune.integrator import steps as steps_mod
 from orchestune.integrator.attempt import (
     publish_parent_under_claim,
     restore_attempt_for_recovery,
@@ -526,8 +529,9 @@ def test_integration_fix_followup_collects_new_write_set_and_holds_on_expansion(
             ),
         ),
     )
-    with patch(
-        "orchestune.integrator.steps.collect_integration_fix_write_set",
+    with patch.object(
+        steps_mod,
+        "collect_integration_fix_write_set",
         return_value=fake_write,
     ) as collect_mock:
         result = evaluate_integration_fix_followup(
@@ -583,16 +587,18 @@ def test_reconcile_parent_publication_state_handles_all_outcomes(
     )
 
     with (
-        patch("orchestune.integrator.read_publish._passed_report", return_value=report),
-        patch(
-            "orchestune.integrator.read_publish._remote_pair",
+        patch.object(read_publish_mod, "_passed_report", return_value=report),
+        patch.object(
+            read_publish_mod,
+            "_remote_pair",
             return_value=("8" * 40, "9" * 40),
         ),
-        patch(
-            "orchestune.integrator.read_publish.read_snapshot",
+        patch.object(
+            read_publish_mod,
+            "read_snapshot",
             return_value=SimpleNamespace(digest="d" * 64, readers=()),
         ),
-        patch("orchestune.integrator.read_publish._verify_published"),
+        patch.object(read_publish_mod, "_verify_published"),
     ):
         assert (
             reconcile_parent_publication_state(ctx, write)
@@ -600,9 +606,10 @@ def test_reconcile_parent_publication_state_handles_all_outcomes(
         )
 
     with (
-        patch("orchestune.integrator.read_publish._passed_report", return_value=report),
-        patch(
-            "orchestune.integrator.read_publish._remote_pair",
+        patch.object(read_publish_mod, "_passed_report", return_value=report),
+        patch.object(
+            read_publish_mod,
+            "_remote_pair",
             return_value=("8" * 40, "0" * 40),
         ),
     ):
@@ -612,9 +619,10 @@ def test_reconcile_parent_publication_state_handles_all_outcomes(
         )
 
     with (
-        patch("orchestune.integrator.read_publish._passed_report", return_value=report),
-        patch(
-            "orchestune.integrator.read_publish._remote_pair",
+        patch.object(read_publish_mod, "_passed_report", return_value=report),
+        patch.object(
+            read_publish_mod,
+            "_remote_pair",
             return_value=("7" * 40, "0" * 40),
         ),
     ):
@@ -624,9 +632,10 @@ def test_reconcile_parent_publication_state_handles_all_outcomes(
         )
 
     with (
-        patch("orchestune.integrator.read_publish._passed_report", return_value=report),
-        patch(
-            "orchestune.integrator.read_publish._remote_pair",
+        patch.object(read_publish_mod, "_passed_report", return_value=report),
+        patch.object(
+            read_publish_mod,
+            "_remote_pair",
             side_effect=RuntimeError("network timeout"),
         ),
     ):
@@ -696,17 +705,19 @@ def test_publish_parent_under_claim_rejects_drifted_order_plan_before_push(
         forge=SimpleNamespace(get_authenticated_user=lambda: "bot"),
     )
     with (
-        patch(
-            "orchestune.integrator.attempt.acquire_semantic_claim",
+        patch.object(
+            attempt_mod,
+            "acquire_semantic_claim",
             return_value=SimpleNamespace(
                 status=ClaimStatus.ACQUIRED, claim=object(), detail=""
             ),
         ),
-        patch(
-            "orchestune.integrator.attempt.validate_finalization_context",
+        patch.object(
+            attempt_mod,
+            "validate_finalization_context",
             return_value=None,
         ),
-        patch("orchestune.integrator.attempt._publish_parent_refs") as push_mock,
+        patch.object(attempt_mod, "_publish_parent_refs") as push_mock,
     ):
         res = publish_parent_under_claim(
             ctx,
@@ -796,17 +807,19 @@ def test_publish_parent_under_claim_fails_closed_when_order_gate_lacks_plan(
         forge=SimpleNamespace(get_authenticated_user=lambda: "bot"),
     )
     with (
-        patch(
-            "orchestune.integrator.attempt.acquire_semantic_claim",
+        patch.object(
+            attempt_mod,
+            "acquire_semantic_claim",
             return_value=SimpleNamespace(
                 status=ClaimStatus.ACQUIRED, claim=object(), detail=""
             ),
         ),
-        patch(
-            "orchestune.integrator.attempt.validate_finalization_context",
+        patch.object(
+            attempt_mod,
+            "validate_finalization_context",
             return_value=None,
         ),
-        patch("orchestune.integrator.attempt._publish_parent_refs") as push_mock,
+        patch.object(attempt_mod, "_publish_parent_refs") as push_mock,
     ):
         res = publish_parent_under_claim(ctx)
     assert res.pushed is False
