@@ -499,20 +499,19 @@ def select_next_epic_for_allocation(
     """Choose the next parent EPIC for one worker slot with per-tier round-robin."""
     sched = state or MultiEpicSchedulerState()
     cursors = dict(sched.tier_cursors)
-    if free_slots <= 0:
-        return EpicAllocationChoice(None, "no_free_slots", None, cursors, None, (), ())
-    if budget is not None:
-        ok, budget_reason = budget.can_allocate_worker()
-        if not ok:
-            reason = budget_reason or "budget_exhausted"
-            return EpicAllocationChoice(None, reason, None, cursors, None, (), ())
+    block = (
+        "no_free_slots"
+        if free_slots <= 0
+        else (budget.can_allocate_worker()[1] if budget is not None else None)
+    )
+    if block is not None:
+        return EpicAllocationChoice(None, block, None, cursors, None, (), ())
     base = select_next_epic(
         candidates,
         resolve_blocker_state=resolve_blocker_state,
         in_progress_parents=in_progress_parents,
     )
     active_set = frozenset(sched.active_parents)
-    can_add_new = budget.can_add_parent(len(active_set))[0] if budget else True
     excluded = frozenset(
         (*sched.paused_parents, *sched.completed_parents, *unavailable_parents)
     )
@@ -524,7 +523,7 @@ def select_next_epic_for_allocation(
         explicit_set=explicit_set,
         excluded=excluded,
         active_set=active_set,
-        can_add_new=can_add_new,
+        can_add_new=budget.can_add_parent(len(active_set))[0] if budget else True,
     )
     all_skipped = (*base.skipped, *extra_skipped)
     if not usable:
