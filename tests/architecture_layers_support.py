@@ -261,6 +261,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "dispatch.recovery.restoration",
             "dispatch.recovery.counters",
             "dispatch.prior_parent_merge",
+            "dispatch.queue_multi_epic",
             "dispatch.reporting.promotion",
             "dispatch.reviewer",
             "dispatch.semantic_review.ack",

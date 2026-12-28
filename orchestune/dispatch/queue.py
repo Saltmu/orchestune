@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import time
@@ -17,8 +16,6 @@ from orchestune.dispatch.config.multi_epic import (
     SUPPORTED_RESERVATION_PROTOCOL_GENERATION,
     MultiEpicCapabilities,
     SharedMultiEpicState,
-    check_multi_epic_activation,
-    evaluate_shared_state_access,
 )
 from orchestune.dispatch.loop import (
     CycleExecutionOutcome,
@@ -32,6 +29,10 @@ from orchestune.dispatch.queue_contracts import (
     EpicQueueSelection,
     EpicSelectionStatus,
     select_next_epic,
+)
+from orchestune.dispatch.queue_multi_epic import (
+    apply_shared_cycle_config,
+    recheck_multi_epic,
 )
 from orchestune.dispatch.remote_lock import (
     DispatchLockError,
@@ -260,6 +261,8 @@ def _run_single_shot_queue(ctx: _QueueContext, active_parents: Sequence[int]) ->
     if err_code is not None:
         return err_code
     try:
+        if (recheck_err := _refresh_ctx_multi_epic(ctx)) is not None:
+            return recheck_err
         outcome = ctx.run_cycle(replace(ctx.config, parent_issue_number=active_parent))
     finally:
         if parent_lock is not None:
@@ -287,19 +290,15 @@ def _run_single_shot_queue(ctx: _QueueContext, active_parents: Sequence[int]) ->
     return exit_code
 
 
-def _apply_shared_cycle_config(
-    epic_cfg: DispatcherConfig, shared_cfg: DispatcherConfig
-) -> DispatcherConfig:
-    if (
-        epic_cfg.stale_read_gate == shared_cfg.stale_read_gate
-        and epic_cfg.window_seconds == shared_cfg.window_seconds
-    ):
-        return epic_cfg
-    return replace(
-        epic_cfg,
-        stale_read_gate=shared_cfg.stale_read_gate,
-        window_seconds=shared_cfg.window_seconds,
+def _refresh_ctx_multi_epic(ctx: _QueueContext) -> int | None:
+    checked_rt, eff_cfg, err = _recheck_multi_epic(
+        ctx.config, ctx.rt, ctx.output, ctx.started
     )
+    if err is not None or checked_rt is None or eff_cfg is None:
+        return err or int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+    ctx.rt = checked_rt
+    ctx.config = eff_cfg
+    return None
 
 
 def _make_guarded_loop_runtime(ctx: _QueueContext) -> _LoopRuntime | None:
@@ -317,13 +316,8 @@ def _make_guarded_loop_runtime(ctx: _QueueContext) -> _LoopRuntime | None:
     def _cycle_guard() -> LoopStopReason | None:
         if prev_guard is not None and (r := prev_guard()) is not None:
             return r
-        checked_rt, eff_cfg, err = _recheck_multi_epic(
-            ctx.config, ctx.rt, ctx.output, ctx.started
-        )
-        if err is not None or checked_rt is None or eff_cfg is None:
+        if _refresh_ctx_multi_epic(ctx) is not None:
             return LoopStopReason.LOCK_CONTENDED
-        ctx.rt = checked_rt
-        ctx.config = eff_cfg
         return None
 
     return replace(base_rt, before_cycle_guard=_cycle_guard)
@@ -353,7 +347,7 @@ def _run_one_epic_in_loop(
                 )
                 return last_outcome
         epic_cycles += 1
-        last_outcome = ctx.run_cycle(_apply_shared_cycle_config(epic_cfg, ctx.config))
+        last_outcome = ctx.run_cycle(apply_shared_cycle_config(epic_cfg, ctx.config))
         return last_outcome
 
     epic_options = replace(
@@ -836,95 +830,6 @@ def _emit_multi_epic_block(
     return int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
 
 
-def _activation_block_detail(
-    config: DispatcherConfig, rt: QueueRuntime, fallback: str
-) -> str:
-    caps = (
-        rt.capabilities
-        if rt.capabilities is not None
-        else (rt.shared_state.capabilities if rt.shared_state is not None else None)
-    )
-    errors = check_multi_epic_activation(
-        max_active_epics=config.max_active_epics,
-        stale_read_gate=config.stale_read_gate,
-        semantic_review_mode=config.semantic_review_mode,
-        review_enabled=os.environ.get("ORCHESTUNE_SEMANTIC_REVIEW", "1") != "0",
-        capabilities=caps,
-    )
-    return "; ".join(errors) if errors else fallback
-
-
-def _enforce_shared_config(
-    config: DispatcherConfig,
-    rt: QueueRuntime,
-    output: CliOutput,
-    started: float,
-) -> tuple[DispatcherConfig | None, int | None]:
-    shared = rt.shared_state
-    if shared is None:
-        return config, None
-    caps = rt.capabilities if rt.capabilities is not None else shared.capabilities
-    missing = caps.missing_requirements()
-    if missing:
-        return None, _emit_multi_epic_block(output, rt, started, "; ".join(missing))
-    review_enabled = os.environ.get("ORCHESTUNE_SEMANTIC_REVIEW", "1") != "0"
-    if config.semantic_review_mode != "required" or not review_enabled:
-        detail = (
-            "shared parallel state requires semantic_review_mode='required' "
-            "and enabled Layer-2 semantic review to enforce stale_read_gate='required'"
-        )
-        return None, _emit_multi_epic_block(output, rt, started, detail)
-    effective_window = (
-        max(config.window_seconds, shared.window_seconds)
-        if shared.max_launches_per_window is not None
-        else config.window_seconds
-    )
-    enforced = replace(
-        config,
-        stale_read_gate=shared.stale_read_gate,
-        window_seconds=effective_window,
-    )
-    return enforced, None
-
-
-def _check_multi_epic_guard(
-    config: DispatcherConfig,
-    rt: QueueRuntime,
-    output: CliOutput,
-    started: float,
-) -> tuple[DispatcherConfig | None, int | None]:
-    if rt.shared_state is None and config.max_active_epics <= 1:
-        return config, None
-    decision = evaluate_shared_state_access(
-        shared_state=rt.shared_state,
-        local_max_active_epics=config.max_active_epics,
-        local_max_concurrent=config.max_concurrent,
-        local_max_launches_per_window=config.max_launches_per_window,
-        local_window_seconds=config.window_seconds,
-        local_stale_read_gate=config.stale_read_gate,
-        local_protocol_generation=rt.local_protocol_generation,
-        local_config_generation=rt.local_config_generation,
-        can_enforce_shared_contract=rt.can_enforce_shared_contract,
-    )
-    if not decision.allowed:
-        if decision.status == "requires_activation":
-            detail = _activation_block_detail(config, rt, decision.reason)
-        else:
-            detail = (
-                f"{decision.reason} ({decision.remediation})"
-                if decision.remediation
-                else decision.reason
-            )
-        return None, _emit_multi_epic_block(output, rt, started, detail)
-    if decision.status == "enforce_shared":
-        return _enforce_shared_config(config, rt, output, started)
-    if decision.status == "allowed_parallel":
-        detail = _activation_block_detail(config, rt, "")
-        if detail:
-            return None, _emit_multi_epic_block(output, rt, started, detail)
-    return config, None
-
-
 def _release_locks(
     local_lock: FileLock | None,
     queue_lock: DispatchLockSession | None,
@@ -936,86 +841,14 @@ def _release_locks(
         queue_lock.release(warn_fn=lambda msg: _emit_line(output, msg))
 
 
-def _fetch_multi_epic_probe(
-    label: str,
-    getter: Callable[[], Any] | None,
-    current: Any,
-    require_present: bool,
-    rt: QueueRuntime,
-    output: CliOutput,
-    started: float,
-) -> tuple[Any, int | None]:
-    if getter is None:
-        return current, None
-    try:
-        value = getter()
-    except Exception as exc:  # noqa: BLE001 - fail closed on state fetch errors
-        return None, _emit_multi_epic_block(
-            output, rt, started, f"{label} fetch failed: {exc}"
-        )
-    if value is None and require_present:
-        return None, _emit_multi_epic_block(output, rt, started, f"{label} unavailable")
-    return value, None
-
-
-def _merge_rechecked_runtime(
-    rt: QueueRuntime,
-    shared: SharedMultiEpicState | None,
-    caps: MultiEpicCapabilities | None,
-) -> QueueRuntime:
-    pinned = rt.local_config_generation
-    if pinned is None:
-        prev = rt.shared_state if rt.shared_state is not None else shared
-        pinned = prev.config_generation if prev is not None else None
-    if (
-        shared is rt.shared_state
-        and caps is rt.capabilities
-        and pinned == rt.local_config_generation
-    ):
-        return rt
-    return replace(
-        rt, shared_state=shared, capabilities=caps, local_config_generation=pinned
-    )
-
-
 def _recheck_multi_epic(
     config: DispatcherConfig, rt: QueueRuntime, output: CliOutput, started: float
 ) -> tuple[QueueRuntime | None, DispatcherConfig | None, int | None]:
-    was_managed = rt.shared_state is not None or config.max_active_epics >= 2
-    shared, err = _fetch_multi_epic_probe(
-        "shared state",
-        rt.get_shared_state,
-        rt.shared_state,
-        was_managed,
+    return recheck_multi_epic(
+        config,
         rt,
-        output,
-        started,
+        lambda detail: _emit_multi_epic_block(output, rt, started, detail),
     )
-    if err is not None:
-        return None, None, err
-    caps = (
-        shared.capabilities
-        if rt.get_shared_state is not None
-        and rt.get_capabilities is None
-        and shared is not None
-        else rt.capabilities
-    )
-    caps, err = _fetch_multi_epic_probe(
-        "capability",
-        rt.get_capabilities,
-        caps,
-        was_managed or rt.capabilities is not None,
-        rt,
-        output,
-        started,
-    )
-    if err is not None:
-        return None, None, err
-    checked = _merge_rechecked_runtime(rt, shared, caps)
-    eff_cfg, guard_err = _check_multi_epic_guard(config, checked, output, started)
-    if guard_err is not None or eff_cfg is None:
-        return None, None, guard_err or int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
-    return checked, eff_cfg, None
 
 
 def _run_with_queue_lock(
