@@ -70,6 +70,8 @@ class QueueRuntime:
     local_protocol_generation: int = SUPPORTED_RESERVATION_PROTOCOL_GENERATION
     local_config_generation: int | None = None
     can_enforce_shared_contract: bool = True
+    get_shared_state: Callable[[], SharedMultiEpicState | None] | None = None
+    get_capabilities: Callable[[], MultiEpicCapabilities | None] | None = None
 
 
 @dataclass
@@ -79,7 +81,7 @@ class _QueueState:
     remaining_cycles: int | None = None
 
 
-@dataclass(frozen=True)
+@dataclass
 class _QueueContext:
     config: DispatcherConfig
     queue_lock: DispatchLockSession | None
@@ -285,6 +287,48 @@ def _run_single_shot_queue(ctx: _QueueContext, active_parents: Sequence[int]) ->
     return exit_code
 
 
+def _apply_shared_cycle_config(
+    epic_cfg: DispatcherConfig, shared_cfg: DispatcherConfig
+) -> DispatcherConfig:
+    if (
+        epic_cfg.stale_read_gate == shared_cfg.stale_read_gate
+        and epic_cfg.window_seconds == shared_cfg.window_seconds
+    ):
+        return epic_cfg
+    return replace(
+        epic_cfg,
+        stale_read_gate=shared_cfg.stale_read_gate,
+        window_seconds=shared_cfg.window_seconds,
+    )
+
+
+def _make_guarded_loop_runtime(ctx: _QueueContext) -> _LoopRuntime | None:
+    has_shared = (
+        ctx.rt.get_shared_state is not None
+        or ctx.rt.get_capabilities is not None
+        or ctx.rt.shared_state is not None
+        or ctx.config.max_active_epics >= 2
+    )
+    if not has_shared:
+        return ctx.rt.loop_runtime
+    base_rt = ctx.rt.loop_runtime or _LoopRuntime()
+    prev_guard = base_rt.before_cycle_guard
+
+    def _cycle_guard() -> LoopStopReason | None:
+        if prev_guard is not None and (r := prev_guard()) is not None:
+            return r
+        checked_rt, eff_cfg, err = _recheck_multi_epic(
+            ctx.config, ctx.rt, ctx.output, ctx.started
+        )
+        if err is not None or checked_rt is None or eff_cfg is None:
+            return LoopStopReason.LOCK_CONTENDED
+        ctx.rt = checked_rt
+        ctx.config = eff_cfg
+        return None
+
+    return replace(base_rt, before_cycle_guard=_cycle_guard)
+
+
 def _run_one_epic_in_loop(
     ctx: _QueueContext,
     loop_options: DispatchLoopOptions,
@@ -309,7 +353,7 @@ def _run_one_epic_in_loop(
                 )
                 return last_outcome
         epic_cycles += 1
-        last_outcome = ctx.run_cycle(epic_cfg)
+        last_outcome = ctx.run_cycle(_apply_shared_cycle_config(epic_cfg, ctx.config))
         return last_outcome
 
     epic_options = replace(
@@ -321,7 +365,7 @@ def _run_one_epic_in_loop(
         replace(ctx.config, parent_issue_number=active_parent),
         epic_options,
         run_cycle=_counting_cycle,
-        runtime=ctx.rt.loop_runtime,
+        runtime=_make_guarded_loop_runtime(ctx),
         check_queue_lock=False,
     )
     return loop_exit, epic_cycles, last_outcome
@@ -881,6 +925,99 @@ def _check_multi_epic_guard(
     return config, None
 
 
+def _release_locks(
+    local_lock: FileLock | None,
+    queue_lock: DispatchLockSession | None,
+    output: CliOutput,
+) -> None:
+    if local_lock is not None:
+        local_lock.release()
+    if queue_lock is not None:
+        queue_lock.release(warn_fn=lambda msg: _emit_line(output, msg))
+
+
+def _fetch_multi_epic_probe(
+    label: str,
+    getter: Callable[[], Any] | None,
+    current: Any,
+    require_present: bool,
+    rt: QueueRuntime,
+    output: CliOutput,
+    started: float,
+) -> tuple[Any, int | None]:
+    if getter is None:
+        return current, None
+    try:
+        value = getter()
+    except Exception as exc:  # noqa: BLE001 - fail closed on state fetch errors
+        return None, _emit_multi_epic_block(
+            output, rt, started, f"{label} fetch failed: {exc}"
+        )
+    if value is None and require_present:
+        return None, _emit_multi_epic_block(output, rt, started, f"{label} unavailable")
+    return value, None
+
+
+def _merge_rechecked_runtime(
+    rt: QueueRuntime,
+    shared: SharedMultiEpicState | None,
+    caps: MultiEpicCapabilities | None,
+) -> QueueRuntime:
+    pinned = rt.local_config_generation
+    if pinned is None:
+        prev = rt.shared_state if rt.shared_state is not None else shared
+        pinned = prev.config_generation if prev is not None else None
+    if (
+        shared is rt.shared_state
+        and caps is rt.capabilities
+        and pinned == rt.local_config_generation
+    ):
+        return rt
+    return replace(
+        rt, shared_state=shared, capabilities=caps, local_config_generation=pinned
+    )
+
+
+def _recheck_multi_epic(
+    config: DispatcherConfig, rt: QueueRuntime, output: CliOutput, started: float
+) -> tuple[QueueRuntime | None, DispatcherConfig | None, int | None]:
+    was_managed = rt.shared_state is not None or config.max_active_epics >= 2
+    shared, err = _fetch_multi_epic_probe(
+        "shared state",
+        rt.get_shared_state,
+        rt.shared_state,
+        was_managed,
+        rt,
+        output,
+        started,
+    )
+    if err is not None:
+        return None, None, err
+    caps = (
+        shared.capabilities
+        if rt.get_shared_state is not None
+        and rt.get_capabilities is None
+        and shared is not None
+        else rt.capabilities
+    )
+    caps, err = _fetch_multi_epic_probe(
+        "capability",
+        rt.get_capabilities,
+        caps,
+        was_managed or rt.capabilities is not None,
+        rt,
+        output,
+        started,
+    )
+    if err is not None:
+        return None, None, err
+    checked = _merge_rechecked_runtime(rt, shared, caps)
+    eff_cfg, guard_err = _check_multi_epic_guard(config, checked, output, started)
+    if guard_err is not None or eff_cfg is None:
+        return None, None, guard_err or int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+    return checked, eff_cfg, None
+
+
 def _run_with_queue_lock(
     config: DispatcherConfig,
     *,
@@ -891,45 +1028,36 @@ def _run_with_queue_lock(
     mode: str = "single",
 ) -> int:
     rt = runtime or QueueRuntime()
-    started = rt.monotonic()
-    output = rt.make_output(rt.stderr)
-    effective_config, guard_err = _check_multi_epic_guard(config, rt, output, started)
-    if guard_err is not None or effective_config is None:
-        return guard_err or int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
-    config = effective_config
+    started, output = rt.monotonic(), rt.make_output(rt.stderr)
+    rt_chk, cfg_chk, err = _recheck_multi_epic(config, rt, output, started)
+    if err is not None or rt_chk is None or cfg_chk is None:
+        return err or int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
     queue_lock = (
-        _create_queue_lock(config, cwd, rt, mode=mode) if config.apply else None
+        _create_queue_lock(cfg_chk, cwd, rt_chk, mode=mode) if cfg_chk.apply else None
     )
-    repo_root = _resolve_repo_root(config, cwd) if config.apply else None
-    local_lock, err_code = (
-        _acquire_queue_locks(config, queue_lock, rt, output, started)
-        if queue_lock is not None
+    repo_root = _resolve_repo_root(cfg_chk, cwd) if cfg_chk.apply else None
+    local_lock, lock_err = (
+        _acquire_queue_locks(cfg_chk, queue_lock, rt_chk, output, started)
+        if queue_lock
         else (None, None)
     )
-    if err_code is not None:
-        return err_code
-    ctx = _QueueContext(
-        config=config,
-        queue_lock=queue_lock,
-        run_cycle=run_cycle,
-        cwd=cwd,
-        rt=rt,
-        output=output,
-        started=started,
-    )
+    if lock_err is not None:
+        return lock_err
+    rt_post, post_cfg, post_err = _recheck_multi_epic(cfg_chk, rt_chk, output, started)
+    if post_err is not None or rt_post is None or post_cfg is None:
+        _release_locks(local_lock, queue_lock, output)
+        return post_err or int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+    ctx = _QueueContext(post_cfg, queue_lock, run_cycle, cwd, rt_post, output, started)
     try:
         hb = queue_lock.heartbeat() if queue_lock is not None else nullcontext()
-        with active_lock_repo_root(repo_root) if config.apply else nullcontext(), hb:
+        with active_lock_repo_root(repo_root) if cfg_chk.apply else nullcontext(), hb:
             return executor(ctx)
     except DispatchLockError as exc:
         return _emit_queue_lock_contended(
-            output, queue_lock, rt.monotonic() - started, exc
+            output, queue_lock, rt_post.monotonic() - started, exc
         )
     finally:
-        if local_lock is not None:
-            local_lock.release()
-        if queue_lock is not None:
-            queue_lock.release(warn_fn=lambda msg: _emit_line(output, msg))
+        _release_locks(local_lock, queue_lock, output)
 
 
 def run_explicit_epic_queue(
