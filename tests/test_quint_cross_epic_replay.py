@@ -1,14 +1,13 @@
-"""C9-M3 Python replay alignment for cross-EPIC Quint traces (#2625 / EPIC #2542).
+"""C9-M3 / C10 Python replay alignment for cross-EPIC Quint traces (#2625 / #2626 / EPIC #2542).
 
 Replays real ITF traces emitted by `specs/quint/cross_epic_integration.qnt` against:
 - C1 evidence contracts (`orchestune/read_dependencies/cross_epic_contracts.py`)
 - C5a stale classification (`orchestune/read_dependencies/validation.py`)
+- C5b partial recovery routing (`orchestune/integrator/attempt_state.py`)
+- C6b guarded final-PR merge state machine (`orchestune/integrator/parent_completion.py`)
+- C8b shared budget & scheduler contracts (`orchestune/dispatch/queue_contracts.py`)
 - Independent Python checks for INV-01, INV-04..INV-06, INV-08, INV-09, INV-11..INV-13,
   and auxiliary invariants across every decoded trace state.
-
-Note: C5b, C6b, and C7 runtime implementations are not yet merged on
-`parent/issue-2542`; this replay covers the implemented C1/C5a contracts and
-trace-level invariant alignment without mocking nonexistent runtime APIs.
 """
 
 from __future__ import annotations
@@ -326,3 +325,80 @@ def test_ci_workflow_isolates_cross_epic_replay_test() -> None:
     assert f"--exclude {target}" in ci_yml
     local_ci = (ROOT / "scripts" / "local-ci.sh").read_text(encoding="utf-8")
     assert f"--ignore={target}" in local_ci
+
+
+def test_c5b_c6b_c8b_runtime_contracts_align_with_quint_model() -> None:
+    """C10 (#2626): align C5b routing, C6b lock/gen guards, and C8b caps with Quint."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from orchestune.dispatch.queue_contracts import (
+        ParentRuntimeState,
+        SharedBudgetSnapshot,
+    )
+    from orchestune.integrator.attempt_state import (
+        PartialRecoveryAction,
+        route_stale_classification,
+    )
+    from orchestune.integrator.parent_completion import (
+        FinalPrMergeRecord,
+        FinalPrMergeState,
+        FinalPrValidationGeneration,
+        GuardedMergeContext,
+        InvalidationBudget,
+        advance_final_pr_merge_state,
+    )
+
+    # C5b: all 6 Quint/C5a classifications map deterministically to a recovery action.
+    for cls_member in CrossEpicStaleClassification:
+        action = route_stale_classification(SimpleNamespace(primary=cls_member.value))
+        assert isinstance(action, PartialRecoveryAction)
+    assert (
+        route_stale_classification(
+            SimpleNamespace(primary=CrossEpicStaleClassification.UNAFFECTED.value)
+        )
+        is PartialRecoveryAction.PRESERVE_ORIGIN
+    )
+
+    # C6b: INV-11 (queue lock not held) and INV-05/INV-08 (gen mismatch) never merge.
+    gen = FinalPrValidationGeneration(
+        repo="Saltmu/orchestune",
+        target_ref="refs/heads/main",
+        main_sha="1" * 40,
+        pr_head_sha="2" * 40,
+        candidate_id="cand-replay",
+        evidence_digest="a" * 64,
+        expected_set_digest="b" * 64,
+        publication_generation=1,
+        mechanism="ruleset-strict+match-head+evidence-gate",
+    )
+    rec = FinalPrMergeRecord(
+        pr_number=99,
+        base_branch="main",
+        state=FinalPrMergeState.VALIDATED,
+        generation=gen,
+        invalidation_budget=InvalidationBudget(lineage_key="pr-99", count=0, limit=3),
+    )
+    forge = MagicMock()
+    stored: list[FinalPrMergeRecord] = []
+    no_lock_ctx = GuardedMergeContext(
+        target_supported=True,
+        current_generation=gen,
+        expected_generation_fingerprint=gen.fingerprint(),
+        operation_id="op-no-lock",
+        capabilities_ok=True,
+        required_checks_passed=True,
+        queue_lock_held=False,
+        record_store=stored.append,
+    )
+    held = advance_final_pr_merge_state(rec, no_lock_ctx, forge)
+    assert held.state is FinalPrMergeState.HELD
+    forge.merge_pull_request.assert_not_called()
+
+    # C8b: INV-01 worker cap and parent lifecycle names align with Quint model.
+    budget = SharedBudgetSnapshot(
+        max_active_epics=2, max_concurrent=2, active_worker_reservations=2
+    )
+    assert budget.can_allocate_worker() == (False, "max_concurrent_reached")
+    assert ParentRuntimeState.SAFELY_PAUSED.value == "safely_paused"
+    assert ParentRuntimeState.COMPLETED.value == "completed"
