@@ -74,8 +74,13 @@ from orchestune.read_dependencies.cross_epic_contracts import (
     CompletenessCheckResult,
     CompletenessStatus,
     CrossEpicTarget,
+    EvidenceRecordId,
+    EvidenceRecordKind,
+    ValidationRecordRef,
     WriteEntry,
     WriteSet,
+    WWResolutionEvidence,
+    compute_conflict_resources_digest,
     compute_expected_set_digest,
 )
 from orchestune.read_dependencies.detection import (
@@ -587,22 +592,63 @@ def test_ww_automerge_behavior_loss_rejected_and_dual_pass_allowed(
         completeness=_complete_check(),
     )
     assert graph.edges, "W/W overlap must be detected even when reads=() is empty"
+    combined_sha = git(integ, "rev-parse", "HEAD")
 
+    def _vref(parent: int, attempt: str, ch: str) -> ValidationRecordRef:
+        rid = EvidenceRecordId(
+            target=TARGET,
+            parent_issue_number=parent,
+            issue_number=parent + 1,
+            subtask_id=f"val-{attempt}",
+            claim_id=f"cl-{attempt}",
+            attempt_id=attempt,
+            kind=EvidenceRecordKind.VALIDATION,
+            generation=1,
+        )
+        return ValidationRecordRef(record_id=rid, record_digest=ch * 64)
+
+    ww_evidence = (
+        ()
+        if case == "behavior_loss"
+        else (
+            WWResolutionEvidence(
+                target=TARGET,
+                predecessor_parent_issue_number=100,
+                successor_parent_issue_number=200,
+                predecessor_head_sha=f"{100:040x}",
+                successor_head_sha=f"{200:040x}",
+                comparison_main_sha=MAIN_SHA,
+                publication_generation=1,
+                expected_set_digest=EXPECTED_DIGEST,
+                conflict_resources_digest=compute_conflict_resources_digest(
+                    ("shared.py",)
+                ),
+                combined_candidate_sha=combined_sha,
+                rebased_on_sha=f"{100:040x}",
+                predecessor_acceptance_ref=_vref(100, "pa", "1"),
+                successor_acceptance_ref=_vref(200, "sa", "2"),
+                shared_contracts_ref=_vref(200, "sc", "3"),
+                review_ref=_vref(200, "rv", "4"),
+                ci_ref=_vref(200, "ci", "5"),
+            ),
+        )
+    )
     plan = plan_cross_epic_integration_order(
         graph=graph,
         candidates={
             100: _facts(100, ww_dual_acceptance_verified=case != "behavior_loss"),
             200: _facts(200, ww_dual_acceptance_verified=case != "behavior_loss"),
         },
+        ww_resolutions=ww_evidence,
     )
     if case == "behavior_loss":
         assert plan.groups[0].ww_unresolved
     else:
-        assert plan.groups[0].decisions[0].action in {
-            ConflictOrderAction.PROCEED_FIRST,
-            ConflictOrderAction.WAIT_FOR_PREDECESSOR,
-            ConflictOrderAction.HOLD_HUMAN_REVIEW,
-        }
+        assert not plan.groups[0].ww_unresolved
+        assert any(
+            d.action is ConflictOrderAction.PROCEED_FIRST
+            for d in plan.groups[0].decisions
+        )
 
 
 def test_three_parent_evidence_cannot_be_reused_across_pairs() -> None:
