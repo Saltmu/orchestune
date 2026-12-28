@@ -11,6 +11,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -18,6 +19,12 @@ from unittest.mock import MagicMock
 import pytest
 
 import orchestune.integrator.parent_completion as parent_completion
+from orchestune.claim.global_reservation import (
+    acquire_global_reservation,
+    initialize_global_ledger,
+    read_global_ledger,
+)
+from orchestune.claim.global_reservation_contracts import GlobalReservationOpStatus
 from orchestune.dispatch.queue_contracts import (
     MultiEpicSchedulerState,
     ParentRuntimeState,
@@ -53,6 +60,10 @@ from orchestune.integrator.parent_completion import (
     advance_final_pr_merge_state,
     process_parent_completion,
 )
+from orchestune.integrator.steps import (
+    PartialRecoveryTaskSpec,
+    plan_partial_recovery_task,
+)
 from orchestune.models import IssueRecord
 from orchestune.read_dependencies.contracts import (
     ReadCoverage,
@@ -83,6 +94,14 @@ from tests.stale_read_e2e_support import (
     PARENT_REF,
     StaleReadScenario,
     git,
+)
+from tests.test_global_reservation import (
+    TARGET as RES_TARGET,
+)
+from tests.test_global_reservation import (
+    _init_bare_and_clones,
+    _make_ledger,
+    _make_request,
 )
 
 pytestmark = pytest.mark.integration
@@ -342,8 +361,6 @@ def test_provider_consumer_both_orders_preserve_unrelated_child(
     git(clone_c, "add", "unrelated.py")
     git(clone_c, "commit", "-m", "C: unrelated change")
     c_head_before = git(clone_c, "rev-parse", "HEAD")
-    c_claims_before = 1
-    c_launches_before = 1
 
     # Both solo acceptance checks succeed on their respective branches.
     assert (
@@ -370,8 +387,79 @@ def test_provider_consumer_both_orders_preserve_unrelated_child(
     )
     git(integ, "merge", "--no-edit", first)
     git(integ, "merge", "--no-edit", second)
+    cand_sha = git(integ, "rev-parse", "HEAD")
     # Pre-fix combined candidate fails consumer acceptance because dict * 2 raises TypeError.
     assert _run_py(integ, "import consumer; consumer.compute()").returncode != 0
+
+    # Plan C5b partial recovery for affected B (failed) and unrelated C (passed, no impact).
+    def _eval(
+        status: VerificationStatus, req: str, *, impacted: bool
+    ) -> CandidateEvaluationState:
+        return CandidateEvaluationState(
+            candidate_determined=True,
+            candidate_id="cand-ab",
+            candidate_head_sha=cand_sha,
+            base_sha=base_sha,
+            has_direct_impact=impacted,
+            integration_fix_required=False,
+            fix_target_confirmed=impacted,
+            fix_target="task-b" if impacted else None,
+            verifications=(
+                VerificationEvidenceItem(
+                    kind=VerificationKind.ACCEPTANCE_TEST,
+                    status=status,
+                    requirement_id=req,
+                    target_head_sha=cand_sha,
+                    candidate_id="cand-ab",
+                    base_sha=base_sha,
+                    validation_generation=1,
+                ),
+            ),
+            validation_generation=1,
+            expected_set_digest=EXPECTED_DIGEST,
+            actual_expected_set_digest=EXPECTED_DIGEST,
+            comparison_input_digest="c" * 64,
+            evidence_generation=1,
+            identity_verified=True,
+            processing_scope_known=True,
+        )
+
+    b_state = plan_partial_recovery_task(
+        PartialRecoveryTaskSpec(
+            subtask_id="task-b",
+            issue_number=201,
+            origin_artifact_id="art-b",
+            origin_head_sha=sha_b,
+            claim_history=("claim-b-1",),
+            implementation_attempts=1,
+            evaluation=_eval(VerificationStatus.FAILED, "req-b-accept", impacted=True),
+            approval_ref="approval-b-1",
+            footprint_approved=True,
+            reservation_id="res-b-1",
+            ownership_generation=1,
+            lineage_id="lin-b-1",
+            base_sha=base_sha,
+        )
+    )
+    c_state = plan_partial_recovery_task(
+        PartialRecoveryTaskSpec(
+            subtask_id="task-c",
+            issue_number=301,
+            origin_artifact_id="art-c",
+            origin_head_sha=c_head_before,
+            claim_history=("claim-c-1",),
+            implementation_attempts=1,
+            evaluation=_eval(VerificationStatus.PASSED, "req-c-accept", impacted=False),
+            base_sha=base_sha,
+        )
+    )
+    assert b_state.action is PartialRecoveryAction.REIMPLEMENT_TASK
+    assert b_state.repair_attempt is not None
+    assert c_state.action is PartialRecoveryAction.PRESERVE_ORIGIN
+    assert c_state.revalidation_request is None and c_state.repair_attempt is None
+    assert c_state.origin_head_sha == c_head_before
+    assert c_state.claim_history == ("claim-c-1",)
+    assert c_state.implementation_attempts == 1
 
     # Fix ONLY affected consumer B (not A, not C).
     (integ / "consumer.py").write_text(
@@ -396,10 +484,7 @@ def test_provider_consumer_both_orders_preserve_unrelated_child(
         ).returncode
         == 0
     )
-
-    # Unrelated child C HEAD, claim count, and launch count remain invariant.
     assert git(clone_c, "rev-parse", "HEAD") == c_head_before
-    assert c_claims_before == 1 and c_launches_before == 1
 
     # Also verify real StaleReadScenario detects W/R staleness in the matching direction.
     gate_dir = tmp_path / "gate"
@@ -637,28 +722,38 @@ def test_missing_or_unknown_protection_state_fails_closed(
     assert res["status"] == "merge_unverified"
 
 
-def test_concurrent_reservation_barrier_allows_exactly_one_winner() -> None:
-    """G02/G18/G19: deterministic barrier race allows exactly 1 winner for last slot."""
+def test_concurrent_reservation_barrier_allows_exactly_one_winner(
+    tmp_path: Path,
+) -> None:
+    """G02/G18/G19: real Git CAS barrier race allows exactly 1 winner for last slot."""
+    _, clones = _init_bare_and_clones(tmp_path, count=2)
+    init = initialize_global_ledger(clones[0], _make_ledger(max_concurrent=1))
+    assert init.status is GlobalReservationOpStatus.ACQUIRED
     barrier = threading.Barrier(2)
-    lock = threading.Lock()
-    state = {"reserved": 0, "max_concurrent": 1}
-    winners: list[str] = []
 
-    def compete(actor: str) -> None:
+    def compete(idx: int) -> GlobalReservationOpStatus:
         barrier.wait(timeout=5)
-        with lock:
-            if state["reserved"] < state["max_concurrent"]:
-                state["reserved"] += 1
-                winners.append(actor)
+        res = acquire_global_reservation(
+            clones[idx],
+            RES_TARGET,
+            _make_request(
+                reservation_id=f"res-{idx}",
+                issue_number=101 + idx,
+                claim_id=f"claim-{idx}",
+                owner_id=f"disp-{idx}",
+                footprint=(f"orchestune/file-{idx}.py",),
+                local_max_concurrent=1,
+            ),
+            max_retries=1,
+        )
+        return res.status
 
-    t1 = threading.Thread(target=compete, args=("push",))
-    t2 = threading.Thread(target=compete, args=("pull",))
-    t1.start()
-    t2.start()
-    t1.join(timeout=5)
-    t2.join(timeout=5)
-    assert len(winners) == 1
-    assert state["reserved"] == 1
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses = list(pool.map(compete, (0, 1)))
+    assert statuses.count(GlobalReservationOpStatus.ACQUIRED) == 1
+    final = read_global_ledger(clones[0], RES_TARGET)
+    assert final.ledger is not None
+    assert len(final.ledger.active_reservations) == 1
 
 
 def test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close() -> None:
