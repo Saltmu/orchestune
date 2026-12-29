@@ -42,6 +42,7 @@ from orchestune.dispatch.cycle.context import (
     _build_task_mappings,
     _dispatch_not_needed_review,
     _fetch_issues,
+    _open_unlabeled_native_children,
 )
 from orchestune.dispatch.cycle.context_state import RecordStatus
 from orchestune.dispatch.cycle.events import (
@@ -637,7 +638,9 @@ class CycleActionAdapter:
 
     def _load_all_repair_tasks(self, ctx: CycleContext) -> dict[int, Any]:
         fresh_issues = _fetch_issues(self._config)
-        tasks_by_issue, _, _ = _build_task_mappings(fresh_issues.all())
+        tasks_by_issue, _, _ = _build_task_mappings(
+            [*fresh_issues.all(), *_open_unlabeled_native_children(fresh_issues)]
+        )
         ctx.cache.set_all_repair_tasks(tasks_by_issue)
         self._known_repair_issue_ids = set(tasks_by_issue.keys())
         return ctx.cache.get_all_repair_tasks() or dict(tasks_by_issue)

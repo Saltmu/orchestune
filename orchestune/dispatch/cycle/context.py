@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from orchestune.branch_naming import build_task_branch_name
+from orchestune.consistency.invariants.status import primary_status_labels
 from orchestune.dependencies.resolution import resolve_all_dependencies
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.cycle.action_contracts import CycleActions
@@ -361,6 +362,23 @@ def _build_pr_mappings(
     )
 
 
+def _open_unlabeled_native_children(issues: IssuesByStatus) -> list[IssueRecord]:
+    """Return OPEN native children lacking any primary status label (#2662).
+
+    Kept separate from ``IssuesByStatus.all()`` so callers expecting only
+    status-bucketed issues (e.g. human-review-only issues in ``discovered``)
+    retain their existing behavior.
+    """
+    existing = {issue.number for issue in issues.all()}
+    return [
+        issue
+        for issue in getattr(issues, "discovered", ())
+        if issue.number not in existing
+        and issue.state.upper() == "OPEN"
+        and not primary_status_labels(issue.labels)
+    ]
+
+
 def _build_cycle_context(
     issues: IssuesByStatus,
     run_state: RunState,
@@ -372,7 +390,7 @@ def _build_cycle_context(
     actions: CycleActions | None = None,
     preloaded_prs: Sequence[PrRecord] | None = None,
 ) -> CycleContext:
-    all_issues = issues.all()
+    all_issues = [*issues.all(), *_open_unlabeled_native_children(issues)]
     tasks_by_issue, _, _ = _build_task_mappings(all_issues)
     dependency_resolution = resolve_all_dependencies(tasks_by_issue)
 

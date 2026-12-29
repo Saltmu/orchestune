@@ -20,6 +20,7 @@ from orchestune.consistency.intents import IntentJournal
 from orchestune.consistency.invariants.execution import execution_invariants
 from orchestune.consistency.invariants.status import status_invariants
 from orchestune.consistency.models import (
+    ConsistencyReport,
     DesiredRepositoryState,
     ObservedRepositoryState,
     RepairCommand,
@@ -57,10 +58,18 @@ from orchestune.dispatch.cycle.context import (
     _build_task_mappings,
     _explicit_branches_present,
     _fetch_issues,
+    _open_unlabeled_native_children,
 )
-from orchestune.dispatch.cycle.events import PromotionEvent
+from orchestune.dispatch.cycle.events import (
+    PromotionEvent,
+    StatusInitializationEvent,
+)
 from orchestune.dispatch.cycle.report import CycleReport
 from orchestune.dispatch.cycle.state_changes import _pipeline_state_changes
+from orchestune.dispatch.cycle.status_initialization import (
+    StatusInitializationDeps,
+    run_status_initialization_boundary,
+)
 from orchestune.dispatch.execution_repair import (
     DispatchRepairExecutorAdapter,
     RepairCommandHandler,
@@ -297,9 +306,13 @@ class _DispatchConsistencyAdapter:
             cache.set_branch_presences(fetched)
         return _BatchedBranchProbe(fetched, forge)
 
+    def _merged_issues(self, issues: IssuesByStatus) -> list[Any]:
+        return [*issues.all(), *_open_unlabeled_native_children(issues)]
+
     def observe(self) -> ObservedRepositoryState:
         issues, prs = self._source_records()
-        self._observed_tasks_by_issue, _, _ = _build_task_mappings(issues.all())
+        all_issues = self._merged_issues(issues)
+        self._observed_tasks_by_issue, _, _ = _build_task_mappings(all_issues)
         branches_by_issue = self._branches_by_issue()
         unique_branches = sorted(set(branches_by_issue.values()))
         observed_at = datetime.now(UTC)
@@ -313,7 +326,7 @@ class _DispatchConsistencyAdapter:
         )
         return collector.collect(
             forge=ForgeSnapshot(
-                issues=tuple(issues.all()),
+                issues=tuple(all_issues),
                 pull_requests=tuple(prs),
                 fetched_at=observed_at,
             ),
@@ -453,6 +466,9 @@ class _ConsistencyRuntime:
 class _RepairCycleState:
     claimed_repair_codes: set[str] = field(default_factory=set)
     reports: list[ConsistencyCycleReport] = field(default_factory=list)
+    status_initializations: list[StatusInitializationEvent] = field(
+        default_factory=list
+    )
 
     def add_report(self, report: ConsistencyCycleReport) -> None:
         self.claimed_repair_codes.update(_attempted_repair_codes(report))
@@ -473,11 +489,14 @@ class _ContextRepairExecutor:
         return self.ctx.execute_repair(command)
 
 
-def _status_repair_supervisor() -> ConsistencySupervisor:
+def _status_repair_supervisor(
+    repair_planner: Callable[[ConsistencyReport], tuple[RepairCommand, ...]]
+    | None = None,
+) -> ConsistencySupervisor:
     return ConsistencySupervisor(
         repository_id=_repository_id(),
         engine=ConsistencyEngine(status_invariants()),
-        repair_planners=(FunctionRepairPlanner(plan_status_repairs),),
+        repair_planners=(FunctionRepairPlanner(repair_planner or plan_status_repairs),),
     )
 
 
@@ -596,24 +615,70 @@ def _status_boundary_report(
     fresh_adapter: _DispatchConsistencyAdapter,
     ctx: CycleContext,
     config: DispatcherConfig,
+    repair_planner: Callable[[ConsistencyReport], tuple[RepairCommand, ...]]
+    | None = None,
+    allowlist_codes: tuple[str, ...] | None = None,
 ) -> tuple[ConsistencyScanResult, ConsistencyCycleReport]:
-    supervisor = _status_repair_supervisor()
+    supervisor = _status_repair_supervisor(repair_planner=repair_planner)
     initial_scan = supervisor.full_scan(
         boundary, observer=cached_adapter, deriver=cached_adapter
+    )
+    allowlist = (
+        allowlist_codes
+        if allowlist_codes is not None
+        else (
+            (finding_code,)
+            if config.apply and finding_code in DEFAULT_SELF_HEALING_REPAIR_ALLOWLIST
+            else ()
+        )
     )
     supervisor.repair_until_stable(
         initial_scan,
         observer=fresh_adapter,
         deriver=fresh_adapter,
         executor=_run_override("_ContextRepairExecutor", _ContextRepairExecutor)(ctx),
-        allowlist=(
-            (finding_code,)
-            if config.apply and finding_code in DEFAULT_SELF_HEALING_REPAIR_ALLOWLIST
-            else ()
-        ),
+        allowlist=allowlist,
         max_passes=1,
     )
     return initial_scan, supervisor.cycle_report(mode=ConsistencyMode.REPAIR)
+
+
+def _run_status_initialization_boundary(
+    *,
+    issues: IssuesByStatus,
+    run_state: RunState,
+    ctx: CycleContext,
+    config: DispatcherConfig,
+    cycle_state: _RepairCycleState,
+    conflicting_issue_numbers: frozenset[int],
+    fetch_issues: Callable[[DispatcherConfig], IssuesByStatus] | None = None,
+) -> list[StatusInitializationEvent]:
+    cached_adapter, fresh_adapter = _status_boundary_adapters(
+        issues=issues,
+        run_state=run_state,
+        ctx=ctx,
+        config=config,
+        fetch_issues=fetch_issues,
+    )
+    return run_status_initialization_boundary(
+        issues=issues,
+        run_state=run_state,
+        ctx=ctx,
+        config=config,
+        conflicting_issue_numbers=conflicting_issue_numbers,
+        deps=StatusInitializationDeps(
+            add_report=cycle_state.add_report,
+            cached_adapter=cached_adapter,
+            fresh_adapter=fresh_adapter,
+            supervisor_factory=_status_repair_supervisor,
+            executor=_run_override("_ContextRepairExecutor", _ContextRepairExecutor)(
+                ctx
+            ),
+            mutation_blocked=_run_override(
+                "completion_mutation_blocked", completion_mutation_blocked
+            ),
+        ),
+    )
 
 
 def _run_status_repair_boundary(

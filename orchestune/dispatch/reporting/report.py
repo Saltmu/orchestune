@@ -264,6 +264,24 @@ def render_local_cli_preview_lines(plan: LocalCliPreview) -> list[str]:
     return lines
 
 
+def _format_status_initializations(cycle_report: CycleReport) -> list[str]:
+    events = getattr(cycle_report, "status_initializations", None) or []
+    if not events:
+        return []
+    lines = [
+        "### 🏷️ 初期ステータス補完（Status Initializations）",
+        "| Issue番号 | 付与予定/対象ラベル | 結果 | 理由 |",
+        "| --- | --- | --- | --- |",
+    ]
+    for event in events:
+        label = f"`{event.target_label}`" if event.target_label else "-"
+        lines.append(
+            f"| #{event.issue_number} | {label} | `{event.result}` | {event.reason} |"
+        )
+    lines.append("")
+    return lines
+
+
 def _format_cycle_report_summary(cycle_report: CycleReport) -> list[str]:
     lines = ["### 🚀 新規起動タスク"]
     if not cycle_report.selected:
@@ -295,6 +313,7 @@ def _format_cycle_report_summary(cycle_report: CycleReport) -> list[str]:
         lines.append("")
 
     lines.extend(_format_lock_changes(cycle_report))
+    lines.extend(_format_status_initializations(cycle_report))
     if cycle_report.local_cli_preview is not None:
         lines.extend(render_local_cli_preview_lines(cycle_report.local_cli_preview))
     return (
@@ -365,6 +384,10 @@ def _report_to_dict(report: CycleReport) -> dict:
         "deviation_events": [event.to_dict() for event in report.deviation_events],
         "completion_events": [event.to_dict() for event in report.completion_events],
         "promotion_events": [event.to_dict() for event in report.promotion_events],
+        "status_initializations": [
+            event.to_dict()
+            for event in (getattr(report, "status_initializations", None) or [])
+        ],
         "scheduling_decisions": [
             decision_to_dict(decision) for decision in report.scheduling_decisions
         ],
