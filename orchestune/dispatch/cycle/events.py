@@ -59,6 +59,24 @@ class AlreadyForcedSerialDeviation:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class StatusInitializationEvent:
+    """Result of initializing a missing primary status label for one Sub-issue."""
+
+    issue_number: int
+    target_label: str | None
+    result: Literal["planned", "applied", "skipped", "failed"]
+    reason: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "issue_number": self.issue_number,
+            "target_label": self.target_label,
+            "result": self.result,
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class UnknownSubtaskDeviation:
     issue_number: int
     deviated_files: tuple[str, ...]
