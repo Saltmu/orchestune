@@ -906,6 +906,28 @@ def _select_active_merge_record(
     return persisted
 
 
+def _bind_evidence_to_record_generation(
+    record: FinalPrMergeRecord, ctx: GuardedMergeContext
+) -> GuardedMergeContext:
+    if record.state not in {
+        *_INFLIGHT_MERGE_STATES,
+        FinalPrMergeState.MERGED_EVIDENCE_PENDING,
+    }:
+        return ctx
+    rec_fp = record.generation.fingerprint()
+    if (
+        ctx.current_generation.fingerprint() == rec_fp
+        and ctx.expected_generation_fingerprint == rec_fp
+    ):
+        return ctx
+    outcome = (
+        "merged_evidence_pending"
+        if ctx.reconcile_outcome == "merged_verified"
+        else ctx.reconcile_outcome
+    )
+    return replace(ctx, evidence_complete=False, reconcile_outcome=outcome)
+
+
 def _effective_merge_context(
     parent: int,
     record: FinalPrMergeRecord,
@@ -939,23 +961,9 @@ def _effective_merge_context(
             ),
         )
     else:
-        ctx = replace(guarded_merge_context, record_store=store)
-        if record.state in {
-            *_INFLIGHT_MERGE_STATES,
-            FinalPrMergeState.MERGED_EVIDENCE_PENDING,
-        }:
-            rec_fp = record.generation.fingerprint()
-            gen_mismatch = (
-                ctx.current_generation.fingerprint() != rec_fp
-                or ctx.expected_generation_fingerprint != rec_fp
-            )
-            if gen_mismatch:
-                outcome = (
-                    "merged_evidence_pending"
-                    if ctx.reconcile_outcome == "merged_verified"
-                    else ctx.reconcile_outcome
-                )
-                ctx = replace(ctx, evidence_complete=False, reconcile_outcome=outcome)
+        ctx = _bind_evidence_to_record_generation(
+            record, replace(guarded_merge_context, record_store=store)
+        )
     if record.state in _INFLIGHT_MERGE_STATES:
         return replace(
             ctx,
