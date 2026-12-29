@@ -84,10 +84,10 @@ class _EvidenceAccumulator:
             )
         )
 
-    def add_ref(self, ev: ParentManagedRefEvidence) -> None:
+    def add_ref(self, ev: ParentManagedRefEvidence) -> bool:
         key = (ev.repository_id, ev.parent_issue_number, ev.ref_name)
         if key in self.ambiguous_refs:
-            return
+            return False
         existing = self.refs.get(key)
         if existing is not None and (
             existing.head_sha.lower() != ev.head_sha.lower()
@@ -97,8 +97,9 @@ class _EvidenceAccumulator:
             self.refs.pop(key, None)
             self.ambiguous_refs.add(key)
             self.diag(ev.parent_issue_number, ev.ref_name, ev.kind, "ambiguous_owner")
-            return
+            return False
         self.refs[key] = ev
+        return True
 
     def add_pr(self, ev: ParentManagedRefEvidence) -> None:
         if ev.pr_number is not None:
@@ -365,7 +366,7 @@ def _register_semantic_fix_ref(
     if expected_sha is not None and observed != expected_sha:
         acc.diag(parent, fix_branch, MANAGED_REF_KIND_SEMANTIC_FIX, "head_sha_mismatch")
         return
-    acc.add_ref(
+    added = acc.add_ref(
         ParentManagedRefEvidence(
             acc.repository_id,
             parent,
@@ -378,7 +379,10 @@ def _register_semantic_fix_ref(
             base_ref=f"parent/issue-{parent}",
         )
     )
-    acc.verified_fix_branches.add(fix_branch)
+    if added:
+        acc.verified_fix_branches.add(fix_branch)
+    else:
+        acc.verified_fix_branches.discard(fix_branch)
 
 
 def _collect_semantic_fix_ops(
@@ -405,7 +409,8 @@ def _collect_semantic_fix_ops(
         and latest_state.operation_status in IN_FLIGHT_OPERATION_STATUSES
         else None
     )
-    for op_id in sorted(set(op_shas) | ({in_flight} if in_flight else set())):
+    candidates = (set(op_shas) | ({in_flight} if in_flight else set())) - conflicted
+    for op_id in sorted(candidates):
         _register_semantic_fix_ref(
             acc, parent, pr.number, attempt_id, op_id, op_shas.get(op_id)
         )

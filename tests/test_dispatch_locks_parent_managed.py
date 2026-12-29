@@ -119,6 +119,23 @@ def _diag_pairs(ev: ParentManagedLockEvidence) -> set[tuple[str, str]]:
     return {(d.target, d.reason) for d in ev.diagnostics}
 
 
+def _collect(
+    forge: Any,
+    *,
+    tasks: Any = (),
+    prs: Any = (),
+    shas: dict[str, str] | None = None,
+) -> ParentManagedLockEvidence:
+    sha_map = shas or {}
+    return collect_parent_managed_lock_evidence(
+        tasks, prs, list(sha_map), sha_map, forge, parent_issue_number=PARENT_2542
+    )
+
+
+def _bot_comment(body: str) -> dict[str, Any]:
+    return {"author": {"login": "bot"}, "body": body}
+
+
 def make_2542_tasks():
     """Return tasks reproducing the live #2542 state (2 closed + 5 open)."""
     specs = [
@@ -747,27 +764,33 @@ class TestCollectParentManagedLockEvidence:
             state="OPEN",
             head_sha=ATTEMPT_2690_INITIAL_SHA,
         )
+        shas = {
+            TEMP_2690_BRANCH: ATTEMPT_2690_INITIAL_SHA,
+            FIX_R1_BRANCH: FIX_R1_OUTPUT_SHA,
+        }
         fake_forge.list_comments.return_value = [
-            {
-                "author": {"login": "bot"},
-                "body": format_semantic_review_state_marker(st),
-            }
+            _bot_comment(format_semantic_review_state_marker(st))
         ]
-        ev = collect_parent_managed_lock_evidence(
-            [],
-            [pr_open],
-            [TEMP_2690_BRANCH, FIX_R1_BRANCH],
-            {
-                TEMP_2690_BRANCH: ATTEMPT_2690_INITIAL_SHA,
-                FIX_R1_BRANCH: FIX_R1_OUTPUT_SHA,
-            },
-            fake_forge,
-            parent_issue_number=PARENT_2542,
+        ev = _collect(fake_forge, prs=[pr_open], shas=shas)
+        assert ev.pr_for(PARENT_2542, 2690) and ev.ref_for(PARENT_2542, FIX_R1_BRANCH)
+        # Conflicted output SHAs must remain fail-closed even while op is in flight.
+        fix_a = SemanticFixResultV1(
+            ATTEMPT_2690.attempt_id,
+            FIX_R1_OP,
+            ATTEMPT_2690_INITIAL_SHA,
+            FIX_R1_OUTPUT_SHA,
+            101,
+            "completed",
         )
-        assert (
-            ev.pr_for(PARENT_2542, 2690) is not None
-            and ev.ref_for(PARENT_2542, FIX_R1_BRANCH) is not None
-        )
+        fix_b = replace(fix_a, output_sha="9" * 40, judgment_comment_id=102)
+        fake_forge.list_comments.return_value = [
+            _bot_comment(format_semantic_fix_result_marker(fix_a)),
+            _bot_comment(format_semantic_fix_result_marker(fix_b)),
+            _bot_comment(format_semantic_review_state_marker(st)),
+        ]
+        ev_conflict = _collect(fake_forge, prs=[pr_open], shas=shas)
+        assert ev_conflict.ref_for(PARENT_2542, FIX_R1_BRANCH) is None
+        assert (FIX_R1_BRANCH, "ambiguous_owner") in _diag_pairs(ev_conflict)
 
     def test_collector_discovers_closed_sibling_via_forge_when_not_in_tasks(
         self, fake_forge
@@ -856,9 +879,7 @@ class TestParentManagedBoundaryAndErrorPaths:
             is_cross_repository=True,
         )
         assert ("#2690", "cross_repository_pr") in _diag_pairs(
-            collect_parent_managed_lock_evidence(
-                [], [cross], [], {}, fake_forge, parent_issue_number=PARENT_2542
-            )
+            _collect(fake_forge, prs=[cross])
         )
         open_drifted = replace(cross, is_cross_repository=False, head_sha=DRIFTED_SHA)
         conflict = SemanticFixResultV1(
@@ -871,22 +892,16 @@ class TestParentManagedBoundaryAndErrorPaths:
         )
         fake_forge.list_comments.return_value = [
             *make_2690_trusted_comments(),
-            {
-                "author": {"login": "bot"},
-                "body": format_semantic_fix_result_marker(conflict),
-            },
+            _bot_comment(format_semantic_fix_result_marker(conflict)),
         ]
-        ev = collect_parent_managed_lock_evidence(
-            [],
-            [open_drifted],
-            [TEMP_2690_BRANCH, FIX_R1_BRANCH, FIX_R2_BRANCH],
-            {
+        ev = _collect(
+            fake_forge,
+            prs=[open_drifted],
+            shas={
                 TEMP_2690_BRANCH: DRIFTED_SHA,
                 FIX_R1_BRANCH: FIX_R1_OUTPUT_SHA,
                 FIX_R2_BRANCH: DRIFTED_SHA,
             },
-            fake_forge,
-            parent_issue_number=PARENT_2542,
         )
         assert {
             ("#2690", "head_sha_mismatch"),
