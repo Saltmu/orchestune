@@ -239,12 +239,19 @@ def record_pending_global_release(
     reservation_identity: dict[str, Any] | None = None,
     reason: str = "task_completed",
     recorded_at: str | None = None,
+    expected_entry: dict[str, Any] | None = None,
 ) -> None:
     if entry.record is None:
         return
     record = entry.record
 
     def _apply(mapping: dict[int, dict[str, Any]]) -> bool:
+        if expected_entry is not None and json.dumps(
+            mapping.get(record.issue_number), sort_keys=True
+        ) != json.dumps(expected_entry, sort_keys=True):
+            # A newer obligation was recorded after the caller's snapshot;
+            # keep it instead of overwriting with the stale identity.
+            return False
         existing = mapping.get(record.issue_number)
         identity = _carry_reservation_identity(
             mapping, record.issue_number, reservation_identity

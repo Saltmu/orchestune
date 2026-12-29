@@ -226,6 +226,7 @@ def _finalize_pending_global_release(
             entry,
             reservation_identity=identity_raw,
             reason=reason,
+            expected_entry=raw,
         )
     return (False, True, gr_item)
 

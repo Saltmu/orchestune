@@ -927,3 +927,72 @@ def test_reconcile_preserves_promoted_generation_from_concurrent_worktree(
     assert 990 not in rl_mod.load_pending_lease_recoveries(repo)
     ledger = read_global_ledger(repo, _TARGET).ledger
     assert ledger is not None and len(ledger.active_reservations) == 0
+
+
+def test_record_pending_global_release_fenced_by_expected_snapshot(
+    tmp_path: Path,
+) -> None:
+    """PR #2690 Codex P2 r2: phase-transition write must not discard a newer entry."""
+    from orchestune.claim.lease_contracts import (
+        LEASE_SCHEMA_VERSION,
+        RemoteLeaseEntry,
+        RemoteLeaseRecord,
+    )
+    from orchestune.claim.pending_lease_recoveries import (
+        load_pending_lease_recoveries,
+        record_pending_global_release,
+        record_pending_global_release_obligation,
+    )
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    base_id = {
+        "reservation_id": "res-992",
+        "owner_id": "w-992",
+        "claim_id": "claim-992",
+        "attempt_id": "claim-992",
+        "expected_reservation_generation": 1,
+    }
+    record_pending_global_release_obligation(
+        repo, issue_number=992, claim_id="claim-992", reservation_identity=base_id
+    )
+    stale_snapshot = load_pending_lease_recoveries(repo)[992]
+
+    newer_id = {**base_id, "expected_reservation_generation": 2}
+    record_pending_global_release_obligation(
+        repo, issue_number=992, claim_id="claim-992", reservation_identity=newer_id
+    )
+    newer_snapshot = load_pending_lease_recoveries(repo)[992]
+
+    entry = RemoteLeaseEntry(
+        ref="refs/orchestune/leases/992",
+        commit_sha="",
+        record=RemoteLeaseRecord(
+            schema_version=LEASE_SCHEMA_VERSION,
+            issue_number=992,
+            parent_issue_number=992,
+            owner_kind="interactive",
+            claim_id="claim-992",
+            worker_id="w-992",
+            footprint=(),
+            shared_contract=None,
+            acquired_at="1970-01-01T00:00:00Z",
+            expires_at="1970-01-01T00:00:01Z",
+        ),
+    )
+    # Stale reconciler tries to rewrite its generation-1 identity.
+    record_pending_global_release(
+        repo,
+        entry,
+        reservation_identity=base_id,
+        expected_entry=stale_snapshot,
+    )
+    assert load_pending_lease_recoveries(repo)[992] == newer_snapshot
+
+    # Matching snapshot still transitions the phase.
+    record_pending_global_release(
+        repo,
+        entry,
+        reservation_identity=newer_id,
+        expected_entry=newer_snapshot,
+    )
+    assert load_pending_lease_recoveries(repo)[992]["phase"] == "global_release"
