@@ -827,7 +827,7 @@ class TestC6bEntrypointWiringAndPersistence:
         assert res["status"] == "waiting_on_children"
         assert res["open_children"] == [101]
 
-    def test_path_only_recovery_promotes_evidence_pending_to_verified_and_closes(
+    def test_path_only_recovery_keeps_evidence_pending_without_evidence_verifier(
         self, fake_forge: MagicMock, tmp_path
     ) -> None:
         from orchestune.models import PrRecord
@@ -874,12 +874,54 @@ class TestC6bEntrypointWiringAndPersistence:
         )
 
         fake_forge.merge_pull_request.assert_not_called()
-        fake_forge.close_issue.assert_called_once_with(100, "completed", comment=ANY)
-        assert res["status"] == "parent_closed"
+        fake_forge.close_issue.assert_not_called()
+        assert res["status"] == "merge_evidence_pending"
         persisted = parent_completion.load_final_pr_merge_record(path)
         assert persisted is not None
-        assert persisted.state == parent_completion.FinalPrMergeState.MERGED_VERIFIED
-        assert persisted.evidence_verified is True
+        assert (
+            persisted.state
+            == parent_completion.FinalPrMergeState.MERGED_EVIDENCE_PENDING
+        )
+        assert persisted.evidence_verified is False
+
+    def test_recheck_c6a_capabilities_rejects_missing_evidence_gate(
+        self, fake_forge: MagicMock
+    ) -> None:
+        from orchestune.forge.pr_merge_state import (
+            MergeProtectionCapabilities,
+            RulesetObservation,
+        )
+
+        fake_forge.inspect_merge_protection_capabilities = MagicMock(
+            return_value=MergeProtectionCapabilities(
+                branch="main",
+                source="ruleset",
+                required_status_checks=("ci (ubuntu-latest)",),
+                strict_required_status_checks=True,
+                requires_pull_request=True,
+                non_fast_forward_blocked=True,
+                deletion_blocked=True,
+                bypass_actors_count=0,
+                current_user_can_bypass="never",
+                ruleset_ids=(18755948,),
+                ruleset_observations=(
+                    RulesetObservation(
+                        ruleset_id=18755948,
+                        bypass_actors_count=0,
+                        current_user_can_bypass="never",
+                    ),
+                ),
+            )
+        )
+
+        ok, reason = parent_completion.recheck_c6a_capabilities(
+            fake_forge,
+            "main",
+            mechanism="ruleset-strict+match-head+evidence-gate",
+        )
+
+        assert ok is False
+        assert reason == "required_evidence_gate_missing"
 
     def test_revalidated_candidate_replaces_invalidated_checkpoint_and_keeps_budget(
         self, fake_forge: MagicMock, tmp_path

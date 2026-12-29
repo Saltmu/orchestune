@@ -766,7 +766,16 @@ def save_final_pr_merge_record(path: str | Path, record: FinalPrMergeRecord) -> 
     write_json_atomic(path, serialize_final_pr_merge_record(record))
 
 
-def recheck_c6a_capabilities(forge: Forge, base_branch: str) -> tuple[bool, str | None]:
+EVIDENCE_GATE_CHECK_NAME = "orchestune/evidence-gate"
+
+
+def recheck_c6a_capabilities(
+    forge: Forge,
+    base_branch: str,
+    *,
+    mechanism: str = "",
+    required_checks: Sequence[str] = (),
+) -> tuple[bool, str | None]:
     """Re-verify C6a ruleset protections immediately before authorizing a merge."""
     inspector = getattr(forge, "inspect_merge_protection_capabilities", None)
     if not callable(inspector):
@@ -775,6 +784,10 @@ def recheck_c6a_capabilities(forge: Forge, base_branch: str) -> tuple[bool, str 
         caps = inspector(base_branch)
     except Exception:  # noqa: BLE001 - boundary: fail closed on protection lookup errors
         return False, "capability_inspection_failed"
+    observed = set(getattr(caps, "required_status_checks", ()) or ())
+    expected = set(required_checks)
+    if "evidence-gate" in mechanism:
+        expected.add(EVIDENCE_GATE_CHECK_NAME)
     checks = (
         (getattr(caps, "source", None) == "ruleset", "protection_not_ruleset"),
         (not getattr(caps, "errors", ("missing",)), "protection_errors_present"),
@@ -785,10 +798,8 @@ def recheck_c6a_capabilities(forge: Forge, base_branch: str) -> tuple[bool, str 
             bool(getattr(caps, "strict_required_status_checks", False)),
             "strict_checks_disabled",
         ),
-        (
-            bool(getattr(caps, "required_status_checks", ())),
-            "required_checks_missing",
-        ),
+        (bool(observed), "required_checks_missing"),
+        (expected.issubset(observed), "required_evidence_gate_missing"),
         (bool(getattr(caps, "is_unbypassable", False)), "protection_bypassable"),
     )
     for ok, reason in checks:
@@ -841,9 +852,15 @@ def reconcile_final_pr_merge_record(
 
 
 def _verify_merged_pr_evidence(
-    parent: int, record: FinalPrMergeRecord, forge: Forge
+    parent: int,
+    record: FinalPrMergeRecord,
+    forge: Forge,
+    *,
+    evidence_verifier: Callable[[FinalPrMergeRecord], bool] | None = None,
 ) -> bool:
-    """Read-only evidence check used during path-only recovery."""
+    """Fail-closed check: requires both merge reachability and generation evidence."""
+    if evidence_verifier is None:
+        return False
     try:
         pr = forge.get_pull_request(record.pr_number)
         if (
@@ -858,7 +875,9 @@ def _verify_merged_pr_evidence(
             pr.merge_commit_oid, record.base_branch
         ):
             return False
-        return is_current_parent_branch_merged(f"parent/issue-{parent}", parent, forge)
+        if not is_current_parent_branch_merged(f"parent/issue-{parent}", parent, forge):
+            return False
+        return bool(evidence_verifier(record))
     except Exception:  # noqa: BLE001 - boundary: fail closed on evidence lookup errors
         return False
 
@@ -930,7 +949,9 @@ def _effective_merge_context(
         and ctx.target_supported
         and ctx.capabilities_ok
     ):
-        ok, _ = recheck_c6a_capabilities(forge, record.base_branch)
+        ok, _ = recheck_c6a_capabilities(
+            forge, record.base_branch, mechanism=record.generation.mechanism
+        )
         if not ok:
             return replace(ctx, capabilities_ok=False)
     return ctx
