@@ -1410,3 +1410,135 @@ def test_pending_lease_recoveries_path_resolves_linked_worktree(tmp_path: Path) 
         pending_lease_recoveries_path(wt).resolve()
         == pending_lease_recoveries_path(repo).resolve()
     )
+
+
+@pytest.mark.integration
+def test_pending_global_release_persists_promoted_generation_on_retry_cas_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """PR #2682 Codex P1: persist promoted RUNNING generation if retry release fails."""
+    from orchestune.claim import global_reservation_wiring as wiring_mod
+    from orchestune.claim.global_reservation import GlobalLedgerOperationResult
+    from orchestune.dispatch.gc.remote_leases import (
+        load_pending_lease_recoveries,
+        reconcile_pending_lease_recoveries,
+        record_pending_global_release_obligation,
+    )
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=985,
+            parent_issue_number=2542,
+            claim_id="claim-promo-985",
+            attempt_id="claim-promo-985",
+            owner_id="w-985",
+            owner_kind="interactive",
+            worker_id="w-985",
+            footprint=("src/985.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok and admit.reservation is not None
+    rec = admit.reservation
+    record_pending_global_release_obligation(
+        repo,
+        issue_number=985,
+        claim_id="claim-promo-985",
+        reservation_identity={
+            "reservation_id": rec.reservation_id,
+            "owner_id": rec.owner_id,
+            "claim_id": rec.claim_id,
+            "attempt_id": rec.attempt_id,
+            "expected_reservation_generation": rec.reservation_generation,
+        },
+    )
+
+    orig_release = wiring_mod.release_global_reservation
+    monkeypatch.setattr(
+        wiring_mod,
+        "release_global_reservation",
+        lambda *_a, **_kw: GlobalLedgerOperationResult(
+            status=GlobalReservationOpStatus.CONFLICT,
+            ref=_TARGET.target_ref,
+            ledger=None,
+            reservation=None,
+            detail="cas conflict after promotion",
+        ),
+    )
+    first = reconcile_pending_lease_recoveries(
+        repo, MagicMock(), (), apply=True, active_issue_numbers=set()
+    )
+    assert any(r["action"] == "global_reservation_release_pending" for r in first)
+    pending = load_pending_lease_recoveries(repo)
+    assert 985 in pending
+    updated_id = pending[985]["reservation_identity"]
+    assert (
+        updated_id["expected_reservation_generation"] == rec.reservation_generation + 1
+    )
+
+    monkeypatch.setattr(wiring_mod, "release_global_reservation", orig_release)
+    second = reconcile_pending_lease_recoveries(
+        repo, MagicMock(), (), apply=True, active_issue_numbers=set()
+    )
+    assert any(r["action"] == "global_reservation_released" for r in second)
+    assert 985 not in load_pending_lease_recoveries(repo)
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 0
+
+
+@pytest.mark.integration
+def test_identityless_completion_obligation_preserves_reservation_updated_after_recorded_at(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """PR #2682 Codex P2: identity-less obligation must not release newer reservation updates."""
+    from orchestune.dispatch.gc.remote_leases import (
+        load_pending_lease_recoveries,
+        reconcile_pending_lease_recoveries,
+        record_pending_global_release_obligation,
+    )
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=986,
+            parent_issue_number=2542,
+            claim_id="claim-fence-986",
+            attempt_id="claim-fence-986",
+            owner_id="w-986",
+            owner_kind="interactive",
+            worker_id="w-986",
+            footprint=("src/986.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok and admit.reservation is not None
+    record_pending_global_release_obligation(
+        repo,
+        issue_number=986,
+        claim_id="claim-fence-986",
+        reservation_identity=None,
+        recorded_at="2000-01-01T00:00:00Z",
+    )
+
+    results = reconcile_pending_lease_recoveries(
+        repo, MagicMock(), (), apply=True, active_issue_numbers=set()
+    )
+    assert any(r["action"] == "global_reservation_already_settled" for r in results)
+    assert 986 not in load_pending_lease_recoveries(repo)
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 1

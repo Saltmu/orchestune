@@ -5,15 +5,20 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
 from orchestune.claim.adopt_pr import duplicate_marker
+from orchestune.claim.global_reservation import read_global_ledger
+from orchestune.claim.global_reservation_contracts import ReservationState
 from orchestune.claim.global_reservation_wiring import (
     is_release_obligation_settled,
     release_global_reservation_by_identity_if_enabled,
     release_global_reservation_for_claim_if_enabled,
     reservation_identity_from_dict,
+    reservation_identity_from_record,
+    reservation_identity_to_dict,
     resolve_global_reservation_target,
 )
 from orchestune.claim.lease_contracts import (
@@ -273,19 +278,30 @@ def record_pending_comment_retry(
     save_pending_lease_recoveries(repo_root, mapping)
 
 
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
 def record_pending_global_release(
     repo_root: Path,
     entry: RemoteLeaseEntry,
     *,
     reservation_identity: dict[str, Any] | None = None,
     reason: str = "task_completed",
+    recorded_at: str | None = None,
 ) -> None:
     if entry.record is None:
         return
     mapping = load_pending_lease_recoveries(repo_root)
+    existing = mapping.get(entry.record.issue_number)
     identity = _carry_reservation_identity(
         mapping, entry.record.issue_number, reservation_identity
     )
+    effective_recorded_at = recorded_at
+    if effective_recorded_at is None and isinstance(existing, dict):
+        prev_ts = existing.get("recorded_at")
+        if isinstance(prev_ts, str) and prev_ts:
+            effective_recorded_at = prev_ts
     payload: dict[str, Any] = {
         "phase": "global_release",
         "reason": reason,
@@ -295,6 +311,8 @@ def record_pending_global_release(
     }
     if identity is not None:
         payload["reservation_identity"] = identity
+    if effective_recorded_at is not None:
+        payload["recorded_at"] = effective_recorded_at
     mapping[entry.record.issue_number] = payload
     save_pending_lease_recoveries(repo_root, mapping)
 
@@ -306,6 +324,7 @@ def record_pending_global_release_obligation(
     claim_id: str,
     reservation_identity: dict[str, Any] | None = None,
     reason: str = "task_completed",
+    recorded_at: str | None = None,
 ) -> None:
     """Persist a pending global reservation release obligation without a lease entry."""
     owner_id = (
@@ -335,6 +354,11 @@ def record_pending_global_release_obligation(
         entry,
         reservation_identity=reservation_identity,
         reason=reason,
+        recorded_at=(
+            recorded_at
+            if recorded_at is not None
+            else (_utc_now_iso() if reservation_identity is None else None)
+        ),
     )
 
 
@@ -389,7 +413,7 @@ def _finalize_pending_global_release(
         else None
     )
     reason = str(raw.get("reason") or "task_completed")
-    drop, gr_item = _reconcile_pending_global_release_phase(
+    drop, reloaded, gr_item = _reconcile_pending_global_release_phase(
         repo_root,
         issue_number,
         entry,
@@ -398,12 +422,13 @@ def _finalize_pending_global_release(
     )
     if drop:
         return (True, False, recovered_item or gr_item)
-    record_pending_global_release(
-        repo_root,
-        entry,
-        reservation_identity=identity_raw,
-        reason=reason,
-    )
+    if not reloaded:
+        record_pending_global_release(
+            repo_root,
+            entry,
+            reservation_identity=identity_raw,
+            reason=reason,
+        )
     return (False, True, gr_item)
 
 
@@ -516,6 +541,80 @@ def _reconcile_pending_labels_phase(
     )
 
 
+def _parse_utc_iso(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def _resolve_fenced_identity_if_missing(
+    repo_root: Path,
+    issue_number: int,
+    claim_id: str,
+    recorded_at_raw: Any,
+) -> tuple[str, Any]:
+    """Resolve an identity-less obligation only if the reservation predates recorded_at."""
+    try:
+        resolved = resolve_global_reservation_target()
+    except ValueError as exc:
+        return ("pending", str(exc))
+    if resolved is None:
+        return ("disabled", None)
+    read_res = read_global_ledger(repo_root, resolved)
+    if read_res.ledger is None:
+        return ("pending", read_res.detail)
+    rec = next(
+        (
+            r
+            for r in read_res.ledger.reservations
+            if r.issue_number == issue_number
+            and r.claim_id == claim_id
+            and r.state is not ReservationState.RELEASED
+        ),
+        None,
+    )
+    if rec is None:
+        return ("settled", None)
+    recorded_dt = _parse_utc_iso(recorded_at_raw)
+    updated_dt = _parse_utc_iso(rec.updated_at)
+    if recorded_dt is None or updated_dt is None or updated_dt > recorded_dt:
+        return (
+            "settled_stale",
+            "reservation updated after identity-less obligation was recorded",
+        )
+    return ("identity", reservation_identity_from_record(rec))
+
+
+def _persist_promoted_identity_if_present(
+    repo_root: Path,
+    entry: RemoteLeaseEntry,
+    res: Any,
+    *,
+    reason: str,
+    recorded_at: str | None,
+) -> bool:
+    if res.reservation is None:
+        return False
+    promoted = reservation_identity_from_record(res.reservation)
+    if promoted is None:
+        return False
+    record_pending_global_release(
+        repo_root,
+        entry,
+        reservation_identity=reservation_identity_to_dict(promoted),
+        reason=reason,
+        recorded_at=recorded_at,
+    )
+    return True
+
+
 def _reconcile_pending_global_release_phase(
     repo_root: Path,
     issue_number: int,
@@ -523,9 +622,10 @@ def _reconcile_pending_global_release_phase(
     *,
     raw: dict[str, Any] | None = None,
     apply: bool,
-) -> tuple[bool, dict[str, Any] | None]:
+) -> tuple[bool, bool, dict[str, Any] | None]:
     if not apply:
         return (
+            False,
             False,
             {
                 "issue_number": issue_number,
@@ -534,8 +634,39 @@ def _reconcile_pending_global_release_phase(
             },
         )
     assert entry.record is not None
-    reason = str((raw or {}).get("reason") or "task_completed")
-    identity = reservation_identity_from_dict((raw or {}).get("reservation_identity"))
+    raw_map = raw or {}
+    reason = str(raw_map.get("reason") or "task_completed")
+    recorded_at_raw = raw_map.get("recorded_at")
+    recorded_at = recorded_at_raw if isinstance(recorded_at_raw, str) else None
+    identity = reservation_identity_from_dict(raw_map.get("reservation_identity"))
+    if identity is None and recorded_at is not None:
+        kind, payload = _resolve_fenced_identity_if_missing(
+            repo_root, issue_number, entry.record.claim_id, recorded_at
+        )
+        if kind == "disabled":
+            return (True, False, None)
+        if kind == "pending":
+            return (
+                False,
+                False,
+                {
+                    "issue_number": issue_number,
+                    "ref": entry.ref,
+                    "action": "global_reservation_release_pending",
+                    "error": payload,
+                },
+            )
+        if kind in ("settled", "settled_stale"):
+            return (
+                True,
+                False,
+                {
+                    "issue_number": issue_number,
+                    "ref": entry.ref,
+                    "action": "global_reservation_already_settled",
+                },
+            )
+        identity = payload
     if identity is not None:
         res = release_global_reservation_by_identity_if_enabled(
             repo_root,
@@ -550,10 +681,18 @@ def _reconcile_pending_global_release_phase(
             reason=reason,
         )
     if res is None:
-        return (True, None)
+        return (True, False, None)
     if not is_release_obligation_settled(res):
+        reloaded = _persist_promoted_identity_if_present(
+            repo_root,
+            entry,
+            res,
+            reason=reason,
+            recorded_at=recorded_at,
+        )
         return (
             False,
+            reloaded,
             {
                 "issue_number": issue_number,
                 "ref": entry.ref,
@@ -568,6 +707,7 @@ def _reconcile_pending_global_release_phase(
     )
     return (
         True,
+        False,
         {
             "issue_number": issue_number,
             "ref": entry.ref,
@@ -597,10 +737,9 @@ def _reconcile_single_pending_recovery(
         return (True, False, None)
     phase = str(raw.get("phase") or "labels")
     if phase == "global_release":
-        drop, item = _reconcile_pending_global_release_phase(
+        return _reconcile_pending_global_release_phase(
             repo_root, issue_number, entry, raw=raw, apply=apply
         )
-        return (drop, False, item)
     try:
         issue = cast(IssueRecord | None, forge.get_issue(issue_number))
     except Exception:  # noqa: BLE001 - fail-closed when Forge state cannot be verified

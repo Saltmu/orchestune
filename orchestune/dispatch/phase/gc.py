@@ -612,8 +612,13 @@ def _finalize_expired_lease_release(
                 reason="task_completed",
             )
         if global_res is not None and not is_release_obligation_settled(global_res):
+            effective_identity = reservation_identity
+            if global_res.reservation is not None:
+                promoted = reservation_identity_from_record(global_res.reservation)
+                if promoted is not None:
+                    effective_identity = reservation_identity_to_dict(promoted)
             _record_pending_global_release(
-                repo_root, entry, reservation_identity=reservation_identity
+                repo_root, entry, reservation_identity=effective_identity
             )
             pending_result: dict[str, Any] = {
                 "issue_number": entry.record.issue_number,
