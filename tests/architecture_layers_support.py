@@ -249,6 +249,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "dispatch.launch.state",
             "dispatch.local_semantic_fix",
             "dispatch.locks",
+            "dispatch.parent_lock_evidence",
             "dispatch.io_ports",
             "dispatch.remote_lock",
             "dispatch.rebase",

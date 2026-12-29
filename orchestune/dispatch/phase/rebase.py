@@ -20,10 +20,14 @@ from orchestune.dispatch.locks import (
     ExternalLockScanResult,
     LockDependencyView,
     _completed_dependency_candidates,
+    _is_ineligible_for_external_lock,
     _strip_remote_prefix,
     render_external_lock_notice,
     render_external_lock_release_notice,
     scan_external_locks,
+)
+from orchestune.dispatch.parent_lock_evidence import (
+    collect_parent_managed_lock_evidence,
 )
 from orchestune.forge import Forge
 from orchestune.infra.git_cli import (
@@ -36,7 +40,10 @@ from orchestune.issue_notice import post_notice_if_changed
 from orchestune.issue_parsing import is_epic_issue
 from orchestune.labels import StatusLabel
 from orchestune.ledger.run_state import MAX_PENDING_LOCK_RELEASE_NOTICES, RunState
-from orchestune.lock_contracts import CompletedDependencyBranchEvidence
+from orchestune.lock_contracts import (
+    CompletedDependencyBranchEvidence,
+    is_valid_commit_sha,
+)
 from orchestune.models import PrRecord
 from orchestune.task_metadata import TaskMetadata
 
@@ -117,12 +124,14 @@ def _collect_completed_dependency_evidence(
     observed_branches: set[str],
     forge: Forge | None,
     parent_issue_number: int | None,
+    *,
+    merged_tip_cache: dict[tuple[str, str], str | None] | None = None,
 ) -> dict[tuple[int, int], CompletedDependencyBranchEvidence]:
     """Read current-tip containment once per observed (head, base) in this scan."""
     if forge is None or parent_issue_number is None:
         return {}
     base = f"parent/issue-{parent_issue_number}"
-    cache: dict[tuple[str, str], CompletedDependencyBranchEvidence | None] = {}
+    tip_cache = {} if merged_tip_cache is None else merged_tip_cache
     evidence = {}
     for task in tasks:
         candidates = _completed_dependency_candidates(task, view, parent_issue_number)
@@ -130,18 +139,19 @@ def _collect_completed_dependency_evidence(
             if branch not in observed_branches:
                 continue
             key = (branch, base)
-            if key not in cache:
-                cache[key] = None
+            if key not in tip_cache:
+                tip_cache[key] = None
                 try:
                     sha = forge.get_current_branch_tip_sha_if_merged_into(branch, base)
                 except Exception as error:  # noqa: BLE001 - boundary: preserve safe rebase outcome when Git resolution or cleanup fails
                     logger.warning("swallowed broad exception: %s", error)
-                    # Failed observations remain conflicts; retry only next scan.
                     continue
                 if isinstance(sha, str) and re.fullmatch(r"[0-9a-fA-F]{40}", sha):
-                    cache[key] = CompletedDependencyBranchEvidence(branch, base, sha)
-            if (proof := cache[key]) is not None:
-                evidence[(task.issue_number, dep_issue)] = proof
+                    tip_cache[key] = sha
+            if (sha := tip_cache[key]) is not None:
+                evidence[(task.issue_number, dep_issue)] = (
+                    CompletedDependencyBranchEvidence(branch, base, sha)
+                )
     return evidence
 
 
@@ -180,6 +190,148 @@ def _collect_remote_branch_footprints(
     ]
 
 
+def _resolve_observed_ref_shas(
+    refs: Sequence[str], *, branch_port: GitBranchPort | None = None
+) -> dict[str, str]:
+    """Resolve current commit SHAs for remote refs without failing on one bad ref."""
+    if not refs:
+        return {}
+    resolver = (
+        getattr(branch_port, "resolve_ref_shas", None)
+        if branch_port is not None
+        else None
+    )
+    if callable(resolver):
+        raw = resolver(refs)
+        return {
+            ref: sha.lower()
+            for ref, sha in raw.items()
+            if isinstance(ref, str) and is_valid_commit_sha(sha)
+        }
+    try:
+        res = run_git(
+            [
+                "for-each-ref",
+                "--format=%(refname:short)\t%(objectname)",
+                "refs/remotes/origin",
+            ],
+            cwd=None,
+            check=False,
+        )
+    except Exception:  # noqa: BLE001 - boundary: fail closed when git ref lookup fails
+        return {}
+    if res.returncode != 0:
+        return {}
+    by_ref: dict[str, str] = {}
+    for line in res.stdout.splitlines():
+        parts = line.split("\t", 1)
+        if len(parts) == 2 and is_valid_commit_sha(parts[1].strip()):
+            by_ref[parts[0].strip()] = parts[1].strip().lower()
+    return {ref: by_ref[ref] for ref in refs if ref in by_ref}
+
+
+def _pr_covered_head_refs(
+    prs: Sequence[PrRecord], observed_ref_shas: Mapping[str, str]
+) -> set[str]:
+    """PR heads that accurately represent an upstream remote branch.
+
+    Cross-repository (fork) PRs and open PRs whose recorded head SHA lags behind
+    an observed remote ref tip do not suppress scanning the remote branch itself.
+    """
+    covered: set[str] = set()
+    for pr in prs:
+        if pr.is_cross_repository is True:
+            continue
+        obs = observed_ref_shas.get(pr.head_ref)
+        if (
+            obs
+            and is_valid_commit_sha(pr.head_sha)
+            and obs.lower() != pr.head_sha.lower()
+        ):
+            continue
+        covered.add(pr.head_ref)
+    return covered
+
+
+def _log_parent_lock_diagnostics(diagnostics: Sequence[object]) -> None:
+    for diag in diagnostics:
+        logger.info(
+            "external-lock kept parent=%s target=%s kind=%s reason=%s detail=%s",
+            getattr(diag, "parent_issue_number", None),
+            getattr(diag, "target", None),
+            getattr(diag, "kind", None),
+            getattr(diag, "reason", None),
+            getattr(diag, "detail", ""),
+        )
+
+
+def _bare_remote_branches(
+    remote_branch_names: Sequence[str],
+    prs: Sequence[PrRecord],
+    observed_ref_shas: Mapping[str, str],
+    active_branches: Collection[str],
+) -> list[str]:
+    pr_head_refs = _pr_covered_head_refs(prs, observed_ref_shas)
+    return [
+        b
+        for b in remote_branch_names
+        if _strip_remote_prefix(b) not in pr_head_refs
+        and _strip_remote_prefix(b) not in active_branches
+        and not _is_base_or_parent_branch(b)
+    ]
+
+
+def _collect_lock_evidences(
+    all_tasks: list[TaskMetadata],
+    completed_issues: frozenset[int],
+    prs: list[PrRecord],
+    observed_branches: set[str],
+    observed_ref_shas: Mapping[str, str],
+    active_branches: Sequence[str],
+    *,
+    view: LockDependencyView,
+    forge: Forge | None,
+    parent_issue_number: int | None,
+):
+    merged_tip_cache: dict[tuple[str, str], str | None] = {}
+    dep_evidence = _collect_completed_dependency_evidence(
+        [t for t in all_tasks if t.issue_number not in completed_issues],
+        view,
+        observed_branches | {pr.head_ref for pr in prs},
+        forge,
+        parent_issue_number,
+        merged_tip_cache=merged_tip_cache,
+    )
+    parent_managed = collect_parent_managed_lock_evidence(
+        all_tasks,
+        prs,
+        observed_branches,
+        observed_ref_shas,
+        forge,
+        parent_issue_number=parent_issue_number,
+        completed_issue_numbers=completed_issues,
+        active_branches=active_branches,
+        merged_tip_cache=merged_tip_cache,
+    )
+    _log_parent_lock_diagnostics(parent_managed.diagnostics)
+    return dep_evidence, parent_managed
+
+
+def _observed_remote_ref_shas(
+    remote_branch_names: Sequence[str],
+    has_eligible: bool,
+    branch_port: GitBranchPort | None,
+) -> dict[str, str]:
+    if not has_eligible or not remote_branch_names:
+        return {}
+    return {
+        _strip_remote_prefix(ref): sha
+        for ref, sha in _resolve_observed_ref_shas(
+            remote_branch_names, branch_port=branch_port
+        ).items()
+    }
+
+
 def _decide_external_lock_sync(
     tasks_by_issue: Mapping[int, TaskMetadata],
     prs: list[PrRecord],
@@ -192,48 +344,46 @@ def _decide_external_lock_sync(
 ) -> ExternalLockScanResult:
     """githubからの読み取り(list_remote_branches/branch_changed_files)と
     scan_external_locksの純粋計算のみを行い、ラベルの書き込みは行わない。
-
-    `view`(#869)は依存識別・実効状態・正規branchを`scan_external_locks`へ
-    引き継ぐ。実運用(`_sync_external_locks`)からは`CycleContext`自身が渡され、
-    `resolve_all_dependencies`はここでは再実行しない。
     """
-    remote_branch_names = (
-        branch_port.list_remote_branches()
-        if branch_port is not None
-        else list_remote_branches()
+    remote_branches = (
+        branch_port.list_remote_branches() if branch_port else list_remote_branches()
     )
     active_branches = [aw.core.branch for aw in run_state.active_worktrees.values()]
-    pr_head_refs = {pr.head_ref for pr in prs}
-    bare_branches = [
-        b
-        for b in remote_branch_names
-        if _strip_remote_prefix(b) not in pr_head_refs
-        and _strip_remote_prefix(b) not in active_branches
-        and not _is_base_or_parent_branch(b)
-    ]
-    remote_branch_footprints = _collect_remote_branch_footprints(
-        bare_branches, branch_port=branch_port
-    )
     all_tasks = list(tasks_by_issue.values())
-    completed_issue_numbers = _confirmed_completed_issue_numbers(all_tasks, view)
-    evidence_tasks = [
-        task for task in all_tasks if task.issue_number not in completed_issue_numbers
-    ]
-    evidence = _collect_completed_dependency_evidence(
-        evidence_tasks,
-        view,
-        {_strip_remote_prefix(branch) for branch in remote_branch_names} | pr_head_refs,
-        forge,
-        parent_issue_number,
+    completed_issues = _confirmed_completed_issue_numbers(all_tasks, view)
+    has_eligible = any(
+        not _is_ineligible_for_external_lock(t, completed_issues) for t in all_tasks
+    )
+    observed_ref_shas = _observed_remote_ref_shas(
+        remote_branches, has_eligible, branch_port
+    )
+    bare = _bare_remote_branches(
+        remote_branches, prs, observed_ref_shas, active_branches
+    )
+    evidence, parent_managed = (
+        _collect_lock_evidences(
+            all_tasks,
+            completed_issues,
+            prs,
+            {_strip_remote_prefix(b) for b in remote_branches},
+            observed_ref_shas,
+            active_branches,
+            view=view,
+            forge=forge,
+            parent_issue_number=parent_issue_number,
+        )
+        if has_eligible
+        else ({}, None)
     )
     return scan_external_locks(
         all_tasks,
-        remote_branch_footprints,
+        _collect_remote_branch_footprints(bare, branch_port=branch_port),
         prs,
         active_branches,
         view,
         completed_dependency_evidence=evidence,
-        completed_issue_numbers=completed_issue_numbers,
+        completed_issue_numbers=completed_issues,
+        parent_managed_evidence=parent_managed,
     )
 
 

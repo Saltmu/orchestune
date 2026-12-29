@@ -28,6 +28,8 @@ from orchestune.lock_contracts import (
     CompletedDependencyBranchEvidence,
     ExternalLockConflict,
     ExternalLockScanResult,
+    ParentManagedLockEvidence,
+    is_valid_commit_sha,
 )
 from orchestune.models import PrRecord
 from orchestune.pr_link_notice import pr_matches_issue
@@ -263,12 +265,48 @@ def _is_completed_dependency_pr(
     )
 
 
+def _is_parent_managed_pr(
+    task: TaskMetadata,
+    pr: PrRecord,
+    parent_managed_evidence: ParentManagedLockEvidence | None,
+) -> bool:
+    """Return True only when a PR matches verified same-repo parent evidence."""
+    if parent_managed_evidence is None or pr.is_cross_repository is not False:
+        return False
+    if not is_valid_commit_sha(pr.head_sha):
+        return False
+    ev = parent_managed_evidence.pr_for(task.parent_number, pr.number)
+    if ev is None:
+        return False
+    return (
+        ev.ref_name == pr.head_ref
+        and ev.head_sha.lower() == pr.head_sha.lower()
+        and (ev.base_ref is None or ev.base_ref == pr.base_ref)
+    )
+
+
+def _is_parent_managed_branch(
+    task: TaskMetadata,
+    branch: str,
+    parent_managed_evidence: ParentManagedLockEvidence | None,
+) -> bool:
+    """Return True only when a remote ref matches verified parent evidence and tip."""
+    if parent_managed_evidence is None:
+        return False
+    ev = parent_managed_evidence.ref_for(task.parent_number, branch)
+    if ev is None:
+        return False
+    observed_sha = parent_managed_evidence.observed_ref_sha(branch)
+    return observed_sha is not None and observed_sha == ev.head_sha.lower()
+
+
 def _external_prs(
     task: TaskMetadata,
     prs: list[PrRecord],
     active_set: set[str],
     dependency_branches: frozenset[str],
     completed_evidence: tuple[CompletedDependencyBranchEvidence, ...],
+    parent_managed_evidence: ParentManagedLockEvidence | None = None,
 ) -> list[PrRecord]:
     return sorted(
         (
@@ -278,6 +316,7 @@ def _external_prs(
             and not pr_matches_issue(pr, task.issue_number, task.subtask_id)
             and not _is_dependency_pr(pr, dependency_branches)
             and not _is_completed_dependency_pr(pr, completed_evidence)
+            and not _is_parent_managed_pr(task, pr, parent_managed_evidence)
         ),
         key=lambda pr: pr.number,
     )
@@ -298,46 +337,57 @@ def _collect_task_conflicts(
     unknown_branches: list[str],
     dependency_branches: frozenset[str],
     completed_evidence: tuple[CompletedDependencyBranchEvidence, ...],
+    parent_managed_evidence: ParentManagedLockEvidence | None = None,
 ) -> tuple[ExternalLockConflict, ...]:
     """タスクが外部ロックされる理由をすべて集める。空タプルなら衝突なし。
 
     並びは決定的（ブランチ名昇順→PR番号昇順→fail closed種別）。Issueコメントの
     dedupは本文の完全一致で行うため、同じ衝突集合からは毎回同じ本文が要る。
 
-    `dependency_branches`（#796）に一致するPR・ブランチは、`branch-diff-unknown`
-    /`pr-files-truncated`によるfail closedも含めて衝突の母集団から除外する。
+    `dependency_branches`（#796）および`parent_managed_evidence`（#2691）に
+    一致するPR・ブランチは、`branch-diff-unknown`/`pr-files-truncated`による
+    fail closedも含めて衝突の母集団から除外する。
     """
     task_footprint = {path for path in task.footprint if not _is_hotspot(path)}
     if not task_footprint:
         return ()
     external_prs = _external_prs(
-        task, prs, active_set, dependency_branches, completed_evidence
+        task,
+        prs,
+        active_set,
+        dependency_branches,
+        completed_evidence,
+        parent_managed_evidence,
     )
-    excluded_branches = dependency_branches | frozenset(
+    excluded = dependency_branches | frozenset(
         proof.branch_name for proof in completed_evidence
     )
-    conflicts = [
-        ExternalLockConflict(KIND_BRANCH, branch, files)
-        for branch, footprint in branch_footprints
-        if not _is_dependency_branch(branch, excluded_branches)
-        and (files := _overlapping_files(task_footprint, footprint))
-    ]
-    conflicts.extend(
-        ExternalLockConflict(KIND_PR, f"#{pr.number}", files)
-        for pr in external_prs
-        if (files := _overlapping_files(task_footprint, pr.changed_files))
+    is_excl = lambda b: _is_dependency_branch(b, excluded) or _is_parent_managed_branch(  # noqa: E731
+        task, b, parent_managed_evidence
     )
-    conflicts.extend(
-        ExternalLockConflict(KIND_BRANCH_DIFF_UNKNOWN, branch)
-        for branch in unknown_branches
-        if not _is_dependency_branch(branch, excluded_branches)
+    return (
+        *(
+            ExternalLockConflict(KIND_BRANCH, branch, files)
+            for branch, footprint in branch_footprints
+            if not is_excl(branch)
+            and (files := _overlapping_files(task_footprint, footprint))
+        ),
+        *(
+            ExternalLockConflict(KIND_PR, f"#{pr.number}", files)
+            for pr in external_prs
+            if (files := _overlapping_files(task_footprint, pr.changed_files))
+        ),
+        *(
+            ExternalLockConflict(KIND_BRANCH_DIFF_UNKNOWN, branch)
+            for branch in unknown_branches
+            if not is_excl(branch)
+        ),
+        *(
+            ExternalLockConflict(KIND_PR_FILES_TRUNCATED, f"#{pr.number}")
+            for pr in external_prs
+            if pr.is_files_truncated
+        ),
     )
-    conflicts.extend(
-        ExternalLockConflict(KIND_PR_FILES_TRUNCATED, f"#{pr.number}")
-        for pr in external_prs
-        if pr.is_files_truncated
-    )
-    return tuple(conflicts)
 
 
 def _escalated_issue_numbers(tasks: Iterable[TaskMetadata]) -> frozenset[int]:
@@ -380,6 +430,7 @@ def _distributed_conflicts(
             else _overlapping_files(task_footprint, occ.footprint)
         )
         results.append(ExternalLockConflict(KIND_REMOTE_LEASE, source, files))
+    results.sort(key=lambda c: (c.source, c.files))
     return tuple(results)
 
 
@@ -395,6 +446,7 @@ def _scan_single_task_conflicts(
         tuple[int, int], CompletedDependencyBranchEvidence
     ],
     distributed_occupancies: DistributedOccupancySnapshot | None,
+    parent_managed_evidence: ParentManagedLockEvidence | None = None,
 ) -> tuple[ExternalLockConflict, ...]:
     dependency_branches = _direct_dependency_canonical_branches(task, view)
     evidence = _validated_completed_dependency_evidence(
@@ -408,6 +460,7 @@ def _scan_single_task_conflicts(
         unknown_branches,
         dependency_branches,
         evidence,
+        parent_managed_evidence,
     )
     ignore_patterns = tuple(
         getattr(getattr(view, "config", None), "dag_ignore_patterns", ())
@@ -432,6 +485,22 @@ def _is_ineligible_for_external_lock(
     )
 
 
+def _record_task_scan_outcome(
+    task: TaskMetadata,
+    conflicts: tuple[ExternalLockConflict, ...],
+    to_lock: list[TaskMetadata],
+    to_unlock: list[TaskMetadata],
+    conflicts_by_issue: dict[int, tuple[ExternalLockConflict, ...]],
+) -> None:
+    locked = StatusLabel.EXTERNAL_LOCK in task.status_labels
+    if conflicts:
+        conflicts_by_issue[task.issue_number] = conflicts
+        if not locked:
+            to_lock.append(task)
+    elif locked:
+        to_unlock.append(task)
+
+
 def scan_external_locks(
     queued_tasks: list[TaskMetadata],
     remote_branches: Iterable[tuple[str, tuple[str, ...] | None]],
@@ -445,26 +514,25 @@ def scan_external_locks(
     | None = None,
     distributed_occupancies: DistributedOccupancySnapshot | None = None,
     completed_issue_numbers: Collection[int] = (),
+    parent_managed_evidence: ParentManagedLockEvidence | None = None,
 ) -> ExternalLockScanResult:
     """`view`(#869)は`depends_on`の依存識別・実効状態(`DependencyAssessment`)・
     正規branchの参照に使う。実運用(`phase.rebase._decide_external_lock_sync`)
     は`CycleContext`自身を渡し、そこで既に構築済みの依存解決を再利用する。
     #1162: completed_dependency_evidenceは直接依存ごとの現在先端取り込み証拠。
-    未指定なら従来の判定を維持する。純粋判定はForge/Gitを呼ばず、証拠の
-    SHAは観測時点のもの（検証後の同時pushを原子的に防ぐ契約ではない）。
+    #2691: parent_managed_evidenceは親ごとの管理対象ref/PRの読み取り専用根拠。
     """
-    active_set = set(active_branches)
-    completed_set = frozenset(completed_issue_numbers)
+    active_set, completed_set = set(active_branches), frozenset(completed_issue_numbers)
     branch_footprints, unknown_branches = _collect_branch_footprints(
         remote_branches, active_set
     )
+    dep_evidence = completed_dependency_evidence or {}
     to_lock: list[TaskMetadata] = []
     to_unlock: list[TaskMetadata] = []
     conflicts_by_issue: dict[int, tuple[ExternalLockConflict, ...]] = {}
     for task in queued_tasks:
-        currently_locked = StatusLabel.EXTERNAL_LOCK in task.status_labels
         if _is_ineligible_for_external_lock(task, completed_set):
-            if currently_locked:
+            if StatusLabel.EXTERNAL_LOCK in task.status_labels:
                 to_unlock.append(task)
             continue
         conflicts = _scan_single_task_conflicts(
@@ -474,18 +542,20 @@ def scan_external_locks(
             branch_footprints=branch_footprints,
             unknown_branches=unknown_branches,
             view=view,
-            completed_dependency_evidence=completed_dependency_evidence or {},
+            completed_dependency_evidence=dep_evidence,
             distributed_occupancies=distributed_occupancies,
+            parent_managed_evidence=parent_managed_evidence,
         )
-        if conflicts:
-            conflicts_by_issue[task.issue_number] = conflicts
-            if not currently_locked:
-                to_lock.append(task)
-        elif currently_locked:
-            to_unlock.append(task)
-
+        _record_task_scan_outcome(
+            task, conflicts, to_lock, to_unlock, conflicts_by_issue
+        )
+    diags = parent_managed_evidence.diagnostics if parent_managed_evidence else ()
     return ExternalLockScanResult(
-        to_lock, to_unlock, conflicts_by_issue, _escalated_issue_numbers(queued_tasks)
+        to_lock,
+        to_unlock,
+        conflicts_by_issue,
+        _escalated_issue_numbers(queued_tasks),
+        diags,
     )
 
 
@@ -559,6 +629,26 @@ def _fail_closed_lines(conflicts: tuple[ExternalLockConflict, ...]) -> list[str]
     return lines
 
 
+_CONFLICT_KIND_ORDER = {
+    KIND_BRANCH: 0,
+    KIND_PR: 1,
+    KIND_REMOTE_LEASE: 2,
+}
+
+
+def _notice_sort_key(
+    conflict: ExternalLockConflict, sorted_files: tuple[str, ...]
+) -> tuple[int, int, int, str, tuple[str, ...]]:
+    kind_rank = _CONFLICT_KIND_ORDER.get(conflict.kind, 99)
+    if (
+        conflict.kind == KIND_PR
+        and conflict.source.startswith("#")
+        and conflict.source[1:].isdigit()
+    ):
+        return (kind_rank, 0, int(conflict.source[1:]), conflict.source, sorted_files)
+    return (kind_rank, 1, 0, conflict.source, sorted_files)
+
+
 def render_external_lock_notice(
     conflicts: tuple[ExternalLockConflict, ...], *, escalated: bool = False
 ) -> str:
@@ -569,7 +659,14 @@ def render_external_lock_notice(
         "他の変更とfootprintが重なっているため、衝突が解消されるまで自動起動しません。",
         "",
     ]
-    identified = [c for c in conflicts if c.kind in _CONFLICT_KIND_LABELS]
+    identified = sorted(
+        (
+            (c, tuple(sorted(dict.fromkeys(c.files))))
+            for c in conflicts
+            if c.kind in _CONFLICT_KIND_LABELS
+        ),
+        key=lambda item: _notice_sort_key(item[0], item[1]),
+    )
     if identified:
         lines.extend(
             [
@@ -579,8 +676,8 @@ def render_external_lock_notice(
         )
         lines.extend(
             f"| `{conflict.source}` | {_CONFLICT_KIND_LABELS[conflict.kind]} | "
-            f"{', '.join(f'`{path}`' for path in conflict.files)} |"
-            for conflict in identified
+            f"{', '.join(f'`{path}`' for path in files)} |"
+            for conflict, files in identified
         )
         lines.append("")
     lines.extend(_fail_closed_lines(conflicts))
