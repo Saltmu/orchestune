@@ -18,18 +18,11 @@ from orchestune.consistency.desired import (
 from orchestune.consistency.engine import ConsistencyEngine
 from orchestune.consistency.intents import IntentJournal
 from orchestune.consistency.invariants.execution import execution_invariants
-from orchestune.consistency.invariants.status import (
-    PRIMARY_STATUS_MISSING,
-    PROMOTION_HOLD_LABELS,
-    STATUS_OBSERVATION_UNKNOWN,
-    primary_status_labels,
-    status_invariants,
-)
+from orchestune.consistency.invariants.status import status_invariants
 from orchestune.consistency.models import (
     ConsistencyReport,
     DesiredRepositoryState,
     ObservedRepositoryState,
-    Repairability,
     RepairCommand,
     RepairResult,
     RepairStatus,
@@ -46,10 +39,7 @@ from orchestune.consistency.repairs.execution import (
     COMMAND_REQUEUE,
     plan_execution_repairs,
 )
-from orchestune.consistency.repairs.status import (
-    COMMAND_ADD_LABEL,
-    plan_status_repairs,
-)
+from orchestune.consistency.repairs.status import plan_status_repairs
 from orchestune.consistency.supervisor import (
     ConsistencyCycleReport,
     ConsistencyMode,
@@ -60,7 +50,6 @@ from orchestune.consistency.supervisor import (
     RepairDisposition,
     repair_command_finding_codes,
 )
-from orchestune.dependencies.assessment import DependencyState
 from orchestune.dispatch.config.model import (
     DEFAULT_SELF_HEALING_REPAIR_ALLOWLIST,
     DispatcherConfig,
@@ -77,6 +66,10 @@ from orchestune.dispatch.cycle.events import (
 )
 from orchestune.dispatch.cycle.report import CycleReport
 from orchestune.dispatch.cycle.state_changes import _pipeline_state_changes
+from orchestune.dispatch.cycle.status_initialization import (
+    StatusInitializationDeps,
+    run_status_initialization_boundary,
+)
 from orchestune.dispatch.execution_repair import (
     DispatchRepairExecutorAdapter,
     RepairCommandHandler,
@@ -507,48 +500,6 @@ def _status_repair_supervisor(
     )
 
 
-def _status_initialization_planner(
-    allowed_targets: Mapping[int, str],
-    *,
-    parent_issue_number: int | None,
-) -> Callable[[ConsistencyReport], tuple[RepairCommand, ...]]:
-    def _plan(report: ConsistencyReport) -> tuple[RepairCommand, ...]:
-        filtered: list[RepairCommand] = []
-        for command in plan_status_repairs(report):
-            if command.code != COMMAND_ADD_LABEL:
-                continue
-            if _command_finding_code(command) != PRIMARY_STATUS_MISSING:
-                continue
-            issue_number = _command_issue_number(command)
-            if issue_number is None or issue_number not in allowed_targets:
-                continue
-            target = allowed_targets[issue_number]
-            if dict(command.parameters).get("label") != target:
-                continue
-            extra: list[str] = []
-            if parent_issue_number is not None:
-                extra.append(f"parent-issue:{parent_issue_number}")
-            if target == StatusLabel.QUEUED:
-                extra.append("dependencies-resolved")
-            elif target == StatusLabel.BLOCKED:
-                extra.extend(("dependencies-unresolved", "no-unresolved-dependencies"))
-            filtered.append(
-                RepairCommand(
-                    code=command.code,
-                    scope=command.scope,
-                    subject_id=command.subject_id,
-                    idempotency_key=command.idempotency_key,
-                    parameters=command.parameters,
-                    preconditions=tuple(
-                        dict.fromkeys((*command.preconditions, *extra))
-                    ),
-                )
-            )
-        return tuple(filtered)
-
-    return _plan
-
-
 def _command_finding_code(command: RepairCommand) -> str | None:
     value = dict(command.parameters).get("finding_code")
     return value if isinstance(value, str) else None
@@ -692,162 +643,6 @@ def _status_boundary_report(
     return initial_scan, supervisor.cycle_report(mode=ConsistencyMode.REPAIR)
 
 
-def _issue_parent_number(issue: Any) -> int | None:
-    parent = getattr(issue, "parent", None)
-    if isinstance(parent, dict):
-        number = parent.get("number")
-        if isinstance(number, int) and not isinstance(number, bool):
-            return number
-    return None
-
-
-def _initialization_candidates(
-    issues: IssuesByStatus,
-    *,
-    parent_issue_number: int | None,
-    conflicting_issue_numbers: frozenset[int],
-) -> list[Any]:
-    seen: set[int] = set()
-    candidates: list[Any] = []
-    for issue in getattr(issues, "discovered", ()):
-        if issue.number in seen or issue.state.upper() != "OPEN":
-            continue
-        if parent_issue_number is not None:
-            parent_num = _issue_parent_number(issue)
-            if parent_num != parent_issue_number:
-                continue
-        if primary_status_labels(issue.labels):
-            continue
-        if issue.number in conflicting_issue_numbers:
-            continue
-        seen.add(issue.number)
-        candidates.append(issue)
-    candidates.sort(key=lambda item: item.number)
-    return candidates
-
-
-def _initialization_guard_reason(
-    issue_number: int,
-    *,
-    ctx: CycleContext,
-    run_state: RunState,
-    tasks_by_issue: Mapping[int, Any],
-) -> str | None:
-    task = tasks_by_issue.get(issue_number)
-    if task is None or not task.subtask_id:
-        return "missing task metadata (subtask_id)"
-    active_issues = {
-        active.core.issue_number for active in run_state.active_worktrees.values()
-    }
-    if ctx.launch_fact(issue_number) is not None or issue_number in active_issues:
-        return "task execution is in progress"
-    if ctx.is_effectively_done(issue_number):
-        return "task is effectively done"
-    if _run_override("completion_mutation_blocked", completion_mutation_blocked)(
-        run_state, issue_number
-    ):
-        return "completion reservation active"
-    if ctx.is_prior_merge_held(issue_number):
-        return "prior parent merge is held"
-    if ctx.is_prior_merge_repair_attempted(issue_number):
-        return "prior parent merge repair already attempted"
-    return None
-
-
-def _classify_initialization_target(
-    issue_number: int,
-    *,
-    issue_labels: tuple[str, ...],
-    ctx: CycleContext,
-    initial_scan: ConsistencyScanResult,
-) -> tuple[str | None, str]:
-    assessment = ctx.assess_dependencies(issue_number)
-    if assessment is None:
-        return None, "dependency assessment unavailable"
-    if assessment.unresolved:
-        details = ", ".join(f"{u.reason}:{u.raw}" for u in assessment.unresolved)
-        return None, f"unresolved dependencies: {details}"
-    waiting = [
-        dep.issue_number
-        for dep in assessment.resolved
-        if dep.state is not DependencyState.COMPLETED
-    ]
-    if waiting:
-        target = StatusLabel.BLOCKED
-        reason = "waiting on dependencies: " + ", ".join(f"#{n}" for n in waiting)
-    else:
-        holds = [label for label in PROMOTION_HOLD_LABELS if label in issue_labels]
-        if holds:
-            return None, "promotion hold label present: " + ", ".join(holds)
-        target = StatusLabel.QUEUED
-        if assessment.resolved:
-            done_ids = ", ".join(f"#{dep.issue_number}" for dep in assessment.resolved)
-            reason = f"all dependencies completed: {done_ids}"
-        else:
-            reason = "no dependencies"
-    subject_id = str(issue_number)
-    findings = initial_scan.report.findings
-    if any(
-        f.code == STATUS_OBSERVATION_UNKNOWN and f.subject_id == subject_id
-        for f in findings
-    ):
-        return None, "status observation unknown"
-    missing = [
-        f
-        for f in findings
-        if f.code == PRIMARY_STATUS_MISSING and f.subject_id == subject_id
-    ]
-    if not missing:
-        return None, "missing primary status finding not emitted"
-    finding = missing[0]
-    if finding.repairability is not Repairability.AUTOMATIC:
-        return None, "primary status missing finding is not automatically repairable"
-    if finding.expected.value != target:
-        return (
-            None,
-            f"desired status mismatch (desired={finding.expected.value}, assessed={target})",
-        )
-    return target, reason
-
-
-def _pending_status_intents_by_subject(
-    config: DispatcherConfig,
-) -> dict[str, tuple[Any, ...]]:
-    try:
-        pending = IntentJournal(status_intent_journal_path(config)).pending(
-            now=datetime.now(UTC)
-        )
-    except Exception:  # noqa: BLE001 - unreadable journal fails closed via guard below
-        return {}
-    grouped: dict[str, list[Any]] = {}
-    for intent in pending:
-        if intent.subject_id is not None:
-            grouped.setdefault(intent.subject_id, []).append(intent)
-    return {subject_id: tuple(items) for subject_id, items in grouped.items()}
-
-
-def _has_blocking_pending_intent(
-    issue_number: int,
-    target_label: str,
-    pending_by_subject: Mapping[str, tuple[Any, ...]],
-) -> bool:
-    matches = pending_by_subject.get(str(issue_number), ())
-    if not matches:
-        return False
-    if len(matches) != 1:
-        return True
-    intent = matches[0]
-    suffix = f":{COMMAND_ADD_LABEL}:{PRIMARY_STATUS_MISSING}"
-    if not str(intent.operation).endswith(suffix):
-        return True
-    expected_values = tuple(
-        change.value
-        for change in intent.expected_changes
-        if change.subject_id == str(issue_number) and isinstance(change.value, str)
-    )
-    return expected_values != (target_label,)
-
-
 def _run_status_initialization_boundary(
     *,
     issues: IssuesByStatus,
@@ -858,13 +653,6 @@ def _run_status_initialization_boundary(
     conflicting_issue_numbers: frozenset[int],
     fetch_issues: Callable[[DispatcherConfig], IssuesByStatus] | None = None,
 ) -> list[StatusInitializationEvent]:
-    candidates = _initialization_candidates(
-        issues,
-        parent_issue_number=config.parent_issue_number,
-        conflicting_issue_numbers=conflicting_issue_numbers,
-    )
-    if not candidates:
-        return []
     cached_adapter, fresh_adapter = _status_boundary_adapters(
         issues=issues,
         run_state=run_state,
@@ -872,133 +660,25 @@ def _run_status_initialization_boundary(
         config=config,
         fetch_issues=fetch_issues,
     )
-    supervisor = _status_repair_supervisor()
-    initial_scan = supervisor.full_scan(
-        "status-primary-initialization",
-        observer=cached_adapter,
-        deriver=cached_adapter,
+    return run_status_initialization_boundary(
+        issues=issues,
+        run_state=run_state,
+        ctx=ctx,
+        config=config,
+        conflicting_issue_numbers=conflicting_issue_numbers,
+        deps=StatusInitializationDeps(
+            add_report=cycle_state.add_report,
+            cached_adapter=cached_adapter,
+            fresh_adapter=fresh_adapter,
+            supervisor_factory=_status_repair_supervisor,
+            executor=_run_override("_ContextRepairExecutor", _ContextRepairExecutor)(
+                ctx
+            ),
+            mutation_blocked=_run_override(
+                "completion_mutation_blocked", completion_mutation_blocked
+            ),
+        ),
     )
-    tasks_by_issue = {task.issue_number: task for task in ctx.tasks()}
-    pending_by_subject = _pending_status_intents_by_subject(config)
-
-    events: dict[int, StatusInitializationEvent] = {}
-    allowed_targets: dict[int, str] = {}
-    planned_reasons: dict[int, str] = {}
-    for issue in candidates:
-        guard = _initialization_guard_reason(
-            issue.number,
-            ctx=ctx,
-            run_state=run_state,
-            tasks_by_issue=tasks_by_issue,
-        )
-        if guard is not None:
-            events[issue.number] = StatusInitializationEvent(
-                issue_number=issue.number,
-                target_label=None,
-                result="skipped",
-                reason=guard,
-            )
-            continue
-        target, reason = _classify_initialization_target(
-            issue.number,
-            issue_labels=tuple(issue.labels),
-            ctx=ctx,
-            initial_scan=initial_scan,
-        )
-        if target is None:
-            events[issue.number] = StatusInitializationEvent(
-                issue_number=issue.number,
-                target_label=None,
-                result="skipped",
-                reason=reason,
-            )
-            continue
-        if _has_blocking_pending_intent(issue.number, target, pending_by_subject):
-            events[issue.number] = StatusInitializationEvent(
-                issue_number=issue.number,
-                target_label=target,
-                result="skipped",
-                reason="live status transition intent exists",
-            )
-            continue
-        allowed_targets[issue.number] = target
-        planned_reasons[issue.number] = reason
-
-    if not config.apply or not allowed_targets:
-        for num, target in allowed_targets.items():
-            events[num] = StatusInitializationEvent(
-                issue_number=num,
-                target_label=target,
-                result="planned",
-                reason=planned_reasons[num],
-            )
-        cycle_state.add_report(supervisor.cycle_report(mode=ConsistencyMode.REPAIR))
-        return [events[num] for num in sorted(events)]
-
-    init_planner = _status_initialization_planner(
-        allowed_targets, parent_issue_number=config.parent_issue_number
-    )
-    init_supervisor = _status_repair_supervisor(repair_planner=init_planner)
-    filtered_scan = type(initial_scan)(
-        boundary=initial_scan.boundary,
-        kind=initial_scan.kind,
-        report=initial_scan.report,
-        unknown_facts=initial_scan.unknown_facts,
-        repair_candidates=init_planner(initial_scan.report),
-        state_changes=initial_scan.state_changes,
-        diagnostics=initial_scan.diagnostics,
-    )
-    init_supervisor.repair_until_stable(
-        filtered_scan,
-        observer=fresh_adapter,
-        deriver=fresh_adapter,
-        executor=_run_override("_ContextRepairExecutor", _ContextRepairExecutor)(ctx),
-        allowlist=(PRIMARY_STATUS_MISSING,),
-        max_passes=1,
-    )
-    boundary_report = init_supervisor.cycle_report(mode=ConsistencyMode.REPAIR)
-    cycle_state.add_report(boundary_report)
-    results_by_issue: dict[int, RepairResult] = {}
-    for repair_pass in boundary_report.repair_passes:
-        for result in repair_pass.results:
-            cmd_issue = _command_issue_number(result.command)
-            if cmd_issue is not None:
-                results_by_issue[cmd_issue] = result
-    for num, target in allowed_targets.items():
-        res = results_by_issue.get(num)
-        if res is None:
-            events[num] = StatusInitializationEvent(
-                issue_number=num,
-                target_label=target,
-                result="skipped",
-                reason="fresh observation no longer requires initialization",
-            )
-        elif res.status is RepairStatus.APPLIED:
-            events[num] = StatusInitializationEvent(
-                issue_number=num,
-                target_label=target,
-                result="applied",
-                reason=planned_reasons[num],
-            )
-        elif res.status is RepairStatus.FAILED or any(
-            "verification failed" in diag for diag in res.diagnostics
-        ):
-            diag = "; ".join(res.diagnostics) or "status repair failed"
-            events[num] = StatusInitializationEvent(
-                issue_number=num,
-                target_label=target,
-                result="failed",
-                reason=diag,
-            )
-        else:
-            diag = "; ".join(res.diagnostics) or "fresh preconditions did not hold"
-            events[num] = StatusInitializationEvent(
-                issue_number=num,
-                target_label=target,
-                result="skipped",
-                reason=diag,
-            )
-    return [events[num] for num in sorted(events)]
 
 
 def _run_status_repair_boundary(
