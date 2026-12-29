@@ -40,6 +40,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "complete.unclaimed",
             "dispatch.cycle.run",
             "dispatch.cycle.consistency_adapters",
+            "dispatch.cycle.status_initialization",
             "dispatch.cycle.execution",
             "dispatch.cycle.execution_contracts",
             "dispatch.cycle.actions",

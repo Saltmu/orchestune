@@ -210,6 +210,8 @@ def _precondition_holds(
     labels: tuple[str, ...],
     dependencies_declared: bool,
     dependencies_resolved: bool,
+    unresolved_dependencies: bool = False,
+    parent_number: int | None = None,
     has_current_blocked_outcome: bool | None = None,
 ) -> bool:
     primary = primary_status_labels(labels)
@@ -223,6 +225,11 @@ def _precondition_holds(
         return dependencies_resolved
     if precondition == "dependencies-unresolved":
         return not dependencies_resolved
+    if precondition == "no-unresolved-dependencies":
+        return not unresolved_dependencies
+    if precondition.startswith("parent-issue:"):
+        raw = precondition.removeprefix("parent-issue:")
+        return raw.isdigit() and parent_number == int(raw)
     if precondition == "no-promotion-hold":
         return not any(label in labels for label in PROMOTION_HOLD_LABELS)
     if precondition == "no-current-blocked-outcome":
@@ -333,6 +340,7 @@ def _fresh_preconditions_hold(
 
     dependencies_declared = not evaluation.dependencies.is_empty
     dependencies_resolved = dependencies_completed(evaluation.assessment)
+    unresolved_dependencies = bool(evaluation.assessment.unresolved)
 
     for precondition in command.preconditions:
         if precondition == "no-current-blocked-outcome":
@@ -342,6 +350,8 @@ def _fresh_preconditions_hold(
             labels=labels,
             dependencies_declared=dependencies_declared,
             dependencies_resolved=dependencies_resolved,
+            unresolved_dependencies=unresolved_dependencies,
+            parent_number=evaluation.task.parent_number,
         ):
             return None, None
 
@@ -551,7 +561,7 @@ def _execute(
         else _verified_status_labels(fresh.task.issue_number, expected, config)
     )
     if verified_labels is None:
-        return None, None
+        return None, "post-write verification failed"
     _finalize_applied_transition(
         config, current, command, fresh.task, verified_labels, expected, journal, now
     )

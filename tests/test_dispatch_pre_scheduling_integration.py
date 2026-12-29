@@ -410,3 +410,203 @@ def test_dispatch_state_lock_uses_configured_wait_timeout(tmp_path, monkeypatch)
         pass
     assert observed == [(target, cycle_run.DISPATCH_STATE_LOCK_WAIT_SECONDS)]
     assert cycle_run.DISPATCH_STATE_LOCK_WAIT_SECONDS > 0
+
+
+class _NullTarget:
+    target_name = "null"
+
+    def dispatch(self, *_args, **_kwargs):
+        return None
+
+
+def _seed_epic_2542_fixture(in_memory_forge, *, parent: int = 2542) -> None:
+    from orchestune.models import IssueRecord
+
+    def _child(
+        number: int,
+        subtask_id: str,
+        *,
+        labels: tuple[str, ...] = (),
+        state: str = "OPEN",
+        blocked_by: tuple[int, ...] = (),
+        footprint: str,
+    ) -> IssueRecord:
+        body = (
+            "## Footprint\n```yaml\n"
+            f"subtask_id: {subtask_id}\n"
+            f"footprint:\n  - {footprint}\n"
+            "symbols: []\n"
+            "depends_on: []\n"
+            "```\n"
+        )
+        return IssueRecord(
+            number=number,
+            title=f"[FEAT] {subtask_id}",
+            body=body,
+            labels=labels,
+            created_at="2026-12-27T00:00:00Z",
+            state=state,
+            parent={"number": parent, "state": "OPEN"},
+            blocked_by=blocked_by,
+        )
+
+    in_memory_forge.seed_issue(
+        IssueRecord(
+            number=parent,
+            title="[EPIC] 2542",
+            body="",
+            labels=(),
+            created_at="2026-12-01T00:00:00Z",
+            state="OPEN",
+        )
+    )
+    in_memory_forge.seed_issue(
+        _child(
+            2653,
+            "c6a-2",
+            labels=("status:done", "integration:included"),
+            state="CLOSED",
+            footprint="docs/c6a_2.md",
+        )
+    )
+    in_memory_forge.seed_issue(
+        _child(
+            2654,
+            "c6a-3",
+            labels=(),
+            blocked_by=(2653,),
+            footprint="docs/c6a_3.md",
+        )
+    )
+    in_memory_forge.seed_issue(
+        _child(
+            2621,
+            "c6b",
+            labels=(),
+            blocked_by=(2654,),
+            footprint="docs/c6b.md",
+        )
+    )
+    in_memory_forge.seed_issue(
+        _child(
+            2624,
+            "c8b",
+            labels=(),
+            blocked_by=(2621,),
+            footprint="docs/c8b.md",
+        )
+    )
+    in_memory_forge.seed_issue(
+        _child(
+            2626,
+            "c10",
+            labels=(),
+            blocked_by=(2624,),
+            footprint="docs/c10.md",
+        )
+    )
+
+
+def test_epic_2542_missing_primary_status_dry_run_and_apply(
+    tmp_path, in_memory_forge, monkeypatch
+):
+    """Issue #2662: unlabelled OPEN native sub-issues are initialized before scheduling."""
+    from orchestune.consistency.supervisor import ConsistencyMode
+    from orchestune.dispatch.cycle import actions as cycle_actions
+    from orchestune.dispatch.cycle import run as cycle_run
+    from orchestune.dispatch.cycle.report import build_event_log_entry
+    from orchestune.dispatch.cycle.run import run_dispatch_cycle
+    from orchestune.dispatch.phase import gc as gc_phase
+    from orchestune.dispatch.phase import rebase as rebase_phase
+    from orchestune.dispatch.phase import scheduling as scheduling_phase
+    from orchestune.dispatch.reporting.report import _report_to_dict
+
+    monkeypatch.setattr(gc_phase, "resolve_dispatch_repo_root", lambda _p: tmp_path)
+    monkeypatch.setattr(
+        scheduling_phase, "resolve_dispatch_repo_root", lambda _p: tmp_path
+    )
+    monkeypatch.setattr(rebase_phase, "list_remote_branches", lambda: [])
+    monkeypatch.setattr(
+        cycle_run,
+        "ensure_parent_branch_ready",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        cycle_actions,
+        "_filter_actor_permissions",
+        lambda candidates, _cfg: (candidates, []),
+    )
+    monkeypatch.setattr(
+        cycle_actions,
+        "_launch_selected_tasks",
+        lambda launch_ctx: list(launch_ctx.selected),
+    )
+
+    _seed_epic_2542_fixture(in_memory_forge)
+    base_kwargs = {
+        "parent_issue_number": 2542,
+        "forge": in_memory_forge,
+        "run_state_path": tmp_path / "run_state.json",
+        "events_log_path": tmp_path / "events.jsonl",
+        "worktree_root": tmp_path / "worktrees",
+        "max_concurrent": 2,
+        "consistency_mode": ConsistencyMode.OFF,
+        "dispatch_target": _NullTarget(),
+    }
+
+    dry_report = run_dispatch_cycle(DispatcherConfig(**base_kwargs, apply=False))
+    dry_inits = [entry.to_dict() for entry in dry_report.status_initializations]
+    assert [entry["issue_number"] for entry in dry_inits] == [2621, 2624, 2626, 2654]
+    by_issue = {entry["issue_number"]: entry for entry in dry_inits}
+    assert by_issue[2654]["target_label"] == "status:queued"
+    assert by_issue[2654]["result"] == "planned"
+    assert by_issue[2621]["target_label"] == "status:blocked"
+    assert by_issue[2621]["result"] == "planned"
+    assert "#2654" in str(by_issue[2621]["reason"])
+    assert by_issue[2624]["target_label"] == "status:blocked"
+    assert by_issue[2624]["result"] == "planned"
+    assert "#2621" in str(by_issue[2624]["reason"])
+    assert by_issue[2626]["target_label"] == "status:blocked"
+    assert by_issue[2626]["result"] == "planned"
+    assert "#2624" in str(by_issue[2626]["reason"])
+    assert dry_report.selected == []
+    assert dry_report.promotion_events == []
+    for num in (2621, 2624, 2626, 2654):
+        assert in_memory_forge.get_issue_labels(num) == ()
+    assert _report_to_dict(dry_report)["status_initializations"] == dry_inits
+    assert build_event_log_entry(dry_report, 0.0)["status_initializations"] == dry_inits
+
+    apply_report = run_dispatch_cycle(DispatcherConfig(**base_kwargs, apply=True))
+    apply_inits = [entry.to_dict() for entry in apply_report.status_initializations]
+    assert [entry["issue_number"] for entry in apply_inits] == [2621, 2624, 2626, 2654]
+    assert all(entry["result"] == "applied" for entry in apply_inits)
+    assert in_memory_forge.get_issue_labels(2654) == ("status:queued",)
+    assert in_memory_forge.get_issue_labels(2621) == ("status:blocked",)
+    assert in_memory_forge.get_issue_labels(2624) == ("status:blocked",)
+    assert in_memory_forge.get_issue_labels(2626) == ("status:blocked",)
+    assert [task.issue_number for task in apply_report.selected] == [2654]
+    assert apply_report.promotion_events == []
+
+    # Re-running in the same state does not add any labels again.
+    second_report = run_dispatch_cycle(DispatcherConfig(**base_kwargs, apply=True))
+    assert second_report.status_initializations == []
+
+    # After #2654 is integrated, existing promotion promotes only #2621.
+    in_memory_forge.seed_issue(
+        type(in_memory_forge.issues[2654])(
+            number=2654,
+            title="[FEAT] c6a-3",
+            body=in_memory_forge.issues[2654].body,
+            labels=("status:done", "integration:included"),
+            created_at="2026-12-27T00:00:00Z",
+            state="CLOSED",
+            parent={"number": 2542, "state": "OPEN"},
+            blocked_by=(2653,),
+        )
+    )
+    third_report = run_dispatch_cycle(DispatcherConfig(**base_kwargs, apply=True))
+    assert third_report.status_initializations == []
+    assert in_memory_forge.get_issue_labels(2621) == ("status:queued",)
+    assert in_memory_forge.get_issue_labels(2624) == ("status:blocked",)
+    assert in_memory_forge.get_issue_labels(2626) == ("status:blocked",)
+    assert 2621 in {e.issue_number for e in third_report.promotion_events}

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 from orchestune.consistency.invariants.status import (
     BLOCKED_WITH_RESOLVED_DEPENDENCIES,
     PRIMARY_STATUS_CONFLICT,
+    primary_status_labels,
 )
 from orchestune.consistency.supervisor import ConsistencyCycleReport
 from orchestune.dispatch.config.model import DispatcherConfig
@@ -30,6 +31,7 @@ from orchestune.dispatch.cycle.consistency_adapters import (
     _recovery_requeued,
     _RepairCycleState,
     _run_recovery_bookkeeping_boundary,
+    _run_status_initialization_boundary,
     _run_status_repair_boundary,
 )
 from orchestune.dispatch.cycle.consistency_adapters import (
@@ -204,6 +206,11 @@ def _run_pre_scheduling_reconciliation(
     )
     promotion_events.extend(ctx.reconcile_recovery())
     lock_result = ctx.scan_external_locks()
+    conflicting_issue_numbers = frozenset(
+        issue.number
+        for issue in (*issues.all(), *getattr(issues, "discovered", ()))
+        if len(primary_status_labels(issue.labels)) > 1
+    )
     _run_status_repair_boundary(
         "status-primary-reconciliation",
         PRIMARY_STATUS_CONFLICT,
@@ -212,6 +219,15 @@ def _run_pre_scheduling_reconciliation(
         ctx=ctx,
         config=config,
         cycle_state=repair_cycle,
+        fetch_issues=_fetch_issues,
+    )
+    repair_cycle.status_initializations = _run_status_initialization_boundary(
+        issues=issues,
+        run_state=run_state,
+        ctx=ctx,
+        config=config,
+        cycle_state=repair_cycle,
+        conflicting_issue_numbers=conflicting_issue_numbers,
         fetch_issues=_fetch_issues,
     )
     return promotion_events, lock_result

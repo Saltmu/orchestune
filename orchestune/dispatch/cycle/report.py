@@ -18,6 +18,7 @@ from orchestune.dispatch.cycle.events import (
     DirtyWorktreeEscalatedCompletion,
     ForgeFailureCompletion,
     PromotionEvent,
+    StatusInitializationEvent,
     WorktreeCompletionHold,
 )
 from orchestune.dispatch.reporting.summary import SkipRecord, skip_record_to_dict
@@ -101,6 +102,9 @@ class CycleReport:
     outcome_cache: OutcomeCachePort | None = None
     parent_issue: int | None = None
     integrator_retries: list[dict[str, object]] = field(default_factory=list)
+    status_initializations: list[StatusInitializationEvent] = field(
+        default_factory=list
+    )
 
 
 _BLOCKED_ESCALATION_REASON_CODES: dict[str, str] = {
@@ -217,6 +221,9 @@ def build_event_log_entry(report: CycleReport, now: float) -> dict[str, object]:
         "deviation_events": [event.to_dict() for event in report.deviation_events],
         "completion_events": [event.to_dict() for event in report.completion_events],
         "promotion_events": [event.to_dict() for event in report.promotion_events],
+        "status_initializations": [
+            event.to_dict() for event in report.status_initializations
+        ],
         "scheduling_decisions": [
             decision_to_dict(decision) for decision in report.scheduling_decisions
         ],

@@ -583,6 +583,8 @@ def _wait(
             f"selected={len(report.selected)} completed={len(report.completion_events)} "
             f"promoted={len(report.promotion_events)}"
         )
+        if getattr(report, "status_initializations", None):
+            counts += f" initialized={len(report.status_initializations)}"
     prefix = f"[orchestune:loop] cycle={session.cycles} {counts}"
     if cooldown is not None:
         prefix += f" cooldown_until={datetime.fromtimestamp(cooldown, UTC).isoformat()}"

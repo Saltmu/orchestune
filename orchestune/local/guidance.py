@@ -432,7 +432,7 @@ _SECRET_PATTERNS = (
 def _mask(text: str) -> str:
     """Redact common credentials from diagnostic text shown to the operator.
 
-    Mirrors integrator.failure_diagnostics.mask_secrets; kept local because
+    Mirrors integrator.failure_diagnostics.redact_diagnostic_text; kept local because
     importing the integrator package from local would create a package cycle.
     """
     for pattern, replacement in _SECRET_PATTERNS:

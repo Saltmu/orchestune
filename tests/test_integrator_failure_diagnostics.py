@@ -20,7 +20,7 @@ from orchestune.integrator import Integrator, IntegratorConfig
 from orchestune.integrator.failure_diagnostics import (
     extract_failure_diagnostics,
     format_failure_summary,
-    mask_secrets,
+    redact_diagnostic_text,
     truncate_text,
 )
 from orchestune.integrator.types import IntegrationStatus
@@ -34,7 +34,7 @@ class TestMaskAndTruncate:
             "https://x-access-token:ghs_secret999@github.com/org/repo.git "
             "--token supersecretflag"
         )
-        masked = mask_secrets(raw)
+        masked = redact_diagnostic_text(raw)
         assert "ghp_1234567890abcdef" not in masked
         assert "my_secret_value" not in masked
         assert "abcdef1234567890" not in masked
@@ -46,7 +46,7 @@ class TestMaskAndTruncate:
         raw = (
             "stderr: password=\"dummy sensitive value\" api_key: 'another secret token'"
         )
-        masked = mask_secrets(raw)
+        masked = redact_diagnostic_text(raw)
         assert "dummy sensitive value" not in masked
         assert "another secret token" not in masked
         assert 'password="[REDACTED]"' in masked

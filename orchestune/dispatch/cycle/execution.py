@@ -115,6 +115,9 @@ def _execute_scheduling_pipeline(
         promotion_events=promotion_events,
         applied=config.apply,
     )
+    report.status_initializations = list(
+        getattr(repair_cycle, "status_initializations", ())
+    )
     report.stage = "scheduling"
     return report
 
