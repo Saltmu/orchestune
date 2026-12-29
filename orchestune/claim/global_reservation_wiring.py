@@ -47,6 +47,9 @@ from orchestune.claim.global_reservation_routes import (
 )
 from orchestune.claim.lease_contracts import LeaseOpStatus
 from orchestune.claim.ownership import new_claim_id
+from orchestune.claim.pending_lease_recoveries import (
+    record_pending_global_release_obligation,
+)
 from orchestune.claim.remote_lease import (
     acquire_remote_lease,
     default_worker_id,
@@ -680,10 +683,6 @@ def _persist_failed_complete_release(
     warn_logger: Any,
 ) -> None:
     try:
-        from orchestune.dispatch.gc.remote_leases import (
-            record_pending_global_release_obligation,
-        )
-
         record_pending_global_release_obligation(
             Path(repository_root),
             issue_number=issue_number,
