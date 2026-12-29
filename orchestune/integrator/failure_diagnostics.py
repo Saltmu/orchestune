@@ -82,7 +82,7 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-def mask_secrets(text: str) -> str:
+def redact_diagnostic_text(text: str) -> str:
     """Redact common credentials, tokens, and auth headers from diagnostic text."""
     masked = text
     for pattern, replacement in _SECRET_PATTERNS:
@@ -114,7 +114,7 @@ def _sanitize_command(
     if cmd is None:
         return None
     if isinstance(cmd, str):
-        return truncate_text(mask_secrets(cmd), max_chars=max_chars)
+        return truncate_text(redact_diagnostic_text(cmd), max_chars=max_chars)
     sanitized_args: list[str] = []
     redact_next = False
     for item in cmd:
@@ -131,8 +131,10 @@ def _sanitize_command(
         if sep and flag.lower() in _SECRET_FLAG_NAMES:
             sanitized_args.append(f"{flag}={_REDACTED}")
             continue
-        sanitized_args.append(mask_secrets(arg))
-    return truncate_text(mask_secrets(shlex.join(sanitized_args)), max_chars=max_chars)
+        sanitized_args.append(redact_diagnostic_text(arg))
+    return truncate_text(
+        redact_diagnostic_text(shlex.join(sanitized_args)), max_chars=max_chars
+    )
 
 
 def _iter_exception_chain(exc: BaseException, *, limit: int = 4) -> list[BaseException]:
@@ -164,13 +166,13 @@ def _populate_process_error_diagnostics(
             )
     diag["exit_code"] = int(cpe.returncode)
     stderr_text = truncate_text(
-        mask_secrets(_decode_output(cpe.stderr)), max_chars=max_stderr_chars
+        redact_diagnostic_text(_decode_output(cpe.stderr)), max_chars=max_stderr_chars
     )
     if stderr_text:
         diag["stderr"] = stderr_text
         return
     stdout_text = truncate_text(
-        mask_secrets(_decode_output(cpe.stdout)), max_chars=max_message_chars
+        redact_diagnostic_text(_decode_output(cpe.stdout)), max_chars=max_message_chars
     )
     if stdout_text:
         diag["stdout"] = stdout_text
@@ -186,7 +188,9 @@ def extract_failure_diagnostics(
     """Build a JSON-serializable, secret-masked diagnostic dict from an exception."""
     diag: dict[str, Any] = {
         "error_type": type(exc).__name__,
-        "message": truncate_text(mask_secrets(str(exc)), max_chars=max_message_chars),
+        "message": truncate_text(
+            redact_diagnostic_text(str(exc)), max_chars=max_message_chars
+        ),
     }
     if step:
         diag["step"] = step
@@ -212,11 +216,11 @@ def extract_failure_diagnostics(
             diag["errno"] = int(os_err.errno)
         if os_err.filename is not None:
             diag["filename"] = truncate_text(
-                mask_secrets(str(os_err.filename)), max_chars=300
+                redact_diagnostic_text(str(os_err.filename)), max_chars=300
             )
         if os_err.strerror:
             diag["stderr"] = truncate_text(
-                mask_secrets(os_err.strerror), max_chars=max_stderr_chars
+                redact_diagnostic_text(os_err.strerror), max_chars=max_stderr_chars
             )
     return diag
 
