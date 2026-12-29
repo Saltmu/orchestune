@@ -16,7 +16,11 @@ Verdict = Literal["SUPPORTED", "CONDITIONAL", "UNSUPPORTED"]
 EXPECTED_CAP_IDS: tuple[str, ...] = tuple(f"CAP-{i:02d}" for i in range(1, 13))
 _CAP_ROW_RE = re.compile(r"^\|\s*(CAP-\d{2})\s*\|")
 _BACKTICK_VERDICT_RE = re.compile(r"`(SUPPORTED|CONDITIONAL|UNSUPPORTED|SKIPPED)`")
-_C6A3_SECTION_HEADING = "## 7. C6a-3 再実証手順・結果記録（Issue #2654）"
+_C6A3_TARGET_HEADING = "### 7.2 対象環境 CAP-01〜CAP-12 再判定結果表"
+_C6A3_PROBE_V2_HEADING = (
+    "#### 7.3.1 `Saltmu/orchestune-c6a-probe-v2`（ruleset `30659167`）"
+    "実測結果（Issue #2675）"
+)
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _FEASIBILITY_DOC = _REPO_ROOT / "docs" / "plans" / "c6a-merge-queue-feasibility-2620.md"
 
@@ -38,14 +42,18 @@ class CapabilityRecord:
     status: CapabilityStatus
 
 
-def parse_c6a3_reverification_table(markdown: str) -> list[CapabilityRecord]:
-    """Parse CAP-01..CAP-12 rows from the C6a-3 §7 table in the feasibility doc."""
-    if _C6A3_SECTION_HEADING not in markdown:
-        raise ValueError(f"missing section heading: {_C6A3_SECTION_HEADING}")
-    section = markdown.split(_C6A3_SECTION_HEADING, maxsplit=1)[1]
+def _parse_cap_table_from_heading(
+    markdown: str, heading: str
+) -> list[CapabilityRecord]:
+    """Parse CAP-01..CAP-12 rows from a specific subsection until the next heading."""
+    if heading not in markdown:
+        raise ValueError(f"missing section heading: {heading}")
+    section = markdown.split(heading, maxsplit=1)[1]
     records: list[CapabilityRecord] = []
     for raw_line in section.splitlines():
         line = raw_line.strip()
+        if line.startswith("#"):
+            break
         if not _CAP_ROW_RE.match(line):
             continue
         cells = [cell.strip() for cell in line.strip("|").split("|")]
@@ -101,6 +109,16 @@ def parse_c6a3_reverification_table(markdown: str) -> list[CapabilityRecord]:
             )
         )
     return records
+
+
+def parse_c6a3_reverification_table(markdown: str) -> list[CapabilityRecord]:
+    """Parse CAP-01..CAP-12 rows from the C6a-3 §7.2 target table."""
+    return _parse_cap_table_from_heading(markdown, _C6A3_TARGET_HEADING)
+
+
+def parse_c6a3_probe_v2_table(markdown: str) -> list[CapabilityRecord]:
+    """Parse CAP-01..CAP-12 rows from the isolated probe-v2 §7.3.1 table."""
+    return _parse_cap_table_from_heading(markdown, _C6A3_PROBE_V2_HEADING)
 
 
 def evaluate_c6a_verdict(
@@ -335,4 +353,20 @@ class TestFeasibilityDocumentVerdict:
         )
         assert verdict == "CONDITIONAL"
         cap05 = next(r for r in records if r.cap_id == "CAP-05")
+        assert cap05.status == "CONDITIONAL"
+
+    def test_feasibility_doc_records_probe_v2_separately_from_target(self) -> None:
+        markdown = _FEASIBILITY_DOC.read_text(encoding="utf-8")
+        probe_records = parse_c6a3_probe_v2_table(markdown)
+        assert [r.cap_id for r in probe_records] == list(EXPECTED_CAP_IDS)
+        assert all(r.environment_kind == "isolated" for r in probe_records)
+        verdict = evaluate_c6a_verdict(
+            probe_records,
+            expected_environment_kind="isolated",
+            expected_environment_id="Saltmu/orchestune-c6a-probe-v2#30659167",
+        )
+        # CAP-05 remains CONDITIONAL because GitHub rulesets cannot detect an
+        # external G1->G2 change before the status check is updated.
+        assert verdict == "CONDITIONAL"
+        cap05 = next(r for r in probe_records if r.cap_id == "CAP-05")
         assert cap05.status == "CONDITIONAL"
