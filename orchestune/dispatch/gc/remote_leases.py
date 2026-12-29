@@ -181,8 +181,16 @@ def pending_lease_recoveries_path(repo_root: Path) -> Path:
     return repo_root / ".orchestune" / "pending_lease_recoveries.json"
 
 
-def load_pending_lease_recoveries(repo_root: Path) -> dict[int, dict[str, Any]]:
-    path = pending_lease_recoveries_path(repo_root)
+def _legacy_worktree_recoveries_path(repo_root: Path) -> Path | None:
+    if not (repo_root / ".git").is_file():
+        return None
+    legacy = repo_root / ".orchestune" / "pending_lease_recoveries.json"
+    if legacy.resolve() == pending_lease_recoveries_path(repo_root).resolve():
+        return None
+    return legacy
+
+
+def _read_recoveries_file(path: Path) -> dict[int, dict[str, Any]]:
     if not path.is_file():
         return {}
     try:
@@ -196,6 +204,15 @@ def load_pending_lease_recoveries(repo_root: Path) -> dict[int, dict[str, Any]]:
     except (OSError, ValueError, TypeError):
         return {}
     return {}
+
+
+def load_pending_lease_recoveries(repo_root: Path) -> dict[int, dict[str, Any]]:
+    mapping = _read_recoveries_file(pending_lease_recoveries_path(repo_root))
+    legacy_path = _legacy_worktree_recoveries_path(repo_root)
+    if legacy_path is not None and legacy_path.is_file():
+        for issue_num, entry in _read_recoveries_file(legacy_path).items():
+            mapping.setdefault(issue_num, entry)
+    return mapping
 
 
 def _pending_lease_recoveries_lock_path(repo_root: Path) -> Path:
@@ -243,9 +260,23 @@ def _update_pending_lease_recoveries(
     lock_path = _pending_lease_recoveries_lock_path(repo_root)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with file_lock(lock_path, timeout=10.0):
-        mapping = load_pending_lease_recoveries(repo_root)
-        if updater(mapping):
+        shared_path = pending_lease_recoveries_path(repo_root)
+        mapping = _read_recoveries_file(shared_path)
+        legacy_path = _legacy_worktree_recoveries_path(repo_root)
+        migrated = False
+        if legacy_path is not None and legacy_path.is_file():
+            for issue_num, entry in _read_recoveries_file(legacy_path).items():
+                if issue_num not in mapping:
+                    mapping[issue_num] = entry
+                    migrated = True
+        updated = updater(mapping)
+        if migrated or updated:
             save_pending_lease_recoveries(repo_root, mapping)
+        if legacy_path is not None and legacy_path.is_file():
+            try:
+                legacy_path.unlink()
+            except OSError:
+                pass
 
 
 def _carry_reservation_identity(

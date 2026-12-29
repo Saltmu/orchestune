@@ -1667,3 +1667,68 @@ def test_pending_recovery_journal_preserves_concurrent_obligations(
     after = load_pending_lease_recoveries(repo)
     assert 1500 not in after
     assert 1999 in after
+
+
+@pytest.mark.integration
+def test_legacy_worktree_recovery_journal_is_merged_and_migrated(
+    tmp_path: Path,
+) -> None:
+    """PR #2682 Codex P2: legacy <worktree>/.orchestune journal must migrate into shared journal."""
+    import json
+
+    from orchestune.dispatch.gc.remote_leases import (
+        load_pending_lease_recoveries,
+        pending_lease_recoveries_path,
+        record_pending_global_release_obligation,
+    )
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    subprocess.run(
+        ["git", "commit", "--allow-empty", "-m", "init"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    wt = tmp_path / "wt-legacy"
+    subprocess.run(
+        ["git", "worktree", "add", "-b", "branch-legacy", str(wt)],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+
+    legacy_entry = _make_expired_in_progress_entry(
+        2001, "claim-legacy-2001", "w-legacy"
+    )
+    legacy_path = wt / ".orchestune" / "pending_lease_recoveries.json"
+    legacy_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_path.write_text(
+        json.dumps(
+            {
+                "2001": {
+                    "phase": "global_release",
+                    "reason": "task_completed",
+                    "ref": legacy_entry.ref,
+                    "commit_sha": legacy_entry.commit_sha,
+                    "record": legacy_entry.record.to_json_dict(),  # type: ignore[union-attr]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Read-only load sees the legacy entry without deleting the file.
+    seen = load_pending_lease_recoveries(wt)
+    assert 2001 in seen
+    assert legacy_path.is_file()
+
+    # Writing from the worktree merges legacy into shared journal and removes legacy file.
+    record_pending_global_release_obligation(
+        wt,
+        issue_number=2002,
+        claim_id="claim-new-2002",
+        reservation_identity=None,
+    )
+    assert not legacy_path.is_file()
+    shared = json.loads(pending_lease_recoveries_path(repo).read_text(encoding="utf-8"))
+    assert {"2001", "2002"}.issubset(shared.keys())
