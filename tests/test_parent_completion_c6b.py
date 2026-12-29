@@ -972,6 +972,60 @@ class TestC6bEntrypointWiringAndPersistence:
         assert res["status"] == "merge_unverified"
         assert res["expected_generation"] == gen_new.fingerprint()
 
+    def test_foreign_generation_evidence_context_never_promotes_evidence_pending(
+        self, fake_forge: MagicMock, tmp_path
+    ) -> None:
+        gen_g1 = _generation(main_sha="1" * 40)
+        gen_g2 = _generation(main_sha="9" * 40)
+        path = parent_completion.final_pr_merge_state_path(tmp_path, 100)
+        parent_completion.save_final_pr_merge_record(
+            path,
+            parent_completion.FinalPrMergeRecord(
+                pr_number=55,
+                base_branch="main",
+                state=parent_completion.FinalPrMergeState.MERGED_EVIDENCE_PENDING,
+                generation=gen_g1,
+                operation_id="op-55-g1",
+            ),
+        )
+        g2_ctx = parent_completion.GuardedMergeContext(
+            target_supported=True,
+            current_generation=gen_g2,
+            expected_generation_fingerprint=gen_g2.fingerprint(),
+            operation_id="op-55-g2",
+            capabilities_ok=True,
+            required_checks_passed=True,
+            queue_lock_held=True,
+            evidence_complete=True,
+        )
+
+        res = process_parent_completion(
+            100,
+            apply=True,
+            forge=fake_forge,
+            merge_request=parent_completion.GuardedMergeRequest(
+                record=parent_completion.FinalPrMergeRecord(
+                    pr_number=55,
+                    base_branch="main",
+                    state=parent_completion.FinalPrMergeState.MERGED_EVIDENCE_PENDING,
+                    generation=gen_g2,
+                ),
+                context=g2_ctx,
+            ),
+            merge_record_path=path,
+        )
+
+        fake_forge.merge_pull_request.assert_not_called()
+        fake_forge.close_issue.assert_not_called()
+        assert res["status"] == "merge_evidence_pending"
+        persisted = parent_completion.load_final_pr_merge_record(path)
+        assert persisted is not None
+        assert (
+            persisted.state
+            == parent_completion.FinalPrMergeState.MERGED_EVIDENCE_PENDING
+        )
+        assert persisted.evidence_verified is False
+
     def test_revalidated_candidate_replaces_invalidated_checkpoint_and_keeps_budget(
         self, fake_forge: MagicMock, tmp_path
     ) -> None:

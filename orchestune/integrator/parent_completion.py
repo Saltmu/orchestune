@@ -940,6 +940,22 @@ def _effective_merge_context(
         )
     else:
         ctx = replace(guarded_merge_context, record_store=store)
+        if record.state in {
+            *_INFLIGHT_MERGE_STATES,
+            FinalPrMergeState.MERGED_EVIDENCE_PENDING,
+        }:
+            rec_fp = record.generation.fingerprint()
+            gen_mismatch = (
+                ctx.current_generation.fingerprint() != rec_fp
+                or ctx.expected_generation_fingerprint != rec_fp
+            )
+            if gen_mismatch:
+                outcome = (
+                    "merged_evidence_pending"
+                    if ctx.reconcile_outcome == "merged_verified"
+                    else ctx.reconcile_outcome
+                )
+                ctx = replace(ctx, evidence_complete=False, reconcile_outcome=outcome)
     if record.state in _INFLIGHT_MERGE_STATES:
         return replace(
             ctx,
