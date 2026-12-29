@@ -141,8 +141,14 @@ def _verified_merge_gate_failure(
     forge: Forge,
     expected_generation: str | None,
     verified_merge: VerifiedMergeState | None,
+    *,
+    require_verified_merge: bool = False,
 ) -> dict | None:
-    if expected_generation is None and verified_merge is None:
+    if (
+        not require_verified_merge
+        and expected_generation is None
+        and verified_merge is None
+    ):
         return None
     if is_verified_parent_merge(
         parent_branch,
@@ -171,6 +177,7 @@ def _process_parent_completion(
     merge_request: GuardedMergeRequest | None = None,
     merge_record_path: Path | None = None,
 ) -> dict:
+    require_verified_merge = merge_record_path is not None or merge_request is not None
     guarded_result, expected_generation, verified_merge = (
         _process_guarded_final_pr_merge(
             parent,
@@ -194,7 +201,12 @@ def _process_parent_completion(
     parent_branch = f"parent/issue-{parent}"
     if is_current_parent_branch_merged(parent_branch, parent, forge):
         failure = _verified_merge_gate_failure(
-            parent_branch, parent, forge, expected_generation, verified_merge
+            parent_branch,
+            parent,
+            forge,
+            expected_generation,
+            verified_merge,
+            require_verified_merge=require_verified_merge,
         )
         return failure if failure is not None else _close_merged_parent(parent, forge)
     if children:
@@ -1005,6 +1017,10 @@ def _verified_merge_result(
         state=updated.state.value,
         generation=gen_fp,
         evidence_verified=updated.evidence_verified,
+        pr_number=updated.pr_number,
+        base_branch=updated.base_branch,
+        pr_head_sha=updated.generation.pr_head_sha,
+        merged_sha=updated.merged_sha,
     )
     return None, required_gen or gen_fp, verified
 

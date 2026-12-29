@@ -963,3 +963,131 @@ def test_migration_failure_skips_child_discovery_and_pending() -> None:
 
     assert res["status"] == "unsafe_final_pr"
     assert forge.events == ["list:False"]
+
+
+class TestRequireVerifiedMergeAndPrBinding:
+    """Issue #2677: fail-closed close gate for managed parents."""
+
+    @staticmethod
+    def _merged_pr(
+        *,
+        state: str = "MERGED",
+        base_ref: str = "main",
+        head_sha: str = "2" * 40,
+        merge_commit_oid: str = "3" * 40,
+        merged_at: str = "2026-12-29T10:00:00Z",
+    ) -> PrRecord:
+        return PrRecord(
+            number=55,
+            head_ref="parent/issue-100",
+            base_ref=base_ref,
+            head_sha=head_sha,
+            state=state,
+            merged_at=merged_at,
+            merge_commit_oid=merge_commit_oid,
+            changed_files=(),
+            created_at="2026-12-29T09:00:00Z",
+            closed_at=merged_at,
+            closes_issue_numbers=(),
+            review_decision="APPROVED",
+            is_ci_passing=True,
+        )
+
+    def test_require_verified_merge_blocks_when_evidence_and_generation_missing(
+        self, fake_forge: MagicMock, tmp_path
+    ) -> None:
+        fake_forge.list_sub_issues.return_value = [_issue(101, "CLOSED")]
+        fake_forge.get_merged_pr_timestamp.return_value = "2026-12-29T10:00:00Z"
+        fake_forge.get_issue_last_reopened_at.return_value = None
+        fake_forge.is_current_branch_tip_merged_into.return_value = True
+        fake_forge.get_issue_state.return_value = "OPEN"
+
+        res = process_parent_completion(
+            100,
+            apply=True,
+            forge=fake_forge,
+            merge_record_path=tmp_path / "final_pr_merge_issue_100.json",
+        )
+
+        fake_forge.close_issue.assert_not_called()
+        assert res["status"] == "merge_unverified"
+        assert res["parent_issue_number"] == 100
+
+    def test_verified_merge_state_accepts_matching_pr_and_sha(
+        self, fake_forge: MagicMock
+    ) -> None:
+        from orchestune.integrator.parent_branch_state import (
+            VerifiedMergeState,
+            is_verified_parent_merge,
+        )
+
+        fake_forge.get_pull_request.return_value = self._merged_pr()
+        fake_forge.is_merge_commit_reachable_from.return_value = True
+        fake_forge.get_merged_pr_timestamp.return_value = "2026-12-29T10:00:00Z"
+        fake_forge.get_issue_last_reopened_at.return_value = None
+        fake_forge.is_current_branch_tip_merged_into.return_value = True
+
+        snapshot = VerifiedMergeState(
+            state="MERGED_VERIFIED",
+            generation="gen-1",
+            evidence_verified=True,
+            pr_number=55,
+            base_branch="main",
+            pr_head_sha="2" * 40,
+            merged_sha="3" * 40,
+        )
+        assert (
+            is_verified_parent_merge(
+                "parent/issue-100",
+                100,
+                fake_forge,
+                expected_generation="gen-1",
+                verified_merge=snapshot,
+            )
+            is True
+        )
+
+    @pytest.mark.parametrize(
+        ("pr_kwargs", "reachable"),
+        [
+            ({"state": "OPEN", "merged_at": ""}, True),
+            ({"base_ref": "develop"}, True),
+            ({"head_sha": "f" * 40}, True),
+            ({"merge_commit_oid": "e" * 40}, True),
+            ({"merge_commit_oid": None}, True),
+            ({}, False),
+        ],
+    )
+    def test_verified_merge_state_rejects_mismatched_pr_or_unreachable_sha(
+        self, fake_forge: MagicMock, pr_kwargs: dict, reachable: bool
+    ) -> None:
+        from orchestune.integrator.parent_branch_state import (
+            VerifiedMergeState,
+            is_verified_parent_merge,
+        )
+
+        fake_forge.get_pull_request.return_value = self._merged_pr(**pr_kwargs)
+        fake_forge.is_merge_commit_reachable_from.return_value = reachable
+        fake_forge.get_merged_pr_timestamp.return_value = "2026-12-29T10:00:00Z"
+        fake_forge.get_issue_last_reopened_at.return_value = None
+        fake_forge.is_current_branch_tip_merged_into.return_value = True
+
+        snapshot = VerifiedMergeState(
+            state="MERGED_VERIFIED",
+            generation="gen-1",
+            evidence_verified=True,
+            pr_number=55,
+            base_branch="main",
+            pr_head_sha="2" * 40,
+            merged_sha="3" * 40,
+        )
+        assert (
+            is_verified_parent_merge(
+                "parent/issue-100",
+                100,
+                fake_forge,
+                expected_generation="gen-1",
+                verified_merge=snapshot,
+            )
+            is False
+        )
