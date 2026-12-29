@@ -731,7 +731,6 @@ def _initialization_guard_reason(
     *,
     ctx: CycleContext,
     run_state: RunState,
-    pending_intent_subjects: frozenset[str],
     tasks_by_issue: Mapping[int, Any],
 ) -> str | None:
     task = tasks_by_issue.get(issue_number)
@@ -752,8 +751,6 @@ def _initialization_guard_reason(
         return "prior parent merge is held"
     if ctx.is_prior_merge_repair_attempted(issue_number):
         return "prior parent merge repair already attempted"
-    if str(issue_number) in pending_intent_subjects:
-        return "live status transition intent exists"
     return None
 
 
@@ -813,16 +810,42 @@ def _classify_initialization_target(
     return target, reason
 
 
-def _pending_status_intent_subjects(config: DispatcherConfig) -> frozenset[str]:
+def _pending_status_intents_by_subject(
+    config: DispatcherConfig,
+) -> dict[str, tuple[Any, ...]]:
     try:
         pending = IntentJournal(status_intent_journal_path(config)).pending(
             now=datetime.now(UTC)
         )
     except Exception:  # noqa: BLE001 - unreadable journal fails closed via guard below
-        return frozenset()
-    return frozenset(
-        intent.subject_id for intent in pending if intent.subject_id is not None
+        return {}
+    grouped: dict[str, list[Any]] = {}
+    for intent in pending:
+        if intent.subject_id is not None:
+            grouped.setdefault(intent.subject_id, []).append(intent)
+    return {subject_id: tuple(items) for subject_id, items in grouped.items()}
+
+
+def _has_blocking_pending_intent(
+    issue_number: int,
+    target_label: str,
+    pending_by_subject: Mapping[str, tuple[Any, ...]],
+) -> bool:
+    matches = pending_by_subject.get(str(issue_number), ())
+    if not matches:
+        return False
+    if len(matches) != 1:
+        return True
+    intent = matches[0]
+    suffix = f":{COMMAND_ADD_LABEL}:{PRIMARY_STATUS_MISSING}"
+    if not str(intent.operation).endswith(suffix):
+        return True
+    expected_values = tuple(
+        change.value
+        for change in intent.expected_changes
+        if change.subject_id == str(issue_number) and isinstance(change.value, str)
     )
+    return expected_values != (target_label,)
 
 
 def _run_status_initialization_boundary(
@@ -856,7 +879,7 @@ def _run_status_initialization_boundary(
         deriver=cached_adapter,
     )
     tasks_by_issue = {task.issue_number: task for task in ctx.tasks()}
-    pending_subjects = _pending_status_intent_subjects(config)
+    pending_by_subject = _pending_status_intents_by_subject(config)
 
     events: dict[int, StatusInitializationEvent] = {}
     allowed_targets: dict[int, str] = {}
@@ -866,7 +889,6 @@ def _run_status_initialization_boundary(
             issue.number,
             ctx=ctx,
             run_state=run_state,
-            pending_intent_subjects=pending_subjects,
             tasks_by_issue=tasks_by_issue,
         )
         if guard is not None:
@@ -889,6 +911,14 @@ def _run_status_initialization_boundary(
                 target_label=None,
                 result="skipped",
                 reason=reason,
+            )
+            continue
+        if _has_blocking_pending_intent(issue.number, target, pending_by_subject):
+            events[issue.number] = StatusInitializationEvent(
+                issue_number=issue.number,
+                target_label=target,
+                result="skipped",
+                reason="live status transition intent exists",
             )
             continue
         allowed_targets[issue.number] = target

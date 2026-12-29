@@ -1052,3 +1052,110 @@ def test_status_initialization_repair_mode_does_not_double_execute(
         (301, StatusLabel.QUEUED)
     ]
     assert [e.result for e in report.status_initializations] == ["applied"]
+
+
+def test_status_initialization_resumes_own_pending_intent_and_blocks_unrelated(
+    tmp_path, in_memory_forge, monkeypatch
+):
+    """Codex P2: retry resumes matching initialization intent; unrelated intent stays skipped."""
+    from orchestune.consistency.intents import IntentJournal
+    from orchestune.consistency.models import (
+        DesiredFact,
+        IntentStatus,
+        TransitionIntent,
+    )
+    from orchestune.consistency.supervisor import ConsistencyMode
+    from orchestune.consistency.vocabulary import DESIRED_STATUS_LABEL
+    from orchestune.dispatch import reconciliation
+    from orchestune.dispatch.cycle import actions as cycle_actions
+    from orchestune.dispatch.cycle import run as cycle_run
+    from orchestune.dispatch.cycle.run import run_dispatch_cycle
+    from orchestune.dispatch.phase import gc as gc_phase
+    from orchestune.dispatch.phase import rebase as rebase_phase
+    from orchestune.dispatch.phase import scheduling as scheduling_phase
+    from orchestune.dispatch.status_repair import status_intent_journal_path
+
+    monkeypatch.setattr(gc_phase, "resolve_dispatch_repo_root", lambda _p: tmp_path)
+    monkeypatch.setattr(
+        scheduling_phase, "resolve_dispatch_repo_root", lambda _p: tmp_path
+    )
+    monkeypatch.setattr(rebase_phase, "list_remote_branches", lambda: [])
+    monkeypatch.setattr(
+        reconciliation,
+        "_resolve_recovery_base_sha",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        cycle_actions,
+        "_filter_actor_permissions",
+        lambda candidates, _cfg: (candidates, []),
+    )
+    monkeypatch.setattr(
+        cycle_run,
+        "ensure_parent_branch_ready",
+        lambda *_args, **_kwargs: None,
+    )
+
+    _seed_parent(in_memory_forge, 100)
+    in_memory_forge.seed_issue(_unlabeled_issue(401, "retry-init"))
+    in_memory_forge.seed_issue(_unlabeled_issue(402, "unrelated-intent"))
+
+    config = DispatcherConfig(
+        parent_issue_number=100,
+        forge=in_memory_forge,
+        run_state_path=tmp_path / "run_state.json",
+        events_log_path=tmp_path / "events.jsonl",
+        worktree_root=tmp_path / "worktrees",
+        consistency_mode=ConsistencyMode.OFF,
+        apply=True,
+        max_concurrent=0,
+    )
+
+    # Seed an unrelated live intent for #402
+    journal = IntentJournal(status_intent_journal_path(config))
+    journal.plan(
+        TransitionIntent(
+            intent_id="unrelated-402",
+            scope=ConsistencyScope.TASK,
+            subject_id="402",
+            operation="supervisor-status-repair:status.transition-label:status.blocked-with-resolved-dependencies",
+            created_at=datetime.now(UTC),
+            status=IntentStatus.PLANNED,
+            expected_changes=(
+                DesiredFact(
+                    name=DESIRED_STATUS_LABEL,
+                    value=StatusLabel.QUEUED,
+                    scope=ConsistencyScope.TASK,
+                    subject_id="402",
+                    reason="unrelated",
+                ),
+            ),
+        )
+    )
+
+    # Cycle 1: transient Forge failure leaves #401's own PLANNED intent live
+    orig_add = in_memory_forge.add_label
+    fail_once = {"flag": True}
+
+    def flaky_add(issue_number: int, label: str) -> None:
+        if issue_number == 401 and fail_once["flag"]:
+            fail_once["flag"] = False
+            raise RuntimeError("transient forge outage")
+        orig_add(issue_number, label)
+
+    in_memory_forge.add_label = flaky_add
+
+    first = run_dispatch_cycle(config)
+    first_by = {e.issue_number: e for e in first.status_initializations}
+    assert first_by[401].result == "failed"
+    assert in_memory_forge.get_issue_labels(401) == ()
+    assert first_by[402].result == "skipped"
+    assert "intent" in first_by[402].reason
+
+    # Cycle 2: Forge recovered -> #401 resumes its own intent; #402 stays skipped
+    second = run_dispatch_cycle(config)
+    second_by = {e.issue_number: e for e in second.status_initializations}
+    assert second_by[401].result == "applied"
+    assert in_memory_forge.get_issue_labels(401) == (StatusLabel.QUEUED,)
+    assert second_by[402].result == "skipped"
+    assert in_memory_forge.get_issue_labels(402) == ()
