@@ -171,23 +171,22 @@ def _process_parent_completion(
     merge_request: GuardedMergeRequest | None = None,
     merge_record_path: Path | None = None,
 ) -> dict:
-    guarded_result = _process_guarded_final_pr_merge(
-        parent,
-        forge,
-        expected_generation=expected_generation,
-        merge_request=merge_request,
-        merge_record_path=merge_record_path,
+    guarded_result, expected_generation, verified_merge = (
+        _process_guarded_final_pr_merge(
+            parent,
+            forge,
+            expected_generation=expected_generation,
+            verified_merge=verified_merge,
+            merge_request=merge_request,
+            merge_record_path=merge_record_path,
+        )
     )
     if guarded_result is not None:
         return guarded_result
     unsafe_result, open_prs = _migrate_legacy_final_pr_before_completion(parent, forge)
     if unsafe_result is not None:
         return unsafe_result
-    discovered = find_children_by_parent(forge, parent).issues
-    children = sorted(
-        {c.number: c for c in discovered if c.number != parent}.values(),
-        key=lambda c: c.number,
-    )
+    children = _sorted_children(find_children_by_parent(forge, parent).issues, parent)
     open_children = [c.number for c in children if c.state != "CLOSED"]
     if open_children:
         mark_parent_final_pr_pending(parent, children, forge, open_prs=open_prs)
@@ -210,6 +209,15 @@ def _process_parent_completion(
             "reason": "no_children",
         },
     }
+
+
+def _sorted_children(
+    discovered: Sequence[IssueRecord], parent: int
+) -> list[IssueRecord]:
+    return sorted(
+        {c.number: c for c in discovered if c.number != parent}.values(),
+        key=lambda c: c.number,
+    )
 
 
 def _close_merged_parent(parent: int, forge: Forge) -> dict:
@@ -832,25 +840,71 @@ def reconcile_final_pr_merge_record(
     return "unknown"
 
 
+def _verify_merged_pr_evidence(
+    parent: int, record: FinalPrMergeRecord, forge: Forge
+) -> bool:
+    """Read-only evidence check used during path-only recovery."""
+    try:
+        pr = forge.get_pull_request(record.pr_number)
+        if (
+            pr.state != "MERGED"
+            or not pr.merged_at
+            or pr.base_ref != record.base_branch
+            or pr.head_sha != record.generation.pr_head_sha
+            or not pr.merge_commit_oid
+        ):
+            return False
+        if not forge.is_merge_commit_reachable_from(
+            pr.merge_commit_oid, record.base_branch
+        ):
+            return False
+        return is_current_parent_branch_merged(f"parent/issue-{parent}", parent, forge)
+    except Exception:  # noqa: BLE001 - boundary: fail closed on evidence lookup errors
+        return False
+
+
+def _select_active_merge_record(
+    persisted: FinalPrMergeRecord | None, merge_request: GuardedMergeRequest | None
+) -> FinalPrMergeRecord | None:
+    if persisted is None:
+        return merge_request.record if merge_request is not None else None
+    if (
+        persisted.state is FinalPrMergeState.INVALIDATED
+        and merge_request is not None
+        and merge_request.record.state is FinalPrMergeState.VALIDATED
+    ):
+        cand_fp = merge_request.record.generation.fingerprint()
+        ctx = merge_request.context
+        if (
+            cand_fp != persisted.generation.fingerprint()
+            and ctx.current_generation.fingerprint() == cand_fp
+            and ctx.expected_generation_fingerprint == cand_fp
+        ):
+            return replace(
+                merge_request.record, invalidation_budget=persisted.invalidation_budget
+            )
+    return persisted
+
+
 def _effective_merge_context(
+    parent: int,
     record: FinalPrMergeRecord,
     forge: Forge,
     guarded_merge_context: GuardedMergeContext | None,
     merge_record_path: Path | None,
 ) -> GuardedMergeContext:
-    store: Callable[[FinalPrMergeRecord], None] | None = None
-    if (
-        guarded_merge_context is not None
-        and guarded_merge_context.record_store is not None
-    ):
-        store = guarded_merge_context.record_store
-    elif merge_record_path is not None:
+    store = guarded_merge_context.record_store if guarded_merge_context else None
+    if store is None and merge_record_path is not None:
 
         def _save_to_path(rec: FinalPrMergeRecord) -> None:
             save_final_pr_merge_record(merge_record_path, rec)
 
         store = _save_to_path
     if guarded_merge_context is None:
+        needs_ev = record.state in {
+            *_INFLIGHT_MERGE_STATES,
+            FinalPrMergeState.MERGED_EVIDENCE_PENDING,
+        }
         ctx = GuardedMergeContext(
             target_supported=False,
             current_generation=record.generation,
@@ -860,6 +914,9 @@ def _effective_merge_context(
             required_checks_passed=False,
             queue_lock_held=False,
             record_store=store,
+            evidence_complete=(
+                _verify_merged_pr_evidence(parent, record, forge) if needs_ev else False
+            ),
         )
     else:
         ctx = replace(guarded_merge_context, record_store=store)
@@ -873,7 +930,7 @@ def _effective_merge_context(
         and ctx.target_supported
         and ctx.capabilities_ok
     ):
-        ok, _reason = recheck_c6a_capabilities(forge, record.base_branch)
+        ok, _ = recheck_c6a_capabilities(forge, record.base_branch)
         if not ok:
             return replace(ctx, capabilities_ok=False)
     return ctx
@@ -881,44 +938,71 @@ def _effective_merge_context(
 
 def _merge_state_result(
     parent: int,
-    forge: Forge,
     updated: FinalPrMergeRecord,
     *,
     expected_generation: str | None,
-) -> dict | None:
+) -> tuple[dict | None, str | None, VerifiedMergeState | None]:
     base = {
         "parent_issue_number": parent,
         "pr_number": updated.pr_number,
         "merge_state": updated.state.value,
     }
     if updated.state is FinalPrMergeState.MERGED_VERIFIED:
+        gen_fp = updated.generation.fingerprint()
         verified = VerifiedMergeState(
             state=updated.state.value,
-            generation=updated.generation.fingerprint(),
+            generation=gen_fp,
             evidence_verified=updated.evidence_verified,
         )
-        failure = _verified_merge_gate_failure(
-            f"parent/issue-{parent}",
-            parent,
-            forge,
-            expected_generation or updated.generation.fingerprint(),
-            verified,
-        )
-        return failure if failure is not None else _close_merged_parent(parent, forge)
+        return None, expected_generation or gen_fp, verified
     if updated.state is FinalPrMergeState.MERGED_EVIDENCE_PENDING:
-        return {"status": "merge_evidence_pending", **base}
+        return {"status": "merge_evidence_pending", **base}, expected_generation, None
     if updated.state in _INFLIGHT_MERGE_STATES:
-        return {
-            "status": "merge_in_flight_stopped",
-            "operation_id": updated.operation_id,
-            **base,
-        }
+        return (
+            {
+                "status": "merge_in_flight_stopped",
+                "operation_id": updated.operation_id,
+                **base,
+            },
+            expected_generation,
+            None,
+        )
     if updated.state is FinalPrMergeState.INVALIDATED:
         count = updated.invalidation_budget.count if updated.invalidation_budget else 0
-        return {"status": "merge_invalidated", "invalidation_count": count, **base}
+        return (
+            {"status": "merge_invalidated", "invalidation_count": count, **base},
+            expected_generation,
+            None,
+        )
     if updated.state is FinalPrMergeState.HELD:
-        return {"status": "merge_held", "hold_reason": updated.hold_reason, **base}
-    return None
+        return (
+            {"status": "merge_held", "hold_reason": updated.hold_reason, **base},
+            expected_generation,
+            None,
+        )
+    return None, expected_generation, None
+
+
+def _hold_payload(
+    parent: int,
+    reason: str,
+    *,
+    pr_number: int | None = None,
+    merge_state: str | None = None,
+    error: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "status": "merge_held",
+        "parent_issue_number": parent,
+        "hold_reason": reason,
+    }
+    if pr_number is not None:
+        payload["pr_number"] = pr_number
+    if merge_state is not None:
+        payload["merge_state"] = merge_state
+    if error is not None:
+        payload["error"] = error
+    return payload
 
 
 def _process_guarded_final_pr_merge(
@@ -926,48 +1010,40 @@ def _process_guarded_final_pr_merge(
     forge: Forge,
     *,
     expected_generation: str | None,
+    verified_merge: VerifiedMergeState | None,
     merge_request: GuardedMergeRequest | None,
     merge_record_path: Path | None,
-) -> dict | None:
+) -> tuple[dict | None, str | None, VerifiedMergeState | None]:
     if merge_record_path is None and merge_request is None:
-        return None
-    active_record = merge_request.record if merge_request is not None else None
-    guarded_merge_context = merge_request.context if merge_request is not None else None
+        return None, expected_generation, verified_merge
+    persisted: FinalPrMergeRecord | None = None
     if merge_record_path is not None:
         try:
             persisted = load_final_pr_merge_record(merge_record_path)
         except (OSError, ValueError) as exc:
-            return {
-                "status": "merge_held",
-                "parent_issue_number": parent,
-                "hold_reason": "merge_record_load_failed",
-                "error": str(exc),
-            }
-        if persisted is not None:
-            active_record = persisted
-    if active_record is None:
-        return None
-    if active_record.state is FinalPrMergeState.HELD:
-        return {
-            "status": "merge_held",
-            "parent_issue_number": parent,
-            "pr_number": active_record.pr_number,
-            "merge_state": active_record.state.value,
-            "hold_reason": active_record.hold_reason,
-        }
-    ctx = _effective_merge_context(
-        active_record, forge, guarded_merge_context, merge_record_path
-    )
+            return (
+                _hold_payload(parent, "merge_record_load_failed", error=str(exc)),
+                expected_generation,
+                None,
+            )
+    active = _select_active_merge_record(persisted, merge_request)
+    if active is None:
+        return None, expected_generation, verified_merge
+    if active.state is FinalPrMergeState.HELD:
+        held = _hold_payload(
+            parent,
+            active.hold_reason or "held",
+            pr_number=active.pr_number,
+            merge_state=active.state.value,
+        )
+        return held, expected_generation, None
+    req_ctx = merge_request.context if merge_request is not None else None
+    ctx = _effective_merge_context(parent, active, forge, req_ctx, merge_record_path)
     try:
-        updated = advance_final_pr_merge_state(active_record, ctx, forge)
+        updated = advance_final_pr_merge_state(active, ctx, forge)
     except (OSError, ValueError) as exc:
-        return {
-            "status": "merge_held",
-            "parent_issue_number": parent,
-            "pr_number": active_record.pr_number,
-            "hold_reason": "record_store_failed",
-            "error": str(exc),
-        }
-    return _merge_state_result(
-        parent, forge, updated, expected_generation=expected_generation
-    )
+        err = _hold_payload(
+            parent, "record_store_failed", pr_number=active.pr_number, error=str(exc)
+        )
+        return err, expected_generation, None
+    return _merge_state_result(parent, updated, expected_generation=expected_generation)

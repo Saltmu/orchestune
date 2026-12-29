@@ -797,3 +797,142 @@ class TestC6bEntrypointWiringAndPersistence:
         assert phase.report is not None
         assert phase.report["status"] == "merge_in_flight_stopped"
         assert phase.report["merge_state"] == "MERGE_UNKNOWN"
+
+    def test_merged_verified_record_still_respects_open_child_gate(
+        self, fake_forge: MagicMock, tmp_path
+    ) -> None:
+        gen = _generation()
+        path = parent_completion.final_pr_merge_state_path(tmp_path, 100)
+        parent_completion.save_final_pr_merge_record(
+            path,
+            parent_completion.FinalPrMergeRecord(
+                pr_number=55,
+                base_branch="main",
+                state=parent_completion.FinalPrMergeState.MERGED_VERIFIED,
+                generation=gen,
+                operation_id="op-55-done",
+                evidence_verified=True,
+            ),
+        )
+        fake_forge.list_sub_issues.return_value = [_issue(101, "OPEN")]
+
+        res = process_parent_completion(
+            100,
+            apply=True,
+            forge=fake_forge,
+            merge_record_path=path,
+        )
+
+        fake_forge.close_issue.assert_not_called()
+        assert res["status"] == "waiting_on_children"
+        assert res["open_children"] == [101]
+
+    def test_path_only_recovery_promotes_evidence_pending_to_verified_and_closes(
+        self, fake_forge: MagicMock, tmp_path
+    ) -> None:
+        from orchestune.models import PrRecord
+
+        gen = _generation()
+        path = parent_completion.final_pr_merge_state_path(tmp_path, 100)
+        parent_completion.save_final_pr_merge_record(
+            path,
+            parent_completion.FinalPrMergeRecord(
+                pr_number=55,
+                base_branch="main",
+                state=parent_completion.FinalPrMergeState.MERGED_EVIDENCE_PENDING,
+                generation=gen,
+                operation_id="op-55-ev",
+            ),
+        )
+        fake_forge.get_pull_request.return_value = PrRecord(
+            number=55,
+            head_ref="parent/issue-100",
+            base_ref="main",
+            head_sha=gen.pr_head_sha,
+            state="MERGED",
+            merged_at="2026-12-29T10:01:00Z",
+            merge_commit_oid="3" * 40,
+            changed_files=(),
+            created_at="2026-12-29T09:00:00Z",
+            closed_at="2026-12-29T10:01:00Z",
+            closes_issue_numbers=(),
+            review_decision="APPROVED",
+            is_ci_passing=True,
+        )
+        fake_forge.is_merge_commit_reachable_from.return_value = True
+        fake_forge.get_merged_pr_timestamp.return_value = "2026-12-29T10:01:00Z"
+        fake_forge.get_issue_last_reopened_at.return_value = None
+        fake_forge.is_current_branch_tip_merged_into.return_value = True
+        fake_forge.list_sub_issues.return_value = [_issue(101, "CLOSED")]
+        fake_forge.get_issue_state.return_value = "OPEN"
+
+        res = process_parent_completion(
+            100,
+            apply=True,
+            forge=fake_forge,
+            merge_record_path=path,
+        )
+
+        fake_forge.merge_pull_request.assert_not_called()
+        fake_forge.close_issue.assert_called_once_with(100, "completed", comment=ANY)
+        assert res["status"] == "parent_closed"
+        persisted = parent_completion.load_final_pr_merge_record(path)
+        assert persisted is not None
+        assert persisted.state == parent_completion.FinalPrMergeState.MERGED_VERIFIED
+        assert persisted.evidence_verified is True
+
+    def test_revalidated_candidate_replaces_invalidated_checkpoint_and_keeps_budget(
+        self, fake_forge: MagicMock, tmp_path
+    ) -> None:
+        self._attach_supported_caps(fake_forge)
+        gen1 = _generation(main_sha="1" * 40)
+        gen2 = _generation(main_sha="9" * 40)
+        path = parent_completion.final_pr_merge_state_path(tmp_path, 100)
+        budget = parent_completion.InvalidationBudget(
+            lineage_key="pr-55-main",
+            count=1,
+            limit=3,
+            last_reason="validation_generation_changed",
+            previous_generation=gen1.fingerprint(),
+            current_generation=gen2.fingerprint(),
+        )
+        parent_completion.save_final_pr_merge_record(
+            path,
+            parent_completion.FinalPrMergeRecord(
+                pr_number=55,
+                base_branch="main",
+                state=parent_completion.FinalPrMergeState.INVALIDATED,
+                generation=gen1,
+                invalidation_budget=budget,
+            ),
+        )
+        ctx = parent_completion.GuardedMergeContext(
+            target_supported=True,
+            current_generation=gen2,
+            expected_generation_fingerprint=gen2.fingerprint(),
+            operation_id="op-55-reval",
+            capabilities_ok=True,
+            required_checks_passed=True,
+            queue_lock_held=True,
+        )
+
+        res = process_parent_completion(
+            100,
+            apply=True,
+            forge=fake_forge,
+            merge_request=parent_completion.GuardedMergeRequest(
+                record=_validated_record(gen2),
+                context=ctx,
+            ),
+            merge_record_path=path,
+        )
+
+        fake_forge.merge_pull_request.assert_called_once_with(
+            55, match_head_commit=gen2.pr_head_sha
+        )
+        assert res["status"] == "merge_in_flight_stopped"
+        assert res["merge_state"] == "MERGE_PENDING"
+        persisted = parent_completion.load_final_pr_merge_record(path)
+        assert persisted is not None
+        assert persisted.invalidation_budget is not None
+        assert persisted.invalidation_budget.count == 1
