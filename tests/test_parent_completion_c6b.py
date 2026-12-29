@@ -923,6 +923,55 @@ class TestC6bEntrypointWiringAndPersistence:
         assert ok is False
         assert reason == "required_evidence_gate_missing"
 
+    def test_stale_merged_verified_checkpoint_never_authorizes_newer_generation(
+        self, fake_forge: MagicMock, tmp_path
+    ) -> None:
+        gen_old = _generation(main_sha="1" * 40)
+        gen_new = _generation(main_sha="9" * 40)
+        path = parent_completion.final_pr_merge_state_path(tmp_path, 100)
+        parent_completion.save_final_pr_merge_record(
+            path,
+            parent_completion.FinalPrMergeRecord(
+                pr_number=55,
+                base_branch="main",
+                state=parent_completion.FinalPrMergeState.MERGED_VERIFIED,
+                generation=gen_old,
+                operation_id="op-55-old",
+                evidence_verified=True,
+            ),
+        )
+        stale_ctx = parent_completion.GuardedMergeContext(
+            target_supported=True,
+            current_generation=gen_new,
+            expected_generation_fingerprint=gen_new.fingerprint(),
+            operation_id="op-56-new",
+            capabilities_ok=True,
+            required_checks_passed=True,
+            queue_lock_held=True,
+        )
+
+        # Even if a request references the newer PR/generation with a mismatched record,
+        # the old PR #55 MERGED_VERIFIED checkpoint must never close the parent.
+        res = process_parent_completion(
+            100,
+            apply=True,
+            forge=fake_forge,
+            merge_request=parent_completion.GuardedMergeRequest(
+                record=parent_completion.FinalPrMergeRecord(
+                    pr_number=56,
+                    base_branch="main",
+                    state=parent_completion.FinalPrMergeState.PR_PREPARED,
+                    generation=gen_new,
+                ),
+                context=stale_ctx,
+            ),
+            merge_record_path=path,
+        )
+
+        fake_forge.close_issue.assert_not_called()
+        assert res["status"] == "merge_unverified"
+        assert res["expected_generation"] == gen_new.fingerprint()
+
     def test_revalidated_candidate_replaces_invalidated_checkpoint_and_keeps_budget(
         self, fake_forge: MagicMock, tmp_path
     ) -> None:

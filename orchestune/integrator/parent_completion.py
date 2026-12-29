@@ -888,7 +888,8 @@ def _select_active_merge_record(
     if persisted is None:
         return merge_request.record if merge_request is not None else None
     if (
-        persisted.state is FinalPrMergeState.INVALIDATED
+        persisted.state
+        in {FinalPrMergeState.INVALIDATED, FinalPrMergeState.MERGED_VERIFIED}
         and merge_request is not None
         and merge_request.record.state is FinalPrMergeState.VALIDATED
     ):
@@ -957,11 +958,39 @@ def _effective_merge_context(
     return ctx
 
 
+def _verified_merge_result(
+    updated: FinalPrMergeRecord,
+    base: dict[str, Any],
+    *,
+    expected_generation: str | None,
+    merge_request: GuardedMergeRequest | None,
+) -> tuple[dict | None, str | None, VerifiedMergeState | None]:
+    gen_fp = updated.generation.fingerprint()
+    required_gen = expected_generation or (
+        merge_request.context.expected_generation_fingerprint
+        if merge_request is not None
+        else None
+    )
+    if required_gen is not None and gen_fp != required_gen:
+        return (
+            {"status": "merge_unverified", "expected_generation": required_gen, **base},
+            required_gen,
+            None,
+        )
+    verified = VerifiedMergeState(
+        state=updated.state.value,
+        generation=gen_fp,
+        evidence_verified=updated.evidence_verified,
+    )
+    return None, required_gen or gen_fp, verified
+
+
 def _merge_state_result(
     parent: int,
     updated: FinalPrMergeRecord,
     *,
     expected_generation: str | None,
+    merge_request: GuardedMergeRequest | None = None,
 ) -> tuple[dict | None, str | None, VerifiedMergeState | None]:
     base = {
         "parent_issue_number": parent,
@@ -969,13 +998,12 @@ def _merge_state_result(
         "merge_state": updated.state.value,
     }
     if updated.state is FinalPrMergeState.MERGED_VERIFIED:
-        gen_fp = updated.generation.fingerprint()
-        verified = VerifiedMergeState(
-            state=updated.state.value,
-            generation=gen_fp,
-            evidence_verified=updated.evidence_verified,
+        return _verified_merge_result(
+            updated,
+            base,
+            expected_generation=expected_generation,
+            merge_request=merge_request,
         )
-        return None, expected_generation or gen_fp, verified
     if updated.state is FinalPrMergeState.MERGED_EVIDENCE_PENDING:
         return {"status": "merge_evidence_pending", **base}, expected_generation, None
     if updated.state in _INFLIGHT_MERGE_STATES:
@@ -1067,4 +1095,9 @@ def _process_guarded_final_pr_merge(
             parent, "record_store_failed", pr_number=active.pr_number, error=str(exc)
         )
         return err, expected_generation, None
-    return _merge_state_result(parent, updated, expected_generation=expected_generation)
+    return _merge_state_result(
+        parent,
+        updated,
+        expected_generation=expected_generation,
+        merge_request=merge_request,
+    )
