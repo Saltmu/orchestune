@@ -52,7 +52,10 @@ from orchestune.dispatch.reviewer import (
     reviewer_for_installed_vendors,
 )
 from orchestune.forge import Forge, ForgeAuthError
-from orchestune.integrator.parent_completion import process_parent_completion
+from orchestune.integrator.parent_completion import (
+    final_pr_merge_state_path,
+    process_parent_completion,
+)
 from orchestune.integrator.types import IntegrationStatus
 from orchestune.issue_notice import NoticeOutcome, post_notice_if_changed
 from orchestune.issue_parsing import parse_task_from_issue
@@ -627,12 +630,20 @@ def _process_parent_completion(
     """
 
     def work() -> dict:
+        kwargs: dict[str, Any] = {
+            "forge": config.forge,
+            "final_acceptance_review": config.final_acceptance_review,
+            "final_acceptance_reviewer": _final_acceptance_reviewer(config),
+        }
+        merge_state_path = final_pr_merge_state_path(
+            config.run_state_path.parent, config.parent_issue_number
+        )
+        if config.max_active_epics >= 2 or merge_state_path.exists():
+            kwargs["merge_record_path"] = merge_state_path
         return process_parent_completion(
             config.parent_issue_number,
             config.apply,
-            forge=config.forge,
-            final_acceptance_review=config.final_acceptance_review,
-            final_acceptance_reviewer=_final_acceptance_reviewer(config),
+            **kwargs,
         )
 
     return _run_best_effort_phase(
