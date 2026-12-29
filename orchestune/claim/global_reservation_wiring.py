@@ -37,6 +37,7 @@ from orchestune.claim.global_reservation_gc import (
     GcProtectionEvidence,
     evaluate_consistency_repair,
     evaluate_gc_candidate,
+    verify_ownership_and_generation,
 )
 from orchestune.claim.global_reservation_routes import (
     ClaimRoute,
@@ -46,6 +47,9 @@ from orchestune.claim.global_reservation_routes import (
 )
 from orchestune.claim.lease_contracts import LeaseOpStatus
 from orchestune.claim.ownership import new_claim_id
+from orchestune.claim.pending_lease_recoveries import (
+    record_pending_global_release_obligation,
+)
 from orchestune.claim.remote_lease import (
     acquire_remote_lease,
     default_worker_id,
@@ -526,13 +530,174 @@ def _release_record(
         reason=reason,
         reservation_generation=rec.reservation_generation,
     )
-    return release_reservation_if_enabled(
+    decision = release_reservation_if_enabled(
         repository_root,
         identity,
         confirmation,
         target=resolved,
         cancel_unlaunched=cancel_unlaunched,
     )
+    if decision is not None and not decision.ok and decision.reservation is None:
+        return ReservationTransitionDecision(
+            decision.ok,
+            decision.status,
+            decision.ledger,
+            rec,
+            decision.reason,
+        )
+    return decision
+
+
+def reservation_identity_from_record(rec: Any) -> ReservationIdentity | None:
+    """Build a ``ReservationIdentity`` from a reservation record if present."""
+    if rec is None:
+        return None
+    return ReservationIdentity(
+        reservation_id=str(rec.reservation_id),
+        owner_id=str(rec.owner_id),
+        claim_id=str(rec.claim_id),
+        attempt_id=str(rec.attempt_id),
+        expected_reservation_generation=int(rec.reservation_generation),
+    )
+
+
+def reservation_identity_to_dict(identity: ReservationIdentity) -> dict[str, Any]:
+    """Serialize a ``ReservationIdentity`` for durable recovery storage."""
+    return {
+        "reservation_id": identity.reservation_id,
+        "owner_id": identity.owner_id,
+        "claim_id": identity.claim_id,
+        "attempt_id": identity.attempt_id,
+        "expected_reservation_generation": identity.expected_reservation_generation,
+    }
+
+
+def reservation_identity_from_dict(raw: Any) -> ReservationIdentity | None:
+    """Deserialize a ``ReservationIdentity`` dict; return None if malformed."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        reservation_id = str(raw["reservation_id"])
+        owner_id = str(raw["owner_id"])
+        claim_id = str(raw["claim_id"])
+        attempt_id = str(raw["attempt_id"])
+        expected_gen = int(raw["expected_reservation_generation"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (reservation_id and owner_id and claim_id and attempt_id):
+        return None
+    return ReservationIdentity(
+        reservation_id=reservation_id,
+        owner_id=owner_id,
+        claim_id=claim_id,
+        attempt_id=attempt_id,
+        expected_reservation_generation=expected_gen,
+    )
+
+
+_SETTLED_RELEASE_STATUSES = frozenset(
+    {
+        GlobalReservationOpStatus.RELEASED,
+        GlobalReservationOpStatus.ALREADY_ABSENT,
+        GlobalReservationOpStatus.OWNER_MISMATCH,
+        GlobalReservationOpStatus.GENERATION_MISMATCH,
+    }
+)
+
+
+def is_release_obligation_settled(decision: ReservationTransitionDecision) -> bool:
+    """Return True if a release decision needs no further retries for that identity."""
+    if decision.ok or decision.status in _SETTLED_RELEASE_STATUSES:
+        return True
+    return (
+        decision.status is GlobalReservationOpStatus.DENIED
+        and "already RELEASED" in (decision.reason or "")
+    )
+
+
+def release_global_reservation_by_identity_if_enabled(
+    repository_root: str | Path,
+    identity: ReservationIdentity,
+    *,
+    reason: str = "task_completed",
+    cancel_unlaunched: bool = False,
+) -> ReservationTransitionDecision | None:
+    """Release strictly the reservation matching ``identity`` (idempotent on mismatch/absence)."""
+    try:
+        resolved = resolve_global_reservation_target()
+    except ValueError as exc:
+        return ReservationTransitionDecision(
+            False, GlobalReservationOpStatus.FAILED, None, None, str(exc)
+        )
+    if resolved is None:
+        return None
+    read_res = read_global_ledger(repository_root, resolved)
+    if read_res.ledger is None:
+        return ReservationTransitionDecision(
+            False, read_res.status, None, None, read_res.detail
+        )
+    check = verify_ownership_and_generation(read_res.ledger, identity)
+    if not check.ok or check.reservation is None:
+        return check
+    return _release_record(
+        repository_root,
+        resolved,
+        check.reservation,
+        reason=reason,
+        cancel_unlaunched=cancel_unlaunched,
+    )
+
+
+def _lookup_active_reservation_identity(
+    repository_root: str | Path,
+    issue_number: int,
+    claim_id: str,
+) -> ReservationIdentity | None:
+    try:
+        resolved = resolve_global_reservation_target()
+        if resolved is None:
+            return None
+        read_res = read_global_ledger(repository_root, resolved)
+    except Exception:  # noqa: BLE001 best-effort pre-release identity snapshot
+        return None
+    if read_res.ledger is None:
+        return None
+    rec = next(
+        (
+            r
+            for r in read_res.ledger.reservations
+            if r.issue_number == issue_number
+            and r.claim_id == claim_id
+            and r.state is not ReservationState.RELEASED
+        ),
+        None,
+    )
+    return reservation_identity_from_record(rec)
+
+
+def _persist_failed_complete_release(
+    repository_root: str | Path,
+    issue_number: int,
+    claim_id: str,
+    identity: ReservationIdentity | None,
+    warn_logger: Any,
+) -> None:
+    try:
+        record_pending_global_release_obligation(
+            Path(repository_root),
+            issue_number=issue_number,
+            claim_id=claim_id,
+            reservation_identity=(
+                reservation_identity_to_dict(identity) if identity is not None else None
+            ),
+            reason="task_completed",
+        )
+    except Exception as persist_exc:  # noqa: BLE001 best-effort persistence warning
+        warn_logger.warning(
+            "Failed to persist pending global reservation release for #%s: %s",
+            issue_number,
+            persist_exc,
+        )
 
 
 def release_global_reservation_for_claim_if_enabled(
@@ -586,17 +751,37 @@ def try_release_global_on_complete(
     claim_id: str,
     warn_logger: Any,
 ) -> None:
-    """Best-effort release of a global reservation on task completion."""
+    """Release a global reservation on task completion, persisting failures for retry."""
+    identity = _lookup_active_reservation_identity(
+        repository_root, issue_number, claim_id
+    )
     try:
-        release_global_reservation_for_claim_if_enabled(
+        res = release_global_reservation_for_claim_if_enabled(
             repository_root, issue_number, claim_id, reason="task_completed"
         )
-    except Exception as exc:  # noqa: BLE001 best-effort global reservation release
+    except Exception as exc:  # noqa: BLE001 persist release obligation for retry
         warn_logger.warning(
             "Global reservation release after complete failed for #%s: %s",
             issue_number,
             exc,
         )
+        _persist_failed_complete_release(
+            repository_root, issue_number, claim_id, identity, warn_logger
+        )
+        return
+    if res is None or is_release_obligation_settled(res):
+        return
+    if res.reservation is not None:
+        identity = reservation_identity_from_record(res.reservation) or identity
+    warn_logger.warning(
+        "Global reservation release after complete returned %s for #%s: %s",
+        res.status.value,
+        issue_number,
+        res.reason,
+    )
+    _persist_failed_complete_release(
+        repository_root, issue_number, claim_id, identity, warn_logger
+    )
 
 
 def build_direct_claim_denial_if_any(
