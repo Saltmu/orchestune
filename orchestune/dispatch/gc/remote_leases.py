@@ -422,6 +422,8 @@ def _finalize_pending_global_release(
     )
     if drop:
         return (True, False, recovered_item or gr_item)
+    if not apply:
+        return (False, False, gr_item)
     if not reloaded:
         record_pending_global_release(
             repo_root,

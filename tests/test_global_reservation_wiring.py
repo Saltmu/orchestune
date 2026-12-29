@@ -1542,3 +1542,46 @@ def test_identityless_completion_obligation_preserves_reservation_updated_after_
     ledger = read_global_ledger(repo, _TARGET).ledger
     assert ledger is not None
     assert len(ledger.active_reservations) == 1
+
+
+@pytest.mark.integration
+def test_reconcile_pending_preview_does_not_mutate_phase(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """PR #2682 Codex P2: apply=False must not rewrite labels/comment pending phase."""
+    from orchestune.dispatch.gc.remote_leases import (
+        load_pending_lease_recoveries,
+        reconcile_pending_lease_recoveries,
+        record_pending_comment_retry,
+    )
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    entry = _make_expired_in_progress_entry(987, "claim-preview-987", "w-987")
+    record_pending_comment_retry(
+        repo,
+        entry,
+        requeue_action="requeued",
+        comment_body="recovery comment",
+    )
+    before = load_pending_lease_recoveries(repo)
+    assert before[987]["phase"] == "comment"
+
+    forge = MagicMock()
+    forge.get_issue.return_value = SimpleNamespace(
+        number=987, state="CLOSED", labels=("status:done",)
+    )
+    results = reconcile_pending_lease_recoveries(
+        repo, forge, (), apply=False, active_issue_numbers=set()
+    )
+    assert results == [
+        {
+            "issue_number": 987,
+            "ref": entry.ref,
+            "action": "preview_pending_recovery",
+        }
+    ]
+    after = load_pending_lease_recoveries(repo)
+    assert after == before
