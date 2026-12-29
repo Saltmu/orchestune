@@ -678,6 +678,13 @@ def _apply_expired_lease_release(
     )
 
 
+def _snapshot_reservation_identity(guard_res: Any) -> dict[str, Any] | None:
+    if guard_res is None:
+        return None
+    identity_obj = reservation_identity_from_record(guard_res.reservation)
+    return reservation_identity_to_dict(identity_obj) if identity_obj else None
+
+
 def _process_lease_entry(
     entry: RemoteLeaseEntry,
     repo_root: Path,
@@ -718,21 +725,13 @@ def _process_lease_entry(
             "action": "global_reservation_guard_blocked",
             "error": guard_res.reason,
         }
-    identity_obj = (
-        reservation_identity_from_record(guard_res.reservation)
-        if guard_res is not None
-        else None
-    )
-    identity_dict = (
-        reservation_identity_to_dict(identity_obj) if identity_obj is not None else None
-    )
     return _apply_expired_lease_release(
         entry,
         issue,
         repo_root,
         forge,
         prs,
-        reservation_identity=identity_dict,
+        reservation_identity=_snapshot_reservation_identity(guard_res),
     )
 
 

@@ -230,6 +230,33 @@ def _finalize_pending_global_release(
     return (False, True, gr_item)
 
 
+def _preview_pending_item(
+    issue_number: int, ref: str
+) -> tuple[bool, bool, dict[str, Any]]:
+    return (
+        False,
+        False,
+        {
+            "issue_number": issue_number,
+            "ref": ref,
+            "action": "preview_pending_recovery",
+        },
+    )
+
+
+def _pending_event(
+    issue_number: int, ref: str, action: str, *, error: str | None = None
+) -> dict[str, Any]:
+    event: dict[str, Any] = {
+        "issue_number": issue_number,
+        "ref": ref,
+        "action": action,
+    }
+    if error is not None:
+        event["error"] = error
+    return event
+
+
 def _reconcile_pending_comment_phase(
     repo_root: Path,
     issue_number: int,
@@ -245,15 +272,7 @@ def _reconcile_pending_comment_phase(
             repo_root, issue_number, entry, raw, apply=apply, recovered_item=None
         )
     if not apply:
-        return (
-            False,
-            False,
-            {
-                "issue_number": issue_number,
-                "ref": entry.ref,
-                "action": "preview_pending_recovery",
-            },
-        )
+        return _preview_pending_item(issue_number, entry.ref)
     comment_body = str(raw.get("comment_body") or "")
     if comment_body and callable(getattr(forge, "add_comment", None)):
         try:
@@ -267,17 +286,9 @@ def _reconcile_pending_comment_phase(
             return (
                 False,
                 False,
-                {
-                    "issue_number": issue_number,
-                    "ref": entry.ref,
-                    "action": "requeue_failed",
-                },
+                _pending_event(issue_number, entry.ref, "requeue_failed"),
             )
-    item: dict[str, Any] = {
-        "issue_number": issue_number,
-        "ref": entry.ref,
-        "action": "recovered_pending",
-    }
+    item = _pending_event(issue_number, entry.ref, "recovered_pending")
     if raw.get("requeue_action") is not None:
         item["requeue_action"] = str(raw["requeue_action"])
     return _finalize_pending_global_release(
@@ -305,15 +316,7 @@ def _reconcile_pending_labels_phase(
             repo_root, issue_number, entry, raw, apply=apply, recovered_item=None
         )
     if not apply:
-        return (
-            False,
-            False,
-            {
-                "issue_number": issue_number,
-                "ref": entry.ref,
-                "action": "preview_pending_recovery",
-            },
-        )
+        return _preview_pending_item(issue_number, entry.ref)
     requeue_action = _recover_in_progress_issue_after_release(
         entry, issue, forge, prs, repo_root=repo_root
     )
@@ -321,17 +324,9 @@ def _reconcile_pending_labels_phase(
         return (
             False,
             True,
-            {
-                "issue_number": issue_number,
-                "ref": entry.ref,
-                "action": "requeue_failed",
-            },
+            _pending_event(issue_number, entry.ref, "requeue_failed"),
         )
-    recovered_item: dict[str, Any] = {
-        "issue_number": issue_number,
-        "ref": entry.ref,
-        "action": "recovered_pending",
-    }
+    recovered_item = _pending_event(issue_number, entry.ref, "recovered_pending")
     if requeue_action is not None:
         recovered_item["requeue_action"] = requeue_action
     return _finalize_pending_global_release(
@@ -413,6 +408,62 @@ def _persist_promoted_identity_if_present(
     return True
 
 
+def _early_outcome_for_missing_identity(
+    repo_root: Path,
+    issue_number: int,
+    entry: RemoteLeaseEntry,
+    claim_id: str,
+    recorded_at: str,
+) -> tuple[Any, tuple[bool, bool, dict[str, Any] | None] | None]:
+    kind, payload = _resolve_fenced_identity_if_missing(
+        repo_root, issue_number, claim_id, recorded_at
+    )
+    if kind == "disabled":
+        return (None, (True, False, None))
+    if kind == "pending":
+        return (
+            None,
+            (
+                False,
+                False,
+                _pending_event(
+                    issue_number,
+                    entry.ref,
+                    "global_reservation_release_pending",
+                    error=payload,
+                ),
+            ),
+        )
+    if kind in ("settled", "settled_stale"):
+        return (
+            None,
+            (
+                True,
+                False,
+                _pending_event(
+                    issue_number, entry.ref, "global_reservation_already_settled"
+                ),
+            ),
+        )
+    return (payload, None)
+
+
+def _invoke_pending_global_release(
+    repo_root: Path,
+    issue_number: int,
+    claim_id: str,
+    identity: Any,
+    reason: str,
+) -> Any:
+    if identity is not None:
+        return release_global_reservation_by_identity_if_enabled(
+            repo_root, identity, reason=reason
+        )
+    return release_global_reservation_for_claim_if_enabled(
+        repo_root, issue_number, claim_id, reason=reason
+    )
+
+
 def _reconcile_pending_global_release_phase(
     repo_root: Path,
     issue_number: int,
@@ -422,96 +473,44 @@ def _reconcile_pending_global_release_phase(
     apply: bool,
 ) -> tuple[bool, bool, dict[str, Any] | None]:
     if not apply:
-        return (
-            False,
-            False,
-            {
-                "issue_number": issue_number,
-                "ref": entry.ref,
-                "action": "preview_pending_recovery",
-            },
-        )
+        return _preview_pending_item(issue_number, entry.ref)
     assert entry.record is not None
     raw_map = raw or {}
     reason = str(raw_map.get("reason") or "task_completed")
-    recorded_at_raw = raw_map.get("recorded_at")
-    recorded_at = recorded_at_raw if isinstance(recorded_at_raw, str) else None
+    raw_ts = raw_map.get("recorded_at")
+    recorded_at = raw_ts if isinstance(raw_ts, str) else None
     identity = reservation_identity_from_dict(raw_map.get("reservation_identity"))
     if identity is None and recorded_at is not None:
-        kind, payload = _resolve_fenced_identity_if_missing(
-            repo_root, issue_number, entry.record.claim_id, recorded_at
+        identity, early = _early_outcome_for_missing_identity(
+            repo_root, issue_number, entry, entry.record.claim_id, recorded_at
         )
-        if kind == "disabled":
-            return (True, False, None)
-        if kind == "pending":
-            return (
-                False,
-                False,
-                {
-                    "issue_number": issue_number,
-                    "ref": entry.ref,
-                    "action": "global_reservation_release_pending",
-                    "error": payload,
-                },
-            )
-        if kind in ("settled", "settled_stale"):
-            return (
-                True,
-                False,
-                {
-                    "issue_number": issue_number,
-                    "ref": entry.ref,
-                    "action": "global_reservation_already_settled",
-                },
-            )
-        identity = payload
-    if identity is not None:
-        res = release_global_reservation_by_identity_if_enabled(
-            repo_root,
-            identity,
-            reason=reason,
-        )
-    else:
-        res = release_global_reservation_for_claim_if_enabled(
-            repo_root,
-            issue_number,
-            entry.record.claim_id,
-            reason=reason,
-        )
+        if early is not None:
+            return early
+    res = _invoke_pending_global_release(
+        repo_root, issue_number, entry.record.claim_id, identity, reason
+    )
     if res is None:
         return (True, False, None)
     if not is_release_obligation_settled(res):
         reloaded = _persist_promoted_identity_if_present(
-            repo_root,
-            entry,
-            res,
-            reason=reason,
-            recorded_at=recorded_at,
+            repo_root, entry, res, reason=reason, recorded_at=recorded_at
         )
         return (
             False,
             reloaded,
-            {
-                "issue_number": issue_number,
-                "ref": entry.ref,
-                "action": "global_reservation_release_pending",
-                "error": res.reason,
-            },
+            _pending_event(
+                issue_number,
+                entry.ref,
+                "global_reservation_release_pending",
+                error=res.reason,
+            ),
         )
     action = (
         "global_reservation_released"
         if res.ok
         else "global_reservation_already_settled"
     )
-    return (
-        True,
-        False,
-        {
-            "issue_number": issue_number,
-            "ref": entry.ref,
-            "action": action,
-        },
-    )
+    return (True, False, _pending_event(issue_number, entry.ref, action))
 
 
 def _reconcile_single_pending_recovery(
