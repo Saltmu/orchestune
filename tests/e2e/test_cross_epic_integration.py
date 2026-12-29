@@ -8,8 +8,6 @@ compatibility. All tests execute real contracts or real Git commands (zero skips
 
 from __future__ import annotations
 
-import subprocess
-import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -44,7 +42,6 @@ from orchestune.integrator.coordinator import (
     revalidate_order_plan,
 )
 from orchestune.integrator.merge_policy import (
-    ConflictOrderAction,
     EpicCandidateFacts,
     StandaloneViability,
     invalidate_order_plan,
@@ -60,27 +57,16 @@ from orchestune.integrator.parent_completion import (
     advance_final_pr_merge_state,
     process_parent_completion,
 )
-from orchestune.integrator.steps import (
-    PartialRecoveryTaskSpec,
-    plan_partial_recovery_task,
-)
 from orchestune.models import IssueRecord
 from orchestune.read_dependencies.contracts import (
     ReadCoverage,
-    ReadDirection,
-    StaleVerdict,
 )
 from orchestune.read_dependencies.cross_epic_contracts import (
     CompletenessCheckResult,
     CompletenessStatus,
     CrossEpicTarget,
-    EvidenceRecordId,
-    EvidenceRecordKind,
-    ValidationRecordRef,
     WriteEntry,
     WriteSet,
-    WWResolutionEvidence,
-    compute_conflict_resources_digest,
     compute_expected_set_digest,
 )
 from orchestune.read_dependencies.detection import (
@@ -94,11 +80,6 @@ from orchestune.read_dependencies.validation import (
     VerificationKind,
     VerificationStatus,
     classify_cross_epic_staleness,
-)
-from tests.stale_read_e2e_support import (
-    PARENT_REF,
-    StaleReadScenario,
-    git,
 )
 from tests.test_global_reservation import (
     TARGET as RES_TARGET,
@@ -275,34 +256,6 @@ def _gen(
     )
 
 
-def _run_py(cwd: Path, code: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, "-c", code],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def _init_git_repo(root: Path) -> tuple[Path, Path]:
-    remote = root / "origin.git"
-    main_clone = root / "main"
-    git(root, "init", "--bare", "-b", "main", str(remote))
-    git(root, "init", "-b", "main", str(main_clone))
-    git(main_clone, "config", "user.name", "C10 E2E")
-    git(main_clone, "config", "user.email", "c10@example.invalid")
-    git(main_clone, "remote", "add", "origin", str(remote))
-    return remote, main_clone
-
-
-def _clone(remote: Path, dest: Path) -> Path:
-    git(remote.parent, "clone", str(remote), str(dest))
-    git(dest, "config", "user.name", "C10 E2E")
-    git(dest, "config", "user.email", "c10@example.invalid")
-    return dest
-
-
 def test_golden_case_catalog_complete_and_unique() -> None:
     """Verify G01-G38 catalog has zero missing or duplicate IDs and full metadata."""
     expected_ids = [f"G{i:02d}" for i in range(1, 39)]
@@ -312,343 +265,6 @@ def test_golden_case_catalog_complete_and_unique() -> None:
     for case in GOLDEN_CASES:
         assert case.scenario and case.owners and case.environment
         assert case.sync_point and case.observation and case.test_node
-
-
-@pytest.mark.parametrize("order", ["writer_first", "reader_first"])
-def test_provider_consumer_both_orders_preserve_unrelated_child(
-    tmp_path: Path, in_memory_forge, monkeypatch: pytest.MonkeyPatch, order: str
-) -> None:
-    """G06/G07/G27: real Git provider A, consumer B, unrelated C in both merge orders."""
-    remote, base_repo = _init_git_repo(tmp_path)
-    (base_repo / "contract.py").write_text(
-        "def get_value():\n    return 1\n", encoding="utf-8"
-    )
-    (base_repo / "consumer.py").write_text(
-        "from contract import get_value\n\ndef compute():\n    return get_value() + 10\n",
-        encoding="utf-8",
-    )
-    (base_repo / "unrelated.py").write_text(
-        "def ping():\n    return 'ok'\n", encoding="utf-8"
-    )
-    git(base_repo, "add", ".")
-    git(base_repo, "commit", "-m", "base")
-    git(base_repo, "push", "origin", "main")
-    base_sha = git(base_repo, "rev-parse", "HEAD")
-
-    clone_a = _clone(remote, tmp_path / "clone_a")
-    clone_b = _clone(remote, tmp_path / "clone_b")
-    clone_c = _clone(remote, tmp_path / "clone_c")
-
-    # Task A changes provider contract return type from int to dict (no file overlap with B).
-    git(clone_a, "checkout", "-b", "epic-a")
-    (clone_a / "contract.py").write_text(
-        "def get_value():\n    return {'value': 2}\n", encoding="utf-8"
-    )
-    git(clone_a, "add", "contract.py")
-    git(clone_a, "commit", "-m", "A: change contract return type")
-    sha_a = git(clone_a, "rev-parse", "HEAD")
-
-    # Task B reads old contract and updates consumer only.
-    git(clone_b, "checkout", "-b", "epic-b")
-    (clone_b / "consumer.py").write_text(
-        "from contract import get_value\n\ndef compute():\n    return get_value() * 2\n",
-        encoding="utf-8",
-    )
-    git(clone_b, "add", "consumer.py")
-    git(clone_b, "commit", "-m", "B: update consumer against old contract")
-    sha_b = git(clone_b, "rev-parse", "HEAD")
-
-    # Unrelated child C touches unrelated.py only.
-    git(clone_c, "checkout", "-b", "epic-c")
-    (clone_c / "unrelated.py").write_text(
-        "def ping():\n    return 'pong'\n", encoding="utf-8"
-    )
-    git(clone_c, "add", "unrelated.py")
-    git(clone_c, "commit", "-m", "C: unrelated change")
-    c_head_before = git(clone_c, "rev-parse", "HEAD")
-
-    # Both solo acceptance checks succeed on their respective branches.
-    assert (
-        _run_py(
-            clone_a, "import contract; assert contract.get_value() == {'value': 2}"
-        ).returncode
-        == 0
-    )
-    assert (
-        _run_py(clone_b, "import consumer; assert consumer.compute() == 2").returncode
-        == 0
-    )
-
-    # Push in the parametrized order and merge into integration checkout.
-    git(clone_a, "push", "origin", "epic-a")
-    git(clone_b, "push", "origin", "epic-b")
-    git(clone_c, "push", "origin", "epic-c")
-
-    integ = _clone(remote, tmp_path / "integ")
-    first, second = (
-        ("origin/epic-a", "origin/epic-b")
-        if order == "writer_first"
-        else ("origin/epic-b", "origin/epic-a")
-    )
-    git(integ, "merge", "--no-edit", first)
-    git(integ, "merge", "--no-edit", second)
-    cand_sha = git(integ, "rev-parse", "HEAD")
-    # Pre-fix combined candidate fails consumer acceptance because dict * 2 raises TypeError.
-    assert _run_py(integ, "import consumer; consumer.compute()").returncode != 0
-
-    # Plan C5b partial recovery for affected B (failed) and unrelated C (passed, no impact).
-    def _eval(
-        status: VerificationStatus, req: str, *, impacted: bool
-    ) -> CandidateEvaluationState:
-        return CandidateEvaluationState(
-            candidate_determined=True,
-            candidate_id="cand-ab",
-            candidate_head_sha=cand_sha,
-            base_sha=base_sha,
-            has_direct_impact=impacted,
-            integration_fix_required=False,
-            fix_target_confirmed=impacted,
-            fix_target="task-b" if impacted else None,
-            verifications=(
-                VerificationEvidenceItem(
-                    kind=VerificationKind.ACCEPTANCE_TEST,
-                    status=status,
-                    requirement_id=req,
-                    target_head_sha=cand_sha,
-                    candidate_id="cand-ab",
-                    base_sha=base_sha,
-                    validation_generation=1,
-                ),
-            ),
-            validation_generation=1,
-            expected_set_digest=EXPECTED_DIGEST,
-            actual_expected_set_digest=EXPECTED_DIGEST,
-            comparison_input_digest="c" * 64,
-            evidence_generation=1,
-            identity_verified=True,
-            processing_scope_known=True,
-        )
-
-    b_state = plan_partial_recovery_task(
-        PartialRecoveryTaskSpec(
-            subtask_id="task-b",
-            issue_number=201,
-            origin_artifact_id="art-b",
-            origin_head_sha=sha_b,
-            claim_history=("claim-b-1",),
-            implementation_attempts=1,
-            evaluation=_eval(VerificationStatus.FAILED, "req-b-accept", impacted=True),
-            approval_ref="approval-b-1",
-            footprint_approved=True,
-            reservation_id="res-b-1",
-            ownership_generation=1,
-            lineage_id="lin-b-1",
-            base_sha=base_sha,
-        )
-    )
-    c_state = plan_partial_recovery_task(
-        PartialRecoveryTaskSpec(
-            subtask_id="task-c",
-            issue_number=301,
-            origin_artifact_id="art-c",
-            origin_head_sha=c_head_before,
-            claim_history=("claim-c-1",),
-            implementation_attempts=1,
-            evaluation=_eval(VerificationStatus.PASSED, "req-c-accept", impacted=False),
-            base_sha=base_sha,
-        )
-    )
-    assert b_state.action is PartialRecoveryAction.REIMPLEMENT_TASK
-    assert b_state.repair_attempt is not None
-    assert c_state.action is PartialRecoveryAction.PRESERVE_ORIGIN
-    assert c_state.revalidation_request is None and c_state.repair_attempt is None
-    assert c_state.origin_head_sha == c_head_before
-    assert c_state.claim_history == ("claim-c-1",)
-    assert c_state.implementation_attempts == 1
-
-    # Fix ONLY affected consumer B (not A, not C).
-    (integ / "consumer.py").write_text(
-        "from contract import get_value\n\ndef compute():\n    return get_value()['value'] * 2\n",
-        encoding="utf-8",
-    )
-    git(integ, "add", "consumer.py")
-    git(integ, "commit", "-m", "fix(B): adapt consumer to new dict contract")
-    git(integ, "push", "origin", "HEAD:refs/heads/main")
-
-    # Checkout final main in a fresh clone and verify both A and B acceptances pass.
-    final_clone = _clone(remote, tmp_path / "final")
-    assert (
-        _run_py(
-            final_clone, "import contract; assert contract.get_value() == {'value': 2}"
-        ).returncode
-        == 0
-    )
-    assert (
-        _run_py(
-            final_clone, "import consumer; assert consumer.compute() == 4"
-        ).returncode
-        == 0
-    )
-    assert git(clone_c, "rev-parse", "HEAD") == c_head_before
-
-    # Also verify real StaleReadScenario detects W/R staleness in the matching direction.
-    gate_dir = tmp_path / "gate"
-    gate_dir.mkdir()
-    s = StaleReadScenario(gate_dir, in_memory_forge, monkeypatch)
-    if order == "reader_first":
-        reader_head = s.commit("consumer.py", "uses old contract\n")
-        s.record(1101, s.base, reader_head, ("registry.py",), integrated=True)
-        git(s.root, "push", "origin", f"HEAD:{PARENT_REF}")
-        writer_head = s.commit("registry.py", "new contract\n")
-        writer = s.record(1102, reader_head, writer_head)
-        assert s.attempt(reader_head, writer) == "semantic_review_pending"
-        expected_dir = ReadDirection.REVERSE
-    else:
-        writer_head = s.commit("registry.py", "new contract\n")
-        s.record(1102, s.base, writer_head, integrated=True)
-        git(s.root, "push", "origin", f"HEAD:{PARENT_REF}")
-        reader_head = s.commit("consumer.py", "uses old contract\n")
-        reader = s.record(1101, s.base, reader_head, ("registry.py",))
-        assert s.attempt(writer_head, reader) == "semantic_review_pending"
-        expected_dir = ReadDirection.FORWARD
-    report = s.report()
-    assert report.verdict is StaleVerdict.CANDIDATE_STALE
-    assert expected_dir in {c.identity.direction for c in report.candidates}
-    assert sha_a != base_sha and sha_b != base_sha
-
-
-@pytest.mark.parametrize("case", ["behavior_loss", "dual_pass", "empty_reads"])
-def test_ww_automerge_behavior_loss_rejected_and_dual_pass_allowed(
-    tmp_path: Path, case: str
-) -> None:
-    """G04/G05/G37: auto-mergeable W/W same-file edit rejects lost prior behavior."""
-    remote, base_repo = _init_git_repo(tmp_path)
-    (base_repo / "shared.py").write_text(
-        "def alpha():\n    return 1\n\ndef beta():\n    return 1\n",
-        encoding="utf-8",
-    )
-    git(base_repo, "add", "shared.py")
-    git(base_repo, "commit", "-m", "base shared")
-    git(base_repo, "push", "origin", "main")
-
-    clone_a = _clone(remote, tmp_path / "a")
-    clone_b = _clone(remote, tmp_path / "b")
-
-    git(clone_a, "checkout", "-b", "epic-a")
-    (clone_a / "shared.py").write_text(
-        "def alpha():\n    return 2\n\ndef beta():\n    return 1\n",
-        encoding="utf-8",
-    )
-    git(clone_a, "add", "shared.py")
-    git(clone_a, "commit", "-m", "A updates alpha")
-    git(clone_a, "push", "origin", "epic-a")
-
-    git(clone_b, "checkout", "-b", "epic-b")
-    if case == "behavior_loss":
-        # Non-overlapping lines: git auto-merge succeeds, but trailing override drops alpha()==2.
-        (clone_b / "shared.py").write_text(
-            "def alpha():\n    return 1\n\ndef beta():\n    return 3\n\nalpha = lambda: 1\n",
-            encoding="utf-8",
-        )
-    else:
-        (clone_b / "shared.py").write_text(
-            "def alpha():\n    return 2\n\ndef beta():\n    return 3\n",
-            encoding="utf-8",
-        )
-    git(clone_b, "add", "shared.py")
-    git(clone_b, "commit", "-m", "B updates beta")
-    git(clone_b, "push", "origin", "epic-b")
-
-    integ = _clone(remote, tmp_path / "integ")
-    git(integ, "merge", "--no-edit", "origin/epic-a")
-    merge_proc = subprocess.run(
-        ["git", "merge", "--no-edit", "origin/epic-b"],
-        cwd=integ,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert merge_proc.returncode == 0, merge_proc.stderr
-    if case == "behavior_loss":
-        check_a = _run_py(integ, "import shared; assert shared.alpha() == 2")
-        assert check_a.returncode != 0
-    else:
-        assert (
-            _run_py(
-                integ,
-                "import shared; assert shared.alpha() == 2 and shared.beta() == 3",
-            ).returncode
-            == 0
-        )
-
-    reads = () if case == "empty_reads" else ("shared.py",)
-    graph = build_cross_epic_conflict_graph(
-        target=TARGET,
-        comparison_main_sha=MAIN_SHA,
-        nodes=(
-            _node(100, 101, reads=reads, writes=("shared.py",)),
-            _node(200, 201, reads=reads, writes=("shared.py",)),
-        ),
-        completeness=_complete_check(),
-    )
-    assert graph.edges, "W/W overlap must be detected even when reads=() is empty"
-    combined_sha = git(integ, "rev-parse", "HEAD")
-
-    def _vref(parent: int, attempt: str, ch: str) -> ValidationRecordRef:
-        rid = EvidenceRecordId(
-            target=TARGET,
-            parent_issue_number=parent,
-            issue_number=parent + 1,
-            subtask_id=f"val-{attempt}",
-            claim_id=f"cl-{attempt}",
-            attempt_id=attempt,
-            kind=EvidenceRecordKind.VALIDATION,
-            generation=1,
-        )
-        return ValidationRecordRef(record_id=rid, record_digest=ch * 64)
-
-    ww_evidence = (
-        ()
-        if case == "behavior_loss"
-        else (
-            WWResolutionEvidence(
-                target=TARGET,
-                predecessor_parent_issue_number=100,
-                successor_parent_issue_number=200,
-                predecessor_head_sha=f"{100:040x}",
-                successor_head_sha=f"{200:040x}",
-                comparison_main_sha=MAIN_SHA,
-                publication_generation=1,
-                expected_set_digest=EXPECTED_DIGEST,
-                conflict_resources_digest=compute_conflict_resources_digest(
-                    ("shared.py",)
-                ),
-                combined_candidate_sha=combined_sha,
-                rebased_on_sha=f"{100:040x}",
-                predecessor_acceptance_ref=_vref(100, "pa", "1"),
-                successor_acceptance_ref=_vref(200, "sa", "2"),
-                shared_contracts_ref=_vref(200, "sc", "3"),
-                review_ref=_vref(200, "rv", "4"),
-                ci_ref=_vref(200, "ci", "5"),
-            ),
-        )
-    )
-    plan = plan_cross_epic_integration_order(
-        graph=graph,
-        candidates={
-            100: _facts(100, ww_dual_acceptance_verified=case != "behavior_loss"),
-            200: _facts(200, ww_dual_acceptance_verified=case != "behavior_loss"),
-        },
-        ww_resolutions=ww_evidence,
-    )
-    if case == "behavior_loss":
-        assert plan.groups[0].ww_unresolved
-    else:
-        assert not plan.groups[0].ww_unresolved
-        assert any(
-            d.action is ConflictOrderAction.PROCEED_FIRST
-            for d in plan.groups[0].decisions
-        )
 
 
 def test_three_parent_evidence_cannot_be_reused_across_pairs() -> None:

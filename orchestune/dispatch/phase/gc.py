@@ -14,7 +14,12 @@ from pathlib import Path
 from typing import Any, cast
 
 from orchestune.claim.global_reservation_wiring import (
+    is_release_obligation_settled,
+    release_global_reservation_by_identity_if_enabled,
     release_global_reservation_for_claim_if_enabled,
+    reservation_identity_from_dict,
+    reservation_identity_from_record,
+    reservation_identity_to_dict,
     resolve_and_guard_gc_ownership_if_enabled,
 )
 from orchestune.claim.lease_contracts import (
@@ -587,19 +592,33 @@ def _finalize_expired_lease_release(
     entry: RemoteLeaseEntry,
     repo_root: Path,
     requeue_action: str | None,
+    *,
+    reservation_identity: dict[str, Any] | None = None,
+    recorded_entry: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     assert entry.record is not None
+    issue_num = entry.record.issue_number
     if requeue_action != "requeue_failed":
-        global_res = release_global_reservation_for_claim_if_enabled(
-            repo_root,
-            entry.record.issue_number,
-            entry.record.claim_id,
-            reason="task_completed",
-        )
-        if global_res is not None and not global_res.ok:
-            _record_pending_global_release(repo_root, entry)
+        parsed_identity = reservation_identity_from_dict(reservation_identity)
+        if parsed_identity is not None:
+            global_res = release_global_reservation_by_identity_if_enabled(
+                repo_root, parsed_identity, reason="task_completed"
+            )
+        else:
+            global_res = release_global_reservation_for_claim_if_enabled(
+                repo_root, issue_num, entry.record.claim_id, reason="task_completed"
+            )
+        if global_res is not None and not is_release_obligation_settled(global_res):
+            effective_identity = reservation_identity
+            if global_res.reservation is not None:
+                promoted = reservation_identity_from_record(global_res.reservation)
+                if promoted is not None:
+                    effective_identity = reservation_identity_to_dict(promoted)
+            _record_pending_global_release(
+                repo_root, entry, reservation_identity=effective_identity
+            )
             pending_result: dict[str, Any] = {
-                "issue_number": entry.record.issue_number,
+                "issue_number": issue_num,
                 "ref": entry.ref,
                 "action": "global_reservation_release_pending",
                 "error": global_res.reason,
@@ -607,9 +626,11 @@ def _finalize_expired_lease_release(
             if requeue_action is not None:
                 pending_result["requeue_action"] = requeue_action
             return pending_result
-        _clear_pending_lease_recovery(repo_root, entry.record.issue_number)
+        _clear_pending_lease_recovery(
+            repo_root, issue_num, expected_entry=recorded_entry
+        )
     result: dict[str, Any] = {
-        "issue_number": entry.record.issue_number,
+        "issue_number": issue_num,
         "ref": entry.ref,
         "action": "released",
     }
@@ -624,9 +645,13 @@ def _apply_expired_lease_release(
     repo_root: Path,
     forge: Any,
     prs: Sequence[PrRecord],
+    *,
+    reservation_identity: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     assert entry.record is not None
-    _record_pending_lease_recovery(repo_root, entry)
+    recorded = _record_pending_lease_recovery(
+        repo_root, entry, reservation_identity=reservation_identity
+    )
     release_res = release_remote_lease(
         repo_root,
         issue_number=entry.record.issue_number,
@@ -634,7 +659,9 @@ def _apply_expired_lease_release(
         expected_sha=entry.commit_sha,
     )
     if release_res.status != LeaseOpStatus.RELEASED:
-        _clear_pending_lease_recovery(repo_root, entry.record.issue_number)
+        _clear_pending_lease_recovery(
+            repo_root, entry.record.issue_number, expected_entry=recorded
+        )
         return {
             "issue_number": entry.record.issue_number,
             "ref": entry.ref,
@@ -644,7 +671,20 @@ def _apply_expired_lease_release(
     requeue_action = _recover_in_progress_issue_after_release(
         entry, issue, forge, prs, repo_root=repo_root
     )
-    return _finalize_expired_lease_release(entry, repo_root, requeue_action)
+    return _finalize_expired_lease_release(
+        entry,
+        repo_root,
+        requeue_action,
+        reservation_identity=reservation_identity,
+        recorded_entry=recorded,
+    )
+
+
+def _snapshot_reservation_identity(guard_res: Any) -> dict[str, Any] | None:
+    if guard_res is None:
+        return None
+    identity_obj = reservation_identity_from_record(guard_res.reservation)
+    return reservation_identity_to_dict(identity_obj) if identity_obj else None
 
 
 def _process_lease_entry(
@@ -687,7 +727,14 @@ def _process_lease_entry(
             "action": "global_reservation_guard_blocked",
             "error": guard_res.reason,
         }
-    return _apply_expired_lease_release(entry, issue, repo_root, forge, prs)
+    return _apply_expired_lease_release(
+        entry,
+        issue,
+        repo_root,
+        forge,
+        prs,
+        reservation_identity=_snapshot_reservation_identity(guard_res),
+    )
 
 
 def collect_expired_remote_leases(
