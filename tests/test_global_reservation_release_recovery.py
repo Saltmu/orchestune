@@ -780,3 +780,150 @@ def test_legacy_worktree_recovery_journal_is_merged_and_migrated(
     assert not legacy_path.is_file()
     shared = json.loads(pending_lease_recoveries_path(repo).read_text(encoding="utf-8"))
     assert {"2001", "2002"}.issubset(shared.keys())
+
+
+def test_clear_pending_lease_recovery_only_deletes_matching_snapshot(
+    tmp_path: Path,
+) -> None:
+    """PR #2690 Codex P2: compare-and-delete must preserve a newer journal entry."""
+    from orchestune.claim.pending_lease_recoveries import (
+        clear_pending_lease_recovery,
+        load_pending_lease_recoveries,
+        record_pending_global_release_obligation,
+    )
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    base_id = {
+        "reservation_id": "res-991",
+        "owner_id": "w-991",
+        "claim_id": "claim-991",
+        "attempt_id": "claim-991",
+        "expected_reservation_generation": 1,
+    }
+    record_pending_global_release_obligation(
+        repo, issue_number=991, claim_id="claim-991", reservation_identity=base_id
+    )
+    stale_snapshot = load_pending_lease_recoveries(repo)[991]
+
+    newer_id = {**base_id, "expected_reservation_generation": 2}
+    record_pending_global_release_obligation(
+        repo, issue_number=991, claim_id="claim-991", reservation_identity=newer_id
+    )
+    newer_snapshot = load_pending_lease_recoveries(repo)[991]
+
+    clear_pending_lease_recovery(repo, 991, expected_entry=stale_snapshot)
+    assert load_pending_lease_recoveries(repo)[991] == newer_snapshot
+
+    clear_pending_lease_recovery(repo, 991, expected_entry=newer_snapshot)
+    assert 991 not in load_pending_lease_recoveries(repo)
+
+
+@pytest.mark.integration
+def test_reconcile_preserves_promoted_generation_from_concurrent_worktree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """PR #2690 Codex P2: stale gen-1 reconciliation must not erase gen-2 obligation."""
+    from orchestune.claim import global_reservation_wiring as wiring_mod
+    from orchestune.claim.global_reservation import GlobalLedgerOperationResult
+    from orchestune.dispatch.gc import remote_leases as rl_mod
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    subprocess.run(
+        ["git", "commit", "--allow-empty", "-m", "init"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    wt_a, wt_b = tmp_path / "wt-race-a", tmp_path / "wt-race-b"
+    for branch, wt in (("branch-race-a", wt_a), ("branch-race-b", wt_b)):
+        subprocess.run(
+            ["git", "worktree", "add", "-b", branch, str(wt)],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=990,
+            parent_issue_number=2542,
+            claim_id="claim-race-990",
+            attempt_id="claim-race-990",
+            owner_id="w-990",
+            owner_kind="interactive",
+            worker_id="w-990",
+            footprint=("src/990.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok and admit.reservation is not None
+    rec = admit.reservation
+    rl_mod.record_pending_global_release_obligation(
+        wt_a,
+        issue_number=990,
+        claim_id="claim-race-990",
+        reservation_identity={
+            "reservation_id": rec.reservation_id,
+            "owner_id": rec.owner_id,
+            "claim_id": rec.claim_id,
+            "attempt_id": rec.attempt_id,
+            "expected_reservation_generation": rec.reservation_generation,
+        },
+    )
+
+    orig_release = wiring_mod.release_global_reservation
+    orig_by_id = rl_mod.release_global_reservation_by_identity_if_enabled
+    interleaved = {"done": False}
+
+    def _interleaved_by_id(
+        r_root: Path, identity: object, *, reason: str = "task_completed"
+    ) -> object:
+        if not interleaved["done"]:
+            interleaved["done"] = True
+            monkeypatch.setattr(
+                wiring_mod,
+                "release_global_reservation",
+                lambda *_a, **_kw: GlobalLedgerOperationResult(
+                    status=GlobalReservationOpStatus.CONFLICT,
+                    ref=_TARGET.target_ref,
+                    ledger=None,
+                    reservation=None,
+                    detail="cas conflict after promotion",
+                ),
+            )
+            rl_mod.reconcile_pending_lease_recoveries(
+                wt_a, MagicMock(), (), apply=True, active_issue_numbers=set()
+            )
+            monkeypatch.setattr(wiring_mod, "release_global_reservation", orig_release)
+        return orig_by_id(r_root, identity, reason=reason)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(
+        rl_mod, "release_global_reservation_by_identity_if_enabled", _interleaved_by_id
+    )
+    res_b = rl_mod.reconcile_pending_lease_recoveries(
+        wt_b, MagicMock(), (), apply=True, active_issue_numbers=set()
+    )
+    assert any(r["action"] == "global_reservation_already_settled" for r in res_b)
+
+    pending = rl_mod.load_pending_lease_recoveries(repo)
+    assert 990 in pending
+    assert (
+        pending[990]["reservation_identity"]["expected_reservation_generation"]
+        == rec.reservation_generation + 1
+    )
+
+    monkeypatch.setattr(
+        rl_mod, "release_global_reservation_by_identity_if_enabled", orig_by_id
+    )
+    res_retry = rl_mod.reconcile_pending_lease_recoveries(
+        wt_a, MagicMock(), (), apply=True, active_issue_numbers=set()
+    )
+    assert any(r["action"] == "global_reservation_released" for r in res_retry)
+    assert 990 not in rl_mod.load_pending_lease_recoveries(repo)
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None and len(ledger.active_reservations) == 0

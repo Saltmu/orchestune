@@ -173,12 +173,14 @@ def record_pending_lease_recovery(
     entry: RemoteLeaseEntry,
     *,
     reservation_identity: dict[str, Any] | None = None,
-) -> None:
+) -> dict[str, Any] | None:
     if entry.record is None:
-        return
+        return None
     record = entry.record
+    written: dict[str, Any] | None = None
 
     def _apply(mapping: dict[int, dict[str, Any]]) -> bool:
+        nonlocal written
         identity = _carry_reservation_identity(
             mapping, record.issue_number, reservation_identity
         )
@@ -191,9 +193,11 @@ def record_pending_lease_recovery(
         if identity is not None:
             payload["reservation_identity"] = identity
         mapping[record.issue_number] = payload
+        written = payload
         return True
 
     _update_pending_lease_recoveries(repo_root, _apply)
+    return written
 
 
 def record_pending_comment_retry(
@@ -312,12 +316,21 @@ def record_pending_global_release_obligation(
     )
 
 
-def clear_pending_lease_recovery(repo_root: Path, issue_number: int) -> None:
+def clear_pending_lease_recovery(
+    repo_root: Path,
+    issue_number: int,
+    *,
+    expected_entry: dict[str, Any] | None = None,
+) -> None:
     def _apply(mapping: dict[int, dict[str, Any]]) -> bool:
-        if issue_number in mapping:
-            mapping.pop(issue_number, None)
-            return True
-        return False
+        if issue_number not in mapping:
+            return False
+        if expected_entry is not None and json.dumps(
+            mapping[issue_number], sort_keys=True
+        ) != json.dumps(expected_entry, sort_keys=True):
+            return False
+        mapping.pop(issue_number, None)
+        return True
 
     _update_pending_lease_recoveries(repo_root, _apply)
 

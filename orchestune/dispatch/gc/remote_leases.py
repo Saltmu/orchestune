@@ -565,11 +565,14 @@ def reconcile_pending_lease_recoveries(
     for issue_number in sorted(mapping):
         if issue_number in active_issue_numbers:
             continue
+        snapshot = mapping[issue_number]
         drop, _reload_map, item = _reconcile_single_pending_recovery(
-            repo_root, issue_number, mapping[issue_number], forge, prs, apply=apply
+            repo_root, issue_number, snapshot, forge, prs, apply=apply
         )
         if drop:
-            clear_pending_lease_recovery(repo_root, issue_number)
+            clear_pending_lease_recovery(
+                repo_root, issue_number, expected_entry=snapshot
+            )
         if item is not None:
             results.append(item)
     return results
