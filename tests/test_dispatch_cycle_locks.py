@@ -1006,3 +1006,125 @@ def test_ensure_parent_branch_ready_uses_injected_branch_port(tmp_path, fake_for
     ensure_parent_branch_ready(config, branch_port=port)
     assert port.ensured_parent_branches == [(181, None)]
     assert "origin/parent/issue-181" in port.remote_branches
+
+
+class TestParent2542RemediationExternalLockReproduction:
+    """#2691: reproduce live #2542 observations and notice dedup across cycles."""
+
+    @pytest.mark.parametrize(
+        "scenario", ["open_2673_and_semantic_fix", "closed_pr_temp_and_siblings"]
+    )
+    def test_2542_internal_only_unlocks_and_preserves_dependency_wait_across_cycles(
+        self, tmp_path, fake_forge, scenario
+    ):
+        from tests.test_dispatch_locks_parent_managed import (
+            PARENT_2542,
+            build_2542_cycle_scenario,
+        )
+
+        tasks, open_prs, port = build_2542_cycle_scenario(fake_forge, scenario)
+        config = DispatcherConfig(
+            parent_issue_number=PARENT_2542,
+            apply=True,
+            forge=fake_forge,
+            events_log_path=tmp_path / "events.jsonl",
+        )
+        res1 = _sync_external_locks(
+            {t.issue_number: t for t in tasks},
+            open_prs,
+            RunState(),
+            config,
+            view=LockDependencyTestView.from_tasks(tasks),
+            branch_port=port,
+        )
+        assert {t.issue_number for t in res1.to_unlock} == {
+            2675,
+            2676,
+            2677,
+            2679,
+            2680,
+        }
+        assert res1.conflicts == {}
+        assert [c.args for c in fake_forge.add_label.call_args_list] == [
+            (2679, "status:queued")
+        ]
+
+        unlocked = [
+            _task(
+                t.issue_number,
+                subtask_id=t.subtask_id,
+                parent_number=t.parent_number,
+                footprint=t.footprint,
+                depends_on=t.depends_on,
+                status_labels=tuple(
+                    lbl for lbl in t.status_labels if lbl != "status:external-lock"
+                ),
+                issue_state=t.issue_state,
+            )
+            for t in tasks
+        ]
+        res2 = _sync_external_locks(
+            {t.issue_number: t for t in unlocked},
+            open_prs,
+            RunState(),
+            config,
+            view=LockDependencyTestView.from_tasks(unlocked),
+            branch_port=port,
+        )
+        assert (res2.to_lock, res2.to_unlock, res2.conflicts) == ([], [], {})
+        assert "status:blocked" in unlocked[5].status_labels
+        assert "status:blocked" in unlocked[6].status_labels
+
+    def test_empty_cache_notice_dedup_order_invariance_transitions_and_dry_run(
+        self, tmp_path, fake_forge
+    ):
+        posted: list[str] = []
+        fake_forge.list_comments.side_effect = lambda _n: [{"body": b} for b in posted]
+        fake_forge.add_comment.side_effect = lambda _n, body: posted.append(body)
+        task_locked = _task(
+            2675, status_labels=("status:queued", "status:external-lock")
+        )
+        cfg_dry = DispatcherConfig(
+            parent_issue_number=2542,
+            apply=False,
+            forge=fake_forge,
+            events_log_path=tmp_path / "events.jsonl",
+        )
+        cfg_apply = DispatcherConfig(
+            parent_issue_number=2542,
+            apply=True,
+            forge=fake_forge,
+            events_log_path=tmp_path / "events.jsonl",
+        )
+        c_a = ExternalLockConflict("branch", "feat/a", ("b.py", "a.py"))
+        c_b = ExternalLockConflict("pr", "#99", ("z.py", "m.py"))
+        c_c = ExternalLockConflict("branch", "feat/c", ("a.py",))
+
+        _apply_external_lock_sync(
+            ExternalLockScanResult([task_locked], [], {2675: (c_a, c_b)}), cfg_dry
+        )
+        assert posted == []
+        fake_forge.add_label.assert_not_called()
+
+        for conflicts, unlock, expected_count in [
+            ({2675: (c_a, c_b)}, [], 1),
+            (
+                {
+                    2675: (
+                        ExternalLockConflict("pr", "#99", ("m.py", "z.py")),
+                        ExternalLockConflict("branch", "feat/a", ("a.py", "b.py")),
+                    )
+                },
+                [],
+                1,
+            ),
+            ({2675: (c_c,)}, [], 2),
+            ({2675: (c_a, c_b)}, [], 3),
+            ({}, [task_locked], 4),
+            ({2675: (c_a, c_b)}, [], 5),
+        ]:
+            phase_rebase._EXTERNAL_LOCK_NOTICE_CACHE.clear()
+            _apply_external_lock_sync(
+                ExternalLockScanResult([], unlock, conflicts), cfg_apply
+            )
+            assert len(posted) == expected_count

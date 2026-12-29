@@ -109,12 +109,22 @@ class FakeGitBranchPort:
 
     remote_branches: list[str] = field(default_factory=list)
     changed_files: dict[tuple[str, str], list[str] | None] = field(default_factory=dict)
+    ref_shas: dict[str, str] = field(default_factory=dict)
     ensure_parent_branch_error: Exception | None = None
 
     ensured_parent_branches: list[tuple[int, Path | None]] = field(default_factory=list)
 
     def list_remote_branches(self) -> list[str]:
         return list(self.remote_branches)
+
+    def resolve_ref_shas(self, refs: Sequence[str]) -> dict[str, str]:
+        resolved: dict[str, str] = {}
+        for ref in refs:
+            if ref in self.ref_shas:
+                resolved[ref] = self.ref_shas[ref].lower()
+            elif ref.startswith("origin/") and ref[len("origin/") :] in self.ref_shas:
+                resolved[ref] = self.ref_shas[ref[len("origin/") :]].lower()
+        return resolved
 
     def ensure_parent_branch(
         self,
