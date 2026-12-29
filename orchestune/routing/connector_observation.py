@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from orchestune.integrator.failure_diagnostics import mask_secrets
+from orchestune.integrator.failure_diagnostics import redact_diagnostic_text
 from orchestune.models import IssueRecord
 from orchestune.routing.contracts import ObservationCompleteness
 
@@ -88,7 +88,7 @@ class ValidatedConnectorObservation:
 
 
 def _redact_secrets(text: str) -> str:
-    return mask_secrets(text)
+    return redact_diagnostic_text(text)
 
 
 def _is_positive_int(value: Any) -> bool:
