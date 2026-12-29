@@ -141,8 +141,14 @@ def _verified_merge_gate_failure(
     forge: Forge,
     expected_generation: str | None,
     verified_merge: VerifiedMergeState | None,
+    *,
+    require_verified_merge: bool = False,
 ) -> dict | None:
-    if expected_generation is None and verified_merge is None:
+    if (
+        not require_verified_merge
+        and expected_generation is None
+        and verified_merge is None
+    ):
         return None
     if is_verified_parent_merge(
         parent_branch,
@@ -194,7 +200,12 @@ def _process_parent_completion(
     parent_branch = f"parent/issue-{parent}"
     if is_current_parent_branch_merged(parent_branch, parent, forge):
         failure = _verified_merge_gate_failure(
-            parent_branch, parent, forge, expected_generation, verified_merge
+            parent_branch,
+            parent,
+            forge,
+            expected_generation,
+            verified_merge,
+            require_verified_merge=merge_record_path is not None,
         )
         return failure if failure is not None else _close_merged_parent(parent, forge)
     if children:
@@ -1110,6 +1121,23 @@ def _process_guarded_final_pr_merge(
             merge_state=active.state.value,
         )
         return held, expected_generation, None
+    if active.state is FinalPrMergeState.VALIDATED:
+        children = _sorted_children(
+            find_children_by_parent(forge, parent).issues, parent
+        )
+        open_children = [c.number for c in children if c.state != "CLOSED"]
+        if open_children:
+            unsafe_result, open_prs = _migrate_legacy_final_pr_before_completion(
+                parent, forge
+            )
+            if unsafe_result is not None:
+                return unsafe_result, expected_generation, None
+            mark_parent_final_pr_pending(parent, children, forge, open_prs=open_prs)
+            return (
+                {"status": "waiting_on_children", "open_children": open_children},
+                expected_generation,
+                None,
+            )
     req_ctx = merge_request.context if merge_request is not None else None
     ctx = _effective_merge_context(parent, active, forge, req_ctx, merge_record_path)
     try:
