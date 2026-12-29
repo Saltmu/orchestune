@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+import os
+import tempfile
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -27,6 +29,7 @@ from orchestune.claim.lease_contracts import (
     RemoteLeaseRecord,
     parse_issue_number_from_lease_ref,
 )
+from orchestune.infra.process_utils import file_lock
 from orchestune.labels import StatusLabel
 from orchestune.ledger.status_labels import (
     TERMINAL_ESCALATION_LABELS,
@@ -195,6 +198,11 @@ def load_pending_lease_recoveries(repo_root: Path) -> dict[int, dict[str, Any]]:
     return {}
 
 
+def _pending_lease_recoveries_lock_path(repo_root: Path) -> Path:
+    path = pending_lease_recoveries_path(repo_root)
+    return path.with_suffix(".lock")
+
+
 def save_pending_lease_recoveries(
     repo_root: Path, mapping: dict[int, dict[str, Any]]
 ) -> None:
@@ -207,8 +215,37 @@ def save_pending_lease_recoveries(
                 pass
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {str(k): v for k, v in sorted(mapping.items())}
-    path.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+    payload = json.dumps(
+        {str(k): v for k, v in sorted(mapping.items())}, sort_keys=True
+    )
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=str(path.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _update_pending_lease_recoveries(
+    repo_root: Path,
+    updater: Callable[[dict[int, dict[str, Any]]], bool],
+) -> None:
+    lock_path = _pending_lease_recoveries_lock_path(repo_root)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(lock_path, timeout=10.0):
+        mapping = load_pending_lease_recoveries(repo_root)
+        if updater(mapping):
+            save_pending_lease_recoveries(repo_root, mapping)
 
 
 def _carry_reservation_identity(
@@ -234,20 +271,24 @@ def record_pending_lease_recovery(
 ) -> None:
     if entry.record is None:
         return
-    mapping = load_pending_lease_recoveries(repo_root)
-    identity = _carry_reservation_identity(
-        mapping, entry.record.issue_number, reservation_identity
-    )
-    payload: dict[str, Any] = {
-        "phase": "labels",
-        "ref": entry.ref,
-        "commit_sha": entry.commit_sha,
-        "record": entry.record.to_json_dict(),
-    }
-    if identity is not None:
-        payload["reservation_identity"] = identity
-    mapping[entry.record.issue_number] = payload
-    save_pending_lease_recoveries(repo_root, mapping)
+    record = entry.record
+
+    def _apply(mapping: dict[int, dict[str, Any]]) -> bool:
+        identity = _carry_reservation_identity(
+            mapping, record.issue_number, reservation_identity
+        )
+        payload: dict[str, Any] = {
+            "phase": "labels",
+            "ref": entry.ref,
+            "commit_sha": entry.commit_sha,
+            "record": record.to_json_dict(),
+        }
+        if identity is not None:
+            payload["reservation_identity"] = identity
+        mapping[record.issue_number] = payload
+        return True
+
+    _update_pending_lease_recoveries(repo_root, _apply)
 
 
 def record_pending_comment_retry(
@@ -260,22 +301,26 @@ def record_pending_comment_retry(
 ) -> None:
     if entry.record is None:
         return
-    mapping = load_pending_lease_recoveries(repo_root)
-    identity = _carry_reservation_identity(
-        mapping, entry.record.issue_number, reservation_identity
-    )
-    payload: dict[str, Any] = {
-        "phase": "comment",
-        "requeue_action": requeue_action,
-        "comment_body": comment_body,
-        "ref": entry.ref,
-        "commit_sha": entry.commit_sha,
-        "record": entry.record.to_json_dict(),
-    }
-    if identity is not None:
-        payload["reservation_identity"] = identity
-    mapping[entry.record.issue_number] = payload
-    save_pending_lease_recoveries(repo_root, mapping)
+    record = entry.record
+
+    def _apply(mapping: dict[int, dict[str, Any]]) -> bool:
+        identity = _carry_reservation_identity(
+            mapping, record.issue_number, reservation_identity
+        )
+        payload: dict[str, Any] = {
+            "phase": "comment",
+            "requeue_action": requeue_action,
+            "comment_body": comment_body,
+            "ref": entry.ref,
+            "commit_sha": entry.commit_sha,
+            "record": record.to_json_dict(),
+        }
+        if identity is not None:
+            payload["reservation_identity"] = identity
+        mapping[record.issue_number] = payload
+        return True
+
+    _update_pending_lease_recoveries(repo_root, _apply)
 
 
 def _utc_now_iso() -> str:
@@ -292,29 +337,33 @@ def record_pending_global_release(
 ) -> None:
     if entry.record is None:
         return
-    mapping = load_pending_lease_recoveries(repo_root)
-    existing = mapping.get(entry.record.issue_number)
-    identity = _carry_reservation_identity(
-        mapping, entry.record.issue_number, reservation_identity
-    )
-    effective_recorded_at = recorded_at
-    if effective_recorded_at is None and isinstance(existing, dict):
-        prev_ts = existing.get("recorded_at")
-        if isinstance(prev_ts, str) and prev_ts:
-            effective_recorded_at = prev_ts
-    payload: dict[str, Any] = {
-        "phase": "global_release",
-        "reason": reason,
-        "ref": entry.ref,
-        "commit_sha": entry.commit_sha,
-        "record": entry.record.to_json_dict(),
-    }
-    if identity is not None:
-        payload["reservation_identity"] = identity
-    if effective_recorded_at is not None:
-        payload["recorded_at"] = effective_recorded_at
-    mapping[entry.record.issue_number] = payload
-    save_pending_lease_recoveries(repo_root, mapping)
+    record = entry.record
+
+    def _apply(mapping: dict[int, dict[str, Any]]) -> bool:
+        existing = mapping.get(record.issue_number)
+        identity = _carry_reservation_identity(
+            mapping, record.issue_number, reservation_identity
+        )
+        effective_recorded_at = recorded_at
+        if effective_recorded_at is None and isinstance(existing, dict):
+            prev_ts = existing.get("recorded_at")
+            if isinstance(prev_ts, str) and prev_ts:
+                effective_recorded_at = prev_ts
+        payload: dict[str, Any] = {
+            "phase": "global_release",
+            "reason": reason,
+            "ref": entry.ref,
+            "commit_sha": entry.commit_sha,
+            "record": record.to_json_dict(),
+        }
+        if identity is not None:
+            payload["reservation_identity"] = identity
+        if effective_recorded_at is not None:
+            payload["recorded_at"] = effective_recorded_at
+        mapping[record.issue_number] = payload
+        return True
+
+    _update_pending_lease_recoveries(repo_root, _apply)
 
 
 def record_pending_global_release_obligation(
@@ -363,10 +412,13 @@ def record_pending_global_release_obligation(
 
 
 def clear_pending_lease_recovery(repo_root: Path, issue_number: int) -> None:
-    mapping = load_pending_lease_recoveries(repo_root)
-    if issue_number in mapping:
-        mapping.pop(issue_number, None)
-        save_pending_lease_recoveries(repo_root, mapping)
+    def _apply(mapping: dict[int, dict[str, Any]]) -> bool:
+        if issue_number in mapping:
+            mapping.pop(issue_number, None)
+            return True
+        return False
+
+    _update_pending_lease_recoveries(repo_root, _apply)
 
 
 def has_pending_lease_recoveries(repo_root: Path) -> bool:
@@ -767,23 +819,14 @@ def reconcile_pending_lease_recoveries(
     if not mapping:
         return []
     results: list[dict[str, Any]] = []
-    changed = False
     for issue_number in sorted(mapping):
         if issue_number in active_issue_numbers:
             continue
-        drop, reload_map, item = _reconcile_single_pending_recovery(
+        drop, _reload_map, item = _reconcile_single_pending_recovery(
             repo_root, issue_number, mapping[issue_number], forge, prs, apply=apply
         )
-        if reload_map:
-            reloaded = load_pending_lease_recoveries(repo_root)
-            if issue_number in reloaded:
-                mapping[issue_number] = reloaded[issue_number]
-                changed = True
         if drop:
-            mapping.pop(issue_number, None)
-            changed = True
+            clear_pending_lease_recovery(repo_root, issue_number)
         if item is not None:
             results.append(item)
-    if changed:
-        save_pending_lease_recoveries(repo_root, mapping)
     return results

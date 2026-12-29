@@ -1585,3 +1585,85 @@ def test_reconcile_pending_preview_does_not_mutate_phase(
     ]
     after = load_pending_lease_recoveries(repo)
     assert after == before
+
+
+@pytest.mark.integration
+def test_pending_recovery_journal_preserves_concurrent_obligations(
+    tmp_path: Path,
+) -> None:
+    """PR #2682 Codex P1: serialized journal updates must never lose concurrent entries."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from orchestune.dispatch.gc.remote_leases import (
+        load_pending_lease_recoveries,
+        reconcile_pending_lease_recoveries,
+        record_pending_global_release_obligation,
+    )
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    subprocess.run(
+        ["git", "commit", "--allow-empty", "-m", "init"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    wt_a = tmp_path / "wt-a"
+    wt_b = tmp_path / "wt-b"
+    subprocess.run(
+        ["git", "worktree", "add", "-b", "branch-a", str(wt_a)],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "worktree", "add", "-b", "branch-b", str(wt_b)],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+
+    def _record(args: tuple[Path, int, str]) -> None:
+        wt_path, issue_num, claim_id = args
+        record_pending_global_release_obligation(
+            wt_path,
+            issue_number=issue_num,
+            claim_id=claim_id,
+            reservation_identity=None,
+        )
+
+    tasks = [
+        (wt_a if idx % 2 == 0 else wt_b, 1000 + idx, f"claim-{1000 + idx}")
+        for idx in range(12)
+    ]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(_record, tasks))
+
+    pending = load_pending_lease_recoveries(repo)
+    assert set(pending.keys()) == {1000 + idx for idx in range(12)}
+
+    # Also ensure an obligation added during reconcile_pending_lease_recoveries survives.
+    forge = MagicMock()
+
+    def _get_issue_and_add_concurrent(issue_num: int) -> SimpleNamespace:
+        record_pending_global_release_obligation(
+            wt_b,
+            issue_number=1999,
+            claim_id="claim-concurrent-1999",
+            reservation_identity=None,
+        )
+        return SimpleNamespace(
+            number=issue_num, state="CLOSED", labels=("status:done",)
+        )
+
+    forge.get_issue.side_effect = _get_issue_and_add_concurrent
+    from orchestune.dispatch.gc.remote_leases import record_pending_lease_recovery
+
+    record_pending_lease_recovery(
+        wt_a, _make_expired_in_progress_entry(1500, "claim-1500", "w-1500")
+    )
+    reconcile_pending_lease_recoveries(
+        repo, forge, (), apply=True, active_issue_numbers=set()
+    )
+    after = load_pending_lease_recoveries(repo)
+    assert 1500 not in after
+    assert 1999 in after
