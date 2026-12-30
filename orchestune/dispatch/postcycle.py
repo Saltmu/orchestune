@@ -621,6 +621,26 @@ def _post_event_log_comment(
     )
 
 
+def _parent_completion_guard_kwargs(config: DispatcherConfig) -> dict[str, Any]:
+    merge_state_path = final_pr_merge_state_path(
+        config.run_state_path.parent, config.parent_issue_number
+    )
+    max_active = config.max_active_epics
+    if (
+        not isinstance(max_active, int)
+        or isinstance(max_active, bool)
+        or max_active < 1
+    ):
+        return {"merge_record_path": merge_state_path}
+    try:
+        has_merge_record = merge_state_path.exists()
+    except OSError:
+        return {"merge_record_path": merge_state_path}
+    if max_active >= 2 or has_merge_record:
+        return {"merge_record_path": merge_state_path}
+    return {}
+
+
 def _process_parent_completion(
     config: DispatcherConfig, auth_error: ForgeAuthError | None = None
 ) -> PhaseResult:
@@ -634,12 +654,8 @@ def _process_parent_completion(
             "forge": config.forge,
             "final_acceptance_review": config.final_acceptance_review,
             "final_acceptance_reviewer": _final_acceptance_reviewer(config),
+            **_parent_completion_guard_kwargs(config),
         }
-        merge_state_path = final_pr_merge_state_path(
-            config.run_state_path.parent, config.parent_issue_number
-        )
-        if config.max_active_epics >= 2 or merge_state_path.exists():
-            kwargs["merge_record_path"] = merge_state_path
         return process_parent_completion(
             config.parent_issue_number,
             config.apply,

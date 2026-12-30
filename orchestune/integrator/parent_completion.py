@@ -159,6 +159,7 @@ def _process_parent_completion(
     merge_request: GuardedMergeRequest | None = None,
     merge_record_path: Path | None = None,
 ) -> dict:
+    require_verified_merge = merge_record_path is not None or merge_request is not None
     guarded_result, expected_generation, verified_merge = (
         _process_guarded_final_pr_merge(
             parent,
@@ -981,6 +982,10 @@ def _verified_merge_result(
         state=updated.state.value,
         generation=gen_fp,
         evidence_verified=updated.evidence_verified,
+        pr_number=updated.pr_number,
+        base_branch=updated.base_branch,
+        pr_head_sha=updated.generation.pr_head_sha,
+        merged_sha=updated.merged_sha,
     )
     return None, required_gen or gen_fp, verified
 
