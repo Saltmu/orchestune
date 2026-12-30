@@ -89,9 +89,19 @@ class TaskBranchSource:
             if sha:
                 self._fetched_tips[branch] = sha
 
-    def prefetch_tasks(self, tasks: Sequence[Task]) -> None:
+    def prefetch_tasks(
+        self, tasks: Sequence[Task], *, base_branch: str | None = None
+    ) -> None:
         branches = [
-            build_task_branch_name(task.issue_number, task.subtask_id) for task in tasks
+            branch
+            for task in tasks
+            if (
+                base_branch is None
+                or (task.issue_number, task.subtask_id, base_branch)
+                not in self._resolve_cache
+            )
+            and (branch := build_task_branch_name(task.issue_number, task.subtask_id))
+            not in self._fetched_tips
         ]
         if len(branches) >= 2:
             self.prefetch_branches(branches)
