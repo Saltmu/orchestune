@@ -235,6 +235,59 @@ class TestC6aMinimalServerContract:
         )
         assert server.main_sha == merge_sha
 
+    def test_cap05_delayed_check_refresh_rejects_old_permit_and_manual_bypass(
+        self,
+    ) -> None:
+        base_sha = "1" * 40
+        head_sha = "2" * 40
+        merge_sha = "3" * 40
+        server = _build_server(
+            main_sha=base_sha, pr_head_sha=head_sha, evidence_generation="G1"
+        )
+        permit_g1 = MergePermit(
+            pr_number=2709,
+            expected_base_sha=base_sha,
+            expected_head_sha=head_sha,
+            evidence_generation="G1",
+            evidence_gate_check="orchestune/evidence-gate",
+        )
+
+        # Switch external evidence G1 -> G2 while delaying required status check refresh.
+        server.evidence_generation = "G2"
+        assert server.required_checks["orchestune/evidence-gate"] == "success"
+
+        # 1) Old G1 permit is rejected even though checks still show success.
+        with pytest.raises(MergeRejection) as stale_exc:
+            server.attempt_merge(
+                permit_g1, match_head_commit=head_sha, new_merge_commit_sha=merge_sha
+            )
+        assert stale_exc.value.code == "evidence_generation_stale"
+        assert server.main_sha == base_sha
+
+        # 2) Manual / old client bypass without match_head_commit is also rejected.
+        with pytest.raises(MergeRejection) as bypass_exc:
+            server.attempt_merge(
+                permit_g1, match_head_commit=None, new_merge_commit_sha=merge_sha
+            )
+        assert bypass_exc.value.code == "legacy_path_missing_match_head"
+        assert server.main_sha == base_sha
+
+        # 3) Latest G2 permit succeeds once bound to G2.
+        permit_g2 = MergePermit(
+            pr_number=2709,
+            expected_base_sha=base_sha,
+            expected_head_sha=head_sha,
+            evidence_generation="G2",
+            evidence_gate_check="orchestune/evidence-gate",
+        )
+        assert (
+            server.attempt_merge(
+                permit_g2, match_head_commit=head_sha, new_merge_commit_sha=merge_sha
+            )
+            == merge_sha
+        )
+        assert server.main_sha == merge_sha
+
     def test_cap03_base_update_rejects_stale_permit_and_keeps_main(self) -> None:
         old_base = "a" * 40
         new_base = "b" * 40
@@ -420,3 +473,211 @@ def test_read_only_probe_requires_repo_and_uses_injected_runner() -> None:
     assert caps.is_unbypassable is True
     assert recorded[0][-1] == "repos/Saltmu/approved-probe/rules/branches/main"
     assert recorded[1][-1] == "repos/Saltmu/approved-probe/rulesets/10"
+
+
+def _cap05_generation(
+    *, evidence_digest: str = "a" * 64, publication_generation: int = 1
+):
+    from orchestune.integrator.parent_completion import FinalPrValidationGeneration
+
+    return FinalPrValidationGeneration(
+        repo="Saltmu/orchestune",
+        target_ref="refs/heads/main",
+        main_sha="1" * 40,
+        pr_head_sha="2" * 40,
+        candidate_id="cand-11111111-22222222",
+        evidence_digest=evidence_digest,
+        expected_set_digest="b" * 64,
+        publication_generation=publication_generation,
+        mechanism="ruleset-strict+match-head+evidence-gate",
+    )
+
+
+def _cap05_supported_forge():
+    from unittest.mock import MagicMock
+
+    from orchestune.forge.pr_merge_state import RulesetObservation
+
+    forge = MagicMock()
+    forge.inspect_merge_protection_capabilities = MagicMock(
+        return_value=MergeProtectionCapabilities(
+            branch="main",
+            source="ruleset",
+            required_status_checks=("ci (ubuntu-latest)", "orchestune/evidence-gate"),
+            strict_required_status_checks=True,
+            requires_pull_request=True,
+            non_fast_forward_blocked=True,
+            deletion_blocked=True,
+            bypass_actors_count=0,
+            current_user_can_bypass="never",
+            ruleset_ids=(18755948,),
+            ruleset_observations=(
+                RulesetObservation(
+                    ruleset_id=18755948,
+                    bypass_actors_count=0,
+                    current_user_can_bypass="never",
+                ),
+            ),
+        )
+    )
+    forge.list_sub_issues.return_value = []
+    return forge
+
+
+@pytest.mark.parametrize(
+    "binding_mode",
+    ["pre_send_reread_only", "unbound", "unknown_mode"],
+)
+def test_cap05_non_commit_bound_evidence_holds_without_merge(
+    tmp_path: Path, binding_mode: str
+) -> None:
+    import orchestune.integrator.parent_completion as pc
+
+    forge = _cap05_supported_forge()
+    gen = _cap05_generation()
+    path = pc.final_pr_merge_state_path(tmp_path, 100)
+    record = pc.FinalPrMergeRecord(
+        pr_number=55,
+        base_branch="main",
+        state=pc.FinalPrMergeState.VALIDATED,
+        generation=gen,
+    )
+    ctx = pc.GuardedMergeContext(
+        target_supported=True,
+        current_generation=gen,
+        expected_generation_fingerprint=gen.fingerprint(),
+        operation_id="op-55-cap05-hold",
+        capabilities_ok=True,
+        required_checks_passed=True,
+        queue_lock_held=True,
+        evidence_generation_binding=binding_mode,
+    )
+
+    res = pc.process_parent_completion(
+        100,
+        apply=True,
+        forge=forge,
+        merge_request=pc.GuardedMergeRequest(record=record, context=ctx),
+        merge_record_path=path,
+    )
+
+    forge.merge_pull_request.assert_not_called()
+    assert res["status"] == "merge_held"
+    assert res["hold_reason"] == "evidence_generation_not_commit_bound"
+    persisted = pc.load_final_pr_merge_record(path)
+    assert persisted is not None
+    assert persisted.state == pc.FinalPrMergeState.HELD
+    assert persisted.hold_reason == "evidence_generation_not_commit_bound"
+
+
+def test_cap05_delayed_check_refresh_rejects_g1_and_allows_commit_bound_g2(
+    tmp_path: Path,
+) -> None:
+    import orchestune.integrator.parent_completion as pc
+    from orchestune.models import PrRecord
+
+    forge = _cap05_supported_forge()
+    gen_g1 = _cap05_generation(evidence_digest="a" * 64, publication_generation=1)
+    gen_g2 = _cap05_generation(evidence_digest="d" * 64, publication_generation=2)
+    assert gen_g1.main_sha == gen_g2.main_sha
+    assert gen_g1.pr_head_sha == gen_g2.pr_head_sha
+    path = pc.final_pr_merge_state_path(tmp_path, 100)
+
+    stale_g1_ctx = pc.GuardedMergeContext(
+        target_supported=True,
+        current_generation=gen_g2,
+        expected_generation_fingerprint=gen_g1.fingerprint(),
+        operation_id="op-55-g1-stale",
+        capabilities_ok=True,
+        required_checks_passed=True,
+        queue_lock_held=True,
+        evidence_generation_binding="commit_bound",
+    )
+    res_g1 = pc.process_parent_completion(
+        100,
+        apply=True,
+        forge=forge,
+        merge_request=pc.GuardedMergeRequest(
+            record=pc.FinalPrMergeRecord(
+                pr_number=55,
+                base_branch="main",
+                state=pc.FinalPrMergeState.VALIDATED,
+                generation=gen_g1,
+            ),
+            context=stale_g1_ctx,
+        ),
+        merge_record_path=path,
+    )
+    forge.merge_pull_request.assert_not_called()
+    assert res_g1["status"] == "merge_invalidated"
+
+    forge.merge_pull_request.side_effect = TimeoutError("lost response")
+    g2_ctx = pc.GuardedMergeContext(
+        target_supported=True,
+        current_generation=gen_g2,
+        expected_generation_fingerprint=gen_g2.fingerprint(),
+        operation_id="op-55-g2-ok",
+        capabilities_ok=True,
+        required_checks_passed=True,
+        queue_lock_held=True,
+        evidence_generation_binding="commit_bound",
+    )
+    res_g2 = pc.process_parent_completion(
+        100,
+        apply=True,
+        forge=forge,
+        merge_request=pc.GuardedMergeRequest(
+            record=pc.FinalPrMergeRecord(
+                pr_number=55,
+                base_branch="main",
+                state=pc.FinalPrMergeState.VALIDATED,
+                generation=gen_g2,
+            ),
+            context=g2_ctx,
+        ),
+        merge_record_path=path,
+    )
+    forge.merge_pull_request.assert_called_once_with(
+        55, match_head_commit=gen_g2.pr_head_sha
+    )
+    assert res_g2["status"] == "merge_in_flight_stopped"
+    assert res_g2["merge_state"] == "MERGE_UNKNOWN"
+
+    forge.get_pull_request.return_value = PrRecord(
+        number=55,
+        head_ref="parent/issue-100",
+        base_ref="main",
+        head_sha=gen_g2.pr_head_sha,
+        state="MERGED",
+        merged_at="2026-12-30T12:00:00Z",
+        merge_commit_oid="3" * 40,
+        changed_files=(),
+        created_at="2026-12-30T11:00:00Z",
+        closed_at="2026-12-30T12:00:00Z",
+        closes_issue_numbers=(),
+        review_decision="APPROVED",
+        is_ci_passing=True,
+    )
+    forge.is_merge_commit_reachable_from.return_value = True
+    reconcile = pc.process_parent_completion(
+        100,
+        apply=True,
+        forge=forge,
+        merge_request=pc.GuardedMergeRequest(
+            record=pc.FinalPrMergeRecord(
+                pr_number=55,
+                base_branch="main",
+                state=pc.FinalPrMergeState.VALIDATED,
+                generation=gen_g2,
+            ),
+            context=g2_ctx,
+        ),
+        merge_record_path=path,
+    )
+    assert forge.merge_pull_request.call_count == 1
+    assert reconcile["status"] == "merge_evidence_pending"
+    persisted = pc.load_final_pr_merge_record(path)
+    assert persisted is not None
+    assert persisted.generation == gen_g2
+    assert persisted.invalidation_budget is not None
+    assert persisted.invalidation_budget.count == 1
