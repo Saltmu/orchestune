@@ -8,6 +8,7 @@ compatibility. All tests execute real contracts or real Git commands (zero skips
 
 from __future__ import annotations
 
+import ast
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -110,46 +111,46 @@ class GoldenCaseSpec:
     test_node: str
 
 
-# Mapping of all 38 Golden Cases (G01-G38) from #2542 §6.
+# Mapping of all 38 Golden Cases (G01-G38) from #2542 §6 to real pytest node IDs.
 _GOLDEN_CASE_ROWS: tuple[str, ...] = (
-    "G01|serial A/B max_active_epics=1 max_concurrent=1|C8a|python+queue|cycle_start|order,non_overlap,exit_code|test_serial_compatibility_and_stale_participation_rejected",
-    "G02|independent A/B both caps=2|C7,C8b|python+barrier|worker_launch|overlap_interval,cap|test_concurrent_reservation_barrier_allows_exactly_one_winner",
-    "G03|R/R only no conflict|C3,C5a|python|classify|no_reimpl|test_c5a_and_c5b_routing_alignment_for_golden_cases",
-    "G04|undeclared W/W A-first|C2-C5b|real_git|post_merge_A|dual_acceptance,no_loss|test_ww_automerge_behavior_loss_rejected_and_dual_pass_allowed",
-    "G05|undeclared W/W B-first|C2-C5b|real_git|post_merge_B|dual_acceptance,no_loss|test_ww_automerge_behavior_loss_rejected_and_dual_pass_allowed",
-    "G06|Git non-conflict W/R writer-first|C3,C5a,C5b|real_git|post_writer_publish|reader_invalidated,both_pass|test_provider_consumer_both_orders_preserve_unrelated_child",
-    "G07|Git non-conflict W/R reader-first|C5a,C6b|real_git|pre_writer_merge|reader_restored,both_pass|test_provider_consumer_both_orders_preserve_unrelated_child",
-    "G08|mutual W/R one side viable|C4,C5b|python|order_plan|viable_first|test_three_parent_evidence_cannot_be_reused_across_pairs",
-    "G09|mutual W/R neither viable|C4,C7,C8b|python|quiesce|hold,independent_C_runs|test_serial_compatibility_and_stale_participation_rejected",
-    "G10|explicit empty R and empty W|C1,C2|python|completeness|verified_empty_continues|test_c5a_and_c5b_routing_alignment_for_golden_cases",
-    "G11|missing or incomplete read evidence|C1,C3,C5a|python|completeness|hold_evidence_incomplete|test_c5a_and_c5b_routing_alignment_for_golden_cases",
-    "G12|W fetch failure or incomplete git output|C2,C3|python|write_collect|fail_closed_no_merge|test_c5a_and_c5b_routing_alignment_for_golden_cases",
-    "G13|delete/rename/symlink/gitlink/mode change|C2,C3|real_git|git_diff|all_changes_recorded|test_e2e/test_stale_read_gate.py::test_windows_read_path_and_git_mode_changes_use_portable_index",
-    "G14|integrated parent and closed child reader|C1,C5a|real_git|branch_deleted|reader_restored|test_e2e/test_stale_read_gate.py::test_closed_reader_survives_branch_deletion_gc_and_fresh_clone",
-    "G15|external main advance after validation|C6a,C6b|fake_forge|pre_merge|stale_permit_rejected|test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
-    "G16|evidence generation bump with same base/head|C5a,C6b|fake_forge|pre_merge|old_gen_rejected|test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
-    "G17|restart after validation|C1,C5a,C6b|python|restart_restore|compat_checked|test_c5a_and_c5b_routing_alignment_for_golden_cases",
-    "G18|push and pull compete for same issue|C7|python+barrier|reserve_barrier|single_winner|test_concurrent_reservation_barrier_allows_exactly_one_winner",
-    "G19|compete for last global worker slot|C7|python+barrier|reserve_barrier|single_winner,cap_kept|test_concurrent_reservation_barrier_allows_exactly_one_winner",
-    "G20|GC on parent A while parent B runs|C7|python|gc_scan|parent_B_preserved|test_gc_expired_remote_leases.py",
-    "G21|lost merge response and competing parent B|C1,C6b,C8b|fake_forge|post_merge_lost_resp|no_double_merge,reconciled|test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
-    "G22|retry cap across HEAD update and restart|C4,C5b|python|retry_lineage|cap_monotonic|test_quint_cross_epic_replay.py",
-    "G23|new undeclared W during conflict fix|C2,C5b|python|post_fix_write|reevaluation_required|test_c5a_and_c5b_routing_alignment_for_golden_cases",
-    "G24|no exclusive merge mechanism available|C6a,C7,C8a|python|capability_check|parallel_rejected|test_missing_or_unknown_protection_state_fails_closed",
-    "G25|stale candidate revalidation passes|C5a,C5b,C6b|python|revalidation_done|impl_head_preserved|test_c5a_and_c5b_routing_alignment_for_golden_cases",
-    "G26|CI infra failure during revalidation|C5a,C5b,C6b|python|ci_unknown|hold_no_reimpl|test_c5a_and_c5b_routing_alignment_for_golden_cases",
-    "G27|only 1 of 3 children needs fix|C5b|real_git|partial_fix|unrelated_C_unchanged|test_provider_consumer_both_orders_preserve_unrelated_child",
-    "G28|server capability UNKNOWN|C6a|python|capability_check|parallel_rejected|test_missing_or_unknown_protection_state_fails_closed",
-    "G29|evidence generation changes while queued|C6a,C6b|fake_forge|queued_gen_bump|permit_invalidated|test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
-    "G30|unset vs explicit max_active_epics=1|C8a|python|config_compare|same_selection_order|test_serial_compatibility_and_stale_participation_rejected",
-    "G31|caps=2 A/B safely paused then C added|C7,C8b|python|post_pause|C_allocated|test_serial_compatibility_and_stale_participation_rejected",
-    "G32|queue lock loss vs merge request order|C6b,C7,C8b|python|lock_lost|post_loss_rejected|test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
-    "G33|repeated external main updates hit budget|C4,C6b,C9|fake_forge|invalidation_budget|hold_at_cap|test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
-    "G34|cross-EPIC index drops merged reader|C1,C3,C5a|python|completeness|evidence_incomplete|test_c5a_and_c5b_routing_alignment_for_golden_cases",
-    "G35|legacy or serial client joins|C6a,C6b,C7,C8a|python|admission_guard|no_bypass|test_serial_compatibility_and_stale_participation_rejected",
-    "G36|stop after main merge before evidence confirmed|C1,C6b,C8b|fake_forge|post_merge_unverified|parent_not_closed|test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
-    "G37|W/W auto-merge drops prior behavior|C4,C5a,C5b|real_git|dual_acceptance|rejected_until_both_pass|test_ww_automerge_behavior_loss_rejected_and_dual_pass_allowed",
-    "G38|participation generation change vs pull reserve|C7,C8b|python|gen_race|stale_gen_rejected|test_order_plan_invalidation_and_repush_reject_stale_permit",
+    "G01|serial A/B max_active_epics=1 max_concurrent=1|C8a|python+queue|cycle_start|order,non_overlap,exit_code|tests/e2e/test_cross_epic_integration.py::test_serial_compatibility_and_stale_participation_rejected",
+    "G02|independent A/B both caps=2|C7,C8b|python+barrier|worker_launch|overlap_interval,cap|tests/e2e/test_cross_epic_reservation_race.py::test_push_and_pull_share_pool_cap_two_for_independent_parents",
+    "G03|R/R only no conflict|C3,C5a|python|classify|no_reimpl|tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases",
+    "G04|undeclared W/W A-first|C2-C5b|real_git|post_merge_A|dual_acceptance,no_loss|tests/e2e/test_cross_epic_git_orders.py::test_ww_automerge_behavior_loss_rejected_and_dual_pass_allowed[behavior_loss-a_first]",
+    "G05|undeclared W/W B-first|C2-C5b|real_git|post_merge_B|dual_acceptance,no_loss|tests/e2e/test_cross_epic_git_orders.py::test_ww_automerge_behavior_loss_rejected_and_dual_pass_allowed[behavior_loss-b_first]",
+    "G06|Git non-conflict W/R writer-first|C3,C5a,C5b|real_git|post_writer_publish|reader_invalidated,both_pass|tests/e2e/test_cross_epic_git_orders.py::test_provider_consumer_both_orders_preserve_unrelated_child[writer_first]",
+    "G07|Git non-conflict W/R reader-first|C5a,C6b|real_git|pre_writer_merge|reader_restored,both_pass|tests/e2e/test_cross_epic_git_orders.py::test_provider_consumer_both_orders_preserve_unrelated_child[reader_first]",
+    "G08|mutual W/R one side viable|C4,C5b|python|order_plan|viable_first|tests/e2e/test_cross_epic_integration.py::test_three_parent_evidence_cannot_be_reused_across_pairs",
+    "G09|mutual W/R neither viable|C4,C7,C8b|python|quiesce|hold,independent_C_runs|tests/e2e/test_cross_epic_integration.py::test_serial_compatibility_and_stale_participation_rejected",
+    "G10|explicit empty R and empty W|C1,C2|python|completeness|verified_empty_continues|tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases",
+    "G11|missing or incomplete read evidence|C1,C3,C5a|python|completeness|hold_evidence_incomplete|tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases",
+    "G12|W fetch failure or incomplete git output|C2,C3|python|write_collect|fail_closed_no_merge|tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases",
+    "G13|delete/rename/symlink/gitlink/mode change|C2,C3|real_git|git_diff|all_changes_recorded|tests/e2e/test_stale_read_gate.py::test_windows_read_path_and_git_mode_changes_use_portable_index[mode]",
+    "G14|integrated parent and closed child reader|C1,C5a|real_git|branch_deleted|reader_restored|tests/e2e/test_stale_read_gate.py::test_closed_reader_survives_branch_deletion_gc_and_fresh_clone",
+    "G15|external main advance after validation|C6a,C6b|fake_forge|pre_merge|stale_permit_rejected|tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
+    "G16|evidence generation bump with same base/head|C5a,C6b|fake_forge|pre_merge|old_gen_rejected|tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
+    "G17|restart after validation|C1,C5a,C6b|python|restart_restore|compat_checked|tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases",
+    "G18|push and pull compete for same issue|C7|python+barrier|reserve_barrier|single_winner|tests/e2e/test_cross_epic_reservation_race.py::test_push_and_pull_race_same_issue_and_last_slot_single_winner",
+    "G19|compete for last global worker slot|C7|python+barrier|reserve_barrier|single_winner,cap_kept|tests/e2e/test_cross_epic_integration.py::test_concurrent_reservation_barrier_allows_exactly_one_winner",
+    "G20|GC on parent A while parent B runs|C7|python|gc_scan|parent_B_preserved|tests/test_gc_expired_remote_leases.py::test_cas_conflict_or_owner_mismatch_leaves_labels_and_comments_unchanged[owner_mismatch]",
+    "G21|lost merge response and competing parent B|C1,C6b,C8b|fake_forge|post_merge_lost_resp|no_double_merge,reconciled|tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
+    "G22|retry cap across HEAD update and restart|C4,C5b|python|retry_lineage|cap_monotonic|tests/test_quint_cross_epic_replay.py::test_replay_quint_traces_match_python_invariants[0x2542]",
+    "G23|new undeclared W during conflict fix|C2,C5b|python|post_fix_write|reevaluation_required|tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases",
+    "G24|no exclusive merge mechanism available|C6a,C7,C8a|python|capability_check|parallel_rejected|tests/e2e/test_cross_epic_integration.py::test_missing_or_unknown_protection_state_fails_closed",
+    "G25|stale candidate revalidation passes|C5a,C5b,C6b|python|revalidation_done|impl_head_preserved|tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases",
+    "G26|CI infra failure during revalidation|C5a,C5b,C6b|python|ci_unknown|hold_no_reimpl|tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases",
+    "G27|only 1 of 3 children needs fix|C5b|real_git|partial_fix|unrelated_C_unchanged|tests/e2e/test_cross_epic_git_orders.py::test_provider_consumer_both_orders_preserve_unrelated_child[writer_first]",
+    "G28|server capability UNKNOWN|C6a|python|capability_check|parallel_rejected|tests/e2e/test_cross_epic_integration.py::test_missing_or_unknown_protection_state_fails_closed",
+    "G29|evidence generation changes while queued|C6a,C6b|fake_forge|queued_gen_bump|permit_invalidated|tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
+    "G30|unset vs explicit max_active_epics=1|C8a|python|config_compare|same_selection_order|tests/e2e/test_cross_epic_reservation_race.py::test_serial_compatibility_unset_vs_explicit_one",
+    "G31|caps=2 A/B safely paused then C added|C7,C8b|python|post_pause|C_allocated|tests/e2e/test_cross_epic_integration.py::test_serial_compatibility_and_stale_participation_rejected",
+    "G32|queue lock loss vs merge request order|C6b,C7,C8b|python|lock_lost|post_loss_rejected|tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
+    "G33|repeated external main updates hit budget|C4,C6b,C9|fake_forge|invalidation_budget|hold_at_cap|tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
+    "G34|cross-EPIC index drops merged reader|C1,C3,C5a|python|completeness|evidence_incomplete|tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases",
+    "G35|legacy or serial client joins|C6a,C6b,C7,C8a|python|admission_guard|no_bypass|tests/e2e/test_cross_epic_integration.py::test_serial_compatibility_and_stale_participation_rejected",
+    "G36|stop after main merge before evidence confirmed|C1,C6b,C8b|fake_forge|post_merge_unverified|parent_not_closed|tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
+    "G37|W/W auto-merge drops prior behavior|C4,C5a,C5b|real_git|dual_acceptance|rejected_until_both_pass|tests/e2e/test_cross_epic_git_orders.py::test_ww_automerge_behavior_loss_rejected_and_dual_pass_allowed[behavior_loss-a_first]",
+    "G38|participation generation change vs pull reserve|C7,C8b|real_git|gen_race|stale_gen_rejected|tests/e2e/test_cross_epic_reservation_race.py::test_g38_stale_pull_request_after_participation_gen_bump_is_rejected",
 )
 GOLDEN_CASES: tuple[GoldenCaseSpec, ...] = tuple(
     GoldenCaseSpec(*row.split("|")) for row in _GOLDEN_CASE_ROWS
@@ -256,15 +257,92 @@ def _gen(
     )
 
 
+def _load_top_level_test_defs(
+    path: Path,
+) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    return {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    }
+
+
+def _has_parametrize_decorator(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    for dec in fn.decorator_list:
+        if (
+            isinstance(dec, ast.Call)
+            and isinstance(dec.func, ast.Attribute)
+            and dec.func.attr == "parametrize"
+        ):
+            return True
+    return False
+
+
+def _verify_golden_case_node(
+    case: GoldenCaseSpec,
+    repo_root: Path,
+    ast_cache: dict[Path, dict[str, ast.FunctionDef | ast.AsyncFunctionDef]],
+) -> None:
+    assert case.scenario and case.owners and case.environment
+    assert case.sync_point and case.observation and case.test_node
+    assert "::" in case.test_node, (
+        f"{case.case_id}: test_node must be qualified path::func format: "
+        f"{case.test_node}"
+    )
+    rel_path, test_part = case.test_node.split("::", 1)
+    target_file = repo_root / rel_path
+    assert (
+        target_file.is_file()
+    ), f"{case.case_id}: referenced test file missing: {rel_path}"
+    if target_file not in ast_cache:
+        ast_cache[target_file] = _load_top_level_test_defs(target_file)
+    has_param = "[" in test_part
+    if has_param:
+        func_name = test_part.split("[", 1)[0]
+        assert test_part.endswith(
+            "]"
+        ), f"{case.case_id}: malformed parametrized node ID: {case.test_node}"
+    else:
+        func_name = test_part
+    assert (
+        func_name in ast_cache[target_file]
+    ), f"{case.case_id}: test function {func_name!r} not found in {rel_path}"
+    if has_param:
+        assert _has_parametrize_decorator(
+            ast_cache[target_file][func_name]
+        ), f"{case.case_id}: {case.test_node} specifies param on non-parametrized test"
+
+
 def test_golden_case_catalog_complete_and_unique() -> None:
-    """Verify G01-G38 catalog has zero missing or duplicate IDs and full metadata."""
+    """Verify G01-G38 catalog has unique IDs, real pytest nodes, and audit doc sync."""
     expected_ids = [f"G{i:02d}" for i in range(1, 39)]
     actual_ids = [case.case_id for case in GOLDEN_CASES]
     assert len(actual_ids) == len(set(actual_ids)), "Duplicate Golden Case IDs found"
     assert actual_ids == expected_ids
+
+    repo_root = Path(__file__).resolve().parents[2]
+    ast_cache: dict[Path, dict[str, ast.FunctionDef | ast.AsyncFunctionDef]] = {}
+    by_id: dict[str, GoldenCaseSpec] = {}
     for case in GOLDEN_CASES:
-        assert case.scenario and case.owners and case.environment
-        assert case.sync_point and case.observation and case.test_node
+        by_id[case.case_id] = case
+        _verify_golden_case_node(case, repo_root, ast_cache)
+
+    # Guard against regression back to duplicate A-first or stale G38 mappings.
+    assert "a_first" in by_id["G04"].test_node
+    assert "b_first" in by_id["G05"].test_node
+    assert by_id["G04"].test_node != by_id["G05"].test_node
+    assert "test_cross_epic_reservation_race.py::" in by_id["G38"].test_node
+
+    audit_doc = repo_root / "docs" / "plans" / "c10-release-2542.md"
+    assert audit_doc.is_file(), f"Missing C10 release audit doc: {audit_doc}"
+    doc_text = audit_doc.read_text(encoding="utf-8")
+    assert "No-Go" in doc_text, "Audit doc must explicitly record Go/No-Go verdict"
+    for case in GOLDEN_CASES:
+        assert case.case_id in doc_text, f"{case.case_id} missing from {audit_doc.name}"
+        assert (
+            case.test_node in doc_text
+        ), f"{case.case_id} node {case.test_node} missing from {audit_doc.name}"
 
 
 def test_three_parent_evidence_cannot_be_reused_across_pairs() -> None:
