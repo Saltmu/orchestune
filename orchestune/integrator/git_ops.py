@@ -531,14 +531,24 @@ class IntegrationMerger:
         dependency_states: DependencyIntegrationStates | None,
     ) -> list[Task]:
         pending_ids = {task.subtask_id for task in tasks if task.subtask_id}
-        eligible: list[Task] = []
-        for task in tasks:
-            if any(dep in pending_ids for dep in task.depends_on):
-                continue
-            if self._check_task_blocking(task, set(), dependency_states):
-                continue
-            eligible.append(task)
-        return eligible
+        return [
+            task
+            for task in tasks
+            if not any(dep in pending_ids for dep in task.depends_on)
+            and not self._check_task_blocking(task, set(), dependency_states)
+        ]
+
+    def prefetch_task_branches(
+        self,
+        tasks: list[Task],
+        dependency_states: DependencyIntegrationStates | None = None,
+        base_branch: str | None = None,
+    ) -> None:
+        if len(tasks) < 2:
+            return
+        prefetchable = self._prefetchable_tasks(tasks, dependency_states)
+        if len(prefetchable) >= 2:
+            self._branches.prefetch_tasks(prefetchable, base_branch=base_branch)
 
     def merge_and_test_tasks(
         self,
@@ -554,12 +564,9 @@ class IntegrationMerger:
         if apply:
             self.ensure_git_identity()
             self.ensure_full_history(base_branch)
-            if len(sorted_done_tasks) >= 2:
-                prefetchable = self._prefetchable_tasks(
-                    sorted_done_tasks, dependency_states
-                )
-                if len(prefetchable) >= 2:
-                    self._branches.prefetch_tasks(prefetchable)
+            self.prefetch_task_branches(
+                sorted_done_tasks, dependency_states, base_branch
+            )
         self._merge_task_list(
             sorted_done_tasks,
             base_branch,

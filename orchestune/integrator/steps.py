@@ -505,6 +505,9 @@ class MergeAndTestStep(IntegrationComponent):
         ctx: IntegrationContext,
         merger: IntegrationMerger,
     ) -> tuple[list[ChildReviewGateInput], list[ChildReviewGateFailure]]:
+        merger.prefetch_task_branches(
+            ctx.active_done_tasks, ctx.dependency_states, ctx.base_branch
+        )
         gate_inputs: list[ChildReviewGateInput] = []
         gate_failures: list[ChildReviewGateFailure] = []
         unavailable: set[str] = set()
