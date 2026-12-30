@@ -27,6 +27,24 @@ from orchestune.integrator.final_acceptance_review import (
     request_final_acceptance_review,
 )
 from orchestune.integrator.final_pr_body import collect_child_summaries
+from orchestune.integrator.final_pr_merge_capabilities import (
+    EVIDENCE_GATE_CHECK_NAME as EVIDENCE_GATE_CHECK_NAME,
+)
+from orchestune.integrator.final_pr_merge_capabilities import (
+    recheck_c6a_capabilities as recheck_c6a_capabilities,
+)
+from orchestune.integrator.final_pr_notices import (
+    NOTICE_KIND_FINAL_PR_BASE_CONFLICT as NOTICE_KIND_FINAL_PR_BASE_CONFLICT,
+)
+from orchestune.integrator.final_pr_notices import (
+    _unsafe_parent_final_pr_result as _unsafe_parent_final_pr_result,
+)
+from orchestune.integrator.final_pr_notices import (
+    render_final_pr_base_conflict_notice as render_final_pr_base_conflict_notice,
+)
+from orchestune.integrator.final_pr_notices import (
+    render_final_pr_base_conflict_resolved_notice as render_final_pr_base_conflict_resolved_notice,
+)
 from orchestune.integrator.parent_branch_state import (
     VerifiedMergeState,
     is_current_parent_branch_merged,
@@ -41,42 +59,6 @@ from orchestune.integrator.pr import (
 from orchestune.issue_notice import post_notice_if_changed
 from orchestune.issue_parsing import find_children_by_parent
 from orchestune.models import IssueRecord, PrRecord
-
-NOTICE_KIND_FINAL_PR_BASE_CONFLICT = "final-pr-base-conflict"
-
-
-def render_final_pr_base_conflict_notice(
-    parent: int, conflicting_files: Sequence[str]
-) -> str:
-    files_list = "\n".join(f"- `{f}`" for f in conflicting_files)
-    return (
-        f"親ブランチ `parent/issue-{parent}` と `main` の間にマージ競合が検出されたため、"
-        "最終統合PRの作成を保留しました。\n\n"
-        f"**競合ファイル:**\n{files_list}\n\n"
-        "`main` の最新の変更を親ブランチへマージして競合を解消してください。"
-    )
-
-
-def render_final_pr_base_conflict_resolved_notice(parent: int) -> str:
-    return (
-        f"親ブランチ `parent/issue-{parent}` と `main` の間のマージ競合が解消されたことを確認しました。"
-        "最終統合PRの作成を再開します。"
-    )
-
-
-def _unsafe_parent_final_pr_result(
-    parent_issue_number: int, error: ParentFinalPrMigrationError
-) -> dict:
-    print(
-        f"Error: Parent issue #{parent_issue_number} remains unsafe until final "
-        f"PR #{error.pr_number} is migrated: {error.error}",
-        file=sys.stderr,
-    )
-    return {
-        "status": "unsafe_final_pr",
-        "pr_number": error.pr_number,
-        "reason": str(error.error),
-    }
 
 
 def _migrate_legacy_final_pr_before_completion(
@@ -197,6 +179,31 @@ def _process_parent_completion(
     if open_children:
         mark_parent_final_pr_pending(parent, children, forge, open_prs=open_prs)
         return {"status": "waiting_on_children", "open_children": open_children}
+    return _complete_without_open_children(
+        parent,
+        children,
+        forge,
+        mode,
+        reviewer,
+        open_prs=open_prs,
+        expected_generation=expected_generation,
+        verified_merge=verified_merge,
+        require_verified_merge=merge_record_path is not None,
+    )
+
+
+def _complete_without_open_children(
+    parent: int,
+    children: list[IssueRecord],
+    forge: Forge,
+    mode: str,
+    reviewer: str | None,
+    *,
+    open_prs: Sequence[PrRecord] | None,
+    expected_generation: str | None,
+    verified_merge: VerifiedMergeState | None,
+    require_verified_merge: bool,
+) -> dict:
     parent_branch = f"parent/issue-{parent}"
     if is_current_parent_branch_merged(parent_branch, parent, forge):
         failure = _verified_merge_gate_failure(
@@ -205,7 +212,7 @@ def _process_parent_completion(
             forge,
             expected_generation,
             verified_merge,
-            require_verified_merge=merge_record_path is not None,
+            require_verified_merge=require_verified_merge,
         )
         return failure if failure is not None else _close_merged_parent(parent, forge)
     if children:
@@ -777,48 +784,6 @@ def save_final_pr_merge_record(path: str | Path, record: FinalPrMergeRecord) -> 
     write_json_atomic(path, serialize_final_pr_merge_record(record))
 
 
-EVIDENCE_GATE_CHECK_NAME = "orchestune/evidence-gate"
-
-
-def recheck_c6a_capabilities(
-    forge: Forge,
-    base_branch: str,
-    *,
-    mechanism: str = "",
-    required_checks: Sequence[str] = (),
-) -> tuple[bool, str | None]:
-    """Re-verify C6a ruleset protections immediately before authorizing a merge."""
-    inspector = getattr(forge, "inspect_merge_protection_capabilities", None)
-    if not callable(inspector):
-        return False, "capability_inspector_missing"
-    try:
-        caps = inspector(base_branch)
-    except Exception:  # noqa: BLE001 - boundary: fail closed on protection lookup errors
-        return False, "capability_inspection_failed"
-    observed = set(getattr(caps, "required_status_checks", ()) or ())
-    expected = set(required_checks)
-    if "evidence-gate" in mechanism:
-        expected.add(EVIDENCE_GATE_CHECK_NAME)
-    checks = (
-        (getattr(caps, "source", None) == "ruleset", "protection_not_ruleset"),
-        (not getattr(caps, "errors", ("missing",)), "protection_errors_present"),
-        (bool(getattr(caps, "requires_pull_request", False)), "pr_not_required"),
-        (bool(getattr(caps, "non_fast_forward_blocked", False)), "non_ff_allowed"),
-        (bool(getattr(caps, "deletion_blocked", False)), "deletion_allowed"),
-        (
-            bool(getattr(caps, "strict_required_status_checks", False)),
-            "strict_checks_disabled",
-        ),
-        (bool(observed), "required_checks_missing"),
-        (expected.issubset(observed), "required_evidence_gate_missing"),
-        (bool(getattr(caps, "is_unbypassable", False)), "protection_bypassable"),
-    )
-    for ok, reason in checks:
-        if not ok:
-            return False, reason
-    return True, None
-
-
 def reconcile_final_pr_merge_record(
     record: FinalPrMergeRecord,
     context: GuardedMergeContext,
@@ -1089,6 +1054,32 @@ def _hold_payload(
     return payload
 
 
+def _held_record_result(
+    parent: int,
+    active: FinalPrMergeRecord,
+    expected_generation: str | None,
+) -> tuple[dict, str | None, VerifiedMergeState | None]:
+    held = _hold_payload(
+        parent,
+        active.hold_reason or "held",
+        pr_number=active.pr_number,
+        merge_state=active.state.value,
+    )
+    return held, expected_generation, None
+
+
+def _block_guarded_merge_on_open_children(parent: int, forge: Forge) -> dict | None:
+    children = _sorted_children(find_children_by_parent(forge, parent).issues, parent)
+    open_children = [c.number for c in children if c.state != "CLOSED"]
+    if not open_children:
+        return None
+    unsafe_result, open_prs = _migrate_legacy_final_pr_before_completion(parent, forge)
+    if unsafe_result is not None:
+        return unsafe_result
+    mark_parent_final_pr_pending(parent, children, forge, open_prs=open_prs)
+    return {"status": "waiting_on_children", "open_children": open_children}
+
+
 def _process_guarded_final_pr_merge(
     parent: int,
     forge: Forge,
@@ -1114,30 +1105,11 @@ def _process_guarded_final_pr_merge(
     if active is None:
         return None, expected_generation, verified_merge
     if active.state is FinalPrMergeState.HELD:
-        held = _hold_payload(
-            parent,
-            active.hold_reason or "held",
-            pr_number=active.pr_number,
-            merge_state=active.state.value,
-        )
-        return held, expected_generation, None
+        return _held_record_result(parent, active, expected_generation)
     if active.state is FinalPrMergeState.VALIDATED:
-        children = _sorted_children(
-            find_children_by_parent(forge, parent).issues, parent
-        )
-        open_children = [c.number for c in children if c.state != "CLOSED"]
-        if open_children:
-            unsafe_result, open_prs = _migrate_legacy_final_pr_before_completion(
-                parent, forge
-            )
-            if unsafe_result is not None:
-                return unsafe_result, expected_generation, None
-            mark_parent_final_pr_pending(parent, children, forge, open_prs=open_prs)
-            return (
-                {"status": "waiting_on_children", "open_children": open_children},
-                expected_generation,
-                None,
-            )
+        blocked = _block_guarded_merge_on_open_children(parent, forge)
+        if blocked is not None:
+            return blocked, expected_generation, None
     req_ctx = merge_request.context if merge_request is not None else None
     ctx = _effective_merge_context(parent, active, forge, req_ctx, merge_record_path)
     try:
