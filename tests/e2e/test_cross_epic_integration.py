@@ -132,7 +132,7 @@ _GOLDEN_CASE_ROWS: tuple[str, ...] = (
     "G17|restart after validation|C1,C5a,C6b|python|restart_restore|compat_checked|tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases",
     "G18|push and pull compete for same issue|C7|python+barrier|reserve_barrier|single_winner|tests/e2e/test_cross_epic_reservation_race.py::test_push_and_pull_race_same_issue_and_last_slot_single_winner",
     "G19|compete for last global worker slot|C7|python+barrier|reserve_barrier|single_winner,cap_kept|tests/e2e/test_cross_epic_integration.py::test_concurrent_reservation_barrier_allows_exactly_one_winner",
-    "G20|GC on parent A while parent B runs|C7|python|gc_scan|parent_B_preserved|tests/test_gc_expired_remote_leases.py::test_cas_conflict_or_owner_mismatch_leaves_labels_and_comments_unchanged[owner_mismatch]",
+    "G20|GC on parent A while parent B runs|C7|python|gc_scan|parent_B_preserved|tests/test_global_reservation_gc.py::test_gc_protects_worker_when_any_guard_blocks[parent_in_scope-False]",
     "G21|lost merge response and competing parent B|C1,C6b,C8b|fake_forge|post_merge_lost_resp|no_double_merge,reconciled|tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
     "G22|retry cap across HEAD update and restart|C4,C5b|python|retry_lineage|cap_monotonic|tests/test_quint_cross_epic_replay.py::test_replay_quint_traces_match_python_invariants[0x2542]",
     "G23|new undeclared W during conflict fix|C2,C5b|python|post_fix_write|reevaluation_required|tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases",

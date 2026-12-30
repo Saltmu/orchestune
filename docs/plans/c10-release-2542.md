@@ -41,7 +41,7 @@
 | G17 | restart after validation | C1,C5a,C6b | python | `restart_restore` | compat_checked | `tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases` | PASS |
 | G18 | push and pull compete for same issue | C7 | python+barrier | `reserve_barrier` | single_winner | `tests/e2e/test_cross_epic_reservation_race.py::test_push_and_pull_race_same_issue_and_last_slot_single_winner` | PASS |
 | G19 | compete for last global worker slot | C7 | python+barrier | `reserve_barrier` | single_winner, cap_kept | `tests/e2e/test_cross_epic_integration.py::test_concurrent_reservation_barrier_allows_exactly_one_winner` | PASS |
-| G20 | GC on parent A while parent B runs | C7 | python | `gc_scan` | parent_B_preserved | `tests/test_gc_expired_remote_leases.py::test_cas_conflict_or_owner_mismatch_leaves_labels_and_comments_unchanged[owner_mismatch]` | PASS |
+| G20 | GC on parent A while parent B runs | C7 | python | `gc_scan` | parent_B_preserved | `tests/test_global_reservation_gc.py::test_gc_protects_worker_when_any_guard_blocks[parent_in_scope-False]` | `UNVERIFIED`（単体ガードのみ。2親結合GC隔離は未検証） |
 | G21 | lost merge response and competing parent B | C1,C6b,C8b | fake_forge | `post_merge_lost_resp` | no_double_merge, reconciled | `tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close` | PASS |
 | G22 | retry cap across HEAD update and restart | C4,C5b | python | `retry_lineage` | cap_monotonic | `tests/test_quint_cross_epic_replay.py::test_replay_quint_traces_match_python_invariants[0x2542]` | CI-REQUIRED（ローカル Quint 未導入） |
 | G23 | new undeclared W during conflict fix | C2,C5b | python | `post_fix_write` | reevaluation_required | `tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases` | PASS |
@@ -65,7 +65,8 @@
 - `G04` / `G05`: ファイル未修飾の同名参照から、`tests/e2e/test_cross_epic_git_orders.py` の `a_first` / `b_first` 個別 node ID へ分離。
 - `G06` / `G07` / `G27`: ファイル未修飾参照から、`tests/e2e/test_cross_epic_git_orders.py` の `writer_first` / `reader_first` 個別 node ID へ修正。
 - `G13` / `G14`: `test_e2e/test_stale_read_gate.py` のディレクトリ名 typo を `tests/e2e/test_stale_read_gate.py` へ修正し、実在 node ID を指定。
-- `G20` / `G22`: ファイル名のみの指定を実在する個別 node ID へ修正。
+- `G20`: 単一 Issue の `OWNER_MISMATCH` モック試験ではなく `parent_in_scope=False` の保護ガード試験 `tests/test_global_reservation_gc.py::test_gc_protects_worker_when_any_guard_blocks[parent_in_scope-False]` へ更新した。ただし 2 親（A の GC と B の実行中予約保持）の結合 E2E は未存在のため、過大評価を避け `UNVERIFIED` と記録する。
+- `G22`: ファイル名のみの指定を実在する個別 node ID へ修正。
 - `G38`: 旧テスト（`test_order_plan_invalidation_and_repush_reject_stale_permit`）から、実 Git で参加世代変更と Pull 予約競合を検証する `tests/e2e/test_cross_epic_reservation_race.py::test_g38_stale_pull_request_after_participation_gen_bump_is_rejected` へ更新。
 
 ---
@@ -84,7 +85,7 @@
 | 6 | C6b で外部 main 更新、PR HEAD・候補更新、証跡更新による旧許可失効が実証されている | `a93767701fadf75960c6a5778fabce55744bed1e` | `CONDITIONAL` | fake_forge/単体検証済み。選定環境での CAP-05 実証待ち（`#2709`） |
 | 7 | C6b で反映要求事前永続化、原子的条件付き反映、結果・証跡確定、未確定中の抑止、応答喪失復旧が実証されている | `a93767701fadf75960c6a5778fabce55744bed1e` | `CONDITIONAL` | 状態遷移検証済み。対象環境での実反映・復旧実証待ち |
 | 8 | C6b で旧 PR 移行・既反映検出・復旧を含む全親 close 経路が共通照合を経由する | `a93767701fadf75960c6a5778fabce55744bed1e` | PASS（ローカル E2E） | `#2677` / `#2697` 統合済み、`test_missing_or_unknown_protection_state_fails_closed` 通過 |
-| 9 | C7-M0〜M3 が成立し、Push・Pull 共通予約、共有起動履歴、所有権、GC、復旧が保証されている | `a93767701fadf75960c6a5778fabce55744bed1e` | PASS（ローカル E2E） | `tests/e2e/test_cross_epic_reservation_race.py`（G02/G18/G19/G38 通過） |
+| 9 | C7-M0〜M3 が成立し、Push・Pull 共通予約、共有起動履歴、所有権、GC、復旧が保証されている | `a93767701fadf75960c6a5778fabce55744bed1e` | `CONDITIONAL`（G20 2親結合未検証） | `tests/e2e/test_cross_epic_reservation_race.py`（G02/G18/G19/G38 通過）。G20 は単体ガードのみ通過し、親 A GC 中の親 B 保持 2 親 E2E は未検証 |
 | 10 | 複数 EPIC 稼働中の別端末（未指定・`1`・旧プロトコル）による迂回を防止できる | `a93767701fadf75960c6a5778fabce55744bed1e` | `CONDITIONAL` | ローカル検証通過。対象環境の CAP-05 連動必須チェック導入前（`#2709`） |
 | 11 | 複数 EPIC から直列へ戻す際、未確定予約・反映待ち・未解消競合を失わない | `a93767701fadf75960c6a5778fabce55744bed1e` | PASS（ローカル E2E） | `test_g38_confirmed_pull_reservation_preserved_across_gen_bump_restart_and_gc` 通過 |
 | 12 | C8a で設定契約と既存直列互換性が保証されている | `a93767701fadf75960c6a5778fabce55744bed1e` | PASS（ローカル回帰） | `test_epic_queue.py` / `test_epic_queue_discovery.py` / `test_epic_queue_lock_mode.py` / `test_fake_forge_dispatch_cycle.py`（69 passed） |
