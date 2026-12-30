@@ -37,6 +37,9 @@ from orchestune.integrator.final_pr_notices import (
     NOTICE_KIND_FINAL_PR_BASE_CONFLICT as NOTICE_KIND_FINAL_PR_BASE_CONFLICT,
 )
 from orchestune.integrator.final_pr_notices import (
+    _hold_payload as _hold_payload,
+)
+from orchestune.integrator.final_pr_notices import (
     _unsafe_parent_final_pr_result as _unsafe_parent_final_pr_result,
 )
 from orchestune.integrator.final_pr_notices import (
@@ -189,7 +192,7 @@ def _process_parent_completion(
         open_prs=open_prs,
         expected_generation=expected_generation,
         verified_merge=verified_merge,
-        require_verified_merge=merge_record_path is not None,
+        require_verified_merge=require_verified_merge,
     )
 
 
@@ -1035,28 +1038,6 @@ def _merge_state_result(
             None,
         )
     return None, expected_generation, None
-
-
-def _hold_payload(
-    parent: int,
-    reason: str,
-    *,
-    pr_number: int | None = None,
-    merge_state: str | None = None,
-    error: str | None = None,
-) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "status": "merge_held",
-        "parent_issue_number": parent,
-        "hold_reason": reason,
-    }
-    if pr_number is not None:
-        payload["pr_number"] = pr_number
-    if merge_state is not None:
-        payload["merge_state"] = merge_state
-    if error is not None:
-        payload["error"] = error
-    return payload
 
 
 def _held_record_result(
