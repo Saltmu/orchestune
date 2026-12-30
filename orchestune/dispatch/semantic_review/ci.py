@@ -6,6 +6,7 @@ that runner within the file-size limit; it re-exports both names.
 
 from __future__ import annotations
 
+import re
 import tempfile
 from collections.abc import Callable
 from dataclasses import replace
@@ -118,6 +119,27 @@ def verify_remote_semantic_ci(
     evaluation = evaluate_required_checks(required, checks)
     if remote(temp_branch) != expected_head_sha:
         return None
+    # Only Layer-2 fix verification on this parent's temporary attempt.
+    # Remain blocked under the normal CI deadline; never certify an interruption.
+    if evaluation.status is CheckStatus.FAILED and re.fullmatch(
+        rf"integration/temp-parent-issue-{config.parent_issue_number}-[0-9a-f]{{12}}",
+        temp_branch,
+    ):
+        failures = [
+            check
+            for check in checks
+            if check.name in required
+            and check.completed
+            and check.conclusion != "success"
+        ]
+        if failures and all(
+            check.kind == "check_run"
+            and check.conclusion in {"cancelled", "timed_out", "stale"}
+            for check in failures
+        ):
+            return SemanticCiObservation(
+                expected_head_sha, SemanticCiConclusion.PENDING
+            )
     return SemanticCiObservation(
         expected_head_sha, _REMOTE_STATUS_MAP[evaluation.status]
     )

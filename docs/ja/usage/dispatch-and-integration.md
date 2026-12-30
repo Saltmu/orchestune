@@ -246,6 +246,10 @@ dry-run dispatchを使って各ターゲットの解決結果を確認します�
 | `integration-timeout-backoff-seconds` | `60` | 1回目の再試行までの待ち（秒）。2回目はその2倍（既定で60秒、次に120秒）。 |
 | `default_execution_profile` | `"balanced"` | タスクでプロファイルが指定されていない場合に使用するデフォルトプロファイル名。 |
 
+**統合PRの修正後にリモートCIが中断した場合**　対象の親に属する `integration/temp-parent-issue-<親番号>-<12桁のID>` で、失敗した必須チェックがすべて `cancelled`、`timed_out`、`stale` のチェックランなら、コード修正を依頼せず既存の期限内で再実行結果を待ちます。自動で再実行はしません。GitHub Actions で該当ジョブを再実行してください。同じ HEAD の必須チェックが成功するまで統合は進みません。通常の `failure` が混在する場合、親の最終PR、子PRの判定は従来どおりです。
+
+`review retry` と `review override` は、PR の HEAD と保存済みの記録が一致しないときに一度だけ再取得します。同じ HEAD に対応する信頼済みの記録がない場合や、投稿前に対象が変わった場合は停止します。`orchestune review status --pr <番号>` で確認してください。
+
 default self-healing allowlistは`consistency-repair-code`から意図的に分離されています。内容は`status.blocked-with-resolved-dependencies`、`status.primary-status-conflict`、`execution.requeue`、`execution.update-bookkeeping`、`execution.reclaim`であり、追加loopより前から存在するstatus promotion／reconciliation、state recovery、GCの動作を維持します。組み込みrepair passへ到達したcodeを後段のrepository-wide repair loopが再試行することはなく、Planner候補に現れただけのcommandはuser allowlistの対象に残ります。opt-inしたexecution commandは、組み込み境界と同じguard付きGC／recovery handlerを使用します。
 
 既存動作を保つ場合は`off`、開始／終了findingを追加確認する場合は`shadow`、新規policyを有効にせず最終dispositionを確認する場合はrepair codeなしの`repair`、有効化する場合は限定した`consistency-repair-code`を使用します。`--apply`は既存修復とopt-in policyの変更を許可し、プレビューは外部への修復や永続的な書き込みを行いません（GC出力はpreviewとなり、recoveryは一時的なmemory上のpreview bookkeepingだけを更新する場合があります）。

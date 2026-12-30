@@ -175,3 +175,50 @@ def test_semantic_ci_verifier_dispatches_by_ci_evidence_source(
         HEAD, SemanticCiConclusion.SUCCESS
     )
     assert local_called == [(TEMP_BRANCH, HEAD)]
+
+
+@pytest.mark.parametrize("conclusion", ["cancelled", "timed_out", "stale"])
+@pytest.mark.parametrize(
+    ("branch", "expected"),
+    [
+        (
+            "integration/temp-parent-issue-2088-012345abcdef",
+            SemanticCiConclusion.PENDING,
+        ),
+        (
+            "integration/temp-parent-issue-2542-012345abcdef",
+            SemanticCiConclusion.FAILURE,
+        ),
+        ("parent/issue-2088", SemanticCiConclusion.FAILURE),
+        ("main", SemanticCiConclusion.FAILURE),
+        ("integration/temp-parent-issue-2088-invalid", SemanticCiConclusion.FAILURE),
+    ],
+)
+def test_interrupted_jobs_only_wait_on_intermediate_attempts(
+    tmp_path: Path, conclusion: str, branch: str, expected: SemanticCiConclusion
+) -> None:
+    forge = MagicMock()
+    cfg = _config(tmp_path, forge=forge)
+    checks = [
+        _check("ci (ubuntu-latest)", conclusion=conclusion),
+        _check("ci (windows-latest)"),
+    ]
+    forge.list_commit_checks.return_value = checks
+
+    def verify() -> SemanticCiObservation | None:
+        return verify_remote_semantic_ci(
+            branch,
+            HEAD,
+            config=cfg,
+            repository_root=tmp_path,
+            remote_head_fn=lambda _branch: HEAD,
+        )
+
+    assert verify() == SemanticCiObservation(HEAD, expected)
+    checks.append(_check("ci (ubuntu-latest)", conclusion="failure"))
+    assert verify() == SemanticCiObservation(HEAD, SemanticCiConclusion.FAILURE)
+    forge.list_commit_checks.return_value = [
+        _check("ci (ubuntu-latest)"),
+        _check("ci (windows-latest)"),
+    ]
+    assert verify() == SemanticCiObservation(HEAD, SemanticCiConclusion.SUCCESS)
