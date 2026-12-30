@@ -53,8 +53,8 @@
 | G29 | evidence generation changes while queued | C6a,C6b | fake_forge | `queued_gen_bump` | permit_invalidated | `tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close` | PASS |
 | G30 | unset vs explicit `max_active_epics=1` | C8a | python | `config_compare` | same_selection_order | `tests/e2e/test_cross_epic_reservation_race.py::test_serial_compatibility_unset_vs_explicit_one` | PASS |
 | G31 | caps=2 A/B safely paused then C added | C7,C8b | python | `post_pause` | C_allocated | `tests/e2e/test_cross_epic_integration.py::test_serial_compatibility_and_stale_participation_rejected` | PASS |
-| G32 | queue lock loss vs merge request order | C6b,C7,C8b | python | `lock_lost` | post_loss_rejected | `tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close` | PASS |
-| G33 | repeated external main updates hit budget | C4,C6b,C9 | fake_forge | `invalidation_budget` | hold_at_cap | `tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close` | PASS |
+| G32 | queue lock loss vs merge request order | C6b,C7,C8b | python | `lock_lost` | post_loss_rejected | `tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close` | `UNVERIFIED`（`queue_lock_held=False`・両順序同期点が未検証） |
+| G33 | repeated external main updates hit budget | C4,C6b,C9 | fake_forge | `invalidation_budget` | hold_at_cap | `tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close` | `UNVERIFIED`（連続失効上限到達・再起動後予算維持が未検証） |
 | G34 | cross-EPIC index drops merged reader | C1,C3,C5a | python | `completeness` | evidence_incomplete | `tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases` | PASS |
 | G35 | legacy or serial client joins | C6a,C6b,C7,C8a | python | `admission_guard` | no_bypass | `tests/e2e/test_cross_epic_integration.py::test_serial_compatibility_and_stale_participation_rejected` | PASS |
 | G36 | stop after main merge before evidence confirmed | C1,C6b,C8b | fake_forge | `post_merge_unverified` | parent_not_closed | `tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close` | PASS |
@@ -83,7 +83,7 @@
 | 4 | C6a で対象環境の CAP-01〜CAP-12 がすべて成立し、採用方式が `SUPPORTED` | `a93767701fadf75960c6a5778fabce55744bed1e` | **`NO-GO`（`CONDITIONAL`）** | `docs/plans/c6a-merge-queue-feasibility-2620.md` が `CONDITIONAL`、CAP-05（`#2709`）未実証 |
 | 5 | C6a の操作・状態遷移対応表に従い、候補生成要求と最終反映許可を分離できている | `a93767701fadf75960c6a5778fabce55744bed1e` | `CONDITIONAL` | 設計・基盤あり。対象環境での ruleset + CAP-05 ゲート実証待ち |
 | 6 | C6b で外部 main 更新、PR HEAD・候補更新、証跡更新による旧許可失効が実証されている | `a93767701fadf75960c6a5778fabce55744bed1e` | `CONDITIONAL` | fake_forge/単体検証済み。選定環境での CAP-05 実証待ち（`#2709`） |
-| 7 | C6b で反映要求事前永続化、原子的条件付き反映、結果・証跡確定、未確定中の抑止、応答喪失復旧が実証されている | `a93767701fadf75960c6a5778fabce55744bed1e` | `CONDITIONAL` | 状態遷移検証済み。対象環境での実反映・復旧実証待ち |
+| 7 | C6b で反映要求事前永続化、原子的条件付き反映、結果・証跡確定、未確定中の抑止、応答喪失復旧が実証されている | `a93767701fadf75960c6a5778fabce55744bed1e` | `CONDITIONAL` | 状態遷移検証済み。対象環境での実反映・復旧実証待ち（`#2709`）、および G32/G33 の両順序・上限到達試験が未検証 |
 | 8 | C6b で旧 PR 移行・既反映検出・復旧を含む全親 close 経路が共通照合を経由する | `a93767701fadf75960c6a5778fabce55744bed1e` | PASS（ローカル E2E） | `#2677` / `#2697` 統合済み、`test_missing_or_unknown_protection_state_fails_closed` 通過 |
 | 9 | C7-M0〜M3 が成立し、Push・Pull 共通予約、共有起動履歴、所有権、GC、復旧が保証されている | `a93767701fadf75960c6a5778fabce55744bed1e` | `CONDITIONAL`（G20 2親結合未検証） | `tests/e2e/test_cross_epic_reservation_race.py`（G02/G18/G19/G38 通過）。G20 は単体ガードのみ通過し、親 A GC 中の親 B 保持 2 親 E2E は未検証 |
 | 10 | 複数 EPIC 稼働中の別端末（未指定・`1`・旧プロトコル）による迂回を防止できる | `a93767701fadf75960c6a5778fabce55744bed1e` | `CONDITIONAL` | ローカル検証通過。対象環境の CAP-05 連動必須チェック導入前（`#2709`） |
