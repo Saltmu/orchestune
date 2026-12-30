@@ -180,6 +180,7 @@ class TestC6bGuardedFinalPrMerge:
             "required_checks_passed": True,
             "queue_lock_held": True,
             "record_store": _noop_store,
+            "evidence_generation_binding": "commit_bound",
         }
         ctx_kwargs.update(override)
         ctx = parent_completion.GuardedMergeContext(**ctx_kwargs)
@@ -218,6 +219,7 @@ class TestC6bGuardedFinalPrMerge:
             required_checks_passed=True,
             queue_lock_held=True,
             record_store=_noop_store,
+            evidence_generation_binding="commit_bound",
         )
 
         updated = parent_completion.advance_final_pr_merge_state(
@@ -248,6 +250,7 @@ class TestC6bGuardedFinalPrMerge:
             required_checks_passed=True,
             queue_lock_held=True,
             record_store=_noop_store,
+            evidence_generation_binding="commit_bound",
         )
 
         updated = parent_completion.advance_final_pr_merge_state(
@@ -278,6 +281,7 @@ class TestC6bGuardedFinalPrMerge:
             required_checks_passed=True,
             queue_lock_held=True,
             record_store=_store,
+            evidence_generation_binding="commit_bound",
         )
 
         updated = parent_completion.advance_final_pr_merge_state(
@@ -319,6 +323,7 @@ class TestC6bGuardedFinalPrMerge:
             required_checks_passed=True,
             queue_lock_held=True,
             record_store=_noop_store,
+            evidence_generation_binding="commit_bound",
         )
 
         updated = parent_completion.advance_final_pr_merge_state(
@@ -590,6 +595,7 @@ class TestC6bEntrypointWiringAndPersistence:
             capabilities_ok=True,
             required_checks_passed=True,
             queue_lock_held=True,
+            evidence_generation_binding="commit_bound",
         )
 
         res = process_parent_completion(
@@ -710,6 +716,7 @@ class TestC6bEntrypointWiringAndPersistence:
             capabilities_ok=True,
             required_checks_passed=True,
             queue_lock_held=True,
+            evidence_generation_binding="commit_bound",
         )
 
         first = process_parent_completion(
@@ -1059,6 +1066,7 @@ class TestC6bEntrypointWiringAndPersistence:
             capabilities_ok=True,
             required_checks_passed=True,
             queue_lock_held=True,
+            evidence_generation_binding="commit_bound",
         )
 
         res = process_parent_completion(

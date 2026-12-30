@@ -526,10 +526,10 @@ def _cap05_supported_forge():
 
 @pytest.mark.parametrize(
     "binding_mode",
-    ["pre_send_reread_only", "unbound", "unknown_mode"],
+    [None, "pre_send_reread_only", "unbound", "unknown_mode"],
 )
 def test_cap05_non_commit_bound_evidence_holds_without_merge(
-    tmp_path: Path, binding_mode: str
+    tmp_path: Path, binding_mode: str | None
 ) -> None:
     import orchestune.integrator.parent_completion as pc
 

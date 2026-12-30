@@ -445,6 +445,7 @@ def test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close() 
         queue_lock_held=True,
         max_invalidations=2,
         record_store=store,
+        evidence_generation_binding="commit_bound",
     )
     after_main = advance_final_pr_merge_state(rec, stale_main_ctx, forge)
     assert after_main.state is FinalPrMergeState.INVALIDATED
@@ -462,6 +463,7 @@ def test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close() 
         queue_lock_held=True,
         max_invalidations=2,
         record_store=store,
+        evidence_generation_binding="commit_bound",
     )
     after_ev = advance_final_pr_merge_state(rec, stale_ev_ctx, forge)
     assert after_ev.state is FinalPrMergeState.INVALIDATED
@@ -478,6 +480,7 @@ def test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close() 
         queue_lock_held=True,
         max_invalidations=2,
         record_store=store,
+        evidence_generation_binding="commit_bound",
     )
     pending = advance_final_pr_merge_state(rec, matching_ctx, forge)
     assert pending.state in {

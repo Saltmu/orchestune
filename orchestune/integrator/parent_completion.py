@@ -534,7 +534,7 @@ def _check_merge_prerequisites(
         (context.target_supported, "target_environment_not_supported"),
         (context.capabilities_ok, "merge_capabilities_unavailable"),
         (
-            context.evidence_generation_binding in {None, "commit_bound"},
+            context.evidence_generation_binding == "commit_bound",
             "evidence_generation_not_commit_bound",
         ),
         (context.queue_lock_held, "queue_lock_lost"),
