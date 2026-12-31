@@ -289,39 +289,9 @@ def _format_status_initializations(cycle_report: CycleReport) -> list[str]:
     return lines
 
 
-def _format_cycle_report_summary(cycle_report: CycleReport) -> list[str]:
-    lines = ["### 🚀 新規起動タスク"]
-    if not cycle_report.selected:
-        lines.append("今回新たに起動されたタスクはありません。\n")
-    else:
-        has_profiles = any(
-            t.issue_number in cycle_report.execution_selections or t.execution_profile
-            for t in cycle_report.selected
-        )
-        if has_profiles or cycle_report.execution_selections:
-            lines.append(
-                "| サブタスクID | Issue番号 | 優先度 | プロファイル | モデル |"
-            )
-            lines.append("| --- | --- | --- | --- | --- |")
-            for task in cycle_report.selected:
-                sel = cycle_report.execution_selections.get(task.issue_number)
-                prof = sel.profile if sel else (task.execution_profile or "-")
-                mdl = sel.model if (sel and sel.model) else "-"
-                lines.append(
-                    f"| `{task.subtask_id}` | #{task.issue_number} | {task.priority} | `{prof}` | `{mdl}` |"
-                )
-        else:
-            lines.append("| サブタスクID | Issue番号 | 優先度 |")
-            lines.append("| --- | --- | --- |")
-            for task in cycle_report.selected:
-                lines.append(
-                    f"| `{task.subtask_id}` | #{task.issue_number} | {task.priority} |"
-                )
-        lines.append("")
-
-    lines.extend(_format_lock_changes(cycle_report))
-    lines.extend(_format_status_initializations(cycle_report))
+def _format_reconciliation_and_explanations(cycle_report: CycleReport) -> list[str]:
     explanations, reconciliation = build_cycle_explanations(cycle_report)
+    lines: list[str] = []
     if reconciliation.degraded:
         lines.append(
             f"⚠️ **完全性チェック finding ({len(reconciliation.findings)}件)**: "
@@ -364,6 +334,42 @@ def _format_cycle_report_summary(cycle_report: CycleReport) -> list[str]:
     if raw_ref is not None:
         lines.append(render_raw_output_ref_line(raw_ref))
         lines.append("")
+    return lines
+
+
+def _format_cycle_report_summary(cycle_report: CycleReport) -> list[str]:
+    lines = ["### 🚀 新規起動タスク"]
+    if not cycle_report.selected:
+        lines.append("今回新たに起動されたタスクはありません。\n")
+    else:
+        has_profiles = any(
+            t.issue_number in cycle_report.execution_selections or t.execution_profile
+            for t in cycle_report.selected
+        )
+        if has_profiles or cycle_report.execution_selections:
+            lines.append(
+                "| サブタスクID | Issue番号 | 優先度 | プロファイル | モデル |"
+            )
+            lines.append("| --- | --- | --- | --- | --- |")
+            for task in cycle_report.selected:
+                sel = cycle_report.execution_selections.get(task.issue_number)
+                prof = sel.profile if sel else (task.execution_profile or "-")
+                mdl = sel.model if (sel and sel.model) else "-"
+                lines.append(
+                    f"| `{task.subtask_id}` | #{task.issue_number} | {task.priority} | `{prof}` | `{mdl}` |"
+                )
+        else:
+            lines.append("| サブタスクID | Issue番号 | 優先度 |")
+            lines.append("| --- | --- | --- |")
+            for task in cycle_report.selected:
+                lines.append(
+                    f"| `{task.subtask_id}` | #{task.issue_number} | {task.priority} |"
+                )
+        lines.append("")
+
+    lines.extend(_format_lock_changes(cycle_report))
+    lines.extend(_format_status_initializations(cycle_report))
+    lines.extend(_format_reconciliation_and_explanations(cycle_report))
     if cycle_report.local_cli_preview is not None:
         lines.extend(render_local_cli_preview_lines(cycle_report.local_cli_preview))
     return (

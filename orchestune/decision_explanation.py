@@ -246,46 +246,37 @@ class ReconciliationResult:
         }
 
 
-def reconcile_explanations(
-    input_subjects: Sequence[str],
-    explanations: Sequence[DecisionExplanation],
-    *,
-    known_reason_codes: frozenset[str] = KNOWN_REASON_CODES,
-) -> ReconciliationResult:
-    """Validate reason codes and 1:1 accounting between input and output subjects."""
+def _validate_reason_code(
+    exp: DecisionExplanation,
+    known_reason_codes: frozenset[str],
+) -> CompletenessFinding | None:
+    if not exp.reason_code or not exp.reason_code.strip():
+        return CompletenessFinding(
+            code="reason_code_empty",
+            subject=exp.subject,
+            message="decision explanation has empty reason_code",
+        )
+    if exp.reason_code not in known_reason_codes:
+        return CompletenessFinding(
+            code="reason_code_unknown",
+            subject=exp.subject,
+            message=f"unknown reason_code: {exp.reason_code}",
+        )
+    if exp.reason_code == "unknown" and not exp.detail.strip():
+        return CompletenessFinding(
+            code="unknown_reason_missing_detail",
+            subject=exp.subject,
+            message="reason_code='unknown' requires non-empty detail",
+        )
+    return None
+
+
+def _reconcile_subject_accounting(
+    input_set: set[str],
+    seen: Counter[str],
+    output_count: int,
+) -> list[CompletenessFinding]:
     findings: list[CompletenessFinding] = []
-    seen: Counter[str] = Counter()
-    outcome_counts: Counter[str] = Counter()
-
-    for exp in explanations:
-        seen[exp.subject] += 1
-        outcome_counts[exp.outcome.value] += 1
-        if not exp.reason_code or not exp.reason_code.strip():
-            findings.append(
-                CompletenessFinding(
-                    code="reason_code_empty",
-                    subject=exp.subject,
-                    message="decision explanation has empty reason_code",
-                )
-            )
-        elif exp.reason_code not in known_reason_codes:
-            findings.append(
-                CompletenessFinding(
-                    code="reason_code_unknown",
-                    subject=exp.subject,
-                    message=f"unknown reason_code: {exp.reason_code}",
-                )
-            )
-        elif exp.reason_code == "unknown" and not exp.detail.strip():
-            findings.append(
-                CompletenessFinding(
-                    code="unknown_reason_missing_detail",
-                    subject=exp.subject,
-                    message="reason_code='unknown' requires non-empty detail",
-                )
-            )
-
-    input_set = set(input_subjects)
     for subject in sorted(input_set):
         if seen[subject] == 0:
             findings.append(
@@ -304,21 +295,40 @@ def reconcile_explanations(
                     message=f"subject {subject} appears {count} times",
                 )
             )
-
-    input_count = len(input_set)
-    output_count = len(explanations)
-    if input_count != output_count:
+    if len(input_set) != output_count:
         findings.append(
             CompletenessFinding(
                 code="reconciliation_count_mismatch",
                 subject="*",
-                message=f"input_count={input_count} != output_count={output_count}",
+                message=f"input_count={len(input_set)} != output_count={output_count}",
             )
         )
+    return findings
 
+
+def reconcile_explanations(
+    input_subjects: Sequence[str],
+    explanations: Sequence[DecisionExplanation],
+    *,
+    known_reason_codes: frozenset[str] = KNOWN_REASON_CODES,
+) -> ReconciliationResult:
+    """Validate reason codes and 1:1 accounting between input and output subjects."""
+    findings: list[CompletenessFinding] = []
+    seen: Counter[str] = Counter()
+    outcome_counts: Counter[str] = Counter()
+
+    for exp in explanations:
+        seen[exp.subject] += 1
+        outcome_counts[exp.outcome.value] += 1
+        finding = _validate_reason_code(exp, known_reason_codes)
+        if finding is not None:
+            findings.append(finding)
+
+    input_set = set(input_subjects)
+    findings.extend(_reconcile_subject_accounting(input_set, seen, len(explanations)))
     return ReconciliationResult(
-        input_count=input_count,
-        output_count=output_count,
+        input_count=len(input_set),
+        output_count=len(explanations),
         outcome_counts=dict(sorted(outcome_counts.items())),
         findings=tuple(findings),
     )

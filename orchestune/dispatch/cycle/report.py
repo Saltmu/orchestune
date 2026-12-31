@@ -239,428 +239,404 @@ def _waiting_on_for_reason(reason_code: str) -> WaitingOn:
     return WaitingOn.ENGINE
 
 
+@dataclass(frozen=True, slots=True)
+class _ExpCtx:
+    ts: str
+    applied: bool
+    raw_output_ref: RawOutputRef | None
+
+    def make(
+        self,
+        issue_number: int,
+        outcome: DecisionOutcome,
+        reason_code: str,
+        **kwargs: object,
+    ) -> DecisionExplanation:
+        return DecisionExplanation(
+            subject=f"issue:{issue_number}",
+            outcome=outcome,
+            reason_code=reason_code,
+            observed_at=self.ts,
+            raw_output_ref=self.raw_output_ref,
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+
+def _explain_terminal_completion(
+    issue_number: int, action_str: str, ctx: _ExpCtx
+) -> DecisionExplanation:
+    ip, done = StatusLabel.IN_PROGRESS, StatusLabel.DONE
+    if action_str == "already_merged":
+        if not ctx.applied:
+            return ctx.make(
+                issue_number,
+                DecisionOutcome.UNCHANGED,
+                "already_merged",
+                from_state=ip,
+                to_state=ip,
+                waiting_on=WaitingOn.USER,
+                detail="preview already_merged completion only (applied=false)",
+                next_action="re-run with --apply to record already_merged completion",
+            )
+        return ctx.make(
+            issue_number,
+            DecisionOutcome.TRANSITIONED,
+            "already_merged",
+            from_state=ip,
+            to_state=done,
+            detail="already merged completion detected",
+            next_action="none",
+        )
+    if not ctx.applied:
+        return ctx.make(
+            issue_number,
+            DecisionOutcome.UNCHANGED,
+            "completed_preview",
+            from_state=ip,
+            to_state=ip,
+            waiting_on=WaitingOn.USER,
+            detail="preview completion only (applied=false) action=completed",
+            next_action="re-run with --apply to finalize completion",
+        )
+    return ctx.make(
+        issue_number,
+        DecisionOutcome.TRANSITIONED,
+        "completed",
+        from_state=ip,
+        to_state=done,
+        detail=f"completion observed action={action_str}",
+        next_action="await integration",
+    )
+
+
+def _explain_requeue_completion(
+    issue_number: int, action_str: str, ctx: _ExpCtx
+) -> DecisionExplanation:
+    ip = StatusLabel.IN_PROGRESS
+    if not ctx.applied:
+        return ctx.make(
+            issue_number,
+            DecisionOutcome.UNCHANGED,
+            "completion_requeued_preview",
+            from_state=ip,
+            to_state=ip,
+            waiting_on=WaitingOn.USER,
+            detail=f"preview requeue only (applied=false) action={action_str}",
+            next_action="re-run with --apply to requeue task",
+        )
+    return ctx.make(
+        issue_number,
+        DecisionOutcome.TRANSITIONED,
+        "completion_requeued",
+        from_state=ip,
+        to_state=StatusLabel.QUEUED,
+        waiting_on=WaitingOn.ENGINE,
+        detail=f"task requeued action={action_str}",
+        next_action="will re-evaluate automatically on next cycle",
+    )
+
+
+def _explain_held_or_recorded(
+    issue_number: int, act: str, ctx: _ExpCtx
+) -> DecisionExplanation:
+    ip = StatusLabel.IN_PROGRESS
+    if any(tok in act for tok in ("held", "hold", "excluded", "inspection")):
+        insp = "inspection" in act
+        return ctx.make(
+            issue_number,
+            DecisionOutcome.WAITING,
+            "completion_held",
+            from_state=ip,
+            to_state=ip,
+            detail=f"completion held action={act}",
+            waiting_on=WaitingOn.USER if insp else WaitingOn.ENGINE,
+            next_action="inspect claim/execution state"
+            if insp
+            else "await resolution or retry on next cycle",
+        )
+    return ctx.make(
+        issue_number,
+        DecisionOutcome.UNCHANGED,
+        "completion_recorded",
+        detail=f"non-terminal completion event action={act}",
+        next_action="none",
+    )
+
+
 def _explain_completion_event(
-    event: CompletionEvent,
-    *,
-    ts: str,
-    applied: bool,
-    raw_output_ref: RawOutputRef | None,
+    event: CompletionEvent, ctx: _ExpCtx
 ) -> DecisionExplanation | None:
     issue_number = getattr(event, "issue_number", None)
     if not isinstance(issue_number, int) or isinstance(issue_number, bool):
         return None
     action = getattr(event, "action", None)
-    action_str = action if isinstance(action, str) and action else "completed"
+    act = action if isinstance(action, str) and action else "completed"
+    ip = StatusLabel.IN_PROGRESS
     if isinstance(event, ForgeFailureCompletion | WorktreeCompletionHold):
-        return DecisionExplanation(
-            subject=f"issue:{issue_number}",
-            outcome=DecisionOutcome.DEGRADED,
-            reason_code="forge_failure_hold",
-            from_state=StatusLabel.IN_PROGRESS,
-            to_state=StatusLabel.IN_PROGRESS,
-            detail=f"completion hold: {getattr(event, 'error', None) or action_str}",
+        err = getattr(event, "error", None) or act
+        return ctx.make(
+            issue_number,
+            DecisionOutcome.DEGRADED,
+            "forge_failure_hold",
+            from_state=ip,
+            to_state=ip,
+            detail=f"completion hold: {err}",
             waiting_on=WaitingOn.ENGINE,
             next_action="will retry automatically on next cycle",
-            observed_at=ts,
-            raw_output_ref=raw_output_ref,
         )
     if (
         isinstance(event, DirtyWorktreeEscalatedCompletion)
-        or action_str in _BLOCKED_ESCALATION_REASON_CODES
+        or act in _BLOCKED_ESCALATION_REASON_CODES
     ):
-        return DecisionExplanation(
-            subject=f"issue:{issue_number}",
-            outcome=DecisionOutcome.FAILED,
-            reason_code="completion_escalated",
-            from_state=StatusLabel.IN_PROGRESS,
+        return ctx.make(
+            issue_number,
+            DecisionOutcome.FAILED,
+            "completion_escalated",
+            from_state=ip,
             to_state=StatusLabel.BLOCKED,
-            detail=f"completion escalated action={action_str}",
+            detail=f"completion escalated action={act}",
             waiting_on=WaitingOn.USER,
             next_action="inspect completion escalation diagnostics",
-            observed_at=ts,
-            raw_output_ref=raw_output_ref,
         )
-    if action_str == "already_merged":
-        if not applied:
-            return DecisionExplanation(
-                subject=f"issue:{issue_number}",
-                outcome=DecisionOutcome.UNCHANGED,
-                reason_code="already_merged",
-                from_state=StatusLabel.IN_PROGRESS,
-                to_state=StatusLabel.IN_PROGRESS,
-                detail="preview already_merged completion only (applied=false)",
-                waiting_on=WaitingOn.USER,
-                next_action="re-run with --apply to record already_merged completion",
-                observed_at=ts,
-                raw_output_ref=raw_output_ref,
-            )
-        return DecisionExplanation(
-            subject=f"issue:{issue_number}",
-            outcome=DecisionOutcome.TRANSITIONED,
-            reason_code="already_merged",
-            from_state=StatusLabel.IN_PROGRESS,
-            to_state=StatusLabel.DONE,
-            detail="already merged completion detected",
-            waiting_on=WaitingOn.NONE,
-            next_action="none",
-            observed_at=ts,
-            raw_output_ref=raw_output_ref,
-        )
-    if action_str == "completed":
-        if not applied:
-            return DecisionExplanation(
-                subject=f"issue:{issue_number}",
-                outcome=DecisionOutcome.UNCHANGED,
-                reason_code="completed_preview",
-                from_state=StatusLabel.IN_PROGRESS,
-                to_state=StatusLabel.IN_PROGRESS,
-                detail="preview completion only (applied=false) action=completed",
-                waiting_on=WaitingOn.USER,
-                next_action="re-run with --apply to finalize completion",
-                observed_at=ts,
-                raw_output_ref=raw_output_ref,
-            )
-        return DecisionExplanation(
-            subject=f"issue:{issue_number}",
-            outcome=DecisionOutcome.TRANSITIONED,
-            reason_code="completed",
-            from_state=StatusLabel.IN_PROGRESS,
-            to_state=StatusLabel.DONE,
-            detail=f"completion observed action={action_str}",
-            waiting_on=WaitingOn.NONE,
-            next_action="await integration",
-            observed_at=ts,
-            raw_output_ref=raw_output_ref,
-        )
+    if act in {"already_merged", "completed"}:
+        return _explain_terminal_completion(issue_number, act, ctx)
     if (
         isinstance(
             event, EarlyDeathRequeuedCompletion | ReviewTimeoutRequeuedCompletion
         )
-        or "requeued" in action_str
+        or "requeued" in act
     ):
-        if not applied:
-            return DecisionExplanation(
-                subject=f"issue:{issue_number}",
-                outcome=DecisionOutcome.UNCHANGED,
-                reason_code="completion_requeued_preview",
-                from_state=StatusLabel.IN_PROGRESS,
-                to_state=StatusLabel.IN_PROGRESS,
-                detail=f"preview requeue only (applied=false) action={action_str}",
-                waiting_on=WaitingOn.USER,
-                next_action="re-run with --apply to requeue task",
-                observed_at=ts,
-                raw_output_ref=raw_output_ref,
-            )
-        return DecisionExplanation(
-            subject=f"issue:{issue_number}",
-            outcome=DecisionOutcome.TRANSITIONED,
-            reason_code="completion_requeued",
-            from_state=StatusLabel.IN_PROGRESS,
-            to_state=StatusLabel.QUEUED,
-            detail=f"task requeued action={action_str}",
-            waiting_on=WaitingOn.ENGINE,
-            next_action="will re-evaluate automatically on next cycle",
-            observed_at=ts,
-            raw_output_ref=raw_output_ref,
-        )
-    if any(token in action_str for token in ("held", "hold", "excluded", "inspection")):
-        return DecisionExplanation(
-            subject=f"issue:{issue_number}",
-            outcome=DecisionOutcome.WAITING,
-            reason_code="completion_held",
-            from_state=StatusLabel.IN_PROGRESS,
-            to_state=StatusLabel.IN_PROGRESS,
-            detail=f"completion held action={action_str}",
-            waiting_on=(
-                WaitingOn.USER if "inspection" in action_str else WaitingOn.ENGINE
-            ),
-            next_action=(
-                "inspect claim/execution state"
-                if "inspection" in action_str
-                else "await resolution or retry on next cycle"
-            ),
-            observed_at=ts,
-            raw_output_ref=raw_output_ref,
-        )
-    return DecisionExplanation(
-        subject=f"issue:{issue_number}",
-        outcome=DecisionOutcome.UNCHANGED,
-        reason_code="completion_recorded",
-        detail=f"non-terminal completion event action={action_str}",
-        waiting_on=WaitingOn.NONE,
-        next_action="none",
-        observed_at=ts,
-        raw_output_ref=raw_output_ref,
-    )
+        return _explain_requeue_completion(issue_number, act, ctx)
+    return _explain_held_or_recorded(issue_number, act, ctx)
 
 
-def _explain_status_init(
+def _status_init_spec(
     init_event: StatusInitializationEvent,
-    *,
-    ts: str,
-    raw_output_ref: RawOutputRef | None,
-) -> DecisionExplanation:
-    if init_event.result == "applied":
-        outcome, reason_code, waiting_on = (
+) -> tuple[DecisionOutcome, str, WaitingOn, str, str]:
+    res, reason = init_event.result, init_event.reason
+    if res == "applied":
+        return (
             DecisionOutcome.TRANSITIONED,
             "status_initialized",
             WaitingOn.ENGINE,
+            reason,
+            "re-evaluate on next cycle",
         )
-        detail = init_event.reason
-        next_action = "re-evaluate on next cycle"
-    elif init_event.result == "failed":
-        outcome, reason_code, waiting_on = (
+    if res == "failed":
+        return (
             DecisionOutcome.FAILED,
             "status_initialization_failed",
             WaitingOn.USER,
+            reason,
+            "inspect status repair diagnostics",
         )
-        detail = init_event.reason
-        next_action = "inspect status repair diagnostics"
-    elif init_event.result == "planned":
-        outcome, reason_code, waiting_on = (
-            DecisionOutcome.EXCLUDED,
-            PRIMARY_STATUS_MISSING,
-            WaitingOn.USER,
-        )
-        target_note = (
+    if res == "planned":
+        note = (
             f"planned label: {init_event.target_label}"
             if init_event.target_label
             else "missing primary status label"
         )
-        detail = f"missing primary status label ({target_note}); {init_event.reason}"
-        next_action = "run dispatch with --apply or assign primary status label"
-    else:
-        outcome, reason_code, waiting_on = (
+        return (
             DecisionOutcome.EXCLUDED,
             PRIMARY_STATUS_MISSING,
             WaitingOn.USER,
+            f"missing primary status label ({note}); {reason}",
+            "run dispatch with --apply or assign primary status label",
         )
-        detail = f"missing primary status label ({init_event.reason})"
-        next_action = "resolve initialization guard or assign primary status label"
-    return DecisionExplanation(
-        subject=f"issue:{init_event.issue_number}",
-        outcome=outcome,
-        reason_code=reason_code,
-        from_state=None,
+    return (
+        DecisionOutcome.EXCLUDED,
+        PRIMARY_STATUS_MISSING,
+        WaitingOn.USER,
+        f"missing primary status label ({reason})",
+        "resolve initialization guard or assign primary status label",
+    )
+
+
+def _explain_status_init(
+    init_event: StatusInitializationEvent, ctx: _ExpCtx
+) -> DecisionExplanation:
+    outcome, code, owner, detail, next_action = _status_init_spec(init_event)
+    return ctx.make(
+        init_event.issue_number,
+        outcome,
+        code,
         to_state=init_event.target_label,
         detail=detail,
-        waiting_on=waiting_on,
+        waiting_on=owner,
         next_action=next_action,
-        observed_at=ts,
-        raw_output_ref=raw_output_ref,
     )
 
 
-def _explain_unaccounted_child(
-    child: IssueRecord,
-    *,
-    ts: str,
-    raw_output_ref: RawOutputRef | None,
+def _explain_single_primary_child(
+    num: int, label: str, ev: tuple[str, ...], ctx: _ExpCtx
 ) -> DecisionExplanation:
-    num = child.number
-    primaries = primary_status_labels(child.labels)
+    if label == StatusLabel.IN_PROGRESS:
+        return ctx.make(
+            num,
+            DecisionOutcome.WAITING,
+            REASON_ALREADY_ACTIVE,
+            evidence=ev,
+            waiting_on=WaitingOn.AGENT,
+            from_state=label,
+            to_state=label,
+            detail="issue is already in progress",
+            next_action="wait for active worker or check worktree status",
+        )
+    if label == StatusLabel.DONE:
+        return ctx.make(
+            num,
+            DecisionOutcome.UNCHANGED,
+            "completed",
+            evidence=ev,
+            from_state=label,
+            to_state=label,
+            detail="issue is marked status:done",
+            next_action="await integration",
+        )
+    return ctx.make(
+        num,
+        DecisionOutcome.EXCLUDED,
+        "unknown",
+        evidence=ev,
+        waiting_on=WaitingOn.ENGINE,
+        from_state=label,
+        to_state=label,
+        detail=f"open child #{num} with primary label {label} was not emitted by dispatch evaluation",
+        next_action="inspect dispatch filter/selection path",
+    )
+
+
+def _explain_unaccounted_child(child: IssueRecord, ctx: _ExpCtx) -> DecisionExplanation:
+    num, primaries = child.number, primary_status_labels(child.labels)
+    ev = (f"issue:{num}",)
     if not primaries:
-        return DecisionExplanation(
-            subject=f"issue:{num}",
-            outcome=DecisionOutcome.EXCLUDED,
-            reason_code=PRIMARY_STATUS_MISSING,
-            from_state=None,
-            to_state=None,
-            detail=(
-                f"missing primary status label (labels={list(child.labels)}; "
-                "expected one of status:queued, status:blocked, status:in-progress, status:done)"
-            ),
-            evidence=(f"issue:{num}",),
+        detail = f"missing primary status label (labels={list(child.labels)}; expected status:queued/blocked/in-progress/done)"
+        return ctx.make(
+            num,
+            DecisionOutcome.EXCLUDED,
+            PRIMARY_STATUS_MISSING,
+            evidence=ev,
             waiting_on=WaitingOn.USER,
+            detail=detail,
             next_action="initialize or assign a primary status label",
-            observed_at=ts,
-            raw_output_ref=raw_output_ref,
         )
     if len(primaries) > 1:
-        return DecisionExplanation(
-            subject=f"issue:{num}",
-            outcome=DecisionOutcome.EXCLUDED,
-            reason_code=PRIMARY_STATUS_CONFLICT,
-            from_state=",".join(primaries),
-            to_state=",".join(primaries),
-            detail=f"conflicting primary status labels: {', '.join(primaries)}",
-            evidence=(f"issue:{num}",),
+        joined = ",".join(primaries)
+        return ctx.make(
+            num,
+            DecisionOutcome.EXCLUDED,
+            PRIMARY_STATUS_CONFLICT,
+            evidence=ev,
             waiting_on=WaitingOn.USER,
+            from_state=joined,
+            to_state=joined,
+            detail=f"conflicting primary status labels: {', '.join(primaries)}",
             next_action="reconcile conflicting primary status labels",
-            observed_at=ts,
-            raw_output_ref=raw_output_ref,
         )
-    if primaries[0] == StatusLabel.IN_PROGRESS:
-        return DecisionExplanation(
-            subject=f"issue:{num}",
-            outcome=DecisionOutcome.WAITING,
-            reason_code=REASON_ALREADY_ACTIVE,
-            from_state=StatusLabel.IN_PROGRESS,
+    return _explain_single_primary_child(num, primaries[0], ev, ctx)
+
+
+_EXCLUDED_SKIP_REASONS = frozenset(
+    {"yaml-error", "invalid-footprint", "actor-unverified", "deviation-blocked"}
+)
+
+
+def _explain_selected_task(task: TaskMetadata, ctx: _ExpCtx) -> DecisionExplanation:
+    if ctx.applied:
+        return ctx.make(
+            task.issue_number,
+            DecisionOutcome.TRANSITIONED,
+            REASON_SELECTED,
+            from_state=StatusLabel.QUEUED,
             to_state=StatusLabel.IN_PROGRESS,
-            detail="issue is already in progress",
-            evidence=(f"issue:{num}",),
+            detail=f"selected subtask={task.subtask_id}",
             waiting_on=WaitingOn.AGENT,
-            next_action="wait for active worker or check worktree status",
-            observed_at=ts,
-            raw_output_ref=raw_output_ref,
+            next_action="wait for worker completion",
         )
-    if primaries[0] == StatusLabel.DONE:
-        return DecisionExplanation(
-            subject=f"issue:{num}",
-            outcome=DecisionOutcome.UNCHANGED,
-            reason_code="completed",
-            from_state=StatusLabel.DONE,
-            to_state=StatusLabel.DONE,
-            detail="issue is marked status:done",
-            evidence=(f"issue:{num}",),
-            waiting_on=WaitingOn.NONE,
-            next_action="await integration",
-            observed_at=ts,
-            raw_output_ref=raw_output_ref,
-        )
-    return DecisionExplanation(
-        subject=f"issue:{num}",
-        outcome=DecisionOutcome.EXCLUDED,
-        reason_code="unknown",
-        from_state=primaries[0],
-        to_state=primaries[0],
-        detail=(
-            f"open child #{num} with primary label {primaries[0]} "
-            "was not emitted by dispatch evaluation"
-        ),
-        evidence=(f"issue:{num}",),
-        waiting_on=WaitingOn.ENGINE,
-        next_action="inspect dispatch filter/selection path",
-        observed_at=ts,
-        raw_output_ref=raw_output_ref,
+    return ctx.make(
+        task.issue_number,
+        DecisionOutcome.UNCHANGED,
+        "selected_preview",
+        from_state=StatusLabel.QUEUED,
+        to_state=StatusLabel.QUEUED,
+        detail=f"preview selection only (applied=false) subtask={task.subtask_id}",
+        waiting_on=WaitingOn.USER,
+        next_action="re-run with --apply to launch worker",
     )
 
 
-def build_cycle_explanations(
-    report: CycleReport,
-    *,
-    observed_at: str | None = None,
-) -> tuple[list[DecisionExplanation], ReconciliationResult]:
-    """Project a CycleReport into DecisionExplanation records + reconciliation (#2671)."""
-    ts = observed_at or utc_now_iso()
-    by_issue: dict[int, DecisionExplanation] = {}
-    children_by_issue: dict[int, IssueRecord] = {
-        child.number: child
-        for child in (report.discovered_children or ())
-        if child.state.upper() == "OPEN"
-    }
-
-    for task in report.selected:
-        if report.applied:
-            by_issue[task.issue_number] = DecisionExplanation(
-                subject=f"issue:{task.issue_number}",
-                outcome=DecisionOutcome.TRANSITIONED,
-                reason_code=REASON_SELECTED,
-                from_state=StatusLabel.QUEUED,
-                to_state=StatusLabel.IN_PROGRESS,
-                detail=f"selected subtask={task.subtask_id}",
-                waiting_on=WaitingOn.AGENT,
-                next_action="wait for worker completion",
-                observed_at=ts,
-                raw_output_ref=report.raw_output_ref,
-            )
-        else:
-            by_issue[task.issue_number] = DecisionExplanation(
-                subject=f"issue:{task.issue_number}",
-                outcome=DecisionOutcome.UNCHANGED,
-                reason_code="selected_preview",
-                from_state=StatusLabel.QUEUED,
-                to_state=StatusLabel.QUEUED,
-                detail=f"preview selection only (applied=false) subtask={task.subtask_id}",
-                waiting_on=WaitingOn.USER,
-                next_action="re-run with --apply to launch worker",
-                observed_at=ts,
-                raw_output_ref=report.raw_output_ref,
-            )
-
-    for event in report.completion_events:
-        completion_exp = _explain_completion_event(
-            event,
-            ts=ts,
-            applied=report.applied,
-            raw_output_ref=report.raw_output_ref,
-        )
-        if completion_exp is not None:
-            issue_num = int(completion_exp.subject.split(":", 1)[1])
-            by_issue.setdefault(issue_num, completion_exp)
-
-    for init_event in report.status_initializations:
-        by_issue.setdefault(
-            init_event.issue_number,
-            _explain_status_init(
-                init_event, ts=ts, raw_output_ref=report.raw_output_ref
-            ),
-        )
-
+def _populate_skip_and_decision_explanations(
+    report: CycleReport, by_issue: dict[int, DecisionExplanation], ctx: _ExpCtx
+) -> None:
     for skip in report.skips:
         if skip.issue_number in by_issue:
             continue
-        waiting_on = _waiting_on_for_reason(skip.reason)
+        owner = _waiting_on_for_reason(skip.reason)
         outcome = (
             DecisionOutcome.EXCLUDED
-            if skip.reason
-            in {
-                "yaml-error",
-                "invalid-footprint",
-                "actor-unverified",
-                "deviation-blocked",
-            }
+            if skip.reason in _EXCLUDED_SKIP_REASONS
             else DecisionOutcome.WAITING
         )
-        by_issue[skip.issue_number] = DecisionExplanation(
-            subject=f"issue:{skip.issue_number}",
-            outcome=outcome,
-            reason_code=skip.reason,
+        action = (
+            "fix issue metadata/label and re-run"
+            if owner is WaitingOn.USER
+            else "will re-evaluate automatically on next cycle"
+        )
+        by_issue[skip.issue_number] = ctx.make(
+            skip.issue_number,
+            outcome,
+            skip.reason,
             detail=skip.detail,
-            waiting_on=waiting_on,
-            next_action=(
-                "fix issue metadata/label and re-run"
-                if waiting_on is WaitingOn.USER
-                else "will re-evaluate automatically on next cycle"
-            ),
-            observed_at=ts,
-            raw_output_ref=report.raw_output_ref,
+            waiting_on=owner,
+            next_action=action,
         )
-
     for decision in report.scheduling_decisions:
-        if decision.selected or decision.issue_number in by_issue:
-            continue
-        by_issue[decision.issue_number] = DecisionExplanation(
-            subject=f"issue:{decision.issue_number}",
-            outcome=DecisionOutcome.WAITING,
-            reason_code=decision.reason,
-            detail=decision.detail,
-            waiting_on=_waiting_on_for_reason(decision.reason),
-            next_action="will re-evaluate automatically on next cycle",
-            observed_at=ts,
-            raw_output_ref=report.raw_output_ref,
-        )
-
-    for num, child in sorted(children_by_issue.items()):
-        if num not in by_issue:
-            by_issue[num] = _explain_unaccounted_child(
-                child, ts=ts, raw_output_ref=report.raw_output_ref
+        if not decision.selected and decision.issue_number not in by_issue:
+            by_issue[decision.issue_number] = ctx.make(
+                decision.issue_number,
+                DecisionOutcome.WAITING,
+                decision.reason,
+                detail=decision.detail,
+                waiting_on=_waiting_on_for_reason(decision.reason),
+                next_action="will re-evaluate automatically on next cycle",
             )
 
-    explanations = [by_issue[num] for num in sorted(by_issue)]
-    open_child_subjects = {f"issue:{num}" for num in children_by_issue}
-    completion_subjects = {
-        f"issue:{event.issue_number}"
-        for event in report.completion_events
-        if isinstance(getattr(event, "issue_number", None), int)
-        and not isinstance(getattr(event, "issue_number", None), bool)
+
+def build_cycle_explanations(
+    report: CycleReport, *, observed_at: str | None = None
+) -> tuple[list[DecisionExplanation], ReconciliationResult]:
+    """Project a CycleReport into DecisionExplanation records + reconciliation (#2671)."""
+    ctx = _ExpCtx(observed_at or utc_now_iso(), report.applied, report.raw_output_ref)
+    by_issue = {t.issue_number: _explain_selected_task(t, ctx) for t in report.selected}
+    for event in report.completion_events:
+        exp = _explain_completion_event(event, ctx)
+        if exp is not None:
+            by_issue.setdefault(int(exp.subject.split(":", 1)[1]), exp)
+    for init_event in report.status_initializations:
+        by_issue.setdefault(
+            init_event.issue_number, _explain_status_init(init_event, ctx)
+        )
+    _populate_skip_and_decision_explanations(report, by_issue, ctx)
+    children = {
+        c.number: c
+        for c in (report.discovered_children or ())
+        if c.state.upper() == "OPEN"
     }
-    input_subjects = (
-        sorted(open_child_subjects | completion_subjects)
+    for num, child in sorted(children.items()):
+        by_issue.setdefault(num, _explain_unaccounted_child(child, ctx))
+    explanations = [by_issue[num] for num in sorted(by_issue)]
+    comp_subjects = {
+        f"issue:{e.issue_number}"
+        for e in report.completion_events
+        if isinstance(getattr(e, "issue_number", None), int)
+        and not isinstance(getattr(e, "issue_number", None), bool)
+    }
+    inputs = (
+        sorted({f"issue:{n}" for n in children} | comp_subjects)
         if report.discovered_children is not None
-        else [exp.subject for exp in explanations]
+        else [e.subject for e in explanations]
     )
-    return explanations, reconcile_explanations(input_subjects, explanations)
+    return explanations, reconcile_explanations(inputs, explanations)
 
 
 def build_event_log_entry(report: CycleReport, now: float) -> dict[str, object]:
