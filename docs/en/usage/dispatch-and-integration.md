@@ -204,7 +204,7 @@ For tasks intended to use high reasoning with `Luna` or `HIGH` with Gemini Flash
 | `semantic-review-retry-backoff-seconds` | `300` | Seconds after the ack deadline before the opt-in retry is posted (0 retries at the deadline). |
 | `semantic-fix-timeout-seconds` | `1800` | Timeout per layer-2 semantic fix job in seconds (default: 30 minutes). |
 | `semantic-ci-timeout-seconds` | `1800` | Timeout for local CI verification bound to fixed head in seconds (default: 30 minutes). |
-| `semantic-attempt-timeout-seconds` | `7200` | Timeout for the entire integration attempt across all rounds, fixes, and CI in seconds (default: 2 hours). Escalates on exceedance. |
+| `semantic-attempt-timeout-seconds` | `7200` | Timeout for the entire integration attempt across all rounds, fixes, and CI in seconds (default: 2 hours). Escalates unless eligible for the one-time recovery below. |
 | `max-launches-per-window` | unset (no limit) | Time-based launch cap within `window-seconds`. Unset: no cap (concurrency via `max-concurrent` is the primary control; token budget, conflicts, etc. still apply). `0`: launches are prohibited, while label updates, GC and other processing still run. `1` or more: maximum launches per window. Omit the key to leave it unset (TOML has no null). |
 | `window-seconds` | `7200` | Sliding window in seconds (default 2 hours) for the launch cap, `max-tokens-per-window` aggregation, aging normalization, and launch-history retention. |
 | `deviation-buffer-lines` | `5` | Allowed line modifications buffer outside the declared footprint to prevent live-locks. |
@@ -511,6 +511,10 @@ Orchestune uses a two-tier review gate architecture for integrating child tasks 
 - **Layer 2 (Integration-PR semantic review gate)**: Advances a multi-round review and fix loop (review acquisition → judgment & fix job → promotion with claim → local CI → re-review) on multi-task integration PRs (default: `required`). When only a single child task is being merged and passed Layer 1, the single-task Fast-Path (`fast_path_passed`) bypasses Layer-2 review and integrates immediately (can be forced with `--force-integration-review`). For full architectural details, see [architecture/integration.md](../architecture/integration.md).
   > [!NOTE]
   > Under `semantic_review_mode = "required"`, Integrator Layer-2 gating applies across all dispatch targets (cloud and local) and environment settings. The Runner advances the Layer-2 review/fix loop, and the Integrator blocks parent branch finalization until Layer-2 review completes (`passed` or `skipped_by_human`).
+
+**Multiple reviewed children.** On an intermediate integration PR, the fast path requires mandatory child review, a passing completion record and matching reviewed SHA for every child, and a complete, fresh read report. Every child must descend from the parent base and be included in the integration HEAD. Their changed paths must be disjoint and the combined changes must exactly match the integration diff, including file modes and object IDs. Missing evidence or `--force-integration-review` keeps Layer 2 mandatory. Required CI and final parent acceptance remain in force.
+
+**Recovery after a long interruption.** With remote CI, if both the attempt and phase deadlines have elapsed on the same intermediate PR, the runner renews the wait once for pending CI or a completed review on the same HEAD. It preserves the original start time, round and fix budget. An existing deadline renewal, manual skip, restart or escalation excludes this recovery.
 
 **Stale-read gate (`stale-read-gate`)**
 

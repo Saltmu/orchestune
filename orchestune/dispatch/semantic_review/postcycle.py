@@ -58,6 +58,7 @@ from orchestune.dispatch.semantic_review.lease import (
 )
 from orchestune.dispatch.semantic_review.postcycle_support import (
     default_worker_id,
+    resume_intermediate_wait,
     semantic_ci_verifier,
 )
 from orchestune.dispatch.semantic_review.read_context import SemanticReadContext
@@ -710,6 +711,11 @@ class SemanticReviewCycleRunner:
         obs = ctx.obs = self._observe(ctx)
         decision = evaluate_semantic_review_transition(state, obs)
         if (
+            decision.reason == "attempt_timeout"
+            and self._config.ci_evidence_source == "remote"
+        ):
+            decision = resume_intermediate_wait(ctx.pr, state, obs, decision)
+        if (
             decision.next_phase == _P.INVALIDATED
             or decision.reason == "read_report_changed"
         ):
@@ -890,6 +896,8 @@ class SemanticReviewCycleRunner:
         # Decided at the end of the run: the next phase starts (and its deadline
         # counts) from now, and an attempt deadline passed during CI applies.
         self._now = self._clock().astimezone(UTC)
+        if decision.reason == REASON_CI_PENDING and state.phase == _P.CI_VERIFICATION:
+            state = decision.next_state
         obs = replace(ctx.obs, ci=ci, now=self._now)
         return evaluate_semantic_review_transition(state, obs)
 
