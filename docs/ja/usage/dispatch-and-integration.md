@@ -204,7 +204,7 @@ dry-run dispatchを使って各ターゲットの解決結果を確認します�
 | `semantic-review-retry-backoff-seconds` | `300` | ack 期限から opt-in の再依頼を投稿するまでの待ち秒数（0 なら期限と同時）。 |
 | `semantic-fix-timeout-seconds` | `1800` | 第2層セマンティック修正1回のタイムアウト秒数（既定30分）。 |
 | `semantic-ci-timeout-seconds` | `1800` | 修正後HEADに束縛したローカルCI検証のタイムアウト秒数（既定30分）。 |
-| `semantic-attempt-timeout-seconds` | `7200` | 第2層統合PRの試行全体（全ラウンド・修正・CI）のタイムアウト秒数（既定2時間）。超過時はエスカレーション。 |
+| `semantic-attempt-timeout-seconds` | `7200` | 第2層統合PRの試行全体（全ラウンド・修正・CI）のタイムアウト秒数（既定2時間）。下記の再開条件に該当しない場合はエスカレーション。 |
 | `max-launches-per-window` | 未設定（上限なし） | 時間窓（`window-seconds`）あたりの起動数上限。未設定: 時間単位の上限なし（並行数 `max-concurrent` が主軸。トークン予算・競合などの制約は維持）。`0`: 起動禁止（ラベル更新・GCなどの処理は行う）。`1`以上: 時間窓あたりの起動数上限。TOMLにnullはないため、未設定にするにはキーを省略します。 |
 | `window-seconds` | `7200` | 起動数上限・`max-tokens-per-window`の集計・aging正規化・起動履歴の保持に使う時間窓の秒数（既定は2時間）。 |
 | `deviation-buffer-lines` | `5` | ライブロックを防止するための、フットプリントから逸脱したファイルの変更行数の許容バッファ値。 |
@@ -245,6 +245,10 @@ dry-run dispatchを使って各ターゲットの解決結果を確認します�
 | `max-integration-timeout-retries` | `2` | **確認済み**の統合timeout後に許可する自動再試行回数（既定で合計3試行）。`0`なら最初のtimeoutが終端です。 |
 | `integration-timeout-backoff-seconds` | `60` | 1回目の再試行までの待ち（秒）。2回目はその2倍（既定で60秒、次に120秒）。 |
 | `default_execution_profile` | `"balanced"` | タスクでプロファイルが指定されていない場合に使用するデフォルトプロファイル名。 |
+
+**統合PRの修正後にリモートCIが中断した場合**　対象の親に属する `integration/temp-parent-issue-<親番号>-<12桁のID>` で、失敗した必須チェックがすべて `cancelled`、`timed_out`、`stale` のチェックランなら、コード修正を依頼せず既存の期限内で再実行結果を待ちます。自動で再実行はしません。GitHub Actions で該当ジョブを再実行してください。同じ HEAD の必須チェックが成功するまで統合は進みません。通常の `failure` が混在する場合、親の最終PR、子PRの判定は従来どおりです。
+
+`review retry` と `review override` は、PR の HEAD と保存済みの記録が一致しないときに一度だけ再取得します。同じ HEAD に対応する信頼済みの記録がない場合や、投稿前に対象が変わった場合は停止します。`orchestune review status --pr <番号>` で確認してください。
 
 default self-healing allowlistは`consistency-repair-code`から意図的に分離されています。内容は`status.blocked-with-resolved-dependencies`、`status.primary-status-conflict`、`execution.requeue`、`execution.update-bookkeeping`、`execution.reclaim`であり、追加loopより前から存在するstatus promotion／reconciliation、state recovery、GCの動作を維持します。組み込みrepair passへ到達したcodeを後段のrepository-wide repair loopが再試行することはなく、Planner候補に現れただけのcommandはuser allowlistの対象に残ります。opt-inしたexecution commandは、組み込み境界と同じguard付きGC／recovery handlerを使用します。
 
@@ -507,6 +511,10 @@ Orchestuneでは、子タスクから親ブランチ（`parent/issue-{N}`）へ�
 - **第2層（統合PRセマンティックレビューゲート）**: 複数タスクの統合PRに対し、結合特化のセマンティックレビュー・修正ループ（レビュー収集 → 判断兼修正ジョブ → claim付き昇格 → ローカルCI → 再レビュー）を実行します（既定: `required`）。子タスクが1件のみで第1層を通過している場合は、単一タスクFast-Path（`fast_path_passed`）により第2層レビューをバイパスして即時統合されます（`--force-integration-review` で強制可能）。詳細なアーキテクチャは [architecture/integration.md](../architecture/integration.md) を参照してください。
   > [!NOTE]
   > `semantic_review_mode = "required"` のもとでは、Integratorの第2層ゲート検証はディスパッチターゲット種別（クラウド／ローカル）や旧環境フラグによらず常に有効です。第2層レビューの実行（ループ進行）はRunnerが担当し、第2層が完了（`passed` または `skipped_by_human`）するまでIntegratorによる親ブランチ確定は保留されます。
+
+**複数の子をまとめる場合のレビュー省略**　中間統合PRでは、子レビューが必須で全子の完了記録・承認・レビュー済みSHAが実際の各先端と一致し、読み取り依存の検査が完全かつ新鮮（`complete` / `fresh`）な場合に限り、統合差分を検証します。全子が親の基点を含み、統合HEADが全子を含み、各子の変更パスが重ならず、その合計が統合差分とファイルモード・内容まで一致すると、第2層の再レビューを省略します。判定不能時や `--force-integration-review` 指定時には省略しません。必須CI・親の最終判定は維持します。
+
+**長時間の中断からの再開**　リモートCIを使う同一の中間PRで試行全体と現在のフェーズの期限が両方切れたときは、CI待ち、または同じHEADのレビュー結果を取得済みの場合に限り、一度だけ待機期限を更新して再判定します。試行開始時刻・修正回数・ラウンドはリセットしません。既に期限を更新した試行、手動スキップ、再開済み・エスカレーション済みの試行は対象外です。
 
 **陳腐化readゲート (`stale-read-gate`)**
 

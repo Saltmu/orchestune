@@ -20,6 +20,46 @@ pytestmark = pytest.mark.integration
 class TestCiObserveBeforeTimeout:
     """#2436: フェーズ期限到達後でも、未観測なら1回だけCIを照会する。"""
 
+    @pytest.mark.parametrize("green", [True, False])
+    def test_remote_gap_resumes_once_and_requires_green(
+        self, tmp_path: Path, green: bool
+    ) -> None:
+        world = World(tmp_path, ci_evidence_source="remote")
+        state = self._enter_ci_verification(world)
+        calls = self._stub_ci(
+            world,
+            SemanticCiConclusion.SUCCESS if green else SemanticCiConclusion.PENDING,
+        )
+        world.cycle(minutes=180)
+        assert len(calls) == 1
+        assert world.state.phase == (P.PASSED if green else P.CI_VERIFICATION)
+        assert world.state.attempt_started_at == state.attempt_started_at
+        assert world.state.fix_retries == state.fix_retries
+        if not green:
+            assert world.state.ci_verified_sha is None
+            world.cycle(minutes=180)
+            assert len(calls) == 1
+            assert world.state.escalation_reason == "attempt_timeout"
+
+    def test_expired_local_ci_does_not_restart(self, tmp_path: Path) -> None:
+        world = World(tmp_path)
+        self._enter_ci_verification(world)
+        calls = self._stub_ci(world, SemanticCiConclusion.SUCCESS)
+        world.cycle(minutes=180)
+        assert not calls
+        assert world.state.escalation_reason == "attempt_timeout"
+
+    def test_offline_completed_review_resumes_without_duplicate_request(
+        self, tmp_path: Path
+    ) -> None:
+        world = World(tmp_path, ci_evidence_source="remote")
+        world.seed()
+        world.cycle()
+        world.review()
+        world.cycle(minutes=180)
+        assert world.state.phase == P.FIX_IN_PROGRESS
+        assert world.state.round == 1
+
     def _enter_ci_verification(self, world: World) -> SemanticReviewStateV1:
         world.seed(ci_verified_sha=None)
         world.cycle()

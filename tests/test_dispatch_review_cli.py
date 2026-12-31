@@ -470,3 +470,39 @@ class TestInvalidationUnconfirmedStatus:
         assert "operation details are incomplete" in out
         assert "integration/semantic-fix/" not in out
         assert "resume: orchestune review retry" not in out
+
+
+@pytest.mark.parametrize("moves_again", [False, True])
+def test_override_rereads_stale_marker_only_for_same_head(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    moves_again: bool,
+) -> None:
+    from dataclasses import replace
+
+    _stopped(world)
+    current = review_cli._attempt(_forge(world), PARENT, PR)
+    stale = replace(
+        current,
+        state=None,
+        head_sha=FIXED if moves_again else HEAD,
+        state_error=review_cli._HEAD_MOVED,
+    )
+    read = MagicMock(side_effect=[stale, current, current])
+    monkeypatch.setattr(review_cli, "_attempt", read)
+    code, _, _ = _run(
+        world,
+        "override",
+        "--pr",
+        str(PR),
+        "--reason",
+        "verified",
+        "--apply",
+        capsys=capsys,
+    )
+    assert code == int(moves_again)
+    assert read.call_count == (2 if moves_again else 3)
+    assert len(_markers(world, parse_semantic_review_override_marker)) == int(
+        not moves_again
+    )

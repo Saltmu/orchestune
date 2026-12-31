@@ -864,3 +864,78 @@ def test_validate_finalization_context_requires_override_when_mode_is_not_off():
             validate_finalization_context(ctx)
             == "human override does not match the passed head"
         )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "verified",
+        "extra",
+        "overlap",
+        "stale",
+        "forced",
+        "wrong_head",
+        "final",
+        "partial",
+        "unreviewed",
+        "lookup_error",
+        "child_gate_off",
+    ],
+)
+def test_multi_child_exact_reviewed_union(tmp_path: Path, case: str) -> None:
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    def commit(name: str) -> str:
+        (tmp_path / name).write_text(name)
+        git("add", name)
+        git("commit", "-qm", name)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "test")
+    base = commit("base")
+    first = commit("one")
+    if case != "overlap":
+        git("checkout", "-q", "--detach", base)
+    second = commit("two")
+    git("merge", "-q", "--no-edit", first)
+    if case == "extra":
+        commit("unexpected")
+    ctx = _finalization_context()
+    ctx.repository_root = tmp_path
+    identity = build_attempt_identity(
+        100,
+        base,
+        [replace(CHILD_A, source_sha=first), replace(CHILD_B, source_sha=second)],
+    )
+    ctx.attempt_identity = identity
+    ctx.temp_branch = identity.temp_branch
+    ctx.base_branch = "origin/main" if case == "final" else "origin/parent/issue-100"
+    ctx.config.force_integration_review = case == "forced"
+    if case == "child_gate_off":
+        ctx.config.child_review_gate = "off"
+    gate = SimpleNamespace(
+        allow_fast_path=True,
+        report_digest="d" * 64,
+        coverage="partial" if case == "partial" else "complete",
+        verdict="candidate_stale" if case == "stale" else "fresh",
+    )
+
+    def outcome(_forge, issue):
+        if case == "lookup_error":
+            raise OSError("offline")
+        sha = first if issue == 1 else second
+        review = SimpleNamespace(
+            verdict="skipped" if case == "unreviewed" else "pass",
+            reviewed_head_sha=HEAD if case == "wrong_head" else sha,
+        )
+        return SimpleNamespace(
+            record=SimpleNamespace(head_sha=sha, result="done", review=review)
+        )
+
+    with patch.object(attempt_module, "prepare_read_gate", return_value=gate):
+        result = start_required_review(ctx, outcome)
+    assert result == ("success" if case == "verified" else "semantic_review_pending")
+    assert ctx.semantic_review_state.ci_verified_sha == git("rev-parse", "HEAD")

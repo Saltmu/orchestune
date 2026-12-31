@@ -415,13 +415,17 @@ def start_required_review(ctx: Any, fetch_outcome: Callable[[Forge, int], Any]) 
     )
     phase = SemanticReviewPhase.NOT_STARTED
     read_gate = prepare_read_gate(ctx, head)
-    if len(identity.child_sources) == 1 and read_gate.allow_fast_path:
+    if read_gate.allow_fast_path:
         try:
-            decision = _single_fast_path(ctx, identity, fetch_outcome)
-            phase = decision.phase
-        except Exception as error:  # noqa: BLE001 - boundary: report review evaluation failure and preserve recoverable state
+            if len(identity.child_sources) == 1:
+                phase = _single_fast_path(ctx, identity, fetch_outcome).phase
+            elif len(identity.child_sources) > 1 and _reviewed_union(
+                ctx, identity, head, read_gate, fetch_outcome
+            ):
+                phase = SemanticReviewPhase.FAST_PATH_PASSED
+        except Exception as error:  # noqa: BLE001 - missing evidence always requires review
             print(
-                f"Warning: failed to evaluate the single-task Fast-Path: {error}",
+                f"Warning: cannot verify child review evidence: {error}",
                 file=sys.stderr,
             )
     state = SemanticReviewStateV1(
@@ -451,6 +455,74 @@ def start_required_review(ctx: Any, fetch_outcome: Callable[[Forge, int], Any]) 
         if phase is SemanticReviewPhase.FAST_PATH_PASSED
         else "semantic_review_pending"
     )
+
+
+def _tree_changes(root: Path, base: str, tip: str) -> dict[str, str]:
+    """Compare paths, file modes and full object IDs, including deletions."""
+    raw = run_git(
+        [
+            "-c",
+            "core.quotePath=true",
+            "diff-tree",
+            "-r",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "--no-commit-id",
+            base,
+            tip,
+            "--",
+        ],
+        cwd=root,
+    ).stdout
+    changes = {}
+    for line in raw.splitlines():
+        metadata, path = line.split("\t", 1)
+        if not path or path in changes or not metadata.startswith(":"):
+            raise ValueError("ambiguous tree change")
+        changes[path] = metadata
+    return changes
+
+
+def _reviewed_union(
+    ctx: Any,
+    identity: IntegrationAttemptIdentity,
+    head: str,
+    gate: Any,
+    fetch_outcome: Callable[[Forge, int], Any],
+) -> bool:
+    """Only skip duplicate Layer 2 for exact, disjoint, reviewed child deltas."""
+    if (
+        ctx.config.force_integration_review
+        or ctx.config.child_review_gate != "required"
+        or ctx.temp_branch != identity.temp_branch
+        or ctx.base_branch != f"origin/parent/issue-{identity.parent_issue_number}"
+        or gate.verdict != "fresh"
+        or gate.coverage != "complete"
+        or not gate.report_digest
+    ):
+        return False
+    root, base = ctx.repository_root, identity.base_sha
+    expected: dict[str, str] = {}
+    for child in identity.child_sources:
+        sha = child.source_sha
+        record = fetch_outcome(ctx.forge, child.issue_number).record
+        if (
+            record is None
+            or record.result != "done"
+            or record.head_sha != sha
+            or record.review.verdict != "pass"
+            or record.review.reviewed_head_sha != sha
+            or not check_fast_forward_identity(root, base, sha)
+            or not check_fast_forward_identity(root, sha, head)
+        ):
+            return False
+        delta = _tree_changes(root, base, sha)
+        if not delta or expected.keys() & delta.keys():
+            return False
+        expected.update(delta)
+    return expected == _tree_changes(root, base, head)
 
 
 def _single_fast_path(

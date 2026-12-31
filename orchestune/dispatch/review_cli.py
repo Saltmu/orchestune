@@ -174,7 +174,8 @@ def _readable_state(attempt: OpenAttempt) -> SemanticReviewStateV1:
         if attempt.state_error == _HEAD_MOVED:
             raise _Refusal(
                 "the PR head moved since the attempt state was saved; "
-                "let the dispatcher cycle record it first"
+                f"no matching state for {attempt.head_sha}. Inspect with "
+                f"orchestune review status --pr {attempt.pr_number} before retrying"
             )
         raise _Refusal(f"attempt state is unreadable: {attempt.state_error}")
     return attempt.state
@@ -212,12 +213,32 @@ def _posted(forge: Forge, pr_number: int, marker: str) -> bool:
     return False
 
 
+def _read_current_state(
+    forge: Forge, parent: int, pr_number: int
+) -> SemanticReviewStateV1:
+    attempt = _attempt(forge, parent, pr_number)
+    if attempt.state_error == _HEAD_MOVED:
+        # The PR and its trusted marker are read separately. Permit a concurrent
+        # marker update, but never carry a request to a different commit.
+        refreshed = _attempt(forge, parent, pr_number)
+        if (
+            not attempt.head_sha
+            or refreshed.head_sha != attempt.head_sha
+            or refreshed.temp_branch != attempt.temp_branch
+        ):
+            raise _Refusal(
+                f"PR #{pr_number} changed again; verify the new head before retrying"
+            )
+        attempt = refreshed
+    return _readable_state(attempt)
+
+
 def _plan(forge: Forge, parent: int, pr_number: int, kind: str, reason: str) -> _Plan:
     if not reason.strip():
         raise _Refusal("a non-empty --reason is required")
     reason = reason.strip()
     actor = _require_human_writer(forge)
-    state = _readable_state(_attempt(forge, parent, pr_number))
+    state = _read_current_state(forge, parent, pr_number)
     if state.phase is SemanticReviewPhase.INVALIDATED:
         raise _Refusal("the attempt is invalidated; a new attempt replaces it")
     if state.phase in TERMINAL_PASSED_PHASES:
@@ -284,7 +305,10 @@ def _act(forge: Forge, parent: int, args: argparse.Namespace, out: CliOutput) ->
             )
         )
         return
+    expected = plan.request_id
     plan = _plan(forge, parent, args.pr, args.command, args.reason)  # just before
+    if plan.request_id != expected:
+        raise _Refusal("the attempt or head changed before posting; verify and retry")
     if plan.already_posted:
         out.emit(out.text_block(f"already posted for PR #{args.pr}; nothing to do"))
         return
