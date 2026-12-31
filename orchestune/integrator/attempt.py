@@ -118,7 +118,9 @@ def restore_attempt(forge: Forge, trust: TrustContext, parent: int, pr) -> OpenA
                 )
         override = (
             _restore_override(forge, comments, trust, state)
-            if state is not None and error is None
+            if state is not None
+            and error is None
+            and state.phase is not SemanticReviewPhase.INVALIDATED
             else None
         )
     except (ValueError, OSError, KeyError, TypeError) as exc:
@@ -170,7 +172,9 @@ def restore_attempt_for_recovery(
                 )
         override = (
             _restore_override(forge, comments, trust, state)
-            if state is not None and error is None
+            if state is not None
+            and error is None
+            and state.phase is not SemanticReviewPhase.INVALIDATED
             else None
         )
     except (ValueError, OSError, KeyError, TypeError) as exc:
