@@ -15,6 +15,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -547,31 +548,30 @@ def _fetch_codex_cloud_page(
         return [], None, False
 
 
-def _fetch_codex_cloud_task_status(
-    environment_id: str,
-    task_id: str,
-) -> str | None:
-    seen_cursors: set[str] = set()
+@dataclass
+class _CloudStatusSearch:
+    statuses: dict[str, str | None] = field(default_factory=dict)
     cursor: str | None = None
-    while True:
-        if cursor is not None and cursor in seen_cursors:
-            break
-        if cursor is not None:
-            seen_cursors.add(cursor)
+    fetched: set[str | None] = field(default_factory=set)
 
-        items, next_cursor, success = _fetch_codex_cloud_page(environment_id, cursor)
-        if not success:
-            return None
-
-        for item in items:
-            if isinstance(item, dict) and item.get("id") == task_id:
+    def lookup(self, environment_id: str, task_id: str) -> str | None:
+        # None is both the first cursor and the end marker after page one.
+        while task_id not in self.statuses and self.cursor not in self.fetched:
+            items, next_cursor, success = _fetch_codex_cloud_page(
+                environment_id, self.cursor
+            )
+            if not success:
+                return None
+            self.fetched.add(self.cursor)
+            self.cursor = next_cursor
+            for item in items:
+                if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                    continue
                 status = item.get("status")
-                return str(status).lower() if status is not None else None
-
-        if not next_cursor:
-            break
-        cursor = next_cursor
-    return None
+                self.statuses.setdefault(
+                    item["id"], str(status).lower() if status is not None else None
+                )
+        return self.statuses.get(task_id)
 
 
 def _run_codex_cloud_exec(
@@ -619,6 +619,7 @@ class CodexCloudDispatchTarget(DispatchTarget):
         reviewer_bot: ReviewerBot | None = None,
     ):
         self._environment_id = environment_id
+        self._searches: dict[str, _CloudStatusSearch] = defaultdict(_CloudStatusSearch)
         self._log_dir = Path(log_dir)
         self._reviewer_bot = reviewer_bot
 
@@ -643,9 +644,13 @@ class CodexCloudDispatchTarget(DispatchTarget):
         )
         return append_cloud_context(text, launch_context)
 
+    def begin_cycle(self) -> None:
+        self._searches.clear()
+
     def _fetch_task_status(self, task_id: str) -> str | None:
         """テスト容易性のための内部委任フック。"""
-        return _fetch_codex_cloud_task_status(self._environment_id, task_id)
+        search = self._searches[self._environment_id]
+        return search.lookup(self._environment_id, task_id)
 
     def launch(
         self,
@@ -708,9 +713,7 @@ class CodexCloudDispatchTarget(DispatchTarget):
             return "pending"
         if pr_status != "pending":
             return pr_status
-        if handle.external_id is not None and not handle.external_id.startswith(
-            "codex-cloud:"
-        ):
+        if handle.external_id and not handle.external_id.startswith("codex-cloud:"):
             cloud_status = self._fetch_task_status(handle.external_id)
             if cloud_status in _CODEX_CLOUD_TERMINAL_FAILED_STATUSES:
                 return "abandoned"
