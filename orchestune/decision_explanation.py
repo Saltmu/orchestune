@@ -48,6 +48,7 @@ KNOWN_REASON_CODES: frozenset[str] = frozenset(
     {
         # Dispatch selection / skip codes
         "selected",
+        "selected_preview",
         "conflict",
         "quota-exhausted",
         "token-budget",
@@ -66,6 +67,11 @@ KNOWN_REASON_CODES: frozenset[str] = frozenset(
         "usage-limit-backoff",
         "usage-limit-cooldown",
         "deviation-blocked",
+        "integrate_only",
+        "footprint_conflict",
+        "global_reservation_denied",
+        "remote_lease_conflict",
+        "remote_lease_error",
         # Consistency / status label exclusion & initialization codes (#2662)
         "status.primary-status-missing",
         "status.primary-status-conflict",
@@ -77,6 +83,7 @@ KNOWN_REASON_CODES: frozenset[str] = frozenset(
         # Lifecycle / completion / promotion / forge
         "completed",
         "already_merged",
+        "completion_escalated",
         "promoted",
         "excluded_non_open",
         "excluded_active_worktree",

@@ -216,18 +216,92 @@ def extract_integrator_retries(integrator_report: object) -> list[dict[str, obje
 
 
 def _waiting_on_for_reason(reason_code: str) -> WaitingOn:
-    if reason_code in {REASON_EXTERNAL_LOCK, "duplicate-pr"}:
+    if reason_code in {
+        REASON_EXTERNAL_LOCK,
+        "duplicate-pr",
+        "global_reservation_denied",
+        "remote_lease_conflict",
+        "remote_lease_error",
+    }:
         return WaitingOn.EXTERNAL
     if reason_code in {
         "actor-unverified",
         "deviation-blocked",
         "yaml-error",
         "invalid-footprint",
+        "integrate_only",
     }:
         return WaitingOn.USER
     if reason_code in {REASON_ALREADY_ACTIVE}:
         return WaitingOn.AGENT
     return WaitingOn.ENGINE
+
+
+def _explain_completion_event(
+    event: CompletionEvent,
+    *,
+    ts: str,
+    raw_output_ref: RawOutputRef | None,
+) -> DecisionExplanation | None:
+    issue_number = getattr(event, "issue_number", None)
+    if not isinstance(issue_number, int) or isinstance(issue_number, bool):
+        return None
+    action = getattr(event, "action", None)
+    action_str = action if isinstance(action, str) and action else "completed"
+    if isinstance(event, ForgeFailureCompletion | WorktreeCompletionHold):
+        return DecisionExplanation(
+            subject=f"issue:{issue_number}",
+            outcome=DecisionOutcome.DEGRADED,
+            reason_code="forge_failure_hold",
+            from_state=StatusLabel.IN_PROGRESS,
+            to_state=StatusLabel.IN_PROGRESS,
+            detail=f"completion hold: {getattr(event, 'error', None) or action_str}",
+            waiting_on=WaitingOn.ENGINE,
+            next_action="will retry automatically on next cycle",
+            observed_at=ts,
+            raw_output_ref=raw_output_ref,
+        )
+    if (
+        isinstance(event, DirtyWorktreeEscalatedCompletion)
+        or action_str in _BLOCKED_ESCALATION_REASON_CODES
+    ):
+        return DecisionExplanation(
+            subject=f"issue:{issue_number}",
+            outcome=DecisionOutcome.FAILED,
+            reason_code="completion_escalated",
+            from_state=StatusLabel.IN_PROGRESS,
+            to_state=StatusLabel.BLOCKED,
+            detail=f"completion escalated action={action_str}",
+            waiting_on=WaitingOn.USER,
+            next_action="inspect completion escalation diagnostics",
+            observed_at=ts,
+            raw_output_ref=raw_output_ref,
+        )
+    if action_str == "already_merged":
+        return DecisionExplanation(
+            subject=f"issue:{issue_number}",
+            outcome=DecisionOutcome.TRANSITIONED,
+            reason_code="already_merged",
+            from_state=StatusLabel.IN_PROGRESS,
+            to_state=StatusLabel.DONE,
+            detail="already merged completion detected",
+            waiting_on=WaitingOn.NONE,
+            next_action="none",
+            observed_at=ts,
+            raw_output_ref=raw_output_ref,
+        )
+    return DecisionExplanation(
+        subject=f"issue:{issue_number}",
+        outcome=DecisionOutcome.TRANSITIONED,
+        reason_code="completed",
+        from_state=StatusLabel.IN_PROGRESS,
+        to_state=StatusLabel.DONE,
+        detail=f"completion observed action={action_str}",
+        waiting_on=WaitingOn.NONE,
+        next_action="await integration",
+        observed_at=ts,
+        raw_output_ref=raw_output_ref,
+    )
 
 
 def _explain_status_init(
@@ -387,18 +461,40 @@ def build_cycle_explanations(
     }
 
     for task in report.selected:
-        by_issue[task.issue_number] = DecisionExplanation(
-            subject=f"issue:{task.issue_number}",
-            outcome=DecisionOutcome.TRANSITIONED,
-            reason_code=REASON_SELECTED,
-            from_state=StatusLabel.QUEUED,
-            to_state=StatusLabel.IN_PROGRESS,
-            detail=f"selected subtask={task.subtask_id}",
-            waiting_on=WaitingOn.AGENT,
-            next_action="wait for worker completion",
-            observed_at=ts,
-            raw_output_ref=report.raw_output_ref,
+        if report.applied:
+            by_issue[task.issue_number] = DecisionExplanation(
+                subject=f"issue:{task.issue_number}",
+                outcome=DecisionOutcome.TRANSITIONED,
+                reason_code=REASON_SELECTED,
+                from_state=StatusLabel.QUEUED,
+                to_state=StatusLabel.IN_PROGRESS,
+                detail=f"selected subtask={task.subtask_id}",
+                waiting_on=WaitingOn.AGENT,
+                next_action="wait for worker completion",
+                observed_at=ts,
+                raw_output_ref=report.raw_output_ref,
+            )
+        else:
+            by_issue[task.issue_number] = DecisionExplanation(
+                subject=f"issue:{task.issue_number}",
+                outcome=DecisionOutcome.UNCHANGED,
+                reason_code="selected_preview",
+                from_state=StatusLabel.QUEUED,
+                to_state=StatusLabel.QUEUED,
+                detail=f"preview selection only (applied=false) subtask={task.subtask_id}",
+                waiting_on=WaitingOn.USER,
+                next_action="re-run with --apply to launch worker",
+                observed_at=ts,
+                raw_output_ref=report.raw_output_ref,
+            )
+
+    for event in report.completion_events:
+        completion_exp = _explain_completion_event(
+            event, ts=ts, raw_output_ref=report.raw_output_ref
         )
+        if completion_exp is not None:
+            issue_num = int(completion_exp.subject.split(":", 1)[1])
+            by_issue.setdefault(issue_num, completion_exp)
 
     for init_event in report.status_initializations:
         by_issue.setdefault(

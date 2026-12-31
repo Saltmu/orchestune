@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from orchestune.consistency.invariants.status import PRIMARY_STATUS_MISSING
 from orchestune.decision_explanation import build_raw_output_ref
-from orchestune.dispatch.cycle.events import StatusInitializationEvent
+from orchestune.dispatch.cycle.events import (
+    StatusInitializationEvent,
+    WorktreeCompletion,
+)
 from orchestune.dispatch.cycle.report import (
     CycleReport,
     build_cycle_explanations,
@@ -19,16 +24,17 @@ from orchestune.models import IssueRecord
 
 
 def _empty_report(**overrides: object) -> CycleReport:
-    return CycleReport(
-        selected=[],
-        quota_slots_available=1,
-        lock_changes={"to_lock": [], "to_unlock": []},
-        deviation_events=[],
-        completion_events=[],
-        promotion_events=[],
-        applied=False,
-        **overrides,  # type: ignore[arg-type]
-    )
+    defaults: dict[str, object] = {
+        "selected": [],
+        "quota_slots_available": 1,
+        "lock_changes": {"to_lock": [], "to_unlock": []},
+        "deviation_events": [],
+        "completion_events": [],
+        "promotion_events": [],
+        "applied": False,
+    }
+    defaults.update(overrides)
+    return CycleReport(**defaults)  # type: ignore[arg-type]
 
 
 def test_label_less_subissue_is_reported_as_excluded_with_missing_label() -> None:
@@ -130,3 +136,89 @@ def test_summary_includes_raw_output_reference_pointer() -> None:
     payload = _report_to_dict(report)
     assert payload["raw_output_ref"]["report_id"] == "cycle-1"
     assert payload["raw_output_ref"]["digest"].startswith("sha256:")
+
+
+def test_scheduling_skip_codes_are_in_known_vocabulary() -> None:
+    reasons = (
+        "integrate_only",
+        "footprint_conflict",
+        "global_reservation_denied",
+        "remote_lease_conflict",
+        "remote_lease_error",
+    )
+    children = tuple(
+        IssueRecord(
+            number=3000 + idx,
+            title=f"Skip {r}",
+            body="body",
+            labels=("status:queued",),
+            created_at="2026-12-30T00:00:00Z",
+            state="OPEN",
+        )
+        for idx, r in enumerate(reasons)
+    )
+    skips = [
+        SkipRecord(issue_number=3000 + idx, subtask_id=f"s-{idx}", reason=r)
+        for idx, r in enumerate(reasons)
+    ]
+    report = _empty_report(discovered_children=children, skips=skips)
+    exps, recon = build_cycle_explanations(report)
+    assert recon.degraded is False
+    assert {e.reason_code for e in exps} == set(reasons)
+
+
+def test_preview_selection_is_not_reported_as_applied_transition() -> None:
+    task = SimpleNamespace(issue_number=2701, subtask_id="sub-2701")
+    child = IssueRecord(
+        number=2701,
+        title="Preview task",
+        body="body",
+        labels=("status:queued",),
+        created_at="2026-12-30T00:00:00Z",
+        state="OPEN",
+    )
+    dry_report = _empty_report(
+        selected=[task], discovered_children=(child,), applied=False
+    )
+    dry_exps, dry_recon = build_cycle_explanations(dry_report)
+    assert dry_recon.degraded is False
+    assert dry_exps[0].outcome.value == "unchanged"
+    assert dry_exps[0].reason_code == "selected_preview"
+    assert dry_exps[0].to_state == "status:queued"
+
+    applied_report = _empty_report(
+        selected=[task], discovered_children=(child,), applied=True
+    )
+    applied_exps, applied_recon = build_cycle_explanations(applied_report)
+    assert applied_recon.degraded is False
+    assert applied_exps[0].outcome.value == "transitioned"
+    assert applied_exps[0].reason_code == "selected"
+    assert applied_exps[0].to_state == "status:in-progress"
+
+
+def test_completion_event_overrides_stale_in_progress_discovery_label() -> None:
+    child = IssueRecord(
+        number=2702,
+        title="Completed task",
+        body="body",
+        labels=("status:in-progress",),
+        created_at="2026-12-30T00:00:00Z",
+        state="OPEN",
+    )
+    report = _empty_report(
+        discovered_children=(child,),
+        completion_events=[
+            WorktreeCompletion(
+                issue_number=2702,
+                subtask_id="sub-2702",
+                worktree_path="worktrees/task-2702",
+                action="completed",
+            )
+        ],
+    )
+    exps, recon = build_cycle_explanations(report)
+    assert recon.degraded is False
+    assert len(exps) == 1
+    assert exps[0].outcome.value == "transitioned"
+    assert exps[0].reason_code == "completed"
+    assert exps[0].to_state == "status:done"
