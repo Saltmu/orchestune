@@ -366,6 +366,7 @@ class TestForgeProtocols:
             "_get_issue_graphql",
             "_get_issue_rest",
             "get_issue_state",
+            "get_issue_states",
             "get_issue_labels",
             "get_issue_state_and_labels",
             "create_issue",

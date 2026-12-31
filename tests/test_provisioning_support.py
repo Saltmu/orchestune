@@ -233,6 +233,9 @@ class FakeForge:
     def list_comments(self, issue_number: int | str) -> list[dict[str, Any]]:
         raise NotImplementedError
 
+    def get_issue_states(self, issue_numbers: Sequence[int]) -> dict[int, str]:
+        raise NotImplementedError
+
     def get_issue_state(self, issue_number: int | str) -> str:
         raise NotImplementedError
 

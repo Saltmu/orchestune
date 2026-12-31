@@ -58,7 +58,7 @@ def _comment_batch_query(count: int) -> str:
     )
 
 
-def _comment_batch_args(numbers: Sequence[int]) -> list[str]:
+def issue_batch_args(numbers: Sequence[int], query: str) -> list[str]:
     args = [
         "gh",
         "api",
@@ -68,7 +68,7 @@ def _comment_batch_args(numbers: Sequence[int]) -> list[str]:
         "-F",
         "name={repo}",
         "-f",
-        f"query={_comment_batch_query(len(numbers))}",
+        f"query={query}",
     ]
     for index, number in enumerate(numbers):
         args.extend(["-F", f"n{index}={number}"])
@@ -117,10 +117,8 @@ def _convert_graphql_comment(node: object) -> dict[str, Any] | None:
     }
 
 
-def _errored_comment_aliases(
-    errors: object, valid_aliases: set[str]
-) -> set[str] | None:
-    if not errors:
+def errored_issue_aliases(errors: object, valid_aliases: set[str]) -> set[str] | None:
+    if errors is None:
         return set()
     if not isinstance(errors, list):
         return None
@@ -178,7 +176,7 @@ def _parse_comment_batch_response(
     if not isinstance(parsed, dict):
         return {}
     valid_aliases = {f"i{index}" for index in range(len(numbers))}
-    errored = _errored_comment_aliases(parsed.get("errors"), valid_aliases)
+    errored = errored_issue_aliases(parsed.get("errors"), valid_aliases)
     if errored is None:
         return {}
     data = parsed.get("data")
@@ -271,7 +269,7 @@ def _fetch_comment_batch_chunk(
     run: GhRunner, chunk: Sequence[int]
 ) -> tuple[dict[int, list[dict[str, Any]]], bool]:
     try:
-        stdout = run(_comment_batch_args(chunk))
+        stdout = run(issue_batch_args(chunk, _comment_batch_query(len(chunk))))
     except subprocess.CalledProcessError as exc:
         detail = _failure_classification_text(exc)
         if _is_auth_or_rate_limit(detail):
