@@ -7,6 +7,9 @@ from types import SimpleNamespace
 from orchestune.consistency.invariants.status import PRIMARY_STATUS_MISSING
 from orchestune.decision_explanation import build_raw_output_ref
 from orchestune.dispatch.cycle.events import (
+    EarlyDeathRequeuedCompletion,
+    ExternalExecutionHeldCompletion,
+    InteractiveClosedTargetReleased,
     StatusInitializationEvent,
     WorktreeCompletion,
 )
@@ -222,3 +225,61 @@ def test_completion_event_overrides_stale_in_progress_discovery_label() -> None:
     assert exps[0].outcome.value == "transitioned"
     assert exps[0].reason_code == "completed"
     assert exps[0].to_state == "status:done"
+
+
+def test_nonterminal_completion_events_do_not_report_done() -> None:
+    report = _empty_report(
+        completion_events=[
+            EarlyDeathRequeuedCompletion(
+                issue_number=2703,
+                worktree_path="worktrees/task-2703",
+                early_death_retry_at=100.0,
+                subtask_id="sub-2703",
+            ),
+            ExternalExecutionHeldCompletion(
+                issue_number=2704,
+                subtask_id="sub-2704",
+                reason="still_running",
+                claim_id="claim-2704",
+                launch_attempt_id="launch-2704",
+                external_id="ext-2704",
+                runtime_state="running",
+            ),
+        ]
+    )
+    exps, recon = build_cycle_explanations(report)
+    assert recon.degraded is False
+    by_subject = {e.subject: e for e in exps}
+    assert by_subject["issue:2703"].reason_code == "completion_requeued"
+    assert by_subject["issue:2703"].to_state == "status:queued"
+    assert by_subject["issue:2704"].outcome.value == "waiting"
+    assert by_subject["issue:2704"].reason_code == "completion_held"
+    assert by_subject["issue:2704"].to_state != "status:done"
+
+
+def test_closed_target_release_event_reconciles_without_degraded() -> None:
+    closed_child = IssueRecord(
+        number=2705,
+        title="Closed interactive issue",
+        body="body",
+        labels=("status:done",),
+        created_at="2026-12-30T00:00:00Z",
+        state="CLOSED",
+    )
+    report = _empty_report(
+        discovered_children=(closed_child,),
+        completion_events=[
+            InteractiveClosedTargetReleased(
+                issue_number=2705,
+                claim_id="claim-2705",
+                target_state="closed",
+                reason="issue closed",
+            )
+        ],
+    )
+    exps, recon = build_cycle_explanations(report)
+    assert recon.degraded is False
+    assert recon.input_count == 1
+    assert recon.output_count == 1
+    assert exps[0].subject == "issue:2705"
+    assert exps[0].reason_code == "completion_recorded"

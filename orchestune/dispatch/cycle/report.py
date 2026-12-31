@@ -290,15 +290,58 @@ def _explain_completion_event(
             observed_at=ts,
             raw_output_ref=raw_output_ref,
         )
+    if action_str == "completed":
+        return DecisionExplanation(
+            subject=f"issue:{issue_number}",
+            outcome=DecisionOutcome.TRANSITIONED,
+            reason_code="completed",
+            from_state=StatusLabel.IN_PROGRESS,
+            to_state=StatusLabel.DONE,
+            detail=f"completion observed action={action_str}",
+            waiting_on=WaitingOn.NONE,
+            next_action="await integration",
+            observed_at=ts,
+            raw_output_ref=raw_output_ref,
+        )
+    if "requeued" in action_str:
+        return DecisionExplanation(
+            subject=f"issue:{issue_number}",
+            outcome=DecisionOutcome.TRANSITIONED,
+            reason_code="completion_requeued",
+            from_state=StatusLabel.IN_PROGRESS,
+            to_state=StatusLabel.QUEUED,
+            detail=f"task requeued action={action_str}",
+            waiting_on=WaitingOn.ENGINE,
+            next_action="will re-evaluate automatically on next cycle",
+            observed_at=ts,
+            raw_output_ref=raw_output_ref,
+        )
+    if any(token in action_str for token in ("held", "hold", "excluded", "inspection")):
+        return DecisionExplanation(
+            subject=f"issue:{issue_number}",
+            outcome=DecisionOutcome.WAITING,
+            reason_code="completion_held",
+            from_state=StatusLabel.IN_PROGRESS,
+            to_state=StatusLabel.IN_PROGRESS,
+            detail=f"completion held action={action_str}",
+            waiting_on=(
+                WaitingOn.USER if "inspection" in action_str else WaitingOn.ENGINE
+            ),
+            next_action=(
+                "inspect claim/execution state"
+                if "inspection" in action_str
+                else "await resolution or retry on next cycle"
+            ),
+            observed_at=ts,
+            raw_output_ref=raw_output_ref,
+        )
     return DecisionExplanation(
         subject=f"issue:{issue_number}",
-        outcome=DecisionOutcome.TRANSITIONED,
-        reason_code="completed",
-        from_state=StatusLabel.IN_PROGRESS,
-        to_state=StatusLabel.DONE,
-        detail=f"completion observed action={action_str}",
+        outcome=DecisionOutcome.UNCHANGED,
+        reason_code="completion_recorded",
+        detail=f"non-terminal completion event action={action_str}",
         waiting_on=WaitingOn.NONE,
-        next_action="await integration",
+        next_action="none",
         observed_at=ts,
         raw_output_ref=raw_output_ref,
     )
@@ -555,8 +598,15 @@ def build_cycle_explanations(
             )
 
     explanations = [by_issue[num] for num in sorted(by_issue)]
+    open_child_subjects = {f"issue:{num}" for num in children_by_issue}
+    completion_subjects = {
+        f"issue:{event.issue_number}"
+        for event in report.completion_events
+        if isinstance(getattr(event, "issue_number", None), int)
+        and not isinstance(getattr(event, "issue_number", None), bool)
+    }
     input_subjects = (
-        [f"issue:{num}" for num in sorted(children_by_issue)]
+        sorted(open_child_subjects | completion_subjects)
         if report.discovered_children is not None
         else [exp.subject for exp in explanations]
     )
