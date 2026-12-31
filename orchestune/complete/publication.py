@@ -35,6 +35,10 @@ from orchestune.ledger.completion_records import CompletionReservation
 from orchestune.ledger.run_state import load_run_state_readonly
 from orchestune.ledger.status_labels import PRIMARY_STATUS_LABELS
 from orchestune.outcome_record import parse_from_comments
+from orchestune.read_dependencies.git import (
+    WriteCollectionResult,
+    WriteCollectionStatus,
+)
 
 
 @dataclass(frozen=True)
@@ -226,3 +230,20 @@ def update_downstream_policy_locked(
         )
     _save_or_raise(state, state_path)
     return updated
+
+
+def validate_publication_write_set(write_set: object) -> tuple[bool, str | None]:
+    """Fail-closed gate ensuring unknown write sets are never published as empty."""
+    if not isinstance(write_set, WriteCollectionResult):
+        return False, "invalid_write_set"
+    if (
+        write_set.status is not WriteCollectionStatus.COMPLETE
+        or write_set.entries is None
+    ):
+        reason = (
+            write_set.failure_reason.value
+            if write_set.failure_reason is not None
+            else "write_set_incomplete"
+        )
+        return False, reason
+    return True, None

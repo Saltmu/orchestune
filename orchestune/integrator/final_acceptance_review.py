@@ -497,3 +497,29 @@ def request_final_acceptance_review(
         file=sys.stderr,
     )
     return report
+
+
+def evaluate_post_merge_acceptance_conditions(
+    *,
+    both_sides_ww_verified: bool,
+    merged_readers_verified: bool,
+    prior_outcome_retained: bool,
+    ci_covers_candidate: bool,
+    review_covers_candidate_ok: bool,
+    acceptance_check_unavailable: bool = False,
+) -> tuple[bool, tuple[str, ...]]:
+    """Evaluate C5a combined post-merge acceptance conditions for C5b/C6b."""
+    if acceptance_check_unavailable:
+        return False, ("acceptance_check_unavailable",)
+    reasons: list[str] = []
+    if not prior_outcome_retained:
+        reasons.append("prior_outcome_lost")
+    if not both_sides_ww_verified:
+        reasons.append("ww_both_sides_unverified")
+    if not merged_readers_verified:
+        reasons.append("merged_readers_unverified")
+    if not ci_covers_candidate:
+        reasons.append("ci_candidate_mismatch")
+    if not review_covers_candidate_ok:
+        reasons.append("review_candidate_mismatch")
+    return (not reasons), tuple(reasons)

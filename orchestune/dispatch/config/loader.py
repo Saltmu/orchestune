@@ -822,10 +822,21 @@ def _assemble_dispatcher_config(
     )
     if effective_integrate_only:
         config_kwargs["integrate_only"] = True
+    return _build_dispatcher_config(config_kwargs, forge)
+
+
+def _build_dispatcher_config(
+    config_kwargs: dict[str, object], forge: Forge | None
+) -> DispatcherConfig:
     typed = cast(DispatcherConfigInputs, config_kwargs)
-    if forge is None:
-        return DispatcherConfig(**typed)
-    return DispatcherConfig(**typed, forge=forge)
+    try:
+        if forge is None:
+            return DispatcherConfig(**typed)
+        return DispatcherConfig(**typed, forge=forge)
+    except ValueError as exc:
+        if "max_active_epics" in str(exc):
+            raise config_contracts.ConfigError(str(exc)) from exc
+        raise
 
 
 def _dispatch_cli_args(

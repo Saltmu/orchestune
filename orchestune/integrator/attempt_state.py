@@ -124,6 +124,7 @@ class OpenAttempt:
     override: SemanticReviewHumanOverrideV1 | None = None
     state_error: str | None = None
     remote_ci_state: RemoteCiAttemptStateV1 | None = None
+    partial_recovery_state: PartialRecoveryStateV1 | None = None
 
 
 @dataclass(frozen=True)
@@ -490,3 +491,351 @@ __all__ = [
     "select_attempt_children",
     "trusted_state_authors",
 ]
+
+
+@dataclass(frozen=True)
+class CrossEpicValidationMetadata:
+    """Optional C5a validation generation and classification attached to an attempt."""
+
+    validation_generation: int
+    stale_classification: str
+    classification_reasons: tuple[str, ...]
+    expected_set_digest: str
+    comparison_input_digest: str
+    candidate_id: str
+
+
+def check_validation_generation_compat(
+    stored: CrossEpicValidationMetadata | None,
+    *,
+    expected_generation: int,
+    expected_candidate_id: str,
+    expected_set_digest: str,
+    comparison_input_digest: str,
+) -> tuple[bool, str | None]:
+    """Fail closed if a restored attempt's validation generation/digest drifts."""
+    if stored is None:
+        return False, "validation_metadata_missing"
+    if stored.validation_generation != expected_generation:
+        return False, "validation_generation_mismatch"
+    if stored.candidate_id != expected_candidate_id:
+        return False, "candidate_id_mismatch"
+    if stored.expected_set_digest != expected_set_digest:
+        return False, "expected_set_digest_mismatch"
+    if stored.comparison_input_digest != comparison_input_digest:
+        return False, "comparison_input_digest_mismatch"
+    return True, None
+
+
+_PARTIAL_RECOVERY_MARKER_RE = re.compile(
+    r"<!--\s*orchestune-partial-recovery-state:v1\s+(\{.*?\})\s*-->"
+)
+
+
+class PartialRecoveryAction(StrEnum):
+    """C5b action mapped deterministically from the 6 C5a classifications."""
+
+    PRESERVE_ORIGIN = "preserve_origin"
+    ATTACH_REVALIDATION = "attach_revalidation"
+    REVALIDATE = "revalidate"
+    REIMPLEMENT_TASK = "reimplement_task"
+    FIX_INTEGRATION_CANDIDATE = "fix_integration_candidate"
+    HOLD_FOR_RECOVERY_OR_REVIEW = "hold_for_recovery_or_review"
+
+
+class RecoveryCheckpoint(StrEnum):
+    """Resumable checkpoint for a partial recovery attempt or task."""
+
+    CLASSIFIED = "classified"
+    REQUEST_PERSISTED = "request_persisted"
+    EXTERNAL_LAUNCHED = "external_launched"
+    RESULT_COLLECTED = "result_collected"
+    FIX_PLANNED = "fix_planned"
+    FIX_APPLIED = "fix_applied"
+    WRITE_SET_COLLECTED = "write_set_collected"
+    ORDER_REVALIDATED = "order_revalidated"
+    READY_TO_PUBLISH = "ready_to_publish"
+    PUBLISH_SUBMITTED = "publish_submitted"
+    PUBLISHED_CONFIRMED = "published_confirmed"
+    HELD = "held"
+
+
+_STALE_CLASSIFICATION_ROUTES: dict[str, PartialRecoveryAction] = {
+    "UNAFFECTED": PartialRecoveryAction.PRESERVE_ORIGIN,
+    "REVALIDATED": PartialRecoveryAction.ATTACH_REVALIDATION,
+    "REVALIDATION_REQUIRED": PartialRecoveryAction.REVALIDATE,
+    "REIMPLEMENTATION_REQUIRED": PartialRecoveryAction.REIMPLEMENT_TASK,
+    "INTEGRATION_FIX_REQUIRED": PartialRecoveryAction.FIX_INTEGRATION_CANDIDATE,
+    "EVIDENCE_INCOMPLETE": PartialRecoveryAction.HOLD_FOR_RECOVERY_OR_REVIEW,
+}
+
+
+def route_stale_classification(decision: Any) -> PartialRecoveryAction:
+    """Map a C5a StaleClassificationDecision to its C5b PartialRecoveryAction."""
+    raw = str(getattr(decision, "primary", ""))
+    return _STALE_CLASSIFICATION_ROUTES.get(
+        raw, PartialRecoveryAction.HOLD_FOR_RECOVERY_OR_REVIEW
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RevalidationRequestRecord:
+    """Persisted revalidation request record for idempotent launch and recovery."""
+
+    request_id: str
+    idempotency_key: str
+    target_subtask_id: str
+    origin_artifact_id: str
+    target_generation: int
+    required_kinds: tuple[str, ...]
+    executor_ref: str
+    status: str
+    resume_point: str
+    reservation_id: str | None = None
+    hold_reason: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "request_id": self.request_id,
+            "idempotency_key": self.idempotency_key,
+            "target_subtask_id": self.target_subtask_id,
+            "origin_artifact_id": self.origin_artifact_id,
+            "target_generation": self.target_generation,
+            "required_kinds": list(self.required_kinds),
+            "executor_ref": self.executor_ref,
+            "status": self.status,
+            "resume_point": self.resume_point,
+            "reservation_id": self.reservation_id,
+            "hold_reason": self.hold_reason,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RevalidationRequestRecord:
+        return cls(
+            request_id=str(data["request_id"]),
+            idempotency_key=str(data["idempotency_key"]),
+            target_subtask_id=str(data["target_subtask_id"]),
+            origin_artifact_id=str(data["origin_artifact_id"]),
+            target_generation=int(data["target_generation"]),
+            required_kinds=tuple(str(k) for k in data["required_kinds"]),
+            executor_ref=str(data["executor_ref"]),
+            status=str(data["status"]),
+            resume_point=str(data["resume_point"]),
+            reservation_id=data.get("reservation_id"),
+            hold_reason=data.get("hold_reason"),
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RepairAttemptRecord:
+    """Persisted repair attempt linked to its origin artifact and retry lineage."""
+
+    target_subtask_id: str
+    is_integration_fix: bool
+    origin_artifact_id: str
+    target_generation: int
+    reason: str
+    origin_resources: tuple[str, ...]
+    propagation_paths: tuple[tuple[str, ...], ...]
+    base_sha: str
+    start_head_sha: str
+    approval_ref: str | None
+    footprint_approved: bool
+    validation_conditions: tuple[str, ...]
+    reservation_id: str | None
+    ownership_generation: int | None
+    lineage_id: str
+    attempt_number: int
+    resume_point: str
+    status: str = "planned"
+    hold_reason: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "target_subtask_id": self.target_subtask_id,
+            "is_integration_fix": self.is_integration_fix,
+            "origin_artifact_id": self.origin_artifact_id,
+            "target_generation": self.target_generation,
+            "reason": self.reason,
+            "origin_resources": list(self.origin_resources),
+            "propagation_paths": [list(p) for p in self.propagation_paths],
+            "base_sha": self.base_sha,
+            "start_head_sha": self.start_head_sha,
+            "approval_ref": self.approval_ref,
+            "footprint_approved": self.footprint_approved,
+            "validation_conditions": list(self.validation_conditions),
+            "reservation_id": self.reservation_id,
+            "ownership_generation": self.ownership_generation,
+            "lineage_id": self.lineage_id,
+            "attempt_number": self.attempt_number,
+            "resume_point": self.resume_point,
+            "status": self.status,
+            "hold_reason": self.hold_reason,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RepairAttemptRecord:
+        return cls(
+            target_subtask_id=str(data["target_subtask_id"]),
+            is_integration_fix=bool(data["is_integration_fix"]),
+            origin_artifact_id=str(data["origin_artifact_id"]),
+            target_generation=int(data["target_generation"]),
+            reason=str(data["reason"]),
+            origin_resources=tuple(str(r) for r in data["origin_resources"]),
+            propagation_paths=tuple(
+                tuple(str(node) for node in path) for path in data["propagation_paths"]
+            ),
+            base_sha=str(data["base_sha"]),
+            start_head_sha=str(data["start_head_sha"]),
+            approval_ref=data.get("approval_ref"),
+            footprint_approved=bool(data["footprint_approved"]),
+            validation_conditions=tuple(str(c) for c in data["validation_conditions"]),
+            reservation_id=data.get("reservation_id"),
+            ownership_generation=data.get("ownership_generation"),
+            lineage_id=str(data["lineage_id"]),
+            attempt_number=int(data["attempt_number"]),
+            resume_point=str(data["resume_point"]),
+            status=str(data.get("status", "planned")),
+            hold_reason=data.get("hold_reason"),
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PartialRecoveryTaskState:
+    """Per-task C5b state preserving unaffected HEADs, attempts, and claim history."""
+
+    subtask_id: str
+    issue_number: int
+    origin_artifact_id: str
+    origin_head_sha: str
+    target_generation: int
+    classification: str
+    action: PartialRecoveryAction
+    reasons: tuple[str, ...]
+    claim_history: tuple[str, ...]
+    implementation_attempts: int
+    resume_point: RecoveryCheckpoint
+    revalidation_request: RevalidationRequestRecord | None = None
+    repair_attempt: RepairAttemptRecord | None = None
+    attached_validation_generation: int | None = None
+    hold_reason: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "subtask_id": self.subtask_id,
+            "issue_number": self.issue_number,
+            "origin_artifact_id": self.origin_artifact_id,
+            "origin_head_sha": self.origin_head_sha,
+            "target_generation": self.target_generation,
+            "classification": self.classification,
+            "action": self.action.value,
+            "reasons": list(self.reasons),
+            "claim_history": list(self.claim_history),
+            "implementation_attempts": self.implementation_attempts,
+            "resume_point": self.resume_point.value,
+            "revalidation_request": (
+                self.revalidation_request.to_dict()
+                if self.revalidation_request is not None
+                else None
+            ),
+            "repair_attempt": (
+                self.repair_attempt.to_dict()
+                if self.repair_attempt is not None
+                else None
+            ),
+            "attached_validation_generation": self.attached_validation_generation,
+            "hold_reason": self.hold_reason,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PartialRecoveryTaskState:
+        raw_reval = data.get("revalidation_request")
+        raw_repair = data.get("repair_attempt")
+        return cls(
+            subtask_id=str(data["subtask_id"]),
+            issue_number=int(data["issue_number"]),
+            origin_artifact_id=str(data["origin_artifact_id"]),
+            origin_head_sha=str(data["origin_head_sha"]),
+            target_generation=int(data["target_generation"]),
+            classification=str(data["classification"]),
+            action=PartialRecoveryAction(str(data["action"])),
+            reasons=tuple(str(r) for r in data["reasons"]),
+            claim_history=tuple(str(c) for c in data["claim_history"]),
+            implementation_attempts=int(data["implementation_attempts"]),
+            resume_point=RecoveryCheckpoint(str(data["resume_point"])),
+            revalidation_request=(
+                RevalidationRequestRecord.from_dict(raw_reval)
+                if isinstance(raw_reval, dict)
+                else None
+            ),
+            repair_attempt=(
+                RepairAttemptRecord.from_dict(raw_repair)
+                if isinstance(raw_repair, dict)
+                else None
+            ),
+            attached_validation_generation=data.get("attached_validation_generation"),
+            hold_reason=data.get("hold_reason"),
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PartialRecoveryStateV1:
+    """Durable attempt-level C5b partial recovery snapshot."""
+
+    attempt_id: str
+    parent_issue_number: int
+    target_generation: int
+    resume_point: RecoveryCheckpoint
+    tasks: tuple[PartialRecoveryTaskState, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "attempt_id": self.attempt_id,
+            "parent_issue_number": self.parent_issue_number,
+            "target_generation": self.target_generation,
+            "resume_point": self.resume_point.value,
+            "tasks": [task.to_dict() for task in self.tasks],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PartialRecoveryStateV1:
+        raw_tasks = data.get("tasks")
+        if not isinstance(raw_tasks, list):
+            raise ValueError("partial recovery tasks must be a list")
+        return cls(
+            attempt_id=str(data["attempt_id"]),
+            parent_issue_number=int(data["parent_issue_number"]),
+            target_generation=int(data["target_generation"]),
+            resume_point=RecoveryCheckpoint(str(data["resume_point"])),
+            tasks=tuple(PartialRecoveryTaskState.from_dict(t) for t in raw_tasks),
+        )
+
+
+def format_partial_recovery_state_marker(state: PartialRecoveryStateV1) -> str:
+    """Serialize PartialRecoveryStateV1 into a comment marker."""
+    tasks_summary = (
+        sanitize_marker_summary(", ".join(t.subtask_id for t in state.tasks)) or "none"
+    )
+    summary = (
+        f"🔁 Orchestune partial recovery state: parent=#{state.parent_issue_number}, "
+        f"gen={state.target_generation}, point={state.resume_point.value} "
+        f"(tasks={tasks_summary})"
+    )
+    payload = json.dumps(state.to_dict(), sort_keys=True, separators=(",", ":"))
+    payload = payload.replace("<", "\\u003c").replace(">", "\\u003e")
+    return f"{summary}\n<!-- orchestune-partial-recovery-state:v1 {payload} -->"
+
+
+def restore_latest_partial_recovery_state(
+    bodies: Sequence[str],
+) -> PartialRecoveryStateV1 | None:
+    """Restore the latest valid PartialRecoveryStateV1 marker from trusted bodies."""
+    for body in reversed(bodies):
+        matches = _PARTIAL_RECOVERY_MARKER_RE.findall(body)
+        if not matches:
+            continue
+        data = json.loads(matches[-1])
+        if not isinstance(data, dict):
+            raise ValueError("partial recovery state payload must be an object")
+        return PartialRecoveryStateV1.from_dict(data)
+    return None

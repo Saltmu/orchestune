@@ -192,6 +192,7 @@ dry-run dispatchを使って各ターゲットの解決結果を確認します�
 | `final-acceptance-review` | `"advisory"` | 最終PR/headごとに、そのheadのCI完了後に1件依頼。`"off"` で無効。CLI > TOML > `ORCHESTUNE_FINAL_ACCEPTANCE_REVIEW` > 既定。 |
 | `semantic-review-mode` | `"required"` | 統合PRの第2層セマンティックレビューモード（`"required"`, `"advisory"`, `"off"`）。既定値は`"required"`。 |
 | `stale-read-gate` | `"advisory"` | 記録済みreadと統合変更の照合モード（`"advisory"`, `"required"`, `"off"`）。`required` は第2層レビューがrequiredかつ有効な場合だけ設定可能。 |
+| `max-active-epics` | `1` | 同時実行対象EPIC数の上限（1以上の整数）。`2`以上は `stale-read-gate = "required"`・第2層レビュー有効・C6a/C6b/C7/C8b 成立・旧経路排除・状態照合完了が必須。共有管理中の旧プロトコル／世代不一致／端末差緩和は拒否。 |
 | `force-integration-review` | `false` | 単一タスクFast-Pathをバイパスし、子タスク1件の場合でも統合PRセマンティックレビュー（第2層）を強制実行するかどうか。 |
 | `semantic-review-provider` | `"auto"` | 第2層セマンティックレビューのレビュアープロバイダ（`"auto"`, `"claude"`, `"codex"`）。 |
 | `semantic-fix-provider` | `"auto"` | 第2層セマンティック修正のプロバイダ（`"auto"` または設定されたディスパッチターゲット）。 |

@@ -108,3 +108,22 @@ def _checkpoint(value: object) -> ValidationCheckpoint:
         candidate_head_sha=raw["candidate_head_sha"],
         report_digest=raw["report_digest"],
     )
+
+
+def legacy_snapshot_compatibility_info(
+    snapshot: ParentReadSnapshotV1,
+) -> dict[str, Any]:
+    """Describe fields absent in v1 parent snapshots without backfilling empty R/W."""
+    return {
+        "schema": "parent-read-snapshot-v1",
+        "version": snapshot.version,
+        "legacy_compatibility": "legacy_v1_missing_fields",
+        "missing_fields": [
+            "approved_footprint",
+            "declared_footprint",
+            "expected_set_digest",
+            "publication_generation",
+            "shared_contracts",
+            "write_set",
+        ],
+    }

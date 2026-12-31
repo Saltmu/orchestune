@@ -18,6 +18,11 @@
 # -----------------------------------------------------------------------------
 # Dispatcher defaults
 # -----------------------------------------------------------------------------
+# Maximum concurrently active EPICs (integer >= 1, default: 1 / serial mode).
+# Values >= 2 require stale-read-gate = "required" (with semantic-review-mode = "required"
+# and Layer-2 review enabled), verified C6a/C6b/C7/C8b capabilities, legacy client
+# exclusion, and reconciled shared state. Leave commented or set to 1 for serial mode.
+# max-active-epics = 1
 max-concurrent = 2
 # Time-based launch cap is disabled by default; concurrency (`max-concurrent`) is
 # the primary launch control. Uncomment to cap launches per window (`0` prohibits

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections import defaultdict, deque
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -569,6 +570,59 @@ class ImpactReport:
         return hashlib.sha256(self.to_canonical_json().encode("utf-8")).hexdigest()
 
 
+def propagate_impact_paths(
+    seeds: Iterable[str],
+    *,
+    dag_edges: Iterable[tuple[str, str]] = (),
+    seed_contracts: Mapping[str, Iterable[str]] | None = None,
+    contract_consumers_by_contract: Mapping[str, Iterable[str]] | None = None,
+    runtime_conflict_edges: Iterable[tuple[str, str]] = (),
+) -> dict[str, tuple[tuple[str, ...], ...]]:
+    """Compute deterministic, cycle-safe BFS propagation paths from seed nodes.
+
+    Shared pure L0 helper reused by both #2539 replan impact analysis and #2616
+    cross-EPIC runtime conflict propagation. Never mutates caller edge inputs.
+    """
+    adj: dict[str, set[str]] = defaultdict(set)
+    for src, dst in dag_edges:
+        adj[src].add(dst)
+    for src, dst in runtime_conflict_edges:
+        adj[src].add(dst)
+
+    consumers_map: dict[str, set[str]] = {
+        k: set(v) for k, v in (contract_consumers_by_contract or {}).items()
+    }
+    seed_contracts_map: dict[str, set[str]] = {
+        k: set(v) for k, v in (seed_contracts or {}).items()
+    }
+    paths_by_target: dict[str, set[tuple[str, ...]]] = defaultdict(set)
+
+    for seed in sorted(set(seeds)):
+        visited: set[str] = {seed}
+        queue: deque[tuple[str, tuple[str, ...]]] = deque()
+        for contract in sorted(seed_contracts_map.get(seed, ())):
+            for consumer in sorted(consumers_map.get(contract, ())):
+                if consumer not in visited:
+                    visited.add(consumer)
+                    path: tuple[str, ...] = (seed, consumer)
+                    paths_by_target[consumer].add(path)
+                    queue.append((consumer, path))
+        queue.appendleft((seed, (seed,)))
+        while queue:
+            current, path = queue.popleft()
+            for nxt in sorted(adj.get(current, ())):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    nxt_path = (*path, nxt)
+                    paths_by_target[nxt].add(nxt_path)
+                    queue.append((nxt, nxt_path))
+
+    return {
+        node_id: tuple(sorted(paths))
+        for node_id, paths in sorted(paths_by_target.items())
+    }
+
+
 __all__ = [
     "IMPACT_REPORT_SCHEMA_VERSION",
     "ClaimObservation",
@@ -580,4 +634,5 @@ __all__ = [
     "OldSubtaskObservation",
     "PrObservation",
     "RequirementDiff",
+    "propagate_impact_paths",
 ]

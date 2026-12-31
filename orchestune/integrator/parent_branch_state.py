@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from dataclasses import dataclass
 
 from orchestune.forge import Forge
 
@@ -92,3 +93,72 @@ def is_current_parent_branch_merged(
             file=sys.stderr,
         )
         return False
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedMergeState:
+    """Verified final-PR merge snapshot required to close a guarded parent."""
+
+    state: str
+    generation: str | None
+    evidence_verified: bool
+    pr_number: int | None = None
+    base_branch: str = "main"
+    pr_head_sha: str | None = None
+    merged_sha: str | None = None
+
+
+def _is_verified_merge_pr_reachable(
+    verified_merge: VerifiedMergeState,
+    forge: Forge,
+) -> bool:
+    if verified_merge.pr_number is None:
+        return True
+    try:
+        pr = forge.get_pull_request(verified_merge.pr_number)
+        if (
+            pr.state != "MERGED"
+            or not pr.merged_at
+            or pr.base_ref != verified_merge.base_branch
+            or not pr.merge_commit_oid
+        ):
+            return False
+        if (
+            verified_merge.pr_head_sha is not None
+            and pr.head_sha != verified_merge.pr_head_sha
+        ):
+            return False
+        if (
+            verified_merge.merged_sha is not None
+            and pr.merge_commit_oid != verified_merge.merged_sha
+        ):
+            return False
+        return bool(
+            forge.is_merge_commit_reachable_from(
+                pr.merge_commit_oid, verified_merge.base_branch
+            )
+        )
+    except Exception:  # noqa: BLE001 - boundary: fail closed on PR/SHA lookup errors
+        return False
+
+
+def is_verified_parent_merge(
+    parent_branch: str,
+    parent_issue_number: int,
+    forge: Forge,
+    *,
+    expected_generation: str,
+    verified_merge: VerifiedMergeState | None,
+) -> bool:
+    """Require MERGED_VERIFIED, confirmed evidence, and matching generation."""
+    if verified_merge is None:
+        return False
+    if verified_merge.state != "MERGED_VERIFIED":
+        return False
+    if not verified_merge.evidence_verified:
+        return False
+    if not expected_generation or verified_merge.generation != expected_generation:
+        return False
+    if not _is_verified_merge_pr_reachable(verified_merge, forge):
+        return False
+    return is_current_parent_branch_merged(parent_branch, parent_issue_number, forge)

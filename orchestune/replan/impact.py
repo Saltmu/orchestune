@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict, deque
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -19,6 +19,7 @@ from orchestune.replan.impact_models import (
     OldSubtaskObservation,
     PrObservation,
     RequirementDiff,
+    propagate_impact_paths,
 )
 from orchestune.replan.models import ReplanPlan
 
@@ -259,10 +260,6 @@ def _compute_propagation(
     union_edges: set[tuple[str, str]],
 ) -> dict[str, set[str]]:
     seed_contracts = _writer_change_seeds(old_tasks, new_tasks, changed_ids)
-    downstream: dict[str, set[str]] = defaultdict(set)
-    for src, dst in union_edges:
-        downstream[src].add(dst)
-
     consumers_by_contract: dict[str, set[str]] = defaultdict(set)
     for task_id in (set(old_tasks) | set(new_tasks)) - set(seed_contracts):
         old, new = old_tasks.get(task_id), new_tasks.get(task_id)
@@ -270,22 +267,16 @@ def _compute_propagation(
             if task is not None and task.shared_contract:
                 consumers_by_contract[task.shared_contract].add(task_id)
 
+    paths_by_target = propagate_impact_paths(
+        seed_contracts.keys(),
+        dag_edges=union_edges,
+        seed_contracts=seed_contracts,
+        contract_consumers_by_contract=consumers_by_contract,
+    )
     propagated_from: dict[str, set[str]] = defaultdict(set)
-    for seed in sorted(seed_contracts):
-        contract_consumers: set[str] = set()
-        for contract in seed_contracts[seed]:
-            contract_consumers |= consumers_by_contract.get(contract, set())
-        visited = {seed} | contract_consumers
-        for consumer in contract_consumers:
-            propagated_from[consumer].add(seed)
-        queue = deque(sorted(visited))
-        while queue:
-            current = queue.popleft()
-            for nxt in sorted(downstream.get(current, ())):
-                propagated_from[nxt].add(seed)
-                if nxt not in visited:
-                    visited.add(nxt)
-                    queue.append(nxt)
+    for target, paths in paths_by_target.items():
+        for path in paths:
+            propagated_from[target].add(path[0])
     return propagated_from
 
 

@@ -9,6 +9,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from orchestune.claim import global_reservation_wiring as _c7_wiring
 from orchestune.claim import next_selector as _next_selector
 from orchestune.claim.admission import (
     _check_resume_identity,
@@ -681,8 +682,9 @@ def _apply_claim_side_effects(
         sync_branch=canonical_branch if sync_remote_branch else None,
     )
     if preclaim_err is not None:
-        return _claim_failure(issue.number, preclaim_err)
-
+        return _c7_wiring.rollback_and_return_failure(
+            effects, request, issue.number, preclaim_err, "direct_claim_preclaim_failed"
+        )
     reservation, prep_error = _persist_and_prepare_initial(
         effects.workspace,
         request,
@@ -696,7 +698,9 @@ def _apply_claim_side_effects(
     )
     if prep_error is not None or reservation is None:
         assert prep_error is not None
-        return prep_error
+        return _c7_wiring.rollback_and_return_failure(
+            effects, request, issue.number, prep_error, "direct_claim_prepare_failed"
+        )
 
     return _transition_labels_and_finalize(
         effects,
@@ -720,6 +724,11 @@ def _finalize_adoption_outcome(
     apply: bool,
 ) -> ClaimOutcome:
     preflight, issue, warnings, branch, base, pr = plan
+    request, err_f = _c7_wiring.ensure_claim_id_and_check_denial(
+        effects.workspace, issue, request, preflight, apply, adopt_pr=True
+    )
+    if err_f is not None:
+        return _with_warnings(_claim_failure(issue.number, err_f), warnings)
     if apply:
         result = _apply_claim_side_effects(
             effects,
@@ -737,6 +746,18 @@ def _finalize_adoption_outcome(
     return _with_warnings(result, warnings)
 
 
+def _make_effects(
+    ws: ClaimWorkspace,
+    st: RunState,
+    forge: Forge,
+    tok: str,
+    view: Any,
+    base: str,
+    obs: _ObserveExternal = None,
+) -> ClaimEffects:
+    return ClaimEffects(ws, st, forge, tok, view, base, obs, is_process_alive, run_git)
+
+
 def _preview_adoption(
     request: ClaimRequest,
     token: str,
@@ -750,16 +771,8 @@ def _preview_adoption(
 ) -> ClaimOutcome:
     """Read-only validation of identity, last escalation, and stopped execution."""
     try:
-        effects = ClaimEffects(
-            workspace,
-            state,
-            forge,
-            token,
-            view,
-            default_base,
-            observe_external,
-            is_process_alive,
-            run_git,
+        effects = _make_effects(
+            workspace, state, forge, token, view, default_base, observe_external
         )
         plan, error = _prepare_adoption(request, effects)
         if error is not None:
@@ -863,16 +876,12 @@ def _claim_new_reservation(
         assert err is not None
         return err
     base_ref = preflight.base_ref or default_base
-    effects = ClaimEffects(
-        workspace,
-        run_state,
-        forge,
-        raw_token,
-        view,
-        default_base,
-        alive=is_process_alive,
-        git=run_git,
+    request, err_f = _c7_wiring.ensure_claim_id_and_check_denial(
+        workspace, issue, request, preflight, apply
     )
+    if err_f is not None:
+        return _with_warnings(_claim_failure(issue.number, err_f), warnings)
+    effects = _make_effects(workspace, run_state, forge, raw_token, view, default_base)
     outcome = _next_selector.run_with_existing_pr_context(
         forge,
         issue.number,
@@ -991,16 +1000,8 @@ def _resume_from_active(
     if prep_error is not None:
         return prep_error
 
-    effects = ClaimEffects(
-        workspace=workspace,
-        run_state=run_state,
-        forge=forge,
-        raw_token=owner_token,
-        view=view,
-        default_base=default_base,
-        observe_external=observe_external,
-        alive=is_process_alive,
-        git=run_git,
+    effects = _make_effects(
+        workspace, run_state, forge, owner_token, view, default_base, observe_external
     )
     return _transition_labels_and_finalize(
         effects, active, owner_kind, reservation_kind

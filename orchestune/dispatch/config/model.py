@@ -33,6 +33,11 @@ from orchestune.consistency.repairs.execution import (
 )
 from orchestune.consistency.supervisor import MAX_REPAIR_PASSES, ConsistencyMode
 from orchestune.dag.similarity import DEFAULT_SIMILARITY_THRESHOLD
+from orchestune.dispatch.config.multi_epic import (
+    DEFAULT_MAX_ACTIVE_EPICS,
+    validate_max_active_epics_value,
+    validate_multi_epic_config_rules,
+)
 from orchestune.dispatch.execution_profiles import ExecutionProfileConfig
 from orchestune.dispatch.queue_contracts import EpicQueueMode
 from orchestune.dispatch.reporting.progress import NoopProgress, ProgressSink
@@ -104,6 +109,7 @@ class ParentQueueConfig:
 class DispatcherConfig:
     parent_issue_number: int
     parent_queue: ParentQueueConfig = field(default_factory=ParentQueueConfig)
+    max_active_epics: int = DEFAULT_MAX_ACTIVE_EPICS
     max_concurrent: int = 2
     # #1154: `None`は時間単位の起動数上限なし、`0`は起動禁止、正数は期間内上限。
     max_launches_per_window: int | None = None
@@ -272,6 +278,7 @@ class DispatcherConfig:
             raise ValueError("integrate_only must be a boolean")
         self._validate_semantic_review_settings()
         self._validate_stale_read_gate()
+        self._validate_max_active_epics()
         if self.ci_evidence_source not in VALID_CI_EVIDENCE_SOURCES:
             raise ValueError(f"invalid ci_evidence_source: {self.ci_evidence_source!r}")
         self.required_ci_checks = normalize_required_checks(self.required_ci_checks)
@@ -383,6 +390,17 @@ class DispatcherConfig:
         message = stale_read_gate_conflict(
             self.stale_read_gate,
             self.semantic_review_mode,
+            review_enabled=os.environ.get("ORCHESTUNE_SEMANTIC_REVIEW", "1") != "0",
+        )
+        if message is not None:
+            raise ValueError(message)
+
+    def _validate_max_active_epics(self) -> None:
+        validate_max_active_epics_value(self.max_active_epics)
+        message = validate_multi_epic_config_rules(
+            max_active_epics=self.max_active_epics,
+            stale_read_gate=self.stale_read_gate,
+            semantic_review_mode=self.semantic_review_mode,
             review_enabled=os.environ.get("ORCHESTUNE_SEMANTIC_REVIEW", "1") != "0",
         )
         if message is not None:

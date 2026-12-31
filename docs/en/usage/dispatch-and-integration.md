@@ -192,6 +192,7 @@ For tasks intended to use high reasoning with `Luna` or `HIGH` with Gemini Flash
 | `final-acceptance-review` | `"advisory"` | One request per final PR/head, posted after that head's CI has finished; `"off"` disables it. CLI > TOML > `ORCHESTUNE_FINAL_ACCEPTANCE_REVIEW` > default. |
 | `semantic-review-mode` | `"required"` | Layer-2 integration-PR semantic review mode (`"required"`, `"advisory"`, `"off"`). Default is `"required"`. |
 | `stale-read-gate` | `"advisory"` | Compares recorded reads with integration changes (`"advisory"`, `"required"`, `"off"`). `required` is allowed only when Layer-2 review is required and enabled. |
+| `max-active-epics` | `1` | Maximum concurrently active EPICs (integer `>= 1`). Values `>= 2` require `stale-read-gate = "required"`, enabled Layer-2 review, C6a/C6b/C7/C8b readiness, legacy path exclusion, and reconciled state. Protocol/generation mismatches and terminal-local relaxations are rejected under shared management. |
 | `force-integration-review` | `false` | Forces layer-2 integration-PR review even when a single child task qualifies for the Fast-Path. |
 | `semantic-review-provider` | `"auto"` | Layer-2 semantic review provider (`"auto"`, `"claude"`, `"codex"`). |
 | `semantic-fix-provider` | `"auto"` | Layer-2 semantic fix provider (`"auto"` or a configured dispatch target). |

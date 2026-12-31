@@ -7,7 +7,7 @@ children. Rebase never rewrites reads. Unknown inputs fail closed when required.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +31,7 @@ from orchestune.integrator.read_context import (
     ReaderHistory,
     ReaderSourceProof,
     build_read_context,
+    load_cross_epic_conflict_inputs,
 )
 from orchestune.integrator.read_reports import restore_read_report, save_read_report
 from orchestune.issue_parsing import effective_parent_number, parse_task_from_issue
@@ -50,10 +51,20 @@ from orchestune.read_dependencies.contracts import (
     WriterChanges,
     decide_read_gate,
 )
-from orchestune.read_dependencies.detection import detect_stale_reads
-from orchestune.read_dependencies.git import observe_changed_resources
+from orchestune.read_dependencies.cross_epic_contracts import CrossEpicTarget
+from orchestune.read_dependencies.detection import (
+    ConflictGraphV1,
+    SharedContractScope,
+    build_cross_epic_conflict_graph,
+    detect_stale_reads,
+)
+from orchestune.read_dependencies.git import (
+    collect_write_set,
+    observe_changed_resources,
+)
 from orchestune.read_dependencies.report_codec import normalize_report
 from orchestune.read_dependencies.validation import (
+    classify_cross_epic_staleness,
     parse_read_validation,
     validate_read_validation,
 )
@@ -64,6 +75,21 @@ from orchestune.review.semantic_gate import (
     parse_semantic_fix_result_marker,
     restore_latest_fix_result,
 )
+
+
+def collect_full_write_set(
+    base_sha: str,
+    head_sha: str,
+    *,
+    diff_kind: Any,
+    cwd: str | Path,
+) -> Any:
+    """Collect the unfiltered full-tree write set (C2).
+
+    Separate from ``observe_changed_resources``, which filters by concrete
+    reader paths for stale-read detection.
+    """
+    return collect_write_set(base_sha, head_sha, diff_kind=diff_kind, cwd=cwd)
 
 
 def evaluate_report_gate(
@@ -774,3 +800,116 @@ def read_gate_diagnostics(ctx: Any) -> dict[str, Any]:
             "error": ctx.read_gate_error,
         }
     )
+
+
+def evaluate_cross_epic_conflict_graph(
+    target: CrossEpicTarget,
+    *,
+    cwd: str | Path,
+    expected_main_sha: str,
+    known_min_generation: int | None = None,
+    expected_parent_shas: dict[int, str] | None = None,
+    plan_dag_edges: tuple[tuple[str, str], ...] = (),
+    closed_issue_numbers: frozenset[int] = frozenset(),
+    contract_writers: Mapping[str, bool] | None = None,
+    shared_contract_scopes: Mapping[str, SharedContractScope] | None = None,
+) -> ConflictGraphV1:
+    """Load verified C1 evidence and build the cross-EPIC dynamic conflict graph."""
+    completeness, nodes = load_cross_epic_conflict_inputs(
+        target,
+        cwd=cwd,
+        expected_main_sha=expected_main_sha,
+        known_min_generation=known_min_generation,
+        expected_parent_shas=expected_parent_shas,
+        closed_issue_numbers=closed_issue_numbers,
+        contract_writers=contract_writers,
+        shared_contract_scopes=shared_contract_scopes,
+    )
+    return build_cross_epic_conflict_graph(
+        target=target,
+        comparison_main_sha=expected_main_sha,
+        nodes=nodes,
+        completeness=completeness,
+        plan_dag_edges=plan_dag_edges,
+    )
+
+
+def _state_cache_fingerprint(state: Any) -> tuple[Any, ...] | None:
+    if state is None:
+        return None
+    verifs = getattr(state, "verifications", ())
+    return (
+        getattr(state, "candidate_determined", None),
+        getattr(state, "has_direct_impact", None),
+        getattr(state, "has_indirect_impact", None),
+        getattr(state, "integration_fix_required", None),
+        getattr(state, "prior_outcome_lost", None),
+        getattr(state, "prior_outcome_check_unavailable", None),
+        getattr(state, "acceptance_failed", None),
+        getattr(state, "fix_target", None),
+        getattr(state, "fix_target_confirmed", None),
+        getattr(state, "review_rejected_unknown_scope", None),
+        getattr(state, "validation_generation", None),
+        getattr(state, "expected_set_digest", None),
+        getattr(state, "actual_expected_set_digest", None),
+        getattr(state, "comparison_input_digest", None),
+        getattr(state, "evidence_generation", None),
+        getattr(state, "identity_verified", None),
+        getattr(state, "processing_scope_known", None),
+        tuple(getattr(state, "missing_inputs", ())),
+        tuple(
+            (
+                v.requirement_id,
+                v.kind,
+                v.status,
+                v.target_head_sha,
+                v.candidate_id,
+                v.base_sha,
+                v.validation_generation,
+                v.evidence_digest,
+                v.expected_set_digest,
+                v.identity_verified,
+                v.fix_target_confirmed,
+            )
+            for v in verifs
+        ),
+    )
+
+
+class CrossEpicStaleCache:
+    """In-memory C5a classification cache invalidated on key or state change."""
+
+    def __init__(self) -> None:
+        self._entries: dict[str, tuple[tuple[Any, ...] | None, Any]] = {}
+
+    def get(self, key: Any, *, state: Any = None) -> Any | None:
+        entry = self._entries.get(key.digest())
+        if entry is None:
+            return None
+        stored_fp, decision = entry
+        if state is not None and stored_fp != _state_cache_fingerprint(state):
+            return None
+        return decision
+
+    def put(self, key: Any, decision: Any, *, state: Any = None) -> None:
+        self._entries[key.digest()] = (_state_cache_fingerprint(state), decision)
+
+
+def evaluate_cross_epic_stale_classification(
+    state: Any,
+    *,
+    cache: CrossEpicStaleCache | None = None,
+    cache_key: Any | None = None,
+) -> Any:
+    """Run C5a stale classification with optional strict key-and-state caching.
+
+    Never starts workers, re-claims tasks, or mutates worktrees.
+    """
+    if cache is not None and cache_key is not None:
+        cached = cache.get(cache_key, state=state)
+        if cached is not None:
+            return cached
+    decision = classify_cross_epic_staleness(state)
+    if cache is not None and cache_key is not None:
+        cache.put(cache_key, decision, state=state)
+    return decision

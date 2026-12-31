@@ -24,6 +24,7 @@ from orchestune.dispatch.config.loader import (
     load_and_resolve_config as load_and_resolve_config,
 )
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.config.multi_epic import format_multi_epic_activation_error
 from orchestune.dispatch.config.schema import validate_toml_config
 from orchestune.dispatch.cycle.report import CycleReport, extract_integrator_retries
 from orchestune.dispatch.cycle.run import (
@@ -32,6 +33,7 @@ from orchestune.dispatch.cycle.run import (
 )
 from orchestune.dispatch.loop import (
     CycleExecutionOutcome,
+    DispatchLoopExitCode,
     resolve_loop_options,
     run_dispatch_loop,
     select_parent_report,
@@ -700,6 +702,9 @@ def _dispatch_by_mode(
     loop_options: Any,
     rt_kwargs: dict[str, Any],
 ) -> int:
+    if (err := format_multi_epic_activation_error(config)) is not None:
+        safe_stderr(err)
+        return int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
     if config.parent_queue.mode != EpicQueueMode.SINGLE:
         is_auto = config.parent_queue.mode == EpicQueueMode.AUTO
         return (run_auto_epic_queue if is_auto else run_explicit_epic_queue)(

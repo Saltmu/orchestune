@@ -33,3 +33,15 @@ from orchestune.config_schema import (
 from orchestune.config_schema import (
     validate_toml_config as validate_toml_config,
 )
+from orchestune.dispatch.config.multi_epic import (
+    DEFAULT_MAX_ACTIVE_EPICS as DEFAULT_MAX_ACTIVE_EPICS,
+)
+from orchestune.dispatch.config.multi_epic import (
+    SUPPORTED_RESERVATION_PROTOCOL_GENERATION as SUPPORTED_RESERVATION_PROTOCOL_GENERATION,
+)
+from orchestune.dispatch.config.multi_epic import (
+    validate_max_active_epics_value as validate_max_active_epics_value,
+)
+from orchestune.dispatch.config.multi_epic import (
+    validate_multi_epic_config_rules as validate_multi_epic_config_rules,
+)

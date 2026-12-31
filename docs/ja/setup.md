@@ -47,6 +47,23 @@ stale-read-gate = "advisory" # advisory / required / off
 
 既存の親を `required` へ切り替える前に、過去の子統合分のスナップショットを再構築できるか確認してください（欠落履歴は `unknown` 扱い）。手順と `complete --read-evidence` 形式は [Dispatch & Integration §2.5](usage/dispatch-and-integration.md#25-子レビュー証跡ゲートと第2層セマンティックレビューゲート) を参照してください。
 
+### 複数EPIC実行の設定契約 (`max-active-epics`)
+
+`max-active-epics` は同時に実行対象とするEPIC数の上限です（1以上の整数、既定値: `1`）。未指定および `1`（共有管理対象外）では既存の直列モードと `stale-read-gate = "advisory"` 既定値を維持します。`max-active-epics` が `max-concurrent` を超えても設定単体ではエラーになりません（Worker上限は `max-concurrent` で制限）。
+
+```toml
+# max-active-epics = 1 # 1以上の整数。2以上は安全条件と必須能力が必要
+```
+
+`max-active-epics >= 2` を有効化する際は、以下すべてが必須です（不足時は Worker 起動前に fail-closed で拒否し、暗黙の直列フォールバックや警告通過は行いません）。
+
+- `stale-read-gate = "required"`、`semantic-review-mode = "required"`、かつ第2層セマンティックレビュー有効（`ORCHESTUNE_SEMANTIC_REVIEW != "0"`）
+- C6a（`SUPPORTED`）、C6b、C7、C8b の成立（C8b 未完成時は並行実行不可）
+- 旧クライアント・直列経路の排除（§4.6）および既存予約・反映状態の照合完了
+- 共有管理状態（モード、予約プロトコル世代、実効設定世代、上限、`stale_read_gate`）との一致（別端末による緩和・旧プロトコル・世代不一致は拒否）
+
+直列復帰時は新規配分を停止し、未確定予約・反映待ち・結果不明・未確定証跡・未解消競合・所有権がすべて維持・照合できた後にのみ新世代へ切り替えます。
+
 ---
 
 ## 1. インストール方法

@@ -52,7 +52,10 @@ from orchestune.dispatch.reviewer import (
     reviewer_for_installed_vendors,
 )
 from orchestune.forge import Forge, ForgeAuthError
-from orchestune.integrator.parent_completion import process_parent_completion
+from orchestune.integrator.parent_completion import (
+    final_pr_merge_state_path,
+    process_parent_completion,
+)
 from orchestune.integrator.types import IntegrationStatus
 from orchestune.issue_notice import NoticeOutcome, post_notice_if_changed
 from orchestune.issue_parsing import parse_task_from_issue
@@ -618,6 +621,26 @@ def _post_event_log_comment(
     )
 
 
+def _parent_completion_guard_kwargs(config: DispatcherConfig) -> dict[str, Any]:
+    merge_state_path = final_pr_merge_state_path(
+        config.run_state_path.parent, config.parent_issue_number
+    )
+    max_active = config.max_active_epics
+    if (
+        not isinstance(max_active, int)
+        or isinstance(max_active, bool)
+        or max_active < 1
+    ):
+        return {"merge_record_path": merge_state_path}
+    try:
+        has_merge_record = merge_state_path.exists()
+    except OSError:
+        return {"merge_record_path": merge_state_path}
+    if max_active >= 2 or has_merge_record:
+        return {"merge_record_path": merge_state_path}
+    return {}
+
+
 def _process_parent_completion(
     config: DispatcherConfig, auth_error: ForgeAuthError | None = None
 ) -> PhaseResult:
@@ -627,12 +650,16 @@ def _process_parent_completion(
     """
 
     def work() -> dict:
+        kwargs: dict[str, Any] = {
+            "forge": config.forge,
+            "final_acceptance_review": config.final_acceptance_review,
+            "final_acceptance_reviewer": _final_acceptance_reviewer(config),
+            **_parent_completion_guard_kwargs(config),
+        }
         return process_parent_completion(
             config.parent_issue_number,
             config.apply,
-            forge=config.forge,
-            final_acceptance_review=config.final_acceptance_review,
-            final_acceptance_reviewer=_final_acceptance_reviewer(config),
+            **kwargs,
         )
 
     return _run_best_effort_phase(

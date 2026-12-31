@@ -82,6 +82,88 @@ class MergeProbeResult:
     detail: str = ""
 
 
+def _build_git_kwargs(
+    *,
+    cwd: str | Path | None,
+    check: bool,
+    env: dict[str, str] | None,
+    isolate_git_env: bool,
+    input_text: str | None,
+    preserve_newlines: bool,
+) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
+        "cwd": cwd,
+        "capture_output": True,
+        "check": check,
+    }
+    if preserve_newlines:
+        kwargs["text"] = False
+        if input_text is not None:
+            kwargs["input"] = input_text.encode("utf-8")
+    else:
+        kwargs["text"] = True
+        kwargs["encoding"] = "utf-8"
+        kwargs["errors"] = "replace"
+        if input_text is not None:
+            kwargs["input"] = input_text
+    if env is not None:
+        if isolate_git_env and any(var in env for var in DANGEROUS_GIT_ENV_VARS):
+            kwargs["env"] = {
+                k: v for k, v in env.items() if k not in DANGEROUS_GIT_ENV_VARS
+            }
+        else:
+            kwargs["env"] = env
+    elif isolate_git_env and any(var in os.environ for var in DANGEROUS_GIT_ENV_VARS):
+        kwargs["env"] = get_clean_git_env()
+    return kwargs
+
+
+def _run_git_impl(
+    args: list[str],
+    *,
+    cwd: str | Path | None,
+    check: bool = True,
+    env: dict[str, str] | None = None,
+    isolate_git_env: bool = True,
+    input_text: str | None = None,
+    preserve_newlines: bool = False,
+) -> GitResult:
+    kwargs = _build_git_kwargs(
+        cwd=cwd,
+        check=check,
+        env=env,
+        isolate_git_env=isolate_git_env,
+        input_text=input_text,
+        preserve_newlines=preserve_newlines,
+    )
+    # #820: inside an Integrator execution scope every git call is bounded by the
+    # remaining cycle time (or the cleanup budget during cleanup) and the per-call
+    # limit; outside a scope nothing changes. An expired scope refuses to start.
+    timeout = scoped_command_timeout(None, f"git {args[0] if args else ''}".strip())
+    if timeout is not None:
+        kwargs["timeout"] = timeout
+
+    try:
+        result = subprocess.run(["git", *args], **kwargs)
+    except subprocess.TimeoutExpired as error:
+        if timeout is None:
+            raise
+        raise command_timeout_signal(
+            f"git {args[0] if args else ''}".strip(), timeout, error
+        ) from error
+    stdout = (
+        result.stdout.decode("utf-8", errors="replace")
+        if preserve_newlines and isinstance(result.stdout, bytes | bytearray)
+        else result.stdout
+    )
+    stderr = (
+        result.stderr.decode("utf-8", errors="replace")
+        if preserve_newlines and isinstance(result.stderr, bytes | bytearray)
+        else result.stderr
+    )
+    return GitResult(returncode=result.returncode, stdout=stdout, stderr=stderr)
+
+
 def run_git(
     args: list[str],
     *,
@@ -101,44 +183,35 @@ def run_git(
     リポジトリ内の不正なバイト列を含むファイル名等があってもプロセスを落とさず、
     置換文字(`\\ufffd`)へ縮退させて安全に処理を継続する。
     """
-    kwargs: dict[str, Any] = {
-        "cwd": cwd,
-        "capture_output": True,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-        "check": check,
-    }
-    if input_text is not None:
-        kwargs["input"] = input_text
+    return _run_git_impl(
+        args,
+        cwd=cwd,
+        check=check,
+        env=env,
+        isolate_git_env=isolate_git_env,
+        input_text=input_text,
+        preserve_newlines=False,
+    )
 
-    if env is not None:
-        if isolate_git_env and any(var in env for var in DANGEROUS_GIT_ENV_VARS):
-            kwargs["env"] = {
-                k: v for k, v in env.items() if k not in DANGEROUS_GIT_ENV_VARS
-            }
-        else:
-            kwargs["env"] = env
-    elif isolate_git_env and any(var in os.environ for var in DANGEROUS_GIT_ENV_VARS):
-        kwargs["env"] = get_clean_git_env()
 
-    # #820: inside an Integrator execution scope every git call is bounded by the
-    # remaining cycle time (or the cleanup budget during cleanup) and the per-call
-    # limit; outside a scope nothing changes. An expired scope refuses to start.
-    timeout = scoped_command_timeout(None, f"git {args[0] if args else ''}".strip())
-    if timeout is not None:
-        kwargs["timeout"] = timeout
-
-    try:
-        result = subprocess.run(["git", *args], **kwargs)
-    except subprocess.TimeoutExpired as error:
-        if timeout is None:
-            raise
-        raise command_timeout_signal(
-            f"git {args[0] if args else ''}".strip(), timeout, error
-        ) from error
-    return GitResult(
-        returncode=result.returncode, stdout=result.stdout, stderr=result.stderr
+def run_git_raw(
+    args: list[str],
+    *,
+    cwd: str | Path | None,
+    check: bool = True,
+    env: dict[str, str] | None = None,
+    isolate_git_env: bool = True,
+    input_text: str | None = None,
+) -> GitResult:
+    """Run ``git`` in binary mode and decode UTF-8 without newline translation."""
+    return _run_git_impl(
+        args,
+        cwd=cwd,
+        check=check,
+        env=env,
+        isolate_git_env=isolate_git_env,
+        input_text=input_text,
+        preserve_newlines=True,
     )
 
 

@@ -294,3 +294,38 @@ class RemoteCiGateStep(IntegrationComponent):
 
 
 __all__ = ["RemoteCiGateStep", "_delete_remote_temp_branch"]
+
+
+def ci_requirement_matches_candidate(
+    *,
+    checked_head_sha: str,
+    checked_base_sha: str,
+    expected_head_sha: str,
+    expected_base_sha: str,
+) -> bool:
+    """Return True only when remote CI ran on the exact candidate base and HEAD."""
+    return (
+        bool(checked_head_sha)
+        and bool(checked_base_sha)
+        and checked_head_sha == expected_head_sha
+        and checked_base_sha == expected_base_sha
+    )
+
+
+def classify_remote_ci_outcome(
+    status: CheckStatus | None,
+    *,
+    lookup_error: bool = False,
+) -> str:
+    """Map remote CI check status to C5a verification status strings.
+
+    Lookup/infra failures return ``unavailable`` and must never be treated as
+    task reimplementation failures.
+    """
+    if lookup_error or status is None:
+        return "unavailable"
+    if status is CheckStatus.PASSED:
+        return "passed"
+    if status is CheckStatus.FAILED:
+        return "failed"
+    return "pending"

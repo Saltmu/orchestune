@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from typing import Any
@@ -129,9 +130,21 @@ class GitHubPullRequestMixin(
                 return
             raise
 
-    def merge_pull_request(self, pr_number: int | str) -> None:
+    def merge_pull_request(
+        self,
+        pr_number: int | str,
+        *,
+        match_head_commit: str | None = None,
+    ) -> None:
         number = validate_issue_number(pr_number)
-        self._run(["gh", "pr", "merge", str(number), "--merge"])
+        cmd = ["gh", "pr", "merge", str(number), "--merge"]
+        if match_head_commit is not None:
+            if not re.fullmatch(r"[0-9a-fA-F]{40}", match_head_commit):
+                raise ValueError(
+                    f"invalid expected head commit SHA: {match_head_commit!r}"
+                )
+            cmd.extend(["--match-head-commit", match_head_commit])
+        self._run(cmd)
 
     def create_pull_request(self, head: str, base: str, title: str, body: str) -> int:
         validate_ref_name(head)

@@ -49,6 +49,11 @@ as the fallback when `impl #<parent>` targets a parent EPIC issue.
 - Never force-delete or overwrite remote leases (`refs/orchestune/leases/*`).
 - Never run `orchestune-dispatch` from a Pull worker (the single control plane
   owns `dispatch`, `gc`, and `integrator`).
+- Never bypass shared multi-EPIC control state (`max-active-epics >= 2`,
+  reservation protocol generation, effective config generation, or
+  `stale-read-gate = "required"`) with local serial settings (`1`/unset). On
+  protocol/generation mismatch or `migrating`/`unknown` shared state, stop
+  without claiming or mutating state and report the required migration steps.
 - Run all implementation, CI, PR, and `complete` commands inside `worktree_path`.
 
 ## Workflow

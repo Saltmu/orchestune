@@ -45,6 +45,13 @@ from orchestune.claim.epic_board import (
 from orchestune.claim.epic_board import (
     fetch_missing_native_dependencies as _fetch_missing_native_dependencies,
 )
+from orchestune.claim.global_reservation_wiring import (
+    acquire_pull_lease_with_global_guard,
+    global_reservation_already_held,
+    make_pull_rollback,
+    rollback_reservation_if_enabled,
+    try_release_global_on_complete,
+)
 from orchestune.claim.lease_contracts import (
     DEFAULT_REMOTE_LEASE_TTL_SECONDS,
     LEASE_BLOB_FILENAME,
@@ -499,32 +506,28 @@ def _try_acquire_and_claim(
     lease_rec = _build_lease_record(
         task, claim_id=lease_claim_id, ttl_seconds=ttl_seconds
     )
-    lease_res = acquire_remote_lease(repository_root, lease_rec)
-    if lease_res.status is LeaseOpStatus.CONFLICT:
-        return True, ClaimOutcome(success=False, issue_number=task.issue_number), None
-    if lease_res.status is not LeaseOpStatus.ACQUIRED:
-        failure = ClaimFailure(
-            ClaimFailureReason.GIT_FETCH_FAILED,
-            f"Failed to acquire remote lease: {lease_res.detail}",
-        )
-        return (
-            False,
-            ClaimOutcome(
-                success=False,
-                issue_number=task.issue_number,
-                skips=selection.skips,
-                failure=failure,
-            ),
-            None,
-        )
+    early_res, lease_res, gres = acquire_pull_lease_with_global_guard(
+        repository_root, selection, lease_rec, acquire_fn=acquire_remote_lease
+    )
+    if early_res is not None:
+        return early_res
+    assert lease_res is not None
     if refresh_distributed is not None:
         conflict_res = _post_acquisition_check(
             repository_root, task, lease_claim_id, refresh_distributed
         )
         if conflict_res is not None:
+            rollback_reservation_if_enabled(
+                repository_root, gres, reason="pull_post_acquisition_conflict"
+            )
             return conflict_res
     return _invoke_claim_with_rollback(
-        repository_root, selection, lease_claim_id, lease_res.ref, claim_fn
+        repository_root,
+        selection,
+        lease_claim_id,
+        lease_res.ref,
+        claim_fn,
+        global_reservation=gres,
     )
 
 
@@ -534,31 +537,40 @@ def _invoke_claim_with_rollback(
     lease_claim_id: str,
     lease_ref: str | None,
     claim_fn: Callable[[ClaimRequest], ClaimOutcome],
+    *,
+    global_reservation: Any = None,
 ) -> tuple[bool, ClaimOutcome, DistributedOccupancySnapshot | None]:
     assert selection.selected is not None
     task = selection.selected
+
+    _rb = make_pull_rollback(
+        repository_root,
+        task.issue_number,
+        lease_claim_id,
+        global_reservation,
+        release_remote_lease,
+    )
+
     try:
-        outcome = claim_fn(
-            ClaimRequest(
-                issue_number=task.issue_number,
-                owner_token=new_owner_token().value,
-                claim_id=lease_claim_id,
+        with global_reservation_already_held(lease_claim_id):
+            outcome = claim_fn(
+                ClaimRequest(
+                    issue_number=task.issue_number,
+                    owner_token=new_owner_token().value,
+                    claim_id=lease_claim_id,
+                )
             )
-        )
     except Exception:
-        release_remote_lease(
-            repository_root, issue_number=task.issue_number, claim_id=lease_claim_id
-        )
+        _rb("pull_claim_exception")
         raise
     if not outcome.success:
-        release_remote_lease(
-            repository_root, issue_number=task.issue_number, claim_id=lease_claim_id
-        )
-        retry_next = (
+        _rb("pull_claim_failed", outcome.claim_id is not None)
+        return (
             outcome.failure is not None
-            and outcome.failure.reason is ClaimFailureReason.PARENT_ISSUE_NOT_CLAIMABLE
+            and outcome.failure.reason is ClaimFailureReason.PARENT_ISSUE_NOT_CLAIMABLE,
+            outcome,
+            None,
         )
-        return retry_next, outcome, None
     return (
         False,
         replace(
@@ -787,7 +799,10 @@ def release_lease_on_complete(
     claim_id: str,
 ) -> None:
     """Best-effort CAS release of a remote lease after `orchestune agent complete --apply`."""
-    if not claim_id or not has_origin_remote(repository_root):
+    if not claim_id:
+        return
+    try_release_global_on_complete(repository_root, issue_number, claim_id, logger)
+    if not has_origin_remote(repository_root):
         return
     try:
         res = release_remote_lease(

@@ -285,3 +285,22 @@ def fetch_child_review_gate_outcome(
     if record is None:
         return OutcomeLookupResult(state=OutcomeLookupState.ABSENT, record=None)
     return OutcomeLookupResult(state=OutcomeLookupState.FOUND, record=record)
+
+
+def review_covers_candidate(
+    *,
+    reviewed_head_sha: str | None,
+    reviewed_candidate_id: str | None,
+    reviewed_generation: int | None,
+    expected_head_sha: str,
+    expected_candidate_id: str,
+    expected_generation: int,
+) -> bool:
+    """Verify a review verdict binds to exact HEAD, candidate ID, and generation."""
+    return (
+        bool(reviewed_head_sha)
+        and reviewed_head_sha == expected_head_sha
+        and bool(reviewed_candidate_id)
+        and reviewed_candidate_id == expected_candidate_id
+        and reviewed_generation == expected_generation
+    )

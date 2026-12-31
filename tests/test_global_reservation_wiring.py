@@ -1,0 +1,988 @@
+"""Tests for C7 opt-in wiring helpers and existing caller integrations."""
+
+from __future__ import annotations
+
+import subprocess
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from orchestune.claim.contracts import (
+    ClaimOutcome,
+    NextClaimSelection,
+)
+from orchestune.claim.global_reservation import (
+    initialize_global_ledger,
+    read_global_ledger,
+)
+from orchestune.claim.global_reservation_contracts import (
+    GLOBAL_RESERVATION_SCHEMA_VERSION,
+    GlobalReservationLedger,
+    GlobalReservationOpStatus,
+    ParentParticipation,
+    ReleaseConfirmation,
+    ReservationIdentity,
+)
+from orchestune.claim.global_reservation_routes import ClaimRoute
+from orchestune.claim.global_reservation_wiring import (
+    GLOBAL_RESERVATION_TARGET_ENV,
+    RouteAdmissionInput,
+    admit_route_if_enabled,
+    global_reservation_already_held,
+    guard_gc_ownership_if_enabled,
+    is_global_reservation_held,
+    parse_target_env,
+    release_reservation_if_enabled,
+)
+from orchestune.claim.lease_contracts import (
+    LEASE_SCHEMA_VERSION,
+    RemoteLeaseEntry,
+    RemoteLeaseRecord,
+)
+from orchestune.claim.next_selector import _try_acquire_and_claim
+from orchestune.dispatch.phase.gc import _process_lease_entry
+from orchestune.dispatch.phase.scheduling import _acquire_push_leases
+from orchestune.read_dependencies.cross_epic_contracts import CrossEpicTarget
+
+_TARGET = CrossEpicTarget(repository="Saltmu/orchestune", target_ref="refs/heads/main")
+_NOW = "2026-12-25T05:00:00Z"
+
+
+def _make_git_repo_with_origin(tmp_path: Path) -> Path:
+    bare = tmp_path / "origin.git"
+    repo = tmp_path / "work"
+    subprocess.run(
+        ["git", "init", "--bare", str(bare)], check=True, capture_output=True
+    )
+    subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "test@example.com"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.name", "Test User"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", str(bare)],
+        check=True,
+        capture_output=True,
+    )
+    return repo
+
+
+def _empty_ledger(*, max_concurrent: int = 1) -> GlobalReservationLedger:
+    return GlobalReservationLedger(
+        schema_version=GLOBAL_RESERVATION_SCHEMA_VERSION,
+        target=_TARGET,
+        mode="parallel",
+        reservation_protocol_generation=1,
+        config_generation=1,
+        participation_generation=1,
+        queue_ownership_generation=1,
+        ledger_generation=1,
+        max_active_epics=2,
+        max_concurrent=max_concurrent,
+        pending_max_concurrent=None,
+        max_launches_per_window=4,
+        window_seconds=3600,
+        eligible_parents=(
+            ParentParticipation(parent_issue_number=2542, claimable=True),
+        ),
+        reservations=(),
+        launch_history=(),
+        updated_at=_NOW,
+    )
+
+
+def test_parse_target_env_handles_empty_valid_and_malformed() -> None:
+    assert parse_target_env(None) is None
+    assert parse_target_env("") is None
+    assert parse_target_env("   ") is None
+    parsed = parse_target_env("Saltmu/orchestune:refs/heads/main")
+    assert parsed == _TARGET
+    with pytest.raises(ValueError, match=GLOBAL_RESERVATION_TARGET_ENV):
+        parse_target_env("missing-colon")
+    with pytest.raises(ValueError, match=GLOBAL_RESERVATION_TARGET_ENV):
+        parse_target_env(":refs/heads/main")
+    with pytest.raises(ValueError, match=GLOBAL_RESERVATION_TARGET_ENV):
+        parse_target_env("Saltmu/orchestune:")
+
+
+def test_admit_and_guard_return_none_when_disabled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv(GLOBAL_RESERVATION_TARGET_ENV, raising=False)
+    admission = RouteAdmissionInput(
+        route=ClaimRoute.DIRECT_ISSUE,
+        issue_number=101,
+        parent_issue_number=2542,
+        claim_id="c1",
+        attempt_id="c1",
+        owner_id="w1",
+        owner_kind="interactive",
+        worker_id="w1",
+        footprint=("src/a.py",),
+    )
+    assert admit_route_if_enabled(tmp_path, admission) is None
+    assert guard_gc_ownership_if_enabled(tmp_path, None) is None
+
+
+def test_admit_route_fails_closed_on_malformed_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(GLOBAL_RESERVATION_TARGET_ENV, "not-valid")
+    admission = RouteAdmissionInput(
+        route=ClaimRoute.DIRECT_ISSUE,
+        issue_number=101,
+        parent_issue_number=2542,
+        claim_id="c1",
+        attempt_id="c1",
+        owner_id="w1",
+        owner_kind="interactive",
+        worker_id="w1",
+        footprint=("src/a.py",),
+    )
+    res = admit_route_if_enabled(tmp_path, admission)
+    assert res is not None
+    assert not res.ok
+    assert res.status is GlobalReservationOpStatus.FAILED
+
+
+def test_global_reservation_already_held_context_scopes_and_resets() -> None:
+    assert not is_global_reservation_held("claim-1")
+    with global_reservation_already_held("claim-1"):
+        assert is_global_reservation_held("claim-1")
+        assert not is_global_reservation_held("claim-2")
+    assert not is_global_reservation_held("claim-1")
+
+
+@pytest.mark.integration
+def test_wiring_push_pull_last_slot_and_gc_guard_git_cas(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repo = _make_git_repo_with_origin(tmp_path)
+    init = initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    assert init.status is GlobalReservationOpStatus.ACQUIRED or init.ledger is not None
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+
+    # Dry-run does not mutate the ledger.
+    dry_res = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=101,
+            parent_issue_number=2542,
+            claim_id="c-dry",
+            attempt_id="c-dry",
+            owner_id="w-dry",
+            owner_kind="interactive",
+            worker_id="w-dry",
+            footprint=("src/dry.py",),
+            dry_run=True,
+            requested_at=_NOW,
+        ),
+    )
+    assert (
+        dry_res is not None and dry_res.ok and dry_res.dry_run and not dry_res.mutated
+    )
+    assert len(read_global_ledger(repo, _TARGET).ledger.reservations) == 0  # type: ignore[union-attr]
+
+    # Push acquires the single global slot.
+    (repo / ".orchestune").mkdir(parents=True, exist_ok=True)
+    task1 = SimpleNamespace(
+        issue_number=101,
+        subtask_id="task-101",
+        parent_number=2542,
+        footprint=("src/a.py",),
+        shared_contract=None,
+    )
+    task2 = SimpleNamespace(
+        issue_number=102,
+        subtask_id="task-102",
+        parent_number=2542,
+        footprint=("src/b.py",),
+        shared_contract=None,
+    )
+    ctx = SimpleNamespace(
+        config=SimpleNamespace(
+            run_state_path=repo / ".orchestune" / "run_state.json",
+            remote_lease_ttl_seconds=3600,
+            parent_issue_number=2542,
+            max_concurrent=1,
+        )
+    )
+    skips: list[object] = []
+    ready, acquired = _acquire_push_leases(
+        ctx,  # type: ignore[arg-type]
+        [task1, task2],  # type: ignore[list-item]
+        skips,  # type: ignore[arg-type]
+        origin_available=True,
+    )
+    assert [t.issue_number for t in ready] == [101]
+    assert len(skips) == 1
+    assert getattr(skips[0], "reason", None) == "global_reservation_denied"
+    push_claim_id = acquired[101]
+
+    # Pull competing for the last global slot is denied fail-closed.
+    sel = NextClaimSelection(selected=task2, ranked_candidates=(), skips=())  # type: ignore[arg-type]
+    cas_conflict, outcome, _ = _try_acquire_and_claim(
+        repo,
+        sel,
+        ttl_seconds=3600,
+        claim_fn=lambda _req: ClaimOutcome(success=True, issue_number=102),
+    )
+    assert not cas_conflict
+    assert not outcome.success
+    assert outcome.failure is not None
+    assert "Global reservation denied" in outcome.failure.message
+
+    # GC guard blocks expired lease release when ownership does not match.
+    now_dt = datetime.now(UTC)
+    expired_entry = RemoteLeaseEntry(
+        ref="refs/orchestune/leases/101",
+        commit_sha="deadbeef",
+        record=RemoteLeaseRecord(
+            schema_version=LEASE_SCHEMA_VERSION,
+            issue_number=101,
+            parent_issue_number=2542,
+            owner_kind="dispatch",
+            claim_id=push_claim_id,
+            worker_id="wrong-worker",
+            footprint=("src/a.py",),
+            shared_contract=None,
+            acquired_at=(now_dt - timedelta(hours=2))
+            .isoformat()
+            .replace("+00:00", "Z"),
+            expires_at=(now_dt - timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+        ),
+    )
+    forge = MagicMock()
+    forge.get_issue.return_value = SimpleNamespace(
+        number=101, state="CLOSED", labels=("status:done",)
+    )
+    gc_res = _process_lease_entry(
+        expired_entry, repo, forge, (), now_dt, 3600, apply=True
+    )
+    assert gc_res is not None
+    assert gc_res["action"] == "global_reservation_guard_blocked"
+
+    # Release succeeds only with matching owner/claim/attempt/generation.
+    ledger_after_push = read_global_ledger(repo, _TARGET).ledger
+    assert ledger_after_push is not None
+    rec = ledger_after_push.reservations[0]
+    rel = release_reservation_if_enabled(
+        repo,
+        ReservationIdentity(
+            reservation_id=rec.reservation_id,
+            owner_id=rec.owner_id,
+            claim_id=rec.claim_id,
+            attempt_id=rec.attempt_id,
+            expected_reservation_generation=rec.reservation_generation,
+        ),
+        confirmation=ReleaseConfirmation(
+            confirmed_at=_NOW,
+            confirmed_by=rec.owner_id,
+            reason="integration_test_cleanup",
+            reservation_generation=rec.reservation_generation,
+        ),
+    )
+    assert rel is not None and rel.ok
+
+
+def test_build_direct_claim_denial_skips_workspace_when_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reproduces CI failure in test_complete_unclaimed_concurrency.py."""
+    from orchestune.claim.global_reservation_wiring import (
+        build_direct_claim_denial_if_any,
+    )
+
+    monkeypatch.delenv(GLOBAL_RESERVATION_TARGET_ENV, raising=False)
+    workspace = SimpleNamespace()  # no repository_root attribute
+    issue = SimpleNamespace(number=201)
+    request = SimpleNamespace(claim_id=None)
+    preflight = SimpleNamespace(task=None)
+    assert (
+        build_direct_claim_denial_if_any(workspace, issue, request, preflight, True)
+        is None
+    )
+
+
+def test_global_reservations_held_for_issues_allows_push_reuse() -> None:
+    """Reproduces P1 5052809182: Push claim_task lacks outer claim_id."""
+    from orchestune.claim.global_reservation_wiring import (
+        global_reservations_held_for_issues,
+    )
+
+    assert not is_global_reservation_held(None, 301)
+    with global_reservations_held_for_issues({301: "push-claim-301"}):
+        assert is_global_reservation_held(None, 301)
+        assert not is_global_reservation_held(None, 302)
+    assert not is_global_reservation_held(None, 301)
+
+
+@pytest.mark.integration
+def test_pull_releases_global_reservation_when_claim_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5052809193: failed downstream claim leaked global slot."""
+    from orchestune.claim.contracts import ClaimFailure, ClaimFailureReason
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    task = SimpleNamespace(
+        issue_number=401,
+        subtask_id="task-401",
+        parent_number=2542,
+        footprint=("src/x.py",),
+        shared_contract=None,
+    )
+    sel = NextClaimSelection(selected=task, ranked_candidates=(), skips=())  # type: ignore[arg-type]
+    _, outcome, _ = _try_acquire_and_claim(
+        repo,
+        sel,
+        ttl_seconds=3600,
+        claim_fn=lambda _req: ClaimOutcome(
+            success=False,
+            issue_number=401,
+            failure=ClaimFailure(ClaimFailureReason.ISSUE_NOT_FOUND, "boom"),
+        ),
+    )
+    assert not outcome.success
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 0
+
+
+def test_next_selector_exposes_acquire_remote_lease_for_monkeypatch() -> None:
+    """Reproduces CI regression across test_claim_next*.py and test_claim_parent_guard.py."""
+    from orchestune.claim import next_selector
+
+    assert hasattr(next_selector, "acquire_remote_lease")
+
+
+@pytest.mark.integration
+def test_release_lease_on_complete_releases_global_reservation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5052885136: completion must release the global reservation slot."""
+    from orchestune.claim.next_selector import release_lease_on_complete
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=501,
+            parent_issue_number=2542,
+            claim_id="claim-complete-501",
+            attempt_id="claim-complete-501",
+            owner_id="w-501",
+            owner_kind="interactive",
+            worker_id="w-501",
+            footprint=("src/c.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok
+    release_lease_on_complete(repo, issue_number=501, claim_id="claim-complete-501")
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 0
+
+
+@pytest.mark.integration
+def test_adopt_pr_route_enforces_shared_admission_and_unique_claim_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5052885139 and P2 5052885144."""
+    from orchestune.claim.global_reservation_wiring import (
+        build_direct_claim_denial_if_any,
+        guard_direct_claim_if_enabled,
+    )
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    # Direct claim without explicit claim_id uses a fresh generated claim_id, not direct-<issue>.
+    task_meta = SimpleNamespace(parent_number=2542, footprint=("src/d.py",))
+    res1 = guard_direct_claim_if_enabled(
+        repo,
+        601,
+        None,
+        task_meta,
+        worker_id="w-601",
+        owner_kind="interactive",
+        dry_run=False,
+    )
+    assert res1 is not None and res1.ok and res1.reservation is not None
+    assert res1.reservation.claim_id != "direct-601"
+    # Orphan PR adoption route is denied when global capacity is exhausted.
+    workspace = SimpleNamespace(repository_root=repo)
+    issue = SimpleNamespace(number=602)
+    req = SimpleNamespace(claim_id="claim-adopt-602")
+    preflight = SimpleNamespace(
+        task=SimpleNamespace(parent_number=2542, footprint=("src/e.py",))
+    )
+    denial = build_direct_claim_denial_if_any(
+        workspace, issue, req, preflight, True, route=ClaimRoute.ADOPT_PR
+    )
+    assert denial is not None
+    assert "Global reservation denied" in denial.message
+
+
+def test_ensure_claim_id_propagates_held_push_claim_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reproduces P1 5054517607: Push held claim_id must be propagated to persisted claim."""
+    from orchestune.claim.contracts import ClaimRequest
+    from orchestune.claim.global_reservation_wiring import (
+        ensure_claim_id_and_check_denial,
+        global_reservations_held_for_issues,
+    )
+
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    req = ClaimRequest(issue_number=701)
+    issue = SimpleNamespace(number=701)
+    workspace = SimpleNamespace()  # skipped because held
+    preflight = SimpleNamespace(task=None)
+    with global_reservations_held_for_issues({701: "push-held-701"}):
+        updated_req, err = ensure_claim_id_and_check_denial(
+            workspace, issue, req, preflight, True
+        )
+    assert err is None
+    assert updated_req.claim_id == "push-held-701"
+
+
+@pytest.mark.integration
+def test_complete_resolves_pending_launch_history_to_launched(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5054517612: completing a reservation must resolve PENDING -> LAUNCHED."""
+    from orchestune.claim.global_reservation_contracts import LaunchStatus
+    from orchestune.claim.global_reservation_rules import count_window_launches
+    from orchestune.claim.next_selector import release_lease_on_complete
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=801,
+            parent_issue_number=2542,
+            claim_id="claim-launch-801",
+            attempt_id="claim-launch-801",
+            owner_id="w-801",
+            owner_kind="interactive",
+            worker_id="w-801",
+            footprint=("src/l.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok
+    release_lease_on_complete(repo, issue_number=801, claim_id="claim-launch-801")
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 0
+    assert all(e.status is LaunchStatus.LAUNCHED for e in ledger.launch_history)
+    # After window elapses, LAUNCHED entry must expire (unlike PENDING).
+    far_future = datetime.now(UTC) + timedelta(hours=2)
+    assert count_window_launches(ledger, now=far_future) == 0
+
+
+@pytest.mark.integration
+def test_rollback_direct_claim_releases_unowned_reservation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5054517617: preclaim failure on direct claim must release global slot."""
+    from orchestune.claim.global_reservation_wiring import (
+        rollback_direct_claim_if_unowned,
+    )
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=901,
+            parent_issue_number=2542,
+            claim_id="claim-direct-901",
+            attempt_id="claim-direct-901",
+            owner_id="w-901",
+            owner_kind="interactive",
+            worker_id="w-901",
+            footprint=("src/m.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok
+    workspace = SimpleNamespace(repository_root=repo)
+    req = SimpleNamespace(claim_id="claim-direct-901")
+    rollback_direct_claim_if_unowned(workspace, req, 901, reason="preclaim_failed")
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 0
+
+
+@pytest.mark.integration
+def test_release_unlaunched_push_leases_cancels_global_reservation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5054562025: unlaunched Push reservations must be cancelled."""
+    from orchestune.dispatch.phase.scheduling import _release_unlaunched_leases
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DISPATCH_PUSH,
+            issue_number=910,
+            parent_issue_number=2542,
+            claim_id="claim-push-910",
+            attempt_id="claim-push-910",
+            owner_id="w-910",
+            owner_kind="dispatch",
+            worker_id="w-910",
+            footprint=("src/p.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok
+    _release_unlaunched_leases(repo, {910: "claim-push-910"}, set())
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 0
+
+
+@pytest.mark.integration
+def test_rollback_and_return_failure_preserves_retained_local_ownership(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5054562030: preserve global reservation when local claim is retained."""
+    from orchestune.claim.contracts import ClaimFailure, ClaimFailureReason
+    from orchestune.claim.global_reservation_wiring import rollback_and_return_failure
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=920,
+            parent_issue_number=2542,
+            claim_id="claim-retained-920",
+            attempt_id="claim-retained-920",
+            owner_id="w-920",
+            owner_kind="interactive",
+            worker_id="w-920",
+            footprint=("src/r.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok
+    retained_outcome = ClaimOutcome(
+        success=False,
+        issue_number=920,
+        claim_id="claim-retained-920",
+        failure=ClaimFailure(ClaimFailureReason.STATE_SAVE_FAILED, "save failed"),
+    )
+    effects = SimpleNamespace(
+        workspace=SimpleNamespace(repository_root=repo),
+        run_state=SimpleNamespace(active_worktrees={}),
+    )
+    req = SimpleNamespace(claim_id="claim-retained-920")
+    res = rollback_and_return_failure(
+        effects, req, 920, retained_outcome, "direct_claim_prepare_failed"
+    )
+    assert res is retained_outcome
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 1
+
+
+@pytest.mark.integration
+def test_pull_preserves_global_reservation_when_failed_claim_retains_claim_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5054581178: failed Pull claim with claim_id must preserve global slot."""
+    from orchestune.claim.contracts import ClaimFailure, ClaimFailureReason
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    task = SimpleNamespace(
+        issue_number=930,
+        subtask_id="task-930",
+        parent_number=2542,
+        footprint=("src/q.py",),
+        shared_contract=None,
+    )
+    sel = NextClaimSelection(selected=task, ranked_candidates=(), skips=())  # type: ignore[arg-type]
+    _, outcome, _ = _try_acquire_and_claim(
+        repo,
+        sel,
+        ttl_seconds=3600,
+        claim_fn=lambda req: ClaimOutcome(
+            success=False,
+            issue_number=930,
+            claim_id=req.claim_id,
+            failure=ClaimFailure(ClaimFailureReason.STATE_SAVE_FAILED, "save failed"),
+        ),
+    )
+    assert not outcome.success and outcome.claim_id is not None
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 1
+
+
+@pytest.mark.integration
+def test_push_prelaunch_revalidation_blocks_task_when_ledger_migrating(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P2 5054581183: Push must revalidate reservations before launch."""
+    from dataclasses import replace as dc_replace
+
+    from orchestune.claim.global_reservation import mutate_global_ledger_cas
+    from orchestune.claim.global_reservation_contracts import (
+        ReservationTransitionDecision,
+    )
+    from orchestune.claim.global_reservation_prelaunch import (
+        filter_reconciled_push_tasks,
+    )
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DISPATCH_PUSH,
+            issue_number=940,
+            parent_issue_number=2542,
+            claim_id="claim-push-940",
+            attempt_id="claim-push-940",
+            owner_id="w-940",
+            owner_kind="dispatch",
+            worker_id="w-940",
+            footprint=("src/s.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok
+    # Flip ledger mode to migrating after admission.
+    mutate_global_ledger_cas(
+        repo,
+        _TARGET,
+        lambda led: ReservationTransitionDecision(
+            ok=True,
+            status=GlobalReservationOpStatus.UPDATED,
+            ledger=dc_replace(
+                led, mode="migrating", ledger_generation=led.ledger_generation + 1
+            ),
+            reservation=None,
+        ),
+    )
+    task = SimpleNamespace(issue_number=940, subtask_id="task-940")
+    skips: list[object] = []
+    ready = filter_reconciled_push_tasks(repo, [task], {940: "claim-push-940"}, skips)
+    assert ready == []
+    assert len(skips) == 1
+
+
+@pytest.mark.integration
+def test_expired_lease_release_resolves_global_reservation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P1 5054676035: confirmed expired-lease reclaim must release global slot."""
+    from orchestune.claim.global_reservation_contracts import LaunchStatus
+    from orchestune.claim.lease_contracts import LeaseOperationResult
+    from orchestune.dispatch.phase import gc as gc_mod
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=950,
+            parent_issue_number=2542,
+            claim_id="claim-gc-950",
+            attempt_id="claim-gc-950",
+            owner_id="w-950",
+            owner_kind="interactive",
+            worker_id="w-950",
+            footprint=("src/g.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok
+    monkeypatch.setattr(
+        gc_mod,
+        "release_remote_lease",
+        lambda *_a, **_kw: LeaseOperationResult(
+            status=gc_mod.LeaseOpStatus.RELEASED,
+            ref="refs/orchestune/leases/950",
+        ),
+    )
+    monkeypatch.setattr(
+        gc_mod, "_record_pending_lease_recovery", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(
+        gc_mod, "_clear_pending_lease_recovery", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(
+        gc_mod,
+        "_recover_in_progress_issue_after_release",
+        lambda *_a, **_kw: "requeued",
+    )
+    now_dt = datetime.now(UTC)
+    entry = RemoteLeaseEntry(
+        ref="refs/orchestune/leases/950",
+        commit_sha="deadbeef",
+        record=RemoteLeaseRecord(
+            schema_version=LEASE_SCHEMA_VERSION,
+            issue_number=950,
+            parent_issue_number=2542,
+            owner_kind="interactive",
+            claim_id="claim-gc-950",
+            worker_id="w-950",
+            footprint=("src/g.py",),
+            shared_contract=None,
+            acquired_at=(now_dt - timedelta(hours=2))
+            .isoformat()
+            .replace("+00:00", "Z"),
+            expires_at=(now_dt - timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+        ),
+    )
+    issue = SimpleNamespace(number=950, state="OPEN", labels=("status:queued",))
+    res = gc_mod._apply_expired_lease_release(entry, issue, repo, MagicMock(), ())  # type: ignore[arg-type]
+    assert res["action"] == "released"
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 0
+    assert all(e.status is LaunchStatus.LAUNCHED for e in ledger.launch_history)
+
+
+@pytest.mark.integration
+def test_gc_resolves_bumped_reservation_generation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P2 5054692497: GC must not fail on generation > 1."""
+    from orchestune.claim.global_reservation import transition_global_reservation
+    from orchestune.claim.global_reservation_contracts import ReservationState
+    from orchestune.claim.lease_contracts import LeaseOperationResult
+    from orchestune.dispatch.phase import gc as gc_mod
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=960,
+            parent_issue_number=2542,
+            claim_id="claim-gc-960",
+            attempt_id="claim-gc-960",
+            owner_id="w-960",
+            owner_kind="interactive",
+            worker_id="w-960",
+            footprint=("src/h.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok and admit.reservation is not None
+    rec = admit.reservation
+    tr = transition_global_reservation(
+        repo,
+        _TARGET,
+        ReservationIdentity(
+            rec.reservation_id, rec.owner_id, rec.claim_id, rec.attempt_id, 1
+        ),
+        new_state=ReservationState.RUNNING,
+        updated_at=_NOW,
+    )
+    assert tr.status is GlobalReservationOpStatus.UPDATED
+    monkeypatch.setattr(
+        gc_mod,
+        "release_remote_lease",
+        lambda *_a, **_kw: LeaseOperationResult(
+            status=gc_mod.LeaseOpStatus.RELEASED,
+            ref="refs/orchestune/leases/960",
+        ),
+    )
+    monkeypatch.setattr(
+        gc_mod, "_record_pending_lease_recovery", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(
+        gc_mod, "_clear_pending_lease_recovery", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(
+        gc_mod,
+        "_recover_in_progress_issue_after_release",
+        lambda *_a, **_kw: "requeued",
+    )
+    now_dt = datetime.now(UTC)
+    entry = RemoteLeaseEntry(
+        ref="refs/orchestune/leases/960",
+        commit_sha="deadbeef",
+        record=RemoteLeaseRecord(
+            schema_version=LEASE_SCHEMA_VERSION,
+            issue_number=960,
+            parent_issue_number=2542,
+            owner_kind="interactive",
+            claim_id="claim-gc-960",
+            worker_id="w-960",
+            footprint=("src/h.py",),
+            shared_contract=None,
+            acquired_at=(now_dt - timedelta(hours=2))
+            .isoformat()
+            .replace("+00:00", "Z"),
+            expires_at=(now_dt - timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+        ),
+    )
+    forge = MagicMock()
+    forge.get_issue.return_value = SimpleNamespace(
+        number=960, state="CLOSED", labels=("status:done",)
+    )
+    res = gc_mod._process_lease_entry(entry, repo, forge, (), now_dt, 3600, apply=True)
+    assert res is not None
+    assert res["action"] == "released"
+
+
+@pytest.mark.integration
+def test_gc_retains_pending_recovery_when_global_release_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproduces P2 5054692504: retain pending evidence if global release fails."""
+    from orchestune.claim.global_reservation_contracts import (
+        ReservationTransitionDecision,
+    )
+    from orchestune.claim.lease_contracts import LeaseOperationResult
+    from orchestune.dispatch.gc.remote_leases import (
+        load_pending_lease_recoveries,
+        reconcile_pending_lease_recoveries,
+    )
+    from orchestune.dispatch.phase import gc as gc_mod
+
+    repo = _make_git_repo_with_origin(tmp_path)
+    (repo / ".orchestune").mkdir(parents=True, exist_ok=True)
+    initialize_global_ledger(repo, _empty_ledger(max_concurrent=1))
+    monkeypatch.setenv(
+        GLOBAL_RESERVATION_TARGET_ENV, f"{_TARGET.repository}:{_TARGET.target_ref}"
+    )
+    admit = admit_route_if_enabled(
+        repo,
+        RouteAdmissionInput(
+            route=ClaimRoute.DIRECT_ISSUE,
+            issue_number=970,
+            parent_issue_number=2542,
+            claim_id="claim-gc-970",
+            attempt_id="claim-gc-970",
+            owner_id="w-970",
+            owner_kind="interactive",
+            worker_id="w-970",
+            footprint=("src/k.py",),
+            requested_at=_NOW,
+        ),
+    )
+    assert admit is not None and admit.ok
+    monkeypatch.setattr(
+        gc_mod,
+        "release_remote_lease",
+        lambda *_a, **_kw: LeaseOperationResult(
+            status=gc_mod.LeaseOpStatus.RELEASED,
+            ref="refs/orchestune/leases/970",
+        ),
+    )
+    monkeypatch.setattr(
+        gc_mod,
+        "_recover_in_progress_issue_after_release",
+        lambda *_a, **_kw: "requeued",
+    )
+    monkeypatch.setattr(
+        gc_mod,
+        "release_global_reservation_for_claim_if_enabled",
+        lambda *_a, **_kw: ReservationTransitionDecision(
+            False, GlobalReservationOpStatus.FAILED, None, None, "cas exhausted"
+        ),
+    )
+    now_dt = datetime.now(UTC)
+    entry = RemoteLeaseEntry(
+        ref="refs/orchestune/leases/970",
+        commit_sha="deadbeef",
+        record=RemoteLeaseRecord(
+            schema_version=LEASE_SCHEMA_VERSION,
+            issue_number=970,
+            parent_issue_number=2542,
+            owner_kind="interactive",
+            claim_id="claim-gc-970",
+            worker_id="w-970",
+            footprint=("src/k.py",),
+            shared_contract=None,
+            acquired_at=(now_dt - timedelta(hours=2))
+            .isoformat()
+            .replace("+00:00", "Z"),
+            expires_at=(now_dt - timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+        ),
+    )
+    issue = SimpleNamespace(number=970, state="CLOSED", labels=("status:done",))
+    res = gc_mod._apply_expired_lease_release(entry, issue, repo, MagicMock(), ())  # type: ignore[arg-type]
+    assert res["action"] == "global_reservation_release_pending"
+    pending = load_pending_lease_recoveries(repo)
+    assert 970 in pending
+    assert pending[970]["phase"] == "global_release"
+
+    forge = MagicMock()
+    forge.get_issue.return_value = issue
+    reconciled = reconcile_pending_lease_recoveries(
+        repo, forge, (), apply=True, active_issue_numbers=set()
+    )
+    assert any(r["action"] == "global_reservation_released" for r in reconciled)
+    assert 970 not in load_pending_lease_recoveries(repo)
+    ledger = read_global_ledger(repo, _TARGET).ledger
+    assert ledger is not None
+    assert len(ledger.active_reservations) == 0

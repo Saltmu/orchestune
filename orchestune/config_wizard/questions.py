@@ -268,6 +268,19 @@ ADVANCED_QUESTIONS: dict[str, list[QuestionSpec]] = {
             allow_unset=True,
             code_default_field="stale_read_gate",
         ),
+        QuestionSpec(
+            key="max-active-epics",
+            label="同時実行EPIC上限 (max-active-epics)",
+            help_text=(
+                "同時に実行対象とするEPIC数（1以上の整数、既定: 1）。"
+                "2以上には stale-read-gate='required' と C6a/C6b/C7/C8b 等の必須能力が必要。"
+            ),
+            input_kind="integer",
+            category="integration",
+            min_value=1,
+            allow_unset=True,
+            code_default_field="max_active_epics",
+        ),
     ],
     "tokens": [
         QuestionSpec(

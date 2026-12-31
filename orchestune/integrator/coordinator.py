@@ -26,13 +26,23 @@ from __future__ import annotations
 import os
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 from orchestune.bounded_limit import exceeds_limit
 from orchestune.forge import Forge, GitHubForge
 from orchestune.infra.process_utils import file_lock
+from orchestune.integrator.merge_policy import (
+    ORDER_PLAN_DIGEST_VERSION,
+    CrossEpicOrderPlan,
+    EpicCandidateFacts,
+    OrderSelectionGeneration,
+    invalidate_order_plan,
+    order_plan_digest_matches,
+    plan_cross_epic_integration_order,
+)
 from orchestune.integrator.not_needed_review_state import (
     NotNeededReviewState,
     PendingNotNeededReview,
@@ -41,6 +51,8 @@ from orchestune.integrator.not_needed_review_state import (
 )
 from orchestune.labels import StatusLabel
 from orchestune.ledger.escalation import apply_human_review_escalation
+from orchestune.read_dependencies.cross_epic_contracts import WWResolutionEvidence
+from orchestune.read_dependencies.detection import ConflictGraphV1
 from orchestune.targets.cloud_routine import (
     ROUTINE_ID_ENV_VAR,
     ROUTINE_TOKEN_ENV_VAR,
@@ -382,3 +394,78 @@ def _escalate_timed_out_review(
         forge=forge,
         on_label_applied=on_label_applied,
     )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrderPlanRevalidationResult:
+    """Verified generation and order decision contract for C5b (#2619) / C6b (#2621)."""
+
+    plan: CrossEpicOrderPlan
+    verified_generation: OrderSelectionGeneration | None
+    valid: bool
+    reason: str | None = None
+
+
+def _invalid_revalidation(
+    plan: CrossEpicOrderPlan, reason: str
+) -> OrderPlanRevalidationResult:
+    return OrderPlanRevalidationResult(
+        plan=invalidate_order_plan(plan, reason=reason),
+        verified_generation=None,
+        valid=False,
+        reason=reason,
+    )
+
+
+def revalidate_order_plan(
+    plan: CrossEpicOrderPlan,
+    load_current: Callable[[], OrderSelectionGeneration],
+) -> OrderPlanRevalidationResult:
+    """Re-read the latest generation via ``load_current`` and invalidate on any drift."""
+    if plan.plan_invalidated:
+        return _invalid_revalidation(
+            plan, plan.invalidation_reason or "plan_already_invalidated"
+        )
+    if plan.digest_version != ORDER_PLAN_DIGEST_VERSION:
+        return _invalid_revalidation(plan, "order_plan_digest_version_mismatch")
+    if not order_plan_digest_matches(plan):
+        return _invalid_revalidation(plan, "order_plan_digest_mismatch")
+    expected_missing = plan.selection_generation.missing_required_reason(
+        prefix="selection"
+    )
+    if expected_missing is not None:
+        return _invalid_revalidation(plan, expected_missing)
+    try:
+        current = load_current()
+    except Exception:  # noqa: BLE001 - fail-closed: treat unreadable generation as invalid
+        return _invalid_revalidation(plan, "current_generation_unavailable")
+    if not isinstance(current, OrderSelectionGeneration):
+        return _invalid_revalidation(plan, "current_generation_unavailable")
+    missing = current.missing_required_reason(prefix="current")
+    if missing is not None:
+        return _invalid_revalidation(plan, missing)
+    stale, compare_reason = plan.selection_generation.compare(current)
+    if stale:
+        return _invalid_revalidation(plan, compare_reason or "generation_changed")
+    return OrderPlanRevalidationResult(
+        plan=plan,
+        verified_generation=current.normalized(),
+        valid=True,
+        reason=None,
+    )
+
+
+def evaluate_cross_epic_integration_order(
+    *,
+    graph: ConflictGraphV1,
+    candidates: Mapping[int, EpicCandidateFacts],
+    load_current: Callable[[], OrderSelectionGeneration],
+    ww_resolutions: Collection[WWResolutionEvidence] = (),
+) -> CrossEpicOrderPlan:
+    """Compute a C4 order plan and revalidate it via an independent ``load_current``."""
+    plan = plan_cross_epic_integration_order(
+        graph=graph,
+        candidates=candidates,
+        ww_resolutions=ww_resolutions,
+    )
+    return revalidate_order_plan(plan, load_current).plan
