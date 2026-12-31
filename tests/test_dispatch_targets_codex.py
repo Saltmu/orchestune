@@ -1,9 +1,10 @@
 import json
 import subprocess
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import pytest
 
+from orchestune.dispatch import dispatcher, targets
 from orchestune.dispatch.targets import (
     CodexCloudDispatchTarget,
     DispatchHandle,
@@ -518,3 +519,119 @@ class TestCodexExecutionStatus:
         target = CodexCloudDispatchTarget("env_123")
         with patch.object(target, "_fetch_task_status", side_effect=OSError("x")):
             assert target.execution_status(DispatchHandle(external_id="t")) == "unknown"
+
+
+def test_cloud_pages_shared_lazily_across_status_checks():
+    target = CodexCloudDispatchTarget("env")
+    a, b, c = (DispatchHandle(external_id=k) for k in "ABC")
+    pages = [
+        (
+            [
+                {"id": "A", "status": "FAILED"},
+                {"id": "B", "status": "running"},
+                {"id": "empty"},
+            ],
+            "p2",
+            True,
+        ),
+        (
+            [{"id": "A", "status": "running"}, {"id": "C", "status": "ready"}],
+            "p3",
+            True,
+        ),
+        ([{"id": "D", "status": "running"}], None, True),
+    ]
+    with (
+        patch.object(
+            targets,
+            "task_pr_completion_status",
+            return_value="pending",
+        ),
+        patch.object(targets, "_fetch_codex_cloud_page", side_effect=pages) as fetch,
+    ):
+        assert target.completion_status(a) == "abandoned"
+        assert target.execution_status(b) == "running"
+        assert target.execution_status(DispatchHandle(external_id="empty")) == "unknown"
+        assert fetch.call_args_list == [call("env", None)]
+        assert target.execution_status(c) == "stopped"
+        assert target.completion_status(a) == "abandoned"
+        assert target.execution_status(c) == "stopped"
+        assert fetch.call_args_list == [call("env", None), call("env", "p2")]
+        assert target.completion_status(DispatchHandle(external_id="X")) == "pending"
+        assert target.execution_status(DispatchHandle(external_id="Y")) == "unknown"
+        assert fetch.call_args_list == [
+            call("env", None),
+            call("env", "p2"),
+            call("env", "p3"),
+        ]
+
+
+def test_cloud_retry_then_cursor_loop():
+    target = CodexCloudDispatchTarget("env")
+    c = DispatchHandle(external_id="C")
+    pages = [
+        ([{"id": "A", "status": "running"}], "next", True),
+        ([], None, False),
+        ([{"id": "C", "status": "ready"}], "next", True),
+    ]
+    with patch.object(targets, "_fetch_codex_cloud_page", side_effect=pages) as fetch:
+        assert target.execution_status(c) == "unknown"
+        assert target.execution_status(DispatchHandle(external_id="A")) == "running"
+        assert target.execution_status(c) == "stopped"
+        assert target.execution_status(DispatchHandle(external_id="X")) == "unknown"
+        assert fetch.call_args_list == [
+            call("env", None),
+            call("env", "next"),
+            call("env", "next"),
+        ]
+
+
+def test_cloud_search_isolated_by_environment_and_dispatch_cycle():
+    from types import SimpleNamespace
+
+    target = CodexCloudDispatchTarget("one")
+    config = SimpleNamespace(apply=False, dispatch_target=target)
+
+    def check(config, **kwargs):
+        return config.dispatch_target._fetch_task_status("A")
+
+    pages = [
+        ([{"id": "A", "status": s}], None, True) for s in ("running", "failed", "ready")
+    ]
+    with (
+        patch.object(dispatcher, "_run_dry_run_dispatcher", side_effect=check),
+        patch.object(targets, "_fetch_codex_cloud_page", side_effect=pages) as fetch,
+    ):
+        assert dispatcher._run_dispatcher(config) == "running"
+        target._environment_id = "two"
+        assert target._fetch_task_status("A") == "failed"
+        target._environment_id = "one"
+        assert dispatcher._run_dispatcher(config) == "ready"
+        assert fetch.call_args_list == [
+            call("one", None),
+            call("two", None),
+            call("one", None),
+        ]
+
+
+@pytest.mark.parametrize(
+    ("pr", "external", "expected"),
+    [
+        ("completed", "A", "completed"),
+        ("unknown", "A", "pending"),
+        ("pending", None, "pending"),
+        ("pending", "", "pending"),
+        ("pending", "codex-cloud:x", "pending"),
+    ],
+)
+def test_cloud_skipped_without_real_id_or_pending_pr(pr, external, expected):
+    target = CodexCloudDispatchTarget("env")
+    handle = DispatchHandle(external_id=external)
+    with (
+        patch.object(targets, "task_pr_completion_status", return_value=pr),
+        patch.object(targets, "_fetch_codex_cloud_page") as fetch,
+    ):
+        assert target.completion_status(handle) == expected
+        if pr == "pending":
+            assert target.execution_status(handle) == "unknown"
+        fetch.assert_not_called()

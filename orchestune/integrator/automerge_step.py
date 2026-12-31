@@ -22,7 +22,9 @@ from orchestune.integrator.attempt import (
     mark_tasks_included as _mark_tasks_included,
 )
 from orchestune.integrator.finalization import (
+    IssueCommentCache,
     ensure_integration_receipt,
+    get_cycle_comment_cache,
     resolve_merged_close_delivery,
 )
 from orchestune.integrator.finalization_retry import handle_denied_deletion
@@ -424,6 +426,7 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
         tasks_by_subtask = {
             task.subtask_id: task for task in ctx.active_done_tasks if task.subtask_id
         }
+        comment_cache: IssueCommentCache | None = None
         for subtask_id in ctx.merged_tasks:
             task = tasks_by_subtask.get(subtask_id)
             proof = (
@@ -431,12 +434,15 @@ class AutoMergeChildIntegrationStep(IntegrationComponent):
             )
             if task is None or proof is None:
                 continue
+            if comment_cache is None:
+                comment_cache = get_cycle_comment_cache(ctx)
             if not ensure_integration_receipt(
                 ctx.forge,
                 proof,
                 ctx.base_branch,
                 integration_pr_number=ctx.integration_pr_number,
                 notice_base_branch=ctx.base_branch.removeprefix("origin/"),
+                comment_cache=comment_cache,
             ):
                 print(
                     f"Warning: Failed to persist integration receipt for #{proof.issue_number}",
