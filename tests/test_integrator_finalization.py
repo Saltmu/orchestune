@@ -882,3 +882,121 @@ def test_integration_receipt_renders_table_with_folded_json_and_parses_legacy():
     assert (
         receipts._parse_receipt({"body": legacy, "author": "bot"}, "bot") == parsed_new
     )
+
+
+def test_ensure_integration_receipt_checks_auth_and_matches_on_cache_hit(fake_forge):
+    store: dict[int, list[dict[str, Any]]] = {
+        1: [
+            {
+                "author": "bot",
+                "body": receipts.render_integration_receipt(proof(1), BASE),
+            }
+        ],
+        2: [
+            {
+                "author": "bot",
+                "body": receipts.render_integration_receipt(proof(2), BASE),
+            }
+        ],
+    }
+    list_calls: list[int] = []
+    post_calls: list[int] = []
+
+    def list_comments(issue_number: int):
+        list_calls.append(issue_number)
+        return list(store.get(issue_number, []))
+
+    def add_comment(issue_number: int, body: str):
+        post_calls.append(issue_number)
+        store.setdefault(issue_number, []).append(
+            {"author": fake_forge.get_authenticated_user(), "body": body}
+        )
+
+    fake_forge.get_authenticated_user.return_value = "bot"
+    fake_forge.list_comments.side_effect = list_comments
+    fake_forge.add_comment.side_effect = add_comment
+
+    cache = receipts.IssueCommentCache()
+    cache.get_comments(fake_forge, 1)
+    cache.get_comments(fake_forge, 2)
+    list_calls.clear()
+    fake_forge.get_authenticated_user.reset_mock()
+
+    # Cache hit with matching author/body: 0 list, 0 post, auth checked once.
+    assert receipts.ensure_integration_receipt(
+        fake_forge, proof(1), BASE, comment_cache=cache
+    )
+    assert list_calls == []
+    assert post_calls == []
+    assert fake_forge.get_authenticated_user.call_count == 1
+
+    # Different authenticated user invalidates author match despite cache hit.
+    fake_forge.get_authenticated_user.return_value = "other-bot"
+    assert receipts.ensure_integration_receipt(
+        fake_forge, proof(1), BASE, comment_cache=cache
+    )
+    assert list_calls == []
+    assert post_calls == [1]
+
+    # Issue 2 stays cached; only issue 1 is refetched.
+    cache.get_comments(fake_forge, 2)
+    assert list_calls == []
+    cache.get_comments(fake_forge, 1)
+    assert list_calls == [1]
+
+
+def test_ensure_integration_receipt_invalidates_only_target_on_post_failure(fake_forge):
+    store: dict[int, list[dict[str, Any]]] = {
+        1: [{"author": "bot", "body": "mismatched"}],
+        2: [
+            {
+                "author": "bot",
+                "body": receipts.render_integration_receipt(proof(2), BASE),
+            }
+        ],
+    }
+    list_calls: list[int] = []
+    fake_forge.get_authenticated_user.return_value = "bot"
+    fake_forge.list_comments.side_effect = lambda n: (
+        list_calls.append(n) or list(store.get(n, []))
+    )
+    fake_forge.add_comment.side_effect = RuntimeError("write outage")
+
+    cache = receipts.IssueCommentCache()
+    cache.get_comments(fake_forge, 1)
+    cache.get_comments(fake_forge, 2)
+    list_calls.clear()
+
+    assert not receipts.ensure_integration_receipt(
+        fake_forge, proof(1), BASE, comment_cache=cache
+    )
+    assert list_calls == []
+    assert fake_forge.add_comment.call_count == 1
+
+    cache.get_comments(fake_forge, 2)
+    assert list_calls == []
+    cache.get_comments(fake_forge, 1)
+    assert list_calls == [1]
+
+
+def test_get_cycle_comment_cache_reads_fresh_comments_in_new_cycle(fake_forge):
+    from types import SimpleNamespace
+
+    store: dict[int, list[dict[str, Any]]] = {1: [{"author": "bot", "body": "v1"}]}
+    list_calls: list[int] = []
+    fake_forge.list_comments.side_effect = lambda n: (
+        list_calls.append(n) or list(store.get(n, []))
+    )
+
+    ctx1 = SimpleNamespace()
+    cache1 = receipts.get_cycle_comment_cache(ctx1)
+    assert cache1.get_comments(fake_forge, 1) == [{"author": "bot", "body": "v1"}]
+    assert cache1.get_comments(fake_forge, 1) == [{"author": "bot", "body": "v1"}]
+    assert list_calls == [1]
+
+    store[1].append({"author": "bot", "body": "v2"})
+    ctx2 = SimpleNamespace()
+    cache2 = receipts.get_cycle_comment_cache(ctx2)
+    assert cache2 is not cache1
+    assert len(cache2.get_comments(fake_forge, 1)) == 2
+    assert list_calls == [1, 1]

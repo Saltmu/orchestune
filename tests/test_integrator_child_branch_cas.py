@@ -946,3 +946,228 @@ def test_batch_child_branch_deletion_already_absent_counts_as_finalized(
 
     assert finalized == {"t1", "t2"}
     mock_denied.assert_not_called()
+
+
+def _make_automerge_ctx(
+    fake_forge,
+    tmp_path: Path,
+    tasks: list,
+    proofs: dict[int, TaskIntegrationProof],
+) -> IntegrationContext:
+    return IntegrationContext(
+        config=IntegratorConfig(
+            apply=True,
+            parent_issue_number=100,
+            forge=fake_forge,
+        ),
+        repository_root=tmp_path,
+        original_root=tmp_path,
+        base_branch="origin/parent/issue-100",
+        temp_branch="integration/temp-100",
+        merged_tasks=[t.subtask_id for t in tasks],
+        merged_task_proofs=proofs,
+        task_merge_receipts={k: v.merge_receipt for k, v in proofs.items()},
+        active_done_tasks=tasks,
+        integration_pr_number=123,
+    )
+
+
+def test_collect_child_deletions_reuses_cycle_comment_cache_across_candidates(
+    fake_forge, tmp_path: Path
+):
+    from orchestune.integrator.finalization import get_cycle_comment_cache
+
+    tasks = [
+        make_task(1, subtask_id="t1", status_labels=("status:done",)),
+        make_task(2, subtask_id="t2", status_labels=("status:done",)),
+        make_task(3, subtask_id="t3", status_labels=("status:done",)),
+    ]
+    proofs = {
+        1: TaskIntegrationProof(1, "t1", "task/issue-1-t1", "1" * 40),
+        2: TaskIntegrationProof(2, "t2", "task/issue-2-t2", "2" * 40),
+        3: TaskIntegrationProof(3, "t3", "task/issue-3-t3", "3" * 40),
+    }
+    store: dict[int, list[dict[str, str]]] = {
+        1: [
+            {
+                "author": "bot",
+                "body": render_integration_receipt(
+                    proofs[1],
+                    "origin/parent/issue-100",
+                    integration_pr_number=123,
+                    notice_base_branch="parent/issue-100",
+                ),
+            }
+        ],
+        2: [
+            {
+                "author": "bot",
+                "body": render_integration_receipt(
+                    proofs[2],
+                    "origin/parent/issue-100",
+                    integration_pr_number=123,
+                    notice_base_branch="parent/issue-100",
+                ),
+            }
+        ],
+        3: [
+            {
+                "author": "untrusted",
+                "body": render_integration_receipt(
+                    proofs[3],
+                    "origin/parent/issue-100",
+                    integration_pr_number=123,
+                    notice_base_branch="parent/issue-100",
+                ),
+            }
+        ],
+    }
+    list_calls: list[int] = []
+    post_calls: list[int] = []
+    fake_forge.get_authenticated_user.return_value = "bot"
+
+    def list_comments(issue_number: int):
+        list_calls.append(issue_number)
+        return list(store.get(issue_number, []))
+
+    def add_comment(issue_number: int, body: str):
+        post_calls.append(issue_number)
+        store.setdefault(issue_number, []).append({"author": "bot", "body": body})
+
+    fake_forge.list_comments.side_effect = list_comments
+    fake_forge.add_comment.side_effect = add_comment
+
+    ctx = _make_automerge_ctx(fake_forge, tmp_path, tasks, proofs)
+    cache = get_cycle_comment_cache(ctx)
+    # Preload issues 1 and 3; leave issue 2 uncached.
+    cache.get_comments(fake_forge, 1)
+    cache.get_comments(fake_forge, 3)
+    list_calls.clear()
+    fake_forge.get_authenticated_user.reset_mock()
+
+    finalized, deletions = AutoMergeChildIntegrationStep._collect_child_deletions(ctx)
+
+    assert finalized == set()
+    assert [t.issue_number for t, _, _ in deletions] == [1, 2, 3]
+    assert get_cycle_comment_cache(ctx) is cache
+    assert fake_forge.get_authenticated_user.call_count == 3
+    # Issue 1: 0 list, 0 post; Issue 2: 1 list, 0 post; Issue 3: 0 list, 1 post.
+    assert list_calls == [2]
+    assert post_calls == [3]
+
+    # Issues 1 and 2 stay cached; only issue 3 was invalidated by the post.
+    list_calls.clear()
+    cache.get_comments(fake_forge, 1)
+    cache.get_comments(fake_forge, 2)
+    assert list_calls == []
+    assert len(cache.get_comments(fake_forge, 3)) == 2
+    assert list_calls == [3]
+
+
+def test_collect_child_deletions_skips_failed_children_without_invalidating_others(
+    fake_forge, tmp_path: Path
+):
+    from orchestune.integrator import automerge_step
+    from orchestune.integrator.finalization import get_cycle_comment_cache
+
+    tasks = [
+        make_task(1, subtask_id="t1", status_labels=("status:done",)),
+        make_task(2, subtask_id="t2", status_labels=("status:done",)),
+        make_task(3, subtask_id="t3", status_labels=("status:done",)),
+        make_task(4, subtask_id="t4", status_labels=("status:done",)),
+    ]
+    proofs = {
+        1: TaskIntegrationProof(1, "t1", "task/issue-1-t1", "1" * 40),
+        2: TaskIntegrationProof(2, "t2", "task/issue-2-t2", "2" * 40),
+        3: TaskIntegrationProof(3, "t3", "task/issue-3-t3", "3" * 40),
+        4: TaskIntegrationProof(4, "t4", "task/issue-4-t4", "4" * 40),
+    }
+    store: dict[int, list[dict[str, str]]] = {
+        1: [
+            {
+                "author": "bot",
+                "body": render_integration_receipt(
+                    proofs[1],
+                    "origin/parent/issue-100",
+                    integration_pr_number=123,
+                    notice_base_branch="parent/issue-100",
+                ),
+            }
+        ],
+        2: [{"author": "bot", "body": "not a receipt"}],
+        4: [
+            {
+                "author": "bot",
+                "body": render_integration_receipt(
+                    proofs[4],
+                    "origin/parent/issue-100",
+                    integration_pr_number=123,
+                    notice_base_branch="parent/issue-100",
+                ),
+            }
+        ],
+    }
+    list_calls: list[int] = []
+    post_calls: list[int] = []
+
+    def list_comments(issue_number: int):
+        list_calls.append(issue_number)
+        if issue_number == 3:
+            raise RuntimeError("list outage")
+        return list(store.get(issue_number, []))
+
+    def add_comment(issue_number: int, body: str):
+        post_calls.append(issue_number)
+        raise RuntimeError("write outage")
+
+    fake_forge.get_authenticated_user.side_effect = [
+        "bot",
+        "bot",
+        "bot",
+        RuntimeError("auth outage"),
+    ]
+    fake_forge.list_comments.side_effect = list_comments
+    fake_forge.add_comment.side_effect = add_comment
+
+    ctx = _make_automerge_ctx(fake_forge, tmp_path, tasks, proofs)
+    cache = get_cycle_comment_cache(ctx)
+    cache.get_comments(fake_forge, 1)
+    cache.get_comments(fake_forge, 2)
+    cache.get_comments(fake_forge, 4)
+    list_calls.clear()
+
+    with patch.object(
+        automerge_step,
+        "delete_remote_branch_if_matches",
+        autospec=True,
+        return_value=ConditionalBranchDeletionResult.DELETED,
+    ) as conditional_delete:
+        finalized = AutoMergeChildIntegrationStep()._finalize_merged_child_tasks(ctx)
+
+    assert finalized == {"t1"}
+    conditional_delete.assert_called_once_with(
+        tmp_path, proofs[1].branch_name, proofs[1].source_sha
+    )
+    assert list_calls == [3]
+    assert post_calls == [2]
+
+    # Issue 1 and 4 remain cached; failed post for issue 2 invalidated only issue 2.
+    list_calls.clear()
+    cache.get_comments(fake_forge, 1)
+    cache.get_comments(fake_forge, 4)
+    assert list_calls == []
+    cache.get_comments(fake_forge, 2)
+    assert list_calls == [2]
+
+
+def test_collect_child_deletions_does_not_initialize_cache_without_proof(
+    fake_forge, tmp_path: Path
+):
+    task = make_task(1, subtask_id="t1", status_labels=("status:done",))
+    ctx = _make_automerge_ctx(fake_forge, tmp_path, [task], {})
+
+    finalized, deletions = AutoMergeChildIntegrationStep._collect_child_deletions(ctx)
+
+    assert finalized == set()
+    assert deletions == []
+    assert not hasattr(ctx, "_issue_comment_cache")
