@@ -257,13 +257,17 @@ def test_unrelated_external_pr_kept_and_other_parent_not_excluded(tmp_path, fake
     assert ("pr", "#2673") in [(c.kind, c.source) for c in res.conflicts[3001]]
 
 
-@pytest.mark.parametrize("failure_mode", ["prs_error", "refs_error", "persisted"])
+@pytest.mark.parametrize(
+    "failure_mode", ["prs_error", "refs_error", "ref_shas_empty", "persisted"]
+)
 def test_refetch_failure_or_persistent_mismatch_fails_closed_without_looping(
     tmp_path, fake_forge, caplog, failure_mode
 ):
     tasks, stale_prs, _fresh_prs, port = _setup_2680_and_2673(fake_forge)
     orig_list_branches = port.list_remote_branches
+    orig_resolve_ref_shas = port.resolve_ref_shas
     branch_calls = 0
+    sha_calls = 0
 
     def _list_branches_side_effect():
         nonlocal branch_calls
@@ -271,6 +275,13 @@ def test_refetch_failure_or_persistent_mismatch_fails_closed_without_looping(
         if failure_mode == "refs_error" and branch_calls == 2:
             raise RuntimeError("git fetch failed")
         return orig_list_branches()
+
+    def _resolve_ref_shas_side_effect(refs):
+        nonlocal sha_calls
+        sha_calls += 1
+        if failure_mode == "ref_shas_empty" and sha_calls == 2:
+            return {}
+        return orig_resolve_ref_shas(refs)
 
     if failure_mode == "prs_error":
         fake_forge.list_open_prs.side_effect = RuntimeError("github 502")
@@ -281,6 +292,9 @@ def test_refetch_failure_or_persistent_mismatch_fails_closed_without_looping(
     with (
         patch.object(
             port, "list_remote_branches", side_effect=_list_branches_side_effect
+        ),
+        patch.object(
+            port, "resolve_ref_shas", side_effect=_resolve_ref_shas_side_effect
         ),
         caplog.at_level("INFO", logger="orchestune.dispatch.phase.rebase"),
     ):

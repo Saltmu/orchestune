@@ -363,29 +363,25 @@ def _scan_external_locks_once(
     forge: Forge | None = None,
     parent_issue_number: int | None = None,
     branch_port: GitBranchPort | None = None,
-) -> ExternalLockScanResult:
+) -> tuple[ExternalLockScanResult, dict[str, str]]:
     remote_branches = (
         branch_port.list_remote_branches() if branch_port else list_remote_branches()
     )
     active_branches = [aw.core.branch for aw in run_state.active_worktrees.values()]
     all_tasks = list(tasks_by_issue.values())
-    completed_issues = _confirmed_completed_issue_numbers(all_tasks, view)
+    completed = _confirmed_completed_issue_numbers(all_tasks, view)
     has_eligible = any(
-        not _is_ineligible_for_external_lock(t, completed_issues) for t in all_tasks
+        not _is_ineligible_for_external_lock(t, completed) for t in all_tasks
     )
-    observed_ref_shas = _observed_remote_ref_shas(
-        remote_branches, has_eligible, branch_port
-    )
-    bare = _bare_remote_branches(
-        remote_branches, prs, observed_ref_shas, active_branches
-    )
-    evidence, parent_managed = (
+    ref_shas = _observed_remote_ref_shas(remote_branches, has_eligible, branch_port)
+    bare = _bare_remote_branches(remote_branches, prs, ref_shas, active_branches)
+    ev, parent_ev = (
         _collect_lock_evidences(
             all_tasks,
-            completed_issues,
+            completed,
             prs,
             {_strip_remote_prefix(b) for b in remote_branches},
-            observed_ref_shas,
+            ref_shas,
             active_branches,
             view=view,
             forge=forge,
@@ -394,16 +390,56 @@ def _scan_external_locks_once(
         if has_eligible
         else ({}, None)
     )
-    return scan_external_locks(
+    result = scan_external_locks(
         all_tasks,
         _collect_remote_branch_footprints(bare, branch_port=branch_port),
         prs,
         active_branches,
         view,
-        completed_dependency_evidence=evidence,
-        completed_issue_numbers=completed_issues,
-        parent_managed_evidence=parent_managed,
+        completed_dependency_evidence=ev,
+        completed_issue_numbers=completed,
+        parent_managed_evidence=parent_ev,
     )
+    return result, ref_shas
+
+
+def _missing_parent_ref_shas(
+    mismatches: Sequence[ParentManagedRefDiagnostic],
+    observed_ref_shas: Mapping[str, str],
+) -> list[str]:
+    missing: list[str] = []
+    for diag in mismatches:
+        parent_branch = f"parent/issue-{diag.parent_issue_number}"
+        if not is_valid_commit_sha(observed_ref_shas.get(parent_branch)):
+            missing.append(parent_branch)
+    return sorted(dict.fromkeys(missing))
+
+
+def _finalize_parent_final_retry(
+    initial_result: ExternalLockScanResult,
+    retried: ExternalLockScanResult,
+    refreshed_shas: Mapping[str, str],
+    mismatches: Sequence[ParentManagedRefDiagnostic],
+    initial_summary: str,
+) -> ExternalLockScanResult:
+    missing_refs = _missing_parent_ref_shas(mismatches, refreshed_shas)
+    if missing_refs:
+        logger.warning(
+            "external-lock retry=refetch_failed phase=ref_shas missing=%s "
+            "initial_mismatches=[%s]",
+            missing_refs,
+            initial_summary,
+        )
+        return initial_result
+    remaining = _parent_final_head_sha_mismatches(retried.diagnostics)
+    outcome = "mismatch_persisted" if remaining else "resolved"
+    logger.info(
+        "external-lock retry=%s initial_mismatches=[%s] remaining_mismatches=[%s]",
+        outcome,
+        initial_summary,
+        _format_mismatch_summary(remaining),
+    )
+    return retried
 
 
 def _refetch_on_parent_final_mismatch(
@@ -428,7 +464,7 @@ def _refetch_on_parent_final_mismatch(
         )
         return initial_result
     try:
-        retried = _scan_external_locks_once(
+        retried, refreshed_shas = _scan_external_locks_once(
             tasks_by_issue,
             refreshed_prs,
             run_state,
@@ -444,15 +480,9 @@ def _refetch_on_parent_final_mismatch(
             error,
         )
         return initial_result
-    remaining = _parent_final_head_sha_mismatches(retried.diagnostics)
-    outcome = "mismatch_persisted" if remaining else "resolved"
-    logger.info(
-        "external-lock retry=%s initial_mismatches=[%s] remaining_mismatches=[%s]",
-        outcome,
-        initial_summary,
-        _format_mismatch_summary(remaining),
+    return _finalize_parent_final_retry(
+        initial_result, retried, refreshed_shas, mismatches, initial_summary
     )
-    return retried
 
 
 def _decide_external_lock_sync(
@@ -472,7 +502,7 @@ def _decide_external_lock_sync(
     1サイクル最大1回だけPR一覧（変更ファイル込み）とrefsを再取得して
     同一入力一式から再計算する（#2712）。
     """
-    initial = _scan_external_locks_once(
+    initial, _ = _scan_external_locks_once(
         tasks_by_issue,
         prs,
         run_state,
