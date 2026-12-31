@@ -41,7 +41,9 @@ from orchestune.issue_parsing import is_epic_issue
 from orchestune.labels import StatusLabel
 from orchestune.ledger.run_state import MAX_PENDING_LOCK_RELEASE_NOTICES, RunState
 from orchestune.lock_contracts import (
+    MANAGED_REF_KIND_PARENT_FINAL,
     CompletedDependencyBranchEvidence,
+    ParentManagedRefDiagnostic,
     is_valid_commit_sha,
 )
 from orchestune.models import PrRecord
@@ -332,7 +334,27 @@ def _observed_remote_ref_shas(
     }
 
 
-def _decide_external_lock_sync(
+def _parent_final_head_sha_mismatches(
+    diagnostics: Sequence[ParentManagedRefDiagnostic],
+) -> tuple[ParentManagedRefDiagnostic, ...]:
+    return tuple(
+        diag
+        for diag in diagnostics
+        if diag.kind == MANAGED_REF_KIND_PARENT_FINAL
+        and diag.reason == "head_sha_mismatch"
+    )
+
+
+def _format_mismatch_summary(
+    mismatches: Sequence[ParentManagedRefDiagnostic],
+) -> str:
+    return "; ".join(
+        f"parent={d.parent_issue_number} target={d.target} {d.detail}".strip()
+        for d in mismatches
+    )
+
+
+def _scan_external_locks_once(
     tasks_by_issue: Mapping[int, TaskMetadata],
     prs: list[PrRecord],
     run_state: RunState,
@@ -342,9 +364,6 @@ def _decide_external_lock_sync(
     parent_issue_number: int | None = None,
     branch_port: GitBranchPort | None = None,
 ) -> ExternalLockScanResult:
-    """githubからの読み取り(list_remote_branches/branch_changed_files)と
-    scan_external_locksの純粋計算のみを行い、ラベルの書き込みは行わない。
-    """
     remote_branches = (
         branch_port.list_remote_branches() if branch_port else list_remote_branches()
     )
@@ -384,6 +403,96 @@ def _decide_external_lock_sync(
         completed_dependency_evidence=evidence,
         completed_issue_numbers=completed_issues,
         parent_managed_evidence=parent_managed,
+    )
+
+
+def _refetch_on_parent_final_mismatch(
+    initial_result: ExternalLockScanResult,
+    mismatches: Sequence[ParentManagedRefDiagnostic],
+    tasks_by_issue: Mapping[int, TaskMetadata],
+    run_state: RunState,
+    *,
+    view: LockDependencyView,
+    forge: Forge,
+    parent_issue_number: int | None,
+    branch_port: GitBranchPort | None,
+) -> ExternalLockScanResult:
+    initial_summary = _format_mismatch_summary(mismatches)
+    try:
+        refreshed_prs = list(forge.list_open_prs(paginate_files=True))
+    except Exception as error:  # noqa: BLE001 - boundary: fail closed on PR refetch failure
+        logger.warning(
+            "external-lock retry=refetch_failed phase=prs initial_mismatches=[%s]: %s",
+            initial_summary,
+            error,
+        )
+        return initial_result
+    try:
+        retried = _scan_external_locks_once(
+            tasks_by_issue,
+            refreshed_prs,
+            run_state,
+            view=view,
+            forge=forge,
+            parent_issue_number=parent_issue_number,
+            branch_port=branch_port,
+        )
+    except Exception as error:  # noqa: BLE001 - boundary: fail closed on ref refetch failure
+        logger.warning(
+            "external-lock retry=refetch_failed phase=refs initial_mismatches=[%s]: %s",
+            initial_summary,
+            error,
+        )
+        return initial_result
+    remaining = _parent_final_head_sha_mismatches(retried.diagnostics)
+    outcome = "mismatch_persisted" if remaining else "resolved"
+    logger.info(
+        "external-lock retry=%s initial_mismatches=[%s] remaining_mismatches=[%s]",
+        outcome,
+        initial_summary,
+        _format_mismatch_summary(remaining),
+    )
+    return retried
+
+
+def _decide_external_lock_sync(
+    tasks_by_issue: Mapping[int, TaskMetadata],
+    prs: list[PrRecord],
+    run_state: RunState,
+    *,
+    view: LockDependencyView,
+    forge: Forge | None = None,
+    parent_issue_number: int | None = None,
+    branch_port: GitBranchPort | None = None,
+) -> ExternalLockScanResult:
+    """githubからの読み取り(list_remote_branches/branch_changed_files)と
+    scan_external_locksの純粋計算のみを行い、ラベルの書き込みは行わない。
+
+    初回スキャンで親の最終PRに`head_sha_mismatch`が出た場合に限り、
+    1サイクル最大1回だけPR一覧（変更ファイル込み）とrefsを再取得して
+    同一入力一式から再計算する（#2712）。
+    """
+    initial = _scan_external_locks_once(
+        tasks_by_issue,
+        prs,
+        run_state,
+        view=view,
+        forge=forge,
+        parent_issue_number=parent_issue_number,
+        branch_port=branch_port,
+    )
+    mismatches = _parent_final_head_sha_mismatches(initial.diagnostics)
+    if not mismatches or forge is None:
+        return initial
+    return _refetch_on_parent_final_mismatch(
+        initial,
+        mismatches,
+        tasks_by_issue,
+        run_state,
+        view=view,
+        forge=forge,
+        parent_issue_number=parent_issue_number,
+        branch_port=branch_port,
     )
 
 
