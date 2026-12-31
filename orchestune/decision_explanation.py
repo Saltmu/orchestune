@@ -17,37 +17,6 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from orchestune.consistency.invariants.status import (
-    PRIMARY_STATUS_CONFLICT,
-    PRIMARY_STATUS_MISSING,
-    STATUS_OBSERVATION_UNKNOWN,
-)
-from orchestune.dispatch.reporting.summary import (
-    REASON_ACTOR_UNVERIFIED,
-    REASON_DEVIATION_BLOCKED,
-    REASON_DUPLICATE_PR,
-    REASON_EARLY_DEATH_BACKOFF,
-    REASON_FORCED_SERIAL,
-    REASON_REVIEW_TIMEOUT_BACKOFF,
-    REASON_USAGE_LIMIT_BACKOFF,
-    REASON_USAGE_LIMIT_COOLDOWN,
-)
-from orchestune.dispatch.reporting.summary import (
-    REASON_DEPENDENCY as _SUMMARY_REASON_DEPENDENCY,
-)
-from orchestune.dispatch.scoring import (
-    REASON_ALREADY_ACTIVE,
-    REASON_BLOCKED_RECOMPUTE,
-    REASON_CONFLICT,
-    REASON_EXTERNAL_LOCK,
-    REASON_INVALID_FOOTPRINT,
-    REASON_LAUNCH_FAILED,
-    REASON_QUOTA_EXHAUSTED,
-    REASON_SELECTED,
-    REASON_TOKEN_BUDGET,
-    REASON_YAML_ERROR,
-)
-
 
 class DecisionOutcome(StrEnum):
     """Normalized outcome for one evaluated subject."""
@@ -74,32 +43,33 @@ class WaitingOn(StrEnum):
 
 #: Canonical reason-code vocabulary aligned with dispatch scoring/reporting,
 #: consistency invariants, semantic review, and completion contracts (#2671).
+#: Kept free of package imports so this module stays an L0 leaf.
 KNOWN_REASON_CODES: frozenset[str] = frozenset(
     {
         # Dispatch selection / skip codes
-        REASON_SELECTED,
-        REASON_CONFLICT,
-        REASON_QUOTA_EXHAUSTED,
-        REASON_TOKEN_BUDGET,
-        REASON_LAUNCH_FAILED,
-        REASON_YAML_ERROR,
-        REASON_INVALID_FOOTPRINT,
-        REASON_EXTERNAL_LOCK,
-        REASON_BLOCKED_RECOMPUTE,
-        REASON_ALREADY_ACTIVE,
-        _SUMMARY_REASON_DEPENDENCY,
-        REASON_DUPLICATE_PR,
-        REASON_FORCED_SERIAL,
-        REASON_ACTOR_UNVERIFIED,
-        REASON_EARLY_DEATH_BACKOFF,
-        REASON_REVIEW_TIMEOUT_BACKOFF,
-        REASON_USAGE_LIMIT_BACKOFF,
-        REASON_USAGE_LIMIT_COOLDOWN,
-        REASON_DEVIATION_BLOCKED,
+        "selected",
+        "conflict",
+        "quota-exhausted",
+        "token-budget",
+        "launch-failed",
+        "yaml-error",
+        "invalid-footprint",
+        "external-lock",
+        "blocked-recompute",
+        "already-active",
+        "dependency",
+        "duplicate-pr",
+        "forced-serial",
+        "actor-unverified",
+        "early-death-backoff",
+        "review-timeout-backoff",
+        "usage-limit-backoff",
+        "usage-limit-cooldown",
+        "deviation-blocked",
         # Consistency / status label exclusion & initialization codes (#2662)
-        PRIMARY_STATUS_MISSING,
-        PRIMARY_STATUS_CONFLICT,
-        STATUS_OBSERVATION_UNKNOWN,
+        "status.primary-status-missing",
+        "status.primary-status-conflict",
+        "status.observation-unknown",
         "status_initialized",
         "status_initialization_planned",
         "status_initialization_skipped",

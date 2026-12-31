@@ -277,7 +277,7 @@ def _explain_status_init(
         subject=f"issue:{init_event.issue_number}",
         outcome=outcome,
         reason_code=reason_code,
-        from_state="status:missing",
+        from_state=None,
         to_state=init_event.target_label,
         detail=detail,
         waiting_on=waiting_on,
@@ -300,8 +300,8 @@ def _explain_unaccounted_child(
             subject=f"issue:{num}",
             outcome=DecisionOutcome.EXCLUDED,
             reason_code=PRIMARY_STATUS_MISSING,
-            from_state="status:missing",
-            to_state="status:missing",
+            from_state=None,
+            to_state=None,
             detail=(
                 f"missing primary status label (labels={list(child.labels)}; "
                 "expected one of status:queued, status:blocked, status:in-progress, status:done)"
