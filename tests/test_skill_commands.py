@@ -1186,3 +1186,58 @@ def test_round5_post_limit_followup_documented_in_skills_and_protocols() -> None
             "--post-limit-followup" in text
         ), f"{path} must document --post-limit-followup"
         assert "review-round-limit" in text, f"{path} must keep blocked fallback"
+
+
+def test_orchestune_provision_skill_splits_connector_v2_reference() -> None:
+    """orchestune-provision keeps SKILL.md slim and delegates Connector v2 details."""
+    skill_dir = SKILLS_ROOT / "orchestune-provision"
+    skill_md = skill_dir / "SKILL.md"
+    connector_ref = skill_dir / "references" / "connector-v2.md"
+
+    assert skill_md.is_file()
+    assert connector_ref.is_file()
+
+    skill_text = skill_md.read_text(encoding="utf-8")
+    skill_lines = len(skill_text.splitlines())
+    assert (
+        skill_lines <= 100
+    ), f"orchestune-provision/SKILL.md must stay <= 100 lines, got {skill_lines}"
+    assert "references/connector-v2.md" in skill_text
+
+    connector_text = connector_ref.read_text(encoding="utf-8")
+    for token in (
+        "--connector-preview-json",
+        "--connector-reconcile-json",
+        "--connector-verify-json",
+        "approval_digest",
+        "--expected-digest",
+        "ObservationEnvelope",
+    ):
+        assert token in connector_text, f"connector-v2.md missing {token!r}"
+
+
+def test_orchestune_entrypoint_skill_stays_slim_and_delegates_references() -> None:
+    """orchestune/SKILL.md stays concise and delegates details to references/."""
+    skill_dir = SKILLS_ROOT / "orchestune"
+    skill_md = skill_dir / "SKILL.md"
+    routing_ref = skill_dir / "references" / "routing.md"
+    decomposition_ref = skill_dir / "references" / "decomposition.md"
+
+    assert skill_md.is_file()
+    assert routing_ref.is_file()
+    assert decomposition_ref.is_file()
+
+    skill_text = skill_md.read_text(encoding="utf-8")
+    skill_lines = len(skill_text.splitlines())
+    assert (
+        skill_lines <= 80
+    ), f"orchestune/SKILL.md must stay <= 80 lines, got {skill_lines}"
+    assert "references/routing.md" in skill_text
+    assert "references/decomposition.md" in skill_text
+
+    routing_text = routing_ref.read_text(encoding="utf-8")
+    assert "Connector Observation Contract" in routing_text
+    assert "claim_state" in routing_text
+
+    decomposition_text = decomposition_ref.read_text(encoding="utf-8")
+    assert "references/connector-v2.md" in decomposition_text
