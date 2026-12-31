@@ -175,6 +175,7 @@ def test_wheel_and_sdist_contain_nested_skill_assets(
     wheel_path, sdist_path = built_artifacts
     expected_nested = {
         "skills/orchestune-provision/resources/issue_template.md",
+        "skills/orchestune-provision/references/connector-v2.md",
         "skills/orchestune-dispatch/references/child-review-gate.md",
         "skills/workflow-template/references/scratch.md",
         "skills/workflow-template/references/review-protocols.md",

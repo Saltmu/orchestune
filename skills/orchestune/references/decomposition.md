@@ -140,27 +140,17 @@ uv run orchestune-dag --plan <plan-path>
 1. Present the validated plan (topological order, parallel leaves, conflict risks,
    adopted Issues if any) to the user.
 2. When using the GitHub connector backend (no `gh` CLI), follow the v2 envelope
-   workflow in `orchestune-provision`:
-   offline `--connector-preview-json` emits `draft_preview` (no digest, not
-   approvable). Pass a complete `preview`-bound `--observation-json` to emit
-   `kind: "preview"`, retain `approval_digest` independently from the plan
-   file, and present the **approval scope** explicitly:
-   - Target repository (`repo`)
-   - Parent Issue (`scope.parent.issue_number` / `scope.parent.source` / `scope.parent.title`)
-   - Plan digest (`approval_digest`)
-   - Subtasks, dependency edges, capability contract, and observed capabilities
-3. Wait for explicit user approval before any provisioning or dispatch. No GitHub writes
-   are permitted before approval. Freeze into `approved_plan` with `--approved
-   --expected-digest <digest>` and complete observation. If the user gives
-   feedback, revise `<plan-path>` and return to Stage 2.
-4. **Re-approval conditions (fail-closed)**: Any change to the following invalidates
-   prior approval (`approval_digest_mismatch`) and requires returning to Stage 3 for
-   fresh approval before writing:
-   - Target repository (`repo` vs observation `repo`)
-   - Parent Issue target or provenance (`parent_issue_number`, `parent_issue_source`, title)
-   - Plan contents (subtask IDs, descriptions, bodies, labels, footprints, `depends_on`, array order, or template hash)
-   - External modification of the parent Issue body/title/labels/manifest detected before writing
-   - Missing required capabilities, incomplete/failed observation, or `parent_only_subtask:*`
+   preview, freeze, reconcile, and verify procedure in `orchestune-provision`
+   (`references/connector-v2.md`): present a complete `preview` (never
+   `draft_preview`) with `repo`, `scope.parent`, `approval_digest`, subtasks,
+   and capabilities, and retain `approval_digest` independently from the plan file.
+3. Wait for explicit user approval before any provisioning or dispatch. No GitHub
+   writes are permitted before approval. If the user gives feedback, revise
+   `<plan-path>` and return to Stage 2.
+4. **Re-approval boundary (fail-closed)**: Any change to target `repo`, parent
+   target/provenance, plan contents/template hash, external parent state, or
+   observation/capability validity invalidates approval (`approval_digest_mismatch`)
+   and requires returning to Stage 3 for fresh approval before writing.
 
 ## Stage 4: Provision Issues (Default) & Optional Dispatch
 
