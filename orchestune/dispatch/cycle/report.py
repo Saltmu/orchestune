@@ -30,8 +30,10 @@ from orchestune.dispatch.cycle.events import (
     CompletionEvent,
     DeviationEvent,
     DirtyWorktreeEscalatedCompletion,
+    EarlyDeathRequeuedCompletion,
     ForgeFailureCompletion,
     PromotionEvent,
+    ReviewTimeoutRequeuedCompletion,
     StatusInitializationEvent,
     WorktreeCompletionHold,
 )
@@ -241,6 +243,7 @@ def _explain_completion_event(
     event: CompletionEvent,
     *,
     ts: str,
+    applied: bool,
     raw_output_ref: RawOutputRef | None,
 ) -> DecisionExplanation | None:
     issue_number = getattr(event, "issue_number", None)
@@ -278,6 +281,19 @@ def _explain_completion_event(
             raw_output_ref=raw_output_ref,
         )
     if action_str == "already_merged":
+        if not applied:
+            return DecisionExplanation(
+                subject=f"issue:{issue_number}",
+                outcome=DecisionOutcome.UNCHANGED,
+                reason_code="already_merged",
+                from_state=StatusLabel.IN_PROGRESS,
+                to_state=StatusLabel.IN_PROGRESS,
+                detail="preview already_merged completion only (applied=false)",
+                waiting_on=WaitingOn.USER,
+                next_action="re-run with --apply to record already_merged completion",
+                observed_at=ts,
+                raw_output_ref=raw_output_ref,
+            )
         return DecisionExplanation(
             subject=f"issue:{issue_number}",
             outcome=DecisionOutcome.TRANSITIONED,
@@ -291,6 +307,19 @@ def _explain_completion_event(
             raw_output_ref=raw_output_ref,
         )
     if action_str == "completed":
+        if not applied:
+            return DecisionExplanation(
+                subject=f"issue:{issue_number}",
+                outcome=DecisionOutcome.UNCHANGED,
+                reason_code="completed_preview",
+                from_state=StatusLabel.IN_PROGRESS,
+                to_state=StatusLabel.IN_PROGRESS,
+                detail="preview completion only (applied=false) action=completed",
+                waiting_on=WaitingOn.USER,
+                next_action="re-run with --apply to finalize completion",
+                observed_at=ts,
+                raw_output_ref=raw_output_ref,
+            )
         return DecisionExplanation(
             subject=f"issue:{issue_number}",
             outcome=DecisionOutcome.TRANSITIONED,
@@ -303,7 +332,25 @@ def _explain_completion_event(
             observed_at=ts,
             raw_output_ref=raw_output_ref,
         )
-    if "requeued" in action_str:
+    if (
+        isinstance(
+            event, EarlyDeathRequeuedCompletion | ReviewTimeoutRequeuedCompletion
+        )
+        or "requeued" in action_str
+    ):
+        if not applied:
+            return DecisionExplanation(
+                subject=f"issue:{issue_number}",
+                outcome=DecisionOutcome.UNCHANGED,
+                reason_code="completion_requeued_preview",
+                from_state=StatusLabel.IN_PROGRESS,
+                to_state=StatusLabel.IN_PROGRESS,
+                detail=f"preview requeue only (applied=false) action={action_str}",
+                waiting_on=WaitingOn.USER,
+                next_action="re-run with --apply to requeue task",
+                observed_at=ts,
+                raw_output_ref=raw_output_ref,
+            )
         return DecisionExplanation(
             subject=f"issue:{issue_number}",
             outcome=DecisionOutcome.TRANSITIONED,
@@ -533,7 +580,10 @@ def build_cycle_explanations(
 
     for event in report.completion_events:
         completion_exp = _explain_completion_event(
-            event, ts=ts, raw_output_ref=report.raw_output_ref
+            event,
+            ts=ts,
+            applied=report.applied,
+            raw_output_ref=report.raw_output_ref,
         )
         if completion_exp is not None:
             issue_num = int(completion_exp.subject.split(":", 1)[1])

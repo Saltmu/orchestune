@@ -10,6 +10,7 @@ from orchestune.dispatch.cycle.events import (
     EarlyDeathRequeuedCompletion,
     ExternalExecutionHeldCompletion,
     InteractiveClosedTargetReleased,
+    ReviewTimeoutRequeuedCompletion,
     StatusInitializationEvent,
     WorktreeCompletion,
 )
@@ -209,6 +210,7 @@ def test_completion_event_overrides_stale_in_progress_discovery_label() -> None:
         state="OPEN",
     )
     report = _empty_report(
+        applied=True,
         discovered_children=(child,),
         completion_events=[
             WorktreeCompletion(
@@ -226,9 +228,28 @@ def test_completion_event_overrides_stale_in_progress_discovery_label() -> None:
     assert exps[0].reason_code == "completed"
     assert exps[0].to_state == "status:done"
 
+    dry_report = _empty_report(
+        applied=False,
+        discovered_children=(child,),
+        completion_events=[
+            WorktreeCompletion(
+                issue_number=2702,
+                subtask_id="sub-2702",
+                worktree_path="worktrees/task-2702",
+                action="completed",
+            )
+        ],
+    )
+    dry_exps, dry_recon = build_cycle_explanations(dry_report)
+    assert dry_recon.degraded is False
+    assert dry_exps[0].outcome.value == "unchanged"
+    assert dry_exps[0].reason_code == "completed_preview"
+    assert dry_exps[0].to_state == "status:in-progress"
+
 
 def test_nonterminal_completion_events_do_not_report_done() -> None:
     report = _empty_report(
+        applied=True,
         completion_events=[
             EarlyDeathRequeuedCompletion(
                 issue_number=2703,
@@ -245,7 +266,13 @@ def test_nonterminal_completion_events_do_not_report_done() -> None:
                 external_id="ext-2704",
                 runtime_state="running",
             ),
-        ]
+            ReviewTimeoutRequeuedCompletion(
+                issue_number=2706,
+                worktree_path="worktrees/task-2706",
+                review_timeout_retry_at=200.0,
+                subtask_id="sub-2706",
+            ),
+        ],
     )
     exps, recon = build_cycle_explanations(report)
     assert recon.degraded is False
@@ -255,6 +282,9 @@ def test_nonterminal_completion_events_do_not_report_done() -> None:
     assert by_subject["issue:2704"].outcome.value == "waiting"
     assert by_subject["issue:2704"].reason_code == "completion_held"
     assert by_subject["issue:2704"].to_state != "status:done"
+    assert by_subject["issue:2706"].reason_code == "completion_requeued"
+    assert by_subject["issue:2706"].to_state == "status:queued"
+    assert by_subject["issue:2706"].waiting_on.value == "engine"
 
 
 def test_closed_target_release_event_reconciles_without_degraded() -> None:

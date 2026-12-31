@@ -82,9 +82,11 @@ KNOWN_REASON_CODES: frozenset[str] = frozenset(
         "status_initialization_failed",
         # Lifecycle / completion / promotion / forge
         "completed",
+        "completed_preview",
         "already_merged",
         "completion_escalated",
         "completion_requeued",
+        "completion_requeued_preview",
         "completion_held",
         "completion_recorded",
         "promoted",
