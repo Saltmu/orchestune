@@ -202,6 +202,9 @@ class FakeForge(EventCommentForgeMixin):
         num = int(issue_number)
         return list(self.comments.get(num, []))
 
+    def list_pr_comments(self, pr_number: int | str) -> list[dict[str, Any]]:
+        return list(self.comments.get(int(pr_number), []))
+
     def get_authenticated_user(self) -> str:
         return "bot"
 

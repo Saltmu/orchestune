@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 from dataclasses import replace
 from typing import Any
 
@@ -272,7 +274,7 @@ def build_2542_cycle_scenario(fake_forge, scenario: str):
         if head == TEMP_2690_BRANCH or state in {"all", "closed"}
         else []
     )
-    fake_forge.list_comments.side_effect = (
+    fake_forge.list_pr_comments.side_effect = (
         lambda num: make_2690_trusted_comments() if num == 2690 else []
     )
     merged_map = {
@@ -651,7 +653,7 @@ class TestCollectParentManagedLockEvidence:
             if head == TEMP_2690_BRANCH or state in {"all", "closed"}
             else []
         )
-        fake_forge.list_comments.side_effect = (
+        fake_forge.list_pr_comments.side_effect = (
             lambda num: make_2690_trusted_comments() if num == 2690 else []
         )
         fake_forge.get_current_branch_tip_sha_if_merged_into.side_effect = (
@@ -706,34 +708,22 @@ class TestCollectParentManagedLockEvidence:
             if head == TEMP_2690_BRANCH or state in {"all", "closed"}
             else []
         )
-        fake_forge.list_comments.return_value = make_2690_trusted_comments(
+        fake_forge.list_pr_comments.return_value = make_2690_trusted_comments(
             author="attacker"
         )
-        ev_bad = collect_parent_managed_lock_evidence(
-            [],
-            [],
-            [TEMP_2690_BRANCH],
-            {TEMP_2690_BRANCH: FIX_R2_OUTPUT_SHA},
-            fake_forge,
-            parent_issue_number=PARENT_2542,
-        )
+        ev_bad = _collect(fake_forge, shas={TEMP_2690_BRANCH: FIX_R2_OUTPUT_SHA})
         assert ev_bad.ref_for(PARENT_2542, TEMP_2690_BRANCH) is None and (
             "#2690",
             "unverified_owner",
         ) in _diag_pairs(ev_bad)
 
-        fake_forge.list_comments.return_value = make_2690_trusted_comments(author="bot")
+        fake_forge.list_pr_comments.return_value = make_2690_trusted_comments(
+            author="bot"
+        )
         fake_forge.get_current_branch_tip_sha_if_merged_into.return_value = (
             FIX_R2_OUTPUT_SHA
         )
-        ev_drift = collect_parent_managed_lock_evidence(
-            [],
-            [],
-            [TEMP_2690_BRANCH],
-            {TEMP_2690_BRANCH: DRIFTED_SHA},
-            fake_forge,
-            parent_issue_number=PARENT_2542,
-        )
+        ev_drift = _collect(fake_forge, shas={TEMP_2690_BRANCH: DRIFTED_SHA})
         assert ev_drift.ref_for(PARENT_2542, TEMP_2690_BRANCH) is None and (
             TEMP_2690_BRANCH,
             "head_sha_mismatch",
@@ -768,7 +758,7 @@ class TestCollectParentManagedLockEvidence:
             TEMP_2690_BRANCH: ATTEMPT_2690_INITIAL_SHA,
             FIX_R1_BRANCH: FIX_R1_OUTPUT_SHA,
         }
-        fake_forge.list_comments.return_value = [
+        fake_forge.list_pr_comments.return_value = [
             _bot_comment(format_semantic_review_state_marker(st))
         ]
         ev = _collect(fake_forge, prs=[pr_open], shas=shas)
@@ -783,7 +773,7 @@ class TestCollectParentManagedLockEvidence:
             "completed",
         )
         fix_b = replace(fix_a, output_sha="9" * 40, judgment_comment_id=102)
-        fake_forge.list_comments.return_value = [
+        fake_forge.list_pr_comments.return_value = [
             _bot_comment(format_semantic_fix_result_marker(fix_a)),
             _bot_comment(format_semantic_fix_result_marker(fix_b)),
             _bot_comment(format_semantic_review_state_marker(st)),
@@ -890,7 +880,7 @@ class TestParentManagedBoundaryAndErrorPaths:
             102,
             "completed",
         )
-        fake_forge.list_comments.return_value = [
+        fake_forge.list_pr_comments.return_value = [
             *make_2690_trusted_comments(),
             _bot_comment(format_semantic_fix_result_marker(conflict)),
         ]
@@ -944,7 +934,7 @@ class TestParentManagedBoundaryAndErrorPaths:
 
         for attr in (
             "list_prs",
-            "list_comments",
+            "list_pr_comments",
             "get_current_branch_tip_sha_if_merged_into",
             "get_issue",
         ):
@@ -1042,3 +1032,20 @@ def test_render_external_lock_notice_is_invariant_to_input_order():
         < body_a.index("`#10`")
     )
     assert "`a.py`, `z.py`" in body_a
+
+
+@pytest.mark.parametrize(
+    "error",
+    [subprocess.CalledProcessError(1, "gh"), json.JSONDecodeError("invalid", "", 0)],
+)
+def test_pr_comment_failure_leaves_owner_unverified(fake_forge, error):
+    fake_forge.get_authenticated_user.return_value = "bot"
+    pr = _pr(2690, TEMP_2690_BRANCH, state="MERGED", head_sha=FIX_R2_OUTPUT_SHA)
+    fake_forge.list_prs.return_value = [pr]
+    fake_forge.list_pr_comments.side_effect = error
+    fake_forge.list_comments.return_value = make_2690_trusted_comments()
+    ev = _collect(fake_forge, shas={TEMP_2690_BRANCH: FIX_R2_OUTPUT_SHA})
+    fake_forge.list_pr_comments.assert_called_once_with(2690)
+    fake_forge.list_comments.assert_not_called()
+    assert ev.ref_for(PARENT_2542, TEMP_2690_BRANCH) is None
+    assert ("#2690", "unverified_owner") in _diag_pairs(ev)
