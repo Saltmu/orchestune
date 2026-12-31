@@ -485,6 +485,17 @@ def _pick_from_best_tier(
     )
 
 
+def _allocation_block_reason(
+    free_slots: int, budget: SharedBudgetSnapshot | None
+) -> str | None:
+    if free_slots <= 0:
+        return "no_free_slots"
+    if budget is None:
+        return None
+    ok, reason = budget.can_allocate_worker()
+    return None if ok else (reason or "budget_exhausted")
+
+
 def select_next_epic_for_allocation(
     candidates: Sequence[IssueRecord],
     *,
@@ -499,11 +510,7 @@ def select_next_epic_for_allocation(
     """Choose the next parent EPIC for one worker slot with per-tier round-robin."""
     sched = state or MultiEpicSchedulerState()
     cursors = dict(sched.tier_cursors)
-    block = (
-        "no_free_slots"
-        if free_slots <= 0
-        else (budget.can_allocate_worker()[1] if budget is not None else None)
-    )
+    block = _allocation_block_reason(free_slots, budget)
     if block is not None:
         return EpicAllocationChoice(None, block, None, cursors, None, (), ())
     base = select_next_epic(
