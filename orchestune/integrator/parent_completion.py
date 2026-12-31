@@ -469,6 +469,7 @@ class GuardedMergeContext:
     record_store: Callable[[FinalPrMergeRecord], None] | None = None
     reconcile_outcome: str | None = None
     evidence_complete: bool = False
+    evidence_generation_binding: str | None = None
 
 
 def _persist_merge_record(
@@ -532,6 +533,10 @@ def _check_merge_prerequisites(
         (context.record_store is not None, "record_store_missing"),
         (context.target_supported, "target_environment_not_supported"),
         (context.capabilities_ok, "merge_capabilities_unavailable"),
+        (
+            context.evidence_generation_binding == "commit_bound",
+            "evidence_generation_not_commit_bound",
+        ),
         (context.queue_lock_held, "queue_lock_lost"),
         (context.required_checks_passed, "required_checks_not_passed"),
     )
@@ -908,6 +913,32 @@ def _bind_evidence_to_record_generation(
     return replace(ctx, evidence_complete=False, reconcile_outcome=outcome)
 
 
+def _default_recovery_context(
+    parent: int,
+    record: FinalPrMergeRecord,
+    forge: Forge,
+    store: Callable[[FinalPrMergeRecord], None] | None,
+) -> GuardedMergeContext:
+    needs_ev = record.state in {
+        *_INFLIGHT_MERGE_STATES,
+        FinalPrMergeState.MERGED_EVIDENCE_PENDING,
+    }
+    return GuardedMergeContext(
+        target_supported=False,
+        current_generation=record.generation,
+        expected_generation_fingerprint=record.generation.fingerprint(),
+        operation_id=record.operation_id or "",
+        capabilities_ok=False,
+        required_checks_passed=False,
+        queue_lock_held=False,
+        record_store=store,
+        evidence_complete=(
+            _verify_merged_pr_evidence(parent, record, forge) if needs_ev else False
+        ),
+        evidence_generation_binding="unbound",
+    )
+
+
 def _effective_merge_context(
     parent: int,
     record: FinalPrMergeRecord,
@@ -923,23 +954,7 @@ def _effective_merge_context(
 
         store = _save_to_path
     if guarded_merge_context is None:
-        needs_ev = record.state in {
-            *_INFLIGHT_MERGE_STATES,
-            FinalPrMergeState.MERGED_EVIDENCE_PENDING,
-        }
-        ctx = GuardedMergeContext(
-            target_supported=False,
-            current_generation=record.generation,
-            expected_generation_fingerprint=record.generation.fingerprint(),
-            operation_id=record.operation_id or "",
-            capabilities_ok=False,
-            required_checks_passed=False,
-            queue_lock_held=False,
-            record_store=store,
-            evidence_complete=(
-                _verify_merged_pr_evidence(parent, record, forge) if needs_ev else False
-            ),
-        )
+        ctx = _default_recovery_context(parent, record, forge, store)
     else:
         ctx = _bind_evidence_to_record_generation(
             record, replace(guarded_merge_context, record_store=store)

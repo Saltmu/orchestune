@@ -188,3 +188,15 @@
 - **失効方法**: `main` 前進（Ruleset `strict`）、`pr_head_sha` 移動（`--match-head-commit`）、外部証跡世代変更（`evidence-gate` 同期照合）。
 - **結果照会方法**: `get_pull_request`（`merged_at`, `merge_commit_oid`）と `compare/{oid}...main` による読取専用照合を先に行い、結果不明時は再送しない。
 - **未完了の前提**: 対象環境での ruleset 設定変更承認、CAP-05 サーバー側拒否の実証、`inspect_merge_protection_capabilities("main")` の C6b ゲート接続。これらが完了するまで `#2621` は着手保留とする。
+
+### 7.6 CAP-05 競合窓の検証結果と保留・再開条件（Issue #2709）
+
+- **読取専用再確認（対象環境 `Saltmu/orchestune`）**: `2026-12-30` 時点で `gh api repos/Saltmu/orchestune/rules/branches/main` と `rulesets/18755948` を再確認し、`deletion`・`non_fast_forward`・`pull_request` のみ（`bypass_actors: []`、`current_user_can_bypass: "never"`、`required_status_checks`・`merge_queue` ともに未設定）で変化がないことを確認。
+- **総合判定の維持**: 保護設定・権限変更および実環境の変更操作は未承認のため、§7.2 の対象環境判定は **`CONDITIONAL`**（CAP-05 未実証）を維持する。隔離環境（`Saltmu/orchestune-c6a-probe-v2`）の結果は対象環境の `SUPPORTED` 根拠へ流用しない。
+- **競合窓（TOCTOU）の技術的結論**: 同一 `base`・`HEAD` で外部証跡世代のみが `G1 -> G2` へ切り替わり、`orchestune/evidence-gate` がまだ `success (G1)` を示す間、GitHub Ruleset 単独では旧許可や手動・旧クライアント経由の反映を拒否できない。送信直前の再読込（`pre_send_reread_only`）だけではこの競合窓を閉じられないため、解決扱いとしない。
+- **C6b 側の fail-closed 保留措置**: `orchestune/integrator/parent_completion.py` の `GuardedMergeContext.evidence_generation_binding` を追加し、`commit_bound` 以外（`pre_send_reread_only` / `unbound` / 未知値）が指定された場合は、`required_checks_passed=True`・`capabilities_ok=True` であっても反映を実行せず `HELD`（`hold_reason="evidence_generation_not_commit_bound"`）で保留する回帰テストを追加済み。
+- **保留理由**: (1) `Saltmu/orchestune#ruleset-18755948` への `required_status_checks` / `strict` / `orchestune/evidence-gate` 設定変更が未承認、(2) 反映確定時点で証跡世代を原子的拘束できるサーバー側機構が対象環境に未導入。
+- **再開条件**:
+  1. 人間承認のもとで `Saltmu/orchestune` の保護設定（`strict_required_status_checks_policy: true`・必須 CI・`orchestune/evidence-gate`・`bypass_actors: []`）を適用するか、組織移管によりマージキューを再評価すること。
+  2. 反映確定時点で `G1 -> G2` 切替（非同期チェック更新遅延中を含む）および手動・旧クライアント迂回をサーバー側で拒否できる機構を導入し、対象環境で CAP-01〜12 を全項目 `SUPPORTED` で再判定・記録すること。
+  3. 再判定時の設定識別子・日時・候補 SHA・世代・操作・期待値・実測・証跡 URL を §7.2 に記録し、`tests/test_c6a_capability_verdict.py` で `SUPPORTED` 判定を確認すること。

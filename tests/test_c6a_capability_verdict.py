@@ -370,3 +370,15 @@ class TestFeasibilityDocumentVerdict:
         assert verdict == "CONDITIONAL"
         cap05 = next(r for r in probe_records if r.cap_id == "CAP-05")
         assert cap05.status == "CONDITIONAL"
+
+    def test_feasibility_doc_records_cap05_race_hold_and_resumption_conditions(
+        self,
+    ) -> None:
+        markdown = _FEASIBILITY_DOC.read_text(encoding="utf-8")
+        assert (
+            "### 7.6 CAP-05 競合窓の検証結果と保留・再開条件（Issue #2709）" in markdown
+        )
+        assert "pre_send_reread_only" in markdown
+        assert "evidence_generation_not_commit_bound" in markdown
+        assert "再開条件" in markdown
+        assert "CONDITIONAL" in markdown
