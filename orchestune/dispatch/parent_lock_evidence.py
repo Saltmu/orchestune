@@ -175,8 +175,9 @@ def _trusted_comment_bodies(
     ]
 
 
-def _collect_parent_final_pr(acc: _EvidenceAccumulator, parent: int) -> None:
-    parent_branch = f"parent/issue-{parent}"
+def _parent_final_pr_candidates(
+    acc: _EvidenceAccumulator, parent: int, parent_branch: str
+) -> list[PrRecord]:
     same_repo: list[PrRecord] = []
     for pr in acc.open_prs:
         if pr.head_ref != parent_branch or pr.base_ref != acc.default_base:
@@ -190,6 +191,12 @@ def _collect_parent_final_pr(acc: _EvidenceAccumulator, parent: int) -> None:
             )
             continue
         same_repo.append(pr)
+    return same_repo
+
+
+def _collect_parent_final_pr(acc: _EvidenceAccumulator, parent: int) -> None:
+    parent_branch = f"parent/issue-{parent}"
+    same_repo = _parent_final_pr_candidates(acc, parent, parent_branch)
     if len(same_repo) > 1:
         for pr in same_repo:
             acc.diag(
@@ -211,7 +218,11 @@ def _collect_parent_final_pr(acc: _EvidenceAccumulator, parent: int) -> None:
     observed = acc.observed_ref_shas.get(parent_branch, "").lower()
     if observed and observed != pr_sha:
         acc.diag(
-            parent, f"#{pr.number}", MANAGED_REF_KIND_PARENT_FINAL, "head_sha_mismatch"
+            parent,
+            f"#{pr.number}",
+            MANAGED_REF_KIND_PARENT_FINAL,
+            "head_sha_mismatch",
+            detail=f"pr_sha={pr_sha} ref_sha={observed}",
         )
         return
     acc.add_pr(
