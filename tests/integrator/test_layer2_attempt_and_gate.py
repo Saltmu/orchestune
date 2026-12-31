@@ -539,7 +539,7 @@ def test_restore_attempt_reads_a_closed_pr_with_the_same_trust_rules():
     moved = restore_attempt(
         forge, TrustContext(forge), 100, replace(closed, head_sha="e" * 40)
     )
-    assert moved.state is None and "head" in str(moved.state_error)
+    assert moved.state == state and moved.state_error is None
     forged = restore_attempt(
         forge, TrustContext(forge), 100, replace(closed, head_ref="integration/temp-x")
     )
@@ -939,3 +939,126 @@ def test_multi_child_exact_reviewed_union(tmp_path: Path, case: str) -> None:
         result = start_required_review(ctx, outcome)
     assert result == ("success" if case == "verified" else "semantic_review_pending")
     assert ctx.semantic_review_state.ci_verified_sha == git("rev-parse", "HEAD")
+
+
+def _issue_2708_fixture(
+    phase: SemanticReviewPhase,
+    *,
+    pr_head_sha: str,
+    branch_override: str | None = None,
+    pr_number_override: int | None = None,
+    with_override_comment: bool = False,
+):
+    from orchestune.review.semantic_gate import (
+        SemanticReviewHumanOverrideV1,
+        format_semantic_review_override_marker,
+        format_semantic_review_state_marker,
+    )
+
+    identity = _identity(CHILD_A)
+    state = SemanticReviewStateV1(
+        attempt_id=identity.attempt_id,
+        parent_issue_number=100,
+        pr_number=pr_number_override if pr_number_override is not None else 7,
+        phase=phase,
+        round=1,
+        head_sha=HEAD,
+        base_sha=BASE,
+        child_sources=identity.child_sources,
+        state_revision=2,
+    )
+    comments = [
+        {"body": format_semantic_review_state_marker(state), "author": "bot-user"}
+    ]
+    if with_override_comment:
+        ov = SemanticReviewHumanOverrideV1(
+            state.attempt_id, state.head_sha, "skip", "human-dev"
+        )
+        comments.append(
+            {
+                "body": format_semantic_review_override_marker(ov),
+                "author": "human-dev",
+            }
+        )
+    forge = MagicMock(spec=Forge)
+    forge.list_comments.return_value = comments
+    forge.get_authenticated_user.return_value = "bot-user"
+    forge.get_actor_permission.return_value = "write"
+    trust = SimpleNamespace(
+        get_self_identity=lambda: "bot-user",
+        get_trusted_collaborators=lambda: frozenset(),
+        extract_author=lambda c: c["author"],
+        get_comment_author=lambda c: c["author"],
+        is_trusted_author=lambda author, _trusted: author == "bot-user",
+    )
+    pr = SimpleNamespace(
+        number=7,
+        head_ref=branch_override or identity.temp_branch,
+        base_ref="parent/issue-100",
+        head_sha=pr_head_sha,
+        state="OPEN",
+        is_cross_repository=False,
+    )
+    return forge, trust, pr, state
+
+
+def test_restore_attempt_accepts_invalidated_state_after_head_moved():
+    moved_head = "e" * 40
+    forge, trust, pr, state = _issue_2708_fixture(
+        SemanticReviewPhase.INVALIDATED,
+        pr_head_sha=moved_head,
+        with_override_comment=True,
+    )
+    restored = attempt_module.restore_attempt(forge, trust, 100, pr)
+    assert restored.state_error is None
+    assert restored.state == state
+    assert restored.override is None
+    assert restored.head_sha == moved_head
+
+
+def test_restore_attempt_still_rejects_head_moved_for_non_invalidated_phases():
+    moved_head = "e" * 40
+    forge, trust, pr, _ = _issue_2708_fixture(
+        SemanticReviewPhase.ESCALATED,
+        pr_head_sha=moved_head,
+    )
+    restored = attempt_module.restore_attempt(forge, trust, 100, pr)
+    assert restored.state is None
+    assert restored.state_error == "semantic state head does not match the PR head"
+
+
+@pytest.mark.parametrize("mismatch", ["branch", "pr_number"])
+def test_restore_attempt_still_validates_binding_for_invalidated_state(mismatch: str):
+    moved_head = "e" * 40
+    forge, trust, pr, _ = _issue_2708_fixture(
+        SemanticReviewPhase.INVALIDATED,
+        pr_head_sha=moved_head,
+        branch_override="integration/temp-parent-issue-100-deadbeefdead"
+        if mismatch == "branch"
+        else None,
+        pr_number_override=99 if mismatch == "pr_number" else None,
+    )
+    restored = attempt_module.restore_attempt(forge, trust, 100, pr)
+    assert restored.state is None
+    assert restored.state_error is not None
+
+
+def test_invalidated_attempt_with_moved_head_unblocks_selection_and_cleanup():
+    from orchestune.integrator.attempt_cleanup_plan import AttemptCleanupPlan
+
+    moved_head = "e" * 40
+    forge, trust, pr, state = _issue_2708_fixture(
+        SemanticReviewPhase.INVALIDATED,
+        pr_head_sha=moved_head,
+    )
+    restored = attempt_module.restore_attempt(forge, trust, 100, pr)
+    selection = select_attempt_children([restored], BASE, [CHILD_A])
+    assert selection.fail_closed is False
+    assert selection.reusable is None
+    assert selection.invalidated == ()
+
+    plan = AttemptCleanupPlan(forge, 100, trust, frozenset({"bot-user"}))
+    targets = plan.targets([(pr, restored)], None, has_successor=False)
+    assert len(targets) == 1
+    assert targets[0].pr.number == 7
+    assert targets[0].state == state

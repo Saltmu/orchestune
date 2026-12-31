@@ -302,7 +302,11 @@ def _state_binding_error(
         return IDENTITY_MISMATCH_ERROR
     if state.pr_number != pr_number or state.parent_issue_number != parent:
         return PR_PARENT_MISMATCH_ERROR
-    if head and state.head_sha != head:
+    if (
+        state.phase is not SemanticReviewPhase.INVALIDATED
+        and head
+        and state.head_sha != head
+    ):
         return HEAD_MOVED_ERROR
     return None
 
