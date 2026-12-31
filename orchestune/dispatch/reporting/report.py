@@ -7,7 +7,12 @@ import os
 import sys
 
 from orchestune.consistency.supervisor import consistency_cycle_to_dict
-from orchestune.dispatch.cycle.report import LocalCliPreview
+from orchestune.decision_explanation import (
+    DecisionOutcome,
+    WaitingOn,
+    aggregate_waiting_explanations,
+)
+from orchestune.dispatch.cycle.report import LocalCliPreview, build_cycle_explanations
 from orchestune.dispatch.cycle.run import CycleReport
 from orchestune.dispatch.reporting.summary import (
     REASON_EXTERNAL_LOCK,
@@ -15,7 +20,9 @@ from orchestune.dispatch.reporting.summary import (
     merge_skips,
     partition_completion_events,
     render_forge_warnings_markdown,
+    render_raw_output_ref_line,
     render_skipped_markdown,
+    render_wait_aggregation_markdown,
     skip_record_to_dict,
 )
 from orchestune.dispatch.result import PhaseResult, PhaseStatus
@@ -314,6 +321,49 @@ def _format_cycle_report_summary(cycle_report: CycleReport) -> list[str]:
 
     lines.extend(_format_lock_changes(cycle_report))
     lines.extend(_format_status_initializations(cycle_report))
+    explanations, reconciliation = build_cycle_explanations(cycle_report)
+    if reconciliation.degraded:
+        lines.append(
+            f"⚠️ **完全性チェック finding ({len(reconciliation.findings)}件)**: "
+            f"input={reconciliation.input_count}, output={reconciliation.output_count}"
+        )
+        for finding in reconciliation.findings:
+            lines.append(f"- `{finding.code}` ({finding.subject}): {finding.message}")
+        lines.append("")
+    else:
+        lines.append(
+            f"照合結果: input={reconciliation.input_count} / "
+            f"output={reconciliation.output_count} / "
+            f"outcomes={reconciliation.outcome_counts}"
+        )
+        lines.append("")
+    actionable = [
+        exp
+        for exp in explanations
+        if exp.outcome in {DecisionOutcome.EXCLUDED, DecisionOutcome.FAILED}
+        or exp.waiting_on is WaitingOn.USER
+    ]
+    if actionable:
+        lines.extend(
+            [
+                "### 🔎 除外・要判断の対象（Excluded / Action Required）",
+                "| 対象 | 結果 | 理由コード | 待機先 | 詳細 | 次の一手 |",
+                "| --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        for exp in actionable:
+            lines.append(
+                f"| `{exp.subject}` | `{exp.outcome.value}` | `{exp.reason_code}` | "
+                f"`{exp.waiting_on.value}` | {exp.detail or '-'} | {exp.next_action or '-'} |"
+            )
+        lines.append("")
+    wait_entries = aggregate_waiting_explanations(explanations)
+    if wait_entries:
+        lines.extend(render_wait_aggregation_markdown(wait_entries))
+    raw_ref = getattr(cycle_report, "raw_output_ref", None)
+    if raw_ref is not None:
+        lines.append(render_raw_output_ref_line(raw_ref))
+        lines.append("")
     if cycle_report.local_cli_preview is not None:
         lines.extend(render_local_cli_preview_lines(cycle_report.local_cli_preview))
     return (
@@ -403,6 +453,13 @@ def _report_to_dict(report: CycleReport) -> dict:
         "consistency": consistency_cycle_to_dict(report.consistency),
         "stage": getattr(report, "stage", "scheduling"),
     }
+    explanations, reconciliation = build_cycle_explanations(report)
+    d["decision_explanations"] = [exp.to_dict() for exp in explanations]
+    d["reconciliation"] = reconciliation.to_dict()
+    d["degraded"] = reconciliation.degraded
+    raw_ref = getattr(report, "raw_output_ref", None)
+    if raw_ref is not None:
+        d["raw_output_ref"] = raw_ref.to_dict()
     if getattr(report, "scheduling_deferred_reason", None) is not None:
         d["scheduling_deferred_reason"] = report.scheduling_deferred_reason
     preview = getattr(report, "local_cli_preview", None)

@@ -55,7 +55,18 @@ def _validate_ownership(
     if active is None:
         if request.result == RESULT_NOT_NEEDED and request.claim_id is None:
             return True, None, None, None
-        return False, "Claim not found", CompleteFailureReason.CLAIM_NOT_FOUND, None
+        requested_claim = request.claim_id or "<none>"
+        scope_state = "loaded" if run_state is not None else "unavailable"
+        return (
+            False,
+            (
+                f"Claim not found (target=issue:#{request.issue_number}, "
+                f"claim_id={requested_claim}, scope=run_state.active_worktrees[{scope_state}], "
+                f"active_count={len(active_worktrees)})"
+            ),
+            CompleteFailureReason.CLAIM_NOT_FOUND,
+            None,
+        )
     actual_claim_id = active.claim.claim_id
     if not request.claim_id or request.claim_id != actual_claim_id:
         return (
