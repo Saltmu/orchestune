@@ -82,9 +82,7 @@ from orchestune.dispatch.reporting.summary import (
     render_skipped_text,
 )
 from orchestune.dispatch.result import PhaseResult, PhaseStatus
-from orchestune.dispatch.targets import (
-    build_dispatch_target as build_dispatch_target,  # compatibility patch surface
-)
+from orchestune.dispatch.targets import CodexCloudDispatchTarget, build_dispatch_target
 from orchestune.forge import ForgeAuthError
 from orchestune.infra.process_utils import (
     FileLockContentionError,
@@ -506,6 +504,8 @@ def _run_dispatcher(
     prev_cycle_idle: bool = False,
     runtime: DispatcherRuntime | None = None,
 ) -> _DispatcherRunResult:
+    if isinstance(config.dispatch_target, CodexCloudDispatchTarget):
+        config.dispatch_target.begin_cycle()
     if not config.apply:
         return _run_dry_run_dispatcher(config, runtime=runtime)
     return _run_dispatcher_apply(
