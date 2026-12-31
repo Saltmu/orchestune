@@ -1069,14 +1069,14 @@ def _held_record_result(
     return held, expected_generation, None
 
 
-def _block_guarded_merge_on_open_children(parent: int, forge: Forge) -> dict | None:
+def _prepare_validated_guarded_merge(parent: int, forge: Forge) -> dict | None:
+    unsafe_result, open_prs = _migrate_legacy_final_pr_before_completion(parent, forge)
+    if unsafe_result is not None:
+        return unsafe_result
     children = _sorted_children(find_children_by_parent(forge, parent).issues, parent)
     open_children = [c.number for c in children if c.state != "CLOSED"]
     if not open_children:
         return None
-    unsafe_result, open_prs = _migrate_legacy_final_pr_before_completion(parent, forge)
-    if unsafe_result is not None:
-        return unsafe_result
     mark_parent_final_pr_pending(parent, children, forge, open_prs=open_prs)
     return {"status": "waiting_on_children", "open_children": open_children}
 
@@ -1108,7 +1108,7 @@ def _process_guarded_final_pr_merge(
     if active.state is FinalPrMergeState.HELD:
         return _held_record_result(parent, active, expected_generation)
     if active.state is FinalPrMergeState.VALIDATED:
-        blocked = _block_guarded_merge_on_open_children(parent, forge)
+        blocked = _prepare_validated_guarded_merge(parent, forge)
         if blocked is not None:
             return blocked, expected_generation, None
     req_ctx = merge_request.context if merge_request is not None else None
