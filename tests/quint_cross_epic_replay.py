@@ -125,6 +125,7 @@ def _make_request(
     *,
     seq: int,
     reservation_id: str,
+    footprint: tuple[str, ...] | None = None,
     participation_gen: int | None = None,
     queue_owner_gen: int | None = None,
 ) -> ReservationRequest:
@@ -138,7 +139,11 @@ def _make_request(
         owner_id=f"owner-{owner}",
         owner_kind="dispatch",
         worker_id=f"worker-{owner}",
-        footprint=(f"orchestune/area_{issue_key.lower()}.py",),
+        footprint=(
+            (f"orchestune/area_{issue_key.lower()}.py",)
+            if footprint is None
+            else footprint
+        ),
         expected_protocol_generation=ledger.reservation_protocol_generation,
         expected_config_generation=ledger.config_generation,
         expected_participation_generation=(
@@ -310,7 +315,8 @@ class CrossEpicReplayRuntime:
         self.ledger = decision.ledger
         self.active_reservations[issue_key] = decision.reservation
 
-        # INV-02: acquiring the same issue again while held must be denied.
+        # INV-02: acquiring the same issue again with a disjoint footprint must
+        # fail specifically with ISSUE_ALREADY_RESERVED (not FOOTPRINT_CONFLICT).
         dup_seq = self._next_seq()
         dup = evaluate_and_reserve(
             self.ledger,
@@ -320,9 +326,15 @@ class CrossEpicReplayRuntime:
                 owner,
                 seq=dup_seq,
                 reservation_id=f"res-dup-{issue_key}-{dup_seq}",
+                footprint=(f"orchestune/dup_{issue_key.lower()}.py",),
             ),
         )
-        require(not dup.ok, f"state[{idx}] INV-02 duplicate reserve accepted")
+        require(
+            not dup.ok
+            and dup.status is GlobalReservationOpStatus.ISSUE_ALREADY_RESERVED,
+            f"state[{idx}] INV-02 duplicate reserve accepted or wrong reason: "
+            f"{dup.status}",
+        )
 
         # INV-03: stale participation generation must be rejected.
         stale_seq = self._next_seq()
