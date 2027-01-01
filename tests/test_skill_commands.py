@@ -1196,6 +1196,9 @@ def test_round5_post_limit_followup_documented_in_skills_and_protocols() -> None
         assert (
             "review_head_mismatch" in protocol_text
         ), f"{protocol_path} must explain review_head_mismatch on manual Round 6+"
+        assert (
+            "commit_id" in protocol_text
+        ), f"{protocol_path} must qualify commit-bound manual Round 6+ reviews"
 
 
 def test_orchestune_provision_skill_splits_connector_v2_reference() -> None:
