@@ -403,7 +403,8 @@ class CrossEpicReplayRuntime:
             == sum(1 for v in cur_owners.values() if v != "none"),
             f"state[{idx}] C7 active reservation count mismatch",
         )
-        # INV-01: when full, an extra reserve on an unheld issue must be denied.
+        # INV-01: when full, an extra reserve with spare parent capacity and a
+        # disjoint footprint must fail specifically on global Worker slots.
         if (
             self.ledger.mode == "parallel"
             and len(self.ledger.active_reservations)
@@ -412,17 +413,31 @@ class CrossEpicReplayRuntime:
             free = [k for k in sorted(_ISSUE_NUMBERS) if cur_owners[k] == "none"]
             if free:
                 seq = self._next_seq()
-                extra = evaluate_and_reserve(
+                over_ledger = replace(
                     self.ledger,
+                    max_active_epics=max(
+                        self.ledger.max_active_epics,
+                        len(self.ledger.active_reservations) + 1,
+                    ),
+                )
+                extra = evaluate_and_reserve(
+                    over_ledger,
                     _make_request(
-                        self.ledger,
+                        over_ledger,
                         free[0],
                         _ISSUE_TO_EPIC[free[0]],
                         seq=seq,
                         reservation_id=f"res-over-{free[0]}-{seq}",
+                        footprint=(f"orchestune/over_{free[0].lower()}.py",),
                     ),
                 )
-                require(not extra.ok, f"state[{idx}] INV-01 over-cap reserve accepted")
+                require(
+                    not extra.ok
+                    and extra.status is GlobalReservationOpStatus.NO_SLOT_AVAILABLE
+                    and extra.reason == "no global Worker slots available",
+                    f"state[{idx}] INV-01 over-cap reserve accepted or wrong reason: "
+                    f"{extra.status} ({extra.reason})",
+                )
 
     def sync_c5b(self, idx: int, state: Mapping[str, Any]) -> None:
         cls_val = str(state["classification"])
