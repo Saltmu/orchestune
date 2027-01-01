@@ -486,13 +486,16 @@ class CrossEpicReplayRuntime:
                     capabilities_ok=True,
                     required_checks_passed=True,
                     queue_lock_held=False,
+                    evidence_generation_binding="commit_bound",
                     record_store=lambda _r: None,
                 ),
                 forge,
             )
             require(
-                held.state is FinalPrMergeState.HELD,
-                f"state[{idx}] INV-11 C6b did not hold without lock: {held.state}",
+                held.state is FinalPrMergeState.HELD
+                and held.hold_reason == "queue_lock_lost",
+                f"state[{idx}] INV-11 C6b did not hold for queue_lock_lost: "
+                f"{held.state} ({held.hold_reason})",
             )
             require(
                 forge.merge_pull_request.call_count == 0,
@@ -511,14 +514,19 @@ class CrossEpicReplayRuntime:
                     capabilities_ok=True,
                     required_checks_passed=True,
                     queue_lock_held=True,
+                    evidence_generation_binding="commit_bound",
                     record_store=lambda _r: None,
                 ),
                 forge,
             )
             require(
-                inv.state is FinalPrMergeState.INVALIDATED
-                or inv.state is FinalPrMergeState.HELD,
-                f"state[{idx}] INV-05/08 C6b merged on drifted gen: {inv.state}",
+                (inv.state is FinalPrMergeState.INVALIDATED and inv.hold_reason is None)
+                or (
+                    inv.state is FinalPrMergeState.HELD
+                    and inv.hold_reason == "invalidation_budget_exhausted"
+                ),
+                f"state[{idx}] INV-05/08 C6b merged on drifted gen: "
+                f"{inv.state} ({inv.hold_reason})",
             )
             require(
                 forge.merge_pull_request.call_count == 0,
