@@ -71,34 +71,6 @@ Then install and verify the locked tools:
 
 It runs `npm ci` (Quint is pinned to an exact version in `package.json` and `package-lock.json`; a global Quint is never used) and checks that the installed version is the pinned one. The transitive `adm-zip` is pinned through `overrides` in `package.json`, because Quint's own `^0.5.16` range cannot reach the patched 0.6.x line (Dependabot alerts); drop the override once Quint requires a patched release. `local-ci` runs it for you. Exit 2 means Node.js is missing or has the wrong major version; exit 1 means the install or the version check failed.
 
-## Code Analysis Tool (Serena MCP)
-
-We use [Serena](https://github.com/oraios/serena) as an MCP server for pre-implementation impact analysis ([#822](https://github.com/Saltmu/orchestune/issues/822)). It provides type-aware symbol and reference search through a Python language server, so a field such as `depends_on` — which exists on several distinct types in this repository — can be tracked per type rather than as one undifferentiated text match.
-
-The connection settings are checked in and pinned to `serena-agent==1.7.0`. Clients that use JSON MCP configuration read [`.mcp.json`](.mcp.json); Codex reads [`.codex/config.toml`](.codex/config.toml). Keep the two command definitions identical. Adoption is **optional**; every other development task works without it.
-
-### Prerequisite
-
-[uv](https://docs.astral.sh/uv/getting-started/installation/) is required, since both `.mcp.json` and `.codex/config.toml` launch Serena through `uvx`.
-
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-Afterwards, restart your agent session inside the repository (or inside a worktree under it) and the project-scoped MCP server is picked up. MCP servers are loaded only at session start, so a configuration change requires a session restart. In Codex, confirm the server is visible with `codex mcp list` (or `/mcp` in the TUI); `.mcp.json` alone does not configure Codex.
-
-### Worktrees and the index
-
-Because `--project-from-cwd` is set, Serena walks up from the current directory and resolves the project root to the nearest ancestor holding either `.serena/project.yml` or `.git` (**including a git worktree pointer file**). A session started in `worktree/<BRANCH_SLUG>/` therefore roots at that worktree itself, and indexes are never shared between worktrees.
-
-The symbol cache is stored under `<project root>/.serena/cache/<language>/` and keyed as `relative file path → (content hash, symbols)`. Entries whose hash no longer matches are discarded and re-requested from the language server, so switching branches cannot serve symbols from an older commit. No manual re-index step is needed; only if results look plainly wrong, delete that worktree's `.serena/cache/`.
-
-`.serena/` (index, cache, memories) is git-ignored. Do not commit it.
-
-### Fallback and opt-out
-
-If the MCP server fails to start or the language server stops responding, fall back to the existing text search (`rg` / ripgrep, `grep`), record that in the session-specific implementation plan, and keep working. Text search cannot separate identically named symbols by type, so widen your review accordingly. Never stall a task on tooling trouble.
-
 Agent scratch artifacts belong under the Git-ignored `.orchestune/tmp/` directory. Create one directory per session as `<artifact>-<issue-or-task>-<UTC timestamp>-<random>` (UTC `YYYYMMDDTHHMMSSZ`, plus a UUID or equivalent random value), and keep plans, PR bodies, and review replies inside it. Do not use fixed names in the repository root or the OS-global `/tmp`.
 
 To opt out permanently, disable the MCP server on the client side (in Claude Code, via `claude mcp` configuration or by disconnecting from `/mcp`).

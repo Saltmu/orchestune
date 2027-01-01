@@ -396,7 +396,7 @@ Try Orchestune in a disposable directory without GitHub auth, `gh`, remotes, or 
 
 ### Create the sample
 
-Commit `calc.py`, `test_calc.py`, `AGENTS.md`, and `.gitignore` (`__pycache__/`, `*.pyc`, `/.serena/`), and place the request outside the repo (`../local-request.txt`). `orchestune local` adds `/.orchestune/` to Git `info/exclude` automatically.
+Commit `calc.py`, `test_calc.py`, `AGENTS.md`, and `.gitignore` (`__pycache__/`, `*.pyc`), and place the request outside the repo (`../local-request.txt`). `orchestune local` adds `/.orchestune/` to Git `info/exclude` automatically.
 
 POSIX shell:
 
@@ -432,7 +432,6 @@ EOF
 cat > .gitignore <<'EOF'
 __pycache__/
 *.pyc
-/.serena/
 EOF
 git add calc.py test_calc.py AGENTS.md .gitignore
 git commit -m "Add the trial sample"
@@ -482,7 +481,6 @@ Verification command: ``python -m unittest test_calc.py``
 Write-Sample .gitignore @"
 __pycache__/
 *.pyc
-/.serena/
 
 "@
 git add calc.py test_calc.py AGENTS.md .gitignore
