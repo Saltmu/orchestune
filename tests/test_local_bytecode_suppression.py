@@ -10,7 +10,6 @@ from typing import Any
 import pytest
 
 from orchestune.infra.git_cli import run_git
-from orchestune.infra.local_agent import LocalAgentRunner
 from orchestune.infra.local_process_env import (
     PYTHONDONTWRITEBYTECODE_ENV,
     build_local_process_env,
@@ -21,6 +20,7 @@ from orchestune.infra.managed_process import (
     ProcessOutcome,
     get_default_runner,
 )
+from orchestune.local.agent import LocalAgentRunner
 from orchestune.local.contracts import TrialError, state_plan_digest
 from orchestune.local.models import (
     AgentInfo,
