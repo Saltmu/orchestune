@@ -512,6 +512,7 @@ class CycleActionAdapter:
             view.pull_requests(),
             now=self._now,
             issues_by_number=issues_by_number,
+            cache=view.cache,
         )
         self._completion_events = list(result.completion_events)
         return result
