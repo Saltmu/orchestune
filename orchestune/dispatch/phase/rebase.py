@@ -169,14 +169,28 @@ def _confirmed_completed_issue_numbers(
 
 def _collect_remote_branch_footprints(
     bare_branches: Sequence[str],
+    observed_ref_shas: Mapping[str, str],
     *,
     branch_port: GitBranchPort | None = None,
 ) -> list[tuple[str, tuple[str, ...] | None]]:
     # #245: 差分取得不能(None)はtupleへ潰さずそのまま渡し、
     # scan_external_locks側でfail closed（lock維持・新規lock）に判定させる。
-    ref_shas = (
-        _resolve_ref_shas(["origin/main", *bare_branches]) if bare_branches else {}
-    )
+    if not bare_branches:
+        return []
+    ref_shas: dict[str, str] = {}
+    missing = []
+    for ref in dict.fromkeys(["origin/main", *bare_branches]):
+        sha = observed_ref_shas.get(_strip_remote_prefix(ref))
+        if sha and is_valid_commit_sha(sha):
+            ref_shas[ref] = sha
+        else:
+            missing.append(ref)
+    if missing:
+        ref_shas.update(
+            (ref, sha)
+            for ref, sha in _resolve_ref_shas(missing).items()
+            if is_valid_commit_sha(sha)
+        )
     origin_main_sha = ref_shas.get("origin/main")
     return [
         (
@@ -392,7 +406,7 @@ def _scan_external_locks_once(
     )
     result = scan_external_locks(
         all_tasks,
-        _collect_remote_branch_footprints(bare, branch_port=branch_port),
+        _collect_remote_branch_footprints(bare, ref_shas, branch_port=branch_port),
         prs,
         active_branches,
         view,
