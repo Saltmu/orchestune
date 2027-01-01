@@ -396,7 +396,7 @@ report-dir = ".orchestune/reports/dispatch"
 
 ### サンプルの作成
 
-`calc.py`、`test_calc.py`、`AGENTS.md`、`.gitignore`（`__pycache__/`, `*.pyc`, `/.serena/`）を初回コミットし、要求文をリポジトリ外（`../local-request.txt`）に用意します（`/.orchestune/` は開始時にGitの `info/exclude` へ自動追加）。
+`calc.py`、`test_calc.py`、`AGENTS.md`、`.gitignore`（`__pycache__/`, `*.pyc`）を初回コミットし、要求文をリポジトリ外（`../local-request.txt`）に用意します（`/.orchestune/` は開始時にGitの `info/exclude` へ自動追加）。
 
 POSIX シェル:
 
@@ -432,7 +432,6 @@ EOF
 cat > .gitignore <<'EOF'
 __pycache__/
 *.pyc
-/.serena/
 EOF
 git add calc.py test_calc.py AGENTS.md .gitignore
 git commit -m "Add the trial sample"
@@ -482,7 +481,6 @@ Verification command: ``python -m unittest test_calc.py``
 Write-Sample .gitignore @"
 __pycache__/
 *.pyc
-/.serena/
 
 "@
 git add calc.py test_calc.py AGENTS.md .gitignore

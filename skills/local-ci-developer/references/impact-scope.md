@@ -17,9 +17,7 @@ Keep `state` relative inside `<session-dir>`. Digest initial table (UTF-8, LF, t
 
 ## 1. Enumerate & supplement
 
-List changed symbols, config keys, CLI options. Collect references via [Serena](../../../CONTRIBUTING.ja.md#%E3%82%B3%E3%83%BC%E3%83%89%E8%A7%A3%E6%9E%90%E3%83%84%E3%83%BC%E3%83%ABserena-mcp) (`find_symbol`, `find_referencing_symbols`) or fall back to `rg`/`grep` (log fallback; clear `.serena/cache/` if stale; never commit `.serena/`).
-
-Text-search what indexes miss: dynamic access (`getattr`/`setattr`/`**kwargs`), string mocks (`patch("...")`), serialized keys/markers/labels, docs/skills. Log supplementary searches.
+List changed symbols, config keys, CLI options. Collect references with `rg`/`grep`, including dynamic access (`getattr`/`setattr`/`**kwargs`), string mocks (`patch("...")`), serialized keys/markers/labels, and docs/skills. Log searches run.
 
 ## 2. Classify & reconcile
 
