@@ -6,9 +6,16 @@ import subprocess
 from collections import defaultdict, deque
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
-from enum import Enum, StrEnum
+from enum import Enum
 
 from orchestune.infra.git_cli import ConditionalBranchDeletionResult
+from orchestune.integrator.candidate_eligibility import (
+    CandidateEligibility,
+    Eligibility,
+    EpicCandidateFacts,
+    EvaluatedCandidates,
+    StandaloneViability,
+)
 from orchestune.integrator.order_plan_types import (
     ORDER_PLAN_DIGEST_VERSION,
     ConflictGroupKind,
@@ -19,7 +26,7 @@ from orchestune.integrator.order_plan_types import (
     OrderSelectionGeneration,
 )
 from orchestune.integrator.ww_resolution import (
-    group_ww_unresolved as _group_ww_unresolved,
+    evaluated_group_ww_unresolved as _group_ww_unresolved,
 )
 from orchestune.integrator.ww_resolution import (
     is_ww_conflict_resolved,
@@ -155,51 +162,6 @@ def should_send_pr_merged_notice(integration_pr_number: int | None) -> bool:
     return integration_pr_number is not None
 
 
-class StandaloneViability(StrEnum):
-    """Whether an EPIC can merge cleanly onto the latest target main on its own."""
-
-    VIABLE = "viable"
-    NOT_VIABLE = "not_viable"
-    UNKNOWN = "unknown"
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class EpicCandidateFacts:
-    """Verified preconditions and viability metadata for one parent EPIC."""
-
-    parent_issue_number: int
-    target_main_sha: str
-    parent_head_sha: str
-    publication_generation: int | None
-    expected_set_digest: str | None
-    evidence_complete: bool
-    plan_dag_ready: bool
-    approved: bool
-    required_review_passed: bool
-    required_ci_passed: bool
-    viability: StandaloneViability
-    is_started: bool
-    priority: int
-    ww_dual_acceptance_verified: bool = False
-    ww_shared_contracts_verified: bool = False
-    ww_successor_rebased_on_predecessor: bool = False
-
-    def preconditions_met(self) -> bool:
-        return (
-            self.evidence_complete
-            and self.plan_dag_ready
-            and self.approved
-            and self.required_review_passed
-            and self.required_ci_passed
-        )
-
-    def effective_viability(self) -> StandaloneViability:
-        """Fail-closed: incomplete evidence always degrades viability to UNKNOWN."""
-        if not self.evidence_complete:
-            return StandaloneViability.UNKNOWN
-        return self.viability
-
-
 def _priority_key(facts: EpicCandidateFacts) -> tuple[bool, int, int]:
     """Deterministic tie-breaker: started first, lower priority number, lower parent."""
     return (not facts.is_started, facts.priority, facts.parent_issue_number)
@@ -306,15 +268,12 @@ def tarjan_sccs(
     return tuple(sorted(sccs, key=lambda c: c[0]))
 
 
-def _extract_parent_relations(
-    graph: ConflictGraphV1,
-) -> tuple[
-    dict[int, set[int]],
-    set[tuple[int, int]],
-    set[tuple[int, int]],
-    set[int],
-]:
+def _project_parents(graph: ConflictGraphV1) -> _ParentProjection:
     parent_by_node = {n.node_key: n.parent_issue_number for n in graph.nodes}
+    nodes: dict[int, set[str]] = defaultdict(set)
+    for n in graph.nodes:
+        nodes[n.parent_issue_number].add(n.node_key)
+    local, blocked = set[str](), set[str]()
     undirected: dict[int, set[int]] = defaultdict(set)
     directed: set[tuple[int, int]] = set()
     ww_pairs: set[tuple[int, int]] = set()
@@ -322,6 +281,15 @@ def _extract_parent_relations(
     for edge in graph.edges:
         src_p = parent_by_node.get(edge.source_node_key)
         dst_p = parent_by_node.get(edge.target_node_key)
+        if edge.edge_kind is not ConflictRelationKind.RR:
+            bad = (
+                edge.edge_kind is ConflictRelationKind.UNKNOWN
+                or src_p is None
+                or src_p != dst_p
+            )
+            (blocked if bad else local).update(
+                (edge.source_node_key, edge.target_node_key)
+            )
         if edge.edge_kind is ConflictRelationKind.UNKNOWN:
             unknown_parents.update(p for p in (src_p, dst_p) if p is not None)
             continue
@@ -341,13 +309,18 @@ def _extract_parent_relations(
         elif edge.edge_kind is ConflictRelationKind.MUTUAL_WR:
             directed.add((src_p, dst_p))
             directed.add((dst_p, src_p))
-    relations = _ParentRelations(undirected, directed, ww_pairs, unknown_parents)
+    independent = _independent_nodes(graph, parent_by_node, local, blocked)
+    relations = _ParentProjection(
+        nodes, independent, undirected, directed, ww_pairs, unknown_parents
+    )
     _project_impact_propagations(graph, parent_by_node, relations)
-    return undirected, directed, ww_pairs, unknown_parents
+    return relations
 
 
 @dataclass(frozen=True, slots=True)
-class _ParentRelations:
+class _ParentProjection:
+    nodes: dict[int, set[str]]
+    independent: frozenset[str]
     undirected: dict[int, set[int]]
     directed: set[tuple[int, int]]
     ww_pairs: set[tuple[int, int]]
@@ -357,7 +330,7 @@ class _ParentRelations:
 def _project_impact_propagations(
     graph: ConflictGraphV1,
     parent_by_node: Mapping[str, int],
-    relations: _ParentRelations,
+    relations: _ParentProjection,
 ) -> None:
     """Project cross-parent impact propagation paths (e.g. shared contracts)."""
     c_pairs = {
@@ -463,18 +436,6 @@ def _single_parent_plan(
     )
 
 
-def _candidate_generation_mismatch(
-    facts: EpicCandidateFacts, graph: ConflictGraphV1
-) -> str | None:
-    if facts.target_main_sha != graph.comparison_main_sha:
-        return "candidate_main_sha_mismatch"
-    if facts.publication_generation != graph.publication_generation:
-        return "candidate_publication_generation_mismatch"
-    if facts.expected_set_digest != graph.expected_set_digest:
-        return "candidate_expected_set_digest_mismatch"
-    return None
-
-
 def _same_parent_impact_ok(
     key: str,
     parent: int,
@@ -491,29 +452,14 @@ def _same_parent_impact_ok(
     return key in same_edges if entry.impact_kind == "direct" else bool(refs)
 
 
-def _independent_hold_reason(
-    parent: int,
-    facts: EpicCandidateFacts | None,
+def _independent_nodes(
     graph: ConflictGraphV1,
-    independent_nodes: frozenset[str],
-) -> str | None:
-    if facts is None or not facts.evidence_complete:
-        return "candidate_evidence_missing_or_incomplete"
-    if (mismatch := _candidate_generation_mismatch(facts, graph)) is not None:
-        return mismatch
-    parent_nodes = [n.node_key for n in graph.nodes if n.parent_issue_number == parent]
-    if not parent_nodes:
-        return "node_missing_from_graph"
-    p_by_n = {n.node_key: n.parent_issue_number for n in graph.nodes}
-    same_e, cross_e = set[str](), set[str]()
-    for e in graph.edges:
-        if e.edge_kind is ConflictRelationKind.RR:
-            continue
-        sp, dp = p_by_n.get(e.source_node_key), p_by_n.get(e.target_node_key)
-        bad = e.edge_kind is ConflictRelationKind.UNKNOWN or sp is None or sp != dp
-        (cross_e if bad else same_e).update((e.source_node_key, e.target_node_key))
+    p_by_n: Mapping[str, int],
+    local: set[str],
+    blocked: set[str],
+) -> frozenset[str]:
     impacts = {e.node_key: e for e in graph.impacts}
-    same_p, cross_p = set[str](), set[str]()
+
     for entry in graph.impacts:
         refs = (
             entry.node_key,
@@ -522,45 +468,44 @@ def _independent_hold_reason(
         )
         if len(refs) == 1 and entry.impact_kind != "unknown":
             continue
-        if entry.impact_kind == "unknown" or any(p_by_n.get(r) != parent for r in refs):
-            cross_p.update(r for r in refs if p_by_n.get(r) == parent)
+        parents = {p_by_n.get(r) for r in refs}
+        if entry.impact_kind == "unknown" or len(parents) != 1 or None in parents:
+            blocked.update(refs)
         else:
-            same_p.update(refs)
-    unknown_scopes = frozenset(graph.unknown_scopes)
-    same_all = frozenset(same_e | same_p)
-    for key in parent_nodes:
-        if f"node:{key}" in unknown_scopes or key in cross_e or key in cross_p:
-            return "node_not_confirmed_independent"
-        if key not in independent_nodes and not _same_parent_impact_ok(
-            key, parent, p_by_n, impacts, same_all
-        ):
-            return "node_not_confirmed_independent"
-    if facts.effective_viability() is StandaloneViability.UNKNOWN:
-        return "standalone_viability_unknown"
-    return None
+            local.update(refs)
+    scopes = set(graph.unknown_scopes)
+    same = frozenset(local)
+    explicit = set(graph.independent_node_keys)
+    return frozenset(
+        k
+        for k, parent in p_by_n.items()
+        if k not in blocked
+        and f"node:{k}" not in scopes
+        and (k in explicit or _same_parent_impact_ok(k, parent, p_by_n, impacts, same))
+    )
 
 
 def _resolve_independent_group(
-    parent: int,
-    facts: EpicCandidateFacts | None,
-    *,
-    graph: ConflictGraphV1,
-    independent_nodes: frozenset[str],
+    parent: int, result: CandidateEligibility, projection: _ParentProjection
 ) -> ConflictGroupPlan:
-    hold_reason = _independent_hold_reason(parent, facts, graph, independent_nodes)
-    indep, ordered = ConflictGroupKind.INDEPENDENT, tuple[int, ...]()
-    if hold_reason is not None or facts is None:
+    # Independence is checked after coverage but before standalone viability.
+    independent = (
+        result.evidence_verified and projection.nodes[parent] <= projection.independent
+    )
+    kind, ordered = ConflictGroupKind.INDEPENDENT, tuple[int, ...]()
+    if not independent or result.state is Eligibility.UNKNOWN:
         kind, action = ConflictGroupKind.UNKNOWN_SCOPE, ConflictOrderAction.HOLD_UNKNOWN
-        reason = hold_reason or "candidate_evidence_missing_or_incomplete"
-    elif not facts.preconditions_met():
-        kind, action = indep, ConflictOrderAction.HOLD_HUMAN_REVIEW
-        reason = "preconditions_not_met"
-    elif facts.effective_viability() is not StandaloneViability.VIABLE:
-        kind, action = indep, ConflictOrderAction.HOLD_HUMAN_REVIEW
-        reason = "standalone_not_viable"
+        reason = (
+            "node_not_confirmed_independent"
+            if result.evidence_verified and not independent
+            else result.reason
+        )
+    elif result.state is Eligibility.INELIGIBLE:
+        action, reason = ConflictOrderAction.HOLD_HUMAN_REVIEW, result.reason
     else:
-        kind, action = indep, ConflictOrderAction.CONTINUE_INDEPENDENT
+        action = ConflictOrderAction.CONTINUE_INDEPENDENT
         reason, ordered = "provably_independent", (parent,)
+    assert reason is not None
     return _single_parent_plan(
         parent, kind=kind, action=action, reason=reason, ordered_parents=ordered
     )
@@ -726,30 +671,6 @@ def _build_ordered_group_plan(
     )
 
 
-def _viable_group_members(
-    members: tuple[int, ...],
-    unknown_parents: set[int],
-    candidates: Mapping[int, EpicCandidateFacts],
-    graph: ConflictGraphV1,
-) -> list[int] | None:
-    """Return viable precondition-met members, or ``None`` on unknown/stale evidence."""
-    covered_parents = {n.parent_issue_number for n in graph.nodes}
-    if set(members) & unknown_parents or any(p not in covered_parents for p in members):
-        return None
-    for p in members:
-        facts = candidates.get(p)
-        if facts is None or facts.effective_viability() is StandaloneViability.UNKNOWN:
-            return None
-        if _candidate_generation_mismatch(facts, graph) is not None:
-            return None
-    return [
-        p
-        for p in members
-        if candidates[p].preconditions_met()
-        and candidates[p].effective_viability() is StandaloneViability.VIABLE
-    ]
-
-
 def _hold_group_for_reason(
     members: tuple[int, ...],
     *,
@@ -792,12 +713,13 @@ def _hold_or_order_group(
     group_dir: set[tuple[int, int]],
     group_ww: tuple[tuple[int, int], ...],
     viable: list[int] | None,
-    candidates: Mapping[int, EpicCandidateFacts],
-    graph: ConflictGraphV1,
+    evaluated: EvaluatedCandidates,
     ww_resolutions: Collection[WWResolutionEvidence],
 ) -> ConflictGroupPlan:
     ordered = (
-        _compute_group_order(sccs, viable, group_dir, candidates) if viable else None
+        _compute_group_order(sccs, viable, group_dir, evaluated.facts)
+        if viable
+        else None
     )
     if viable is None or ordered is None:
         return _hold_group_for_reason(
@@ -806,10 +728,8 @@ def _hold_or_order_group(
     unresolved = _group_ww_unresolved(
         group_ww,
         ordered,
-        candidates,
-        graph,
+        evaluated,
         ww_resolutions,
-        viable_value=StandaloneViability.VIABLE,
     )
     return _build_ordered_group_plan(
         members,
@@ -824,14 +744,16 @@ def _hold_or_order_group(
 def _resolve_conflict_group(
     members: tuple[int, ...],
     *,
-    directed: set[tuple[int, int]],
-    ww_pairs: set[tuple[int, int]],
-    unknown_parents: set[int],
-    candidates: Mapping[int, EpicCandidateFacts],
-    graph: ConflictGraphV1,
+    projection: _ParentProjection,
+    evaluated: EvaluatedCandidates,
     ww_resolutions: Collection[WWResolutionEvidence],
 ) -> ConflictGroupPlan:
     member_set = set(members)
+    directed, ww_pairs = projection.directed, projection.ww_pairs
+    unknown = bool(member_set & projection.unknown_parents) or any(
+        evaluated.results[p].state is Eligibility.UNKNOWN for p in members
+    )
+    viable = None if unknown else [p for p in members if evaluated.eligible(p)]
     group_dir = {(a, b) for a, b in directed if a in member_set and b in member_set}
     group_ww = tuple(
         sorted((a, b) for a, b in ww_pairs if a in member_set and b in member_set)
@@ -844,9 +766,8 @@ def _resolve_conflict_group(
         sccs=sccs,
         group_dir=group_dir,
         group_ww=group_ww,
-        viable=_viable_group_members(members, unknown_parents, candidates, graph),
-        candidates=candidates,
-        graph=graph,
+        viable=viable,
+        evaluated=evaluated,
         ww_resolutions=ww_resolutions,
     )
 
@@ -1025,26 +946,22 @@ def plan_cross_epic_integration_order(
             reason="evidence_incomplete_unbounded",
         )
         return _seal_order_plan(selection_gen, [group] if all_parents else [])
-    undirected, directed, ww_pairs, unknown_parents = _extract_parent_relations(graph)
-    indep_nodes = frozenset(graph.independent_node_keys)
+    projection = _project_parents(graph)
+    evaluated = EvaluatedCandidates(graph, candidates, projection.nodes)
     groups = [
         _resolve_independent_group(
             members[0],
-            candidates.get(members[0]),
-            graph=graph,
-            independent_nodes=indep_nodes,
+            evaluated.results[members[0]],
+            projection=projection,
         )
-        if len(members) == 1 and members[0] not in unknown_parents
+        if len(members) == 1 and members[0] not in projection.unknown_parents
         else _resolve_conflict_group(
             members,
-            directed=directed,
-            ww_pairs=ww_pairs,
-            unknown_parents=unknown_parents,
-            candidates=candidates,
-            graph=graph,
+            projection=projection,
+            evaluated=evaluated,
             ww_resolutions=ww_resolutions,
         )
-        for members in _connected_parent_groups(all_parents, undirected)
+        for members in _connected_parent_groups(all_parents, projection.undirected)
     ]
     return _seal_order_plan(selection_gen, groups)
 
