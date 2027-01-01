@@ -5,10 +5,9 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 
 from orchestune.integrator.candidate_eligibility import (
-    Eligibility,
     EpicCandidateFacts,
+    EvaluatedCandidates,
     StandaloneViability,
-    evaluate_candidate_eligibility,
 )
 from orchestune.read_dependencies.cross_epic_contracts import (
     WWPairScopeKey,
@@ -102,17 +101,14 @@ def _build_scope_key(
 def _is_ww_pair_resolved(
     pred: int,
     succ: int,
-    candidates: Mapping[int, EpicCandidateFacts],
-    graph: ConflictGraphV1,
+    evaluated: EvaluatedCandidates,
     ww_resolutions: Collection[WWResolutionEvidence],
 ) -> bool:
-    fa, fb = candidates.get(pred), candidates.get(succ)
-    if (
-        fa is None
-        or fb is None
-        or graph.publication_generation is None
-        or graph.expected_set_digest is None
-    ):
+    if not evaluated.eligible(pred) or not evaluated.eligible(succ):
+        return False
+    graph = evaluated.graph
+    fa, fb = evaluated.facts[pred], evaluated.facts[succ]
+    if graph.publication_generation is None or graph.expected_set_digest is None:
         return False
     scope_key = _build_scope_key(
         pred,
@@ -151,21 +147,18 @@ def _is_ww_pair_resolved(
 def evaluated_group_ww_unresolved(
     group_ww: tuple[tuple[int, int], ...],
     ordered: tuple[int, ...],
-    candidates: Mapping[int, EpicCandidateFacts],
-    graph: ConflictGraphV1,
+    evaluated: EvaluatedCandidates,
     ww_resolutions: Collection[WWResolutionEvidence],
-    *,
-    eligible: set[int],
 ) -> bool:
     """Return True if any ordered W/W pair lacks matching, non-conflicting evidence."""
     if not group_ww:
         return False
     order_index = {p: idx for idx, p in enumerate(ordered)}
     for a, b in group_ww:
-        if not {a, b} <= eligible or a not in order_index or b not in order_index:
+        if a not in order_index or b not in order_index:
             return True
         pred, succ = (a, b) if order_index[a] < order_index[b] else (b, a)
-        if not _is_ww_pair_resolved(pred, succ, candidates, graph, ww_resolutions):
+        if not _is_ww_pair_resolved(pred, succ, evaluated, ww_resolutions):
             return True
     return False
 
@@ -181,15 +174,11 @@ def group_ww_unresolved(
 ) -> bool:
     """Direct callers must establish eligibility for the supplied graph."""
     covered = {n.parent_issue_number for n in graph.nodes}
-    eligible = {
-        p
-        for p in {p for pair in group_ww for p in pair}
-        if viable_value is StandaloneViability.VIABLE
-        and evaluate_candidate_eligibility(
-            candidates.get(p), graph, covered=p in covered
-        ).state
-        is Eligibility.ELIGIBLE
-    }
+    if viable_value is not StandaloneViability.VIABLE:
+        return bool(group_ww)
     return evaluated_group_ww_unresolved(
-        group_ww, ordered, candidates, graph, ww_resolutions, eligible=eligible
+        group_ww,
+        ordered,
+        EvaluatedCandidates(graph, candidates, covered),
+        ww_resolutions,
     )

@@ -1,5 +1,6 @@
 """Candidate checks shared by order planning and direct W/W validation."""
 
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -101,3 +102,26 @@ def evaluate_candidate_eligibility(
             Eligibility.INELIGIBLE, "standalone_not_viable", evidence_verified=True
         )
     return CandidateEligibility(Eligibility.ELIGIBLE, evidence_verified=True)
+
+
+class EvaluatedCandidates:
+    """Keep evaluation results bound to the graph and facts used for planning."""
+
+    def __init__(
+        self,
+        graph: ConflictGraphV1,
+        candidates: Mapping[int, EpicCandidateFacts],
+        covered: Collection[int],
+    ) -> None:
+        self.graph = graph
+        self.facts = dict(candidates)
+        self.results = {
+            p: evaluate_candidate_eligibility(
+                self.facts.get(p), graph, covered=p in covered
+            )
+            for p in set(covered).union(self.facts)
+        }
+
+    def eligible(self, parent: int) -> bool:
+        result = self.results.get(parent)
+        return result is not None and result.state is Eligibility.ELIGIBLE
