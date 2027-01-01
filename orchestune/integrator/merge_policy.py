@@ -306,15 +306,12 @@ def tarjan_sccs(
     return tuple(sorted(sccs, key=lambda c: c[0]))
 
 
-def _extract_parent_relations(
-    graph: ConflictGraphV1,
-) -> tuple[
-    dict[int, set[int]],
-    set[tuple[int, int]],
-    set[tuple[int, int]],
-    set[int],
-]:
+def _project_parents(graph: ConflictGraphV1) -> _ParentProjection:
     parent_by_node = {n.node_key: n.parent_issue_number for n in graph.nodes}
+    nodes: dict[int, set[str]] = defaultdict(set)
+    for n in graph.nodes:
+        nodes[n.parent_issue_number].add(n.node_key)
+    local, blocked = set[str](), set[str]()
     undirected: dict[int, set[int]] = defaultdict(set)
     directed: set[tuple[int, int]] = set()
     ww_pairs: set[tuple[int, int]] = set()
@@ -322,6 +319,15 @@ def _extract_parent_relations(
     for edge in graph.edges:
         src_p = parent_by_node.get(edge.source_node_key)
         dst_p = parent_by_node.get(edge.target_node_key)
+        if edge.edge_kind is not ConflictRelationKind.RR:
+            bad = (
+                edge.edge_kind is ConflictRelationKind.UNKNOWN
+                or src_p is None
+                or src_p != dst_p
+            )
+            (blocked if bad else local).update(
+                (edge.source_node_key, edge.target_node_key)
+            )
         if edge.edge_kind is ConflictRelationKind.UNKNOWN:
             unknown_parents.update(p for p in (src_p, dst_p) if p is not None)
             continue
@@ -341,13 +347,18 @@ def _extract_parent_relations(
         elif edge.edge_kind is ConflictRelationKind.MUTUAL_WR:
             directed.add((src_p, dst_p))
             directed.add((dst_p, src_p))
-    relations = _ParentRelations(undirected, directed, ww_pairs, unknown_parents)
+    independent = _independent_nodes(graph, parent_by_node, local, blocked)
+    relations = _ParentProjection(
+        nodes, independent, undirected, directed, ww_pairs, unknown_parents
+    )
     _project_impact_propagations(graph, parent_by_node, relations)
-    return undirected, directed, ww_pairs, unknown_parents
+    return relations
 
 
 @dataclass(frozen=True, slots=True)
-class _ParentRelations:
+class _ParentProjection:
+    nodes: dict[int, set[str]]
+    independent: frozenset[str]
     undirected: dict[int, set[int]]
     directed: set[tuple[int, int]]
     ww_pairs: set[tuple[int, int]]
@@ -357,7 +368,7 @@ class _ParentRelations:
 def _project_impact_propagations(
     graph: ConflictGraphV1,
     parent_by_node: Mapping[str, int],
-    relations: _ParentRelations,
+    relations: _ParentProjection,
 ) -> None:
     """Project cross-parent impact propagation paths (e.g. shared contracts)."""
     c_pairs = {
@@ -491,29 +502,14 @@ def _same_parent_impact_ok(
     return key in same_edges if entry.impact_kind == "direct" else bool(refs)
 
 
-def _independent_hold_reason(
-    parent: int,
-    facts: EpicCandidateFacts | None,
+def _independent_nodes(
     graph: ConflictGraphV1,
-    independent_nodes: frozenset[str],
-) -> str | None:
-    if facts is None or not facts.evidence_complete:
-        return "candidate_evidence_missing_or_incomplete"
-    if (mismatch := _candidate_generation_mismatch(facts, graph)) is not None:
-        return mismatch
-    parent_nodes = [n.node_key for n in graph.nodes if n.parent_issue_number == parent]
-    if not parent_nodes:
-        return "node_missing_from_graph"
-    p_by_n = {n.node_key: n.parent_issue_number for n in graph.nodes}
-    same_e, cross_e = set[str](), set[str]()
-    for e in graph.edges:
-        if e.edge_kind is ConflictRelationKind.RR:
-            continue
-        sp, dp = p_by_n.get(e.source_node_key), p_by_n.get(e.target_node_key)
-        bad = e.edge_kind is ConflictRelationKind.UNKNOWN or sp is None or sp != dp
-        (cross_e if bad else same_e).update((e.source_node_key, e.target_node_key))
+    p_by_n: Mapping[str, int],
+    local: set[str],
+    blocked: set[str],
+) -> frozenset[str]:
     impacts = {e.node_key: e for e in graph.impacts}
-    same_p, cross_p = set[str](), set[str]()
+
     for entry in graph.impacts:
         refs = (
             entry.node_key,
@@ -522,19 +518,37 @@ def _independent_hold_reason(
         )
         if len(refs) == 1 and entry.impact_kind != "unknown":
             continue
-        if entry.impact_kind == "unknown" or any(p_by_n.get(r) != parent for r in refs):
-            cross_p.update(r for r in refs if p_by_n.get(r) == parent)
+        parents = {p_by_n.get(r) for r in refs}
+        if entry.impact_kind == "unknown" or len(parents) != 1 or None in parents:
+            blocked.update(refs)
         else:
-            same_p.update(refs)
-    unknown_scopes = frozenset(graph.unknown_scopes)
-    same_all = frozenset(same_e | same_p)
-    for key in parent_nodes:
-        if f"node:{key}" in unknown_scopes or key in cross_e or key in cross_p:
-            return "node_not_confirmed_independent"
-        if key not in independent_nodes and not _same_parent_impact_ok(
-            key, parent, p_by_n, impacts, same_all
-        ):
-            return "node_not_confirmed_independent"
+            local.update(refs)
+    scopes = set(graph.unknown_scopes)
+    same = frozenset(local)
+    explicit = set(graph.independent_node_keys)
+    return frozenset(
+        k
+        for k, parent in p_by_n.items()
+        if k not in blocked
+        and f"node:{k}" not in scopes
+        and (k in explicit or _same_parent_impact_ok(k, parent, p_by_n, impacts, same))
+    )
+
+
+def _independent_hold_reason(
+    parent: int,
+    facts: EpicCandidateFacts | None,
+    graph: ConflictGraphV1,
+    projection: _ParentProjection,
+) -> str | None:
+    if facts is None or not facts.evidence_complete:
+        return "candidate_evidence_missing_or_incomplete"
+    if (mismatch := _candidate_generation_mismatch(facts, graph)) is not None:
+        return mismatch
+    if parent not in projection.nodes:
+        return "node_missing_from_graph"
+    if not projection.nodes[parent] <= projection.independent:
+        return "node_not_confirmed_independent"
     if facts.effective_viability() is StandaloneViability.UNKNOWN:
         return "standalone_viability_unknown"
     return None
@@ -545,9 +559,9 @@ def _resolve_independent_group(
     facts: EpicCandidateFacts | None,
     *,
     graph: ConflictGraphV1,
-    independent_nodes: frozenset[str],
+    projection: _ParentProjection,
 ) -> ConflictGroupPlan:
-    hold_reason = _independent_hold_reason(parent, facts, graph, independent_nodes)
+    hold_reason = _independent_hold_reason(parent, facts, graph, projection)
     indep, ordered = ConflictGroupKind.INDEPENDENT, tuple[int, ...]()
     if hold_reason is not None or facts is None:
         kind, action = ConflictGroupKind.UNKNOWN_SCOPE, ConflictOrderAction.HOLD_UNKNOWN
@@ -1025,26 +1039,25 @@ def plan_cross_epic_integration_order(
             reason="evidence_incomplete_unbounded",
         )
         return _seal_order_plan(selection_gen, [group] if all_parents else [])
-    undirected, directed, ww_pairs, unknown_parents = _extract_parent_relations(graph)
-    indep_nodes = frozenset(graph.independent_node_keys)
+    projection = _project_parents(graph)
     groups = [
         _resolve_independent_group(
             members[0],
             candidates.get(members[0]),
             graph=graph,
-            independent_nodes=indep_nodes,
+            projection=projection,
         )
-        if len(members) == 1 and members[0] not in unknown_parents
+        if len(members) == 1 and members[0] not in projection.unknown_parents
         else _resolve_conflict_group(
             members,
-            directed=directed,
-            ww_pairs=ww_pairs,
-            unknown_parents=unknown_parents,
+            directed=projection.directed,
+            ww_pairs=projection.ww_pairs,
+            unknown_parents=projection.unknown_parents,
             candidates=candidates,
             graph=graph,
             ww_resolutions=ww_resolutions,
         )
-        for members in _connected_parent_groups(all_parents, undirected)
+        for members in _connected_parent_groups(all_parents, projection.undirected)
     ]
     return _seal_order_plan(selection_gen, groups)
 
