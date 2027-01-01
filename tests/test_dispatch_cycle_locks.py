@@ -186,7 +186,8 @@ class TestDecideExternalLockSync:
             status_labels=("status:queued",),
         )
         port = FakeGitBranchPort(
-            remote_branches=["origin/feat/x"],
+            remote_branches=["origin/main", "origin/feat/x"],
+            ref_shas={"origin/main": "a" * 40, "origin/feat/x": "b" * 40},
             changed_files={("origin/feat/x", "origin/main"): None},
         )
         result = _decide_external_lock_sync(

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import call, patch
+
+import pytest
 
 import orchestune.dispatch.cycle.actions as cycle_actions_mod
 import orchestune.dispatch.cycle.run as cycle_run_mod
@@ -421,13 +423,16 @@ class TestCycleFetchAndBatchOptimizations:
             patch.object(
                 phase_rebase_mod,
                 "list_remote_branches",
-                return_value=["origin/feature-x"],
+                return_value=["origin/main", "origin/feature-x"],
             ),
             patch.object(
                 phase_rebase_mod,
-                "_resolve_ref_shas",
+                "_resolve_observed_ref_shas",
                 return_value={"origin/main": sha_a, "origin/feature-x": sha_b},
-            ),
+            ) as observe,
+            patch.object(
+                phase_rebase_mod, "_resolve_ref_shas", return_value={}
+            ) as resolve,
             patch.object(
                 phase_rebase_mod,
                 "branch_changed_files",
@@ -436,7 +441,18 @@ class TestCycleFetchAndBatchOptimizations:
         ):
             _decide_external_lock_sync({1: ctx.task(1)}, [], run_state, view=ctx)
             _decide_external_lock_sync({1: ctx.task(1)}, [], run_state, view=ctx)
-        assert mock_diff.call_count == 1
+            assert mock_diff.call_count == 1
+            assert list(_BRANCH_CHANGED_FILES_CACHE) == [
+                ("origin/feature-x", sha_a, sha_b)
+            ]
+            observe.return_value["origin/main"] = "c" * 40
+            _decide_external_lock_sync({1: ctx.task(1)}, [], run_state, view=ctx)
+            assert mock_diff.call_count == 2
+            observe.return_value["origin/feature-x"] = "d" * 40
+            _decide_external_lock_sync({1: ctx.task(1)}, [], run_state, view=ctx)
+            assert mock_diff.call_count == 3
+            assert observe.call_count == 4
+            resolve.assert_not_called()
 
         # Fail-closed: None is never cached
         _clear_branch_diff_cache()
@@ -444,13 +460,16 @@ class TestCycleFetchAndBatchOptimizations:
             patch.object(
                 phase_rebase_mod,
                 "list_remote_branches",
-                return_value=["origin/feature-x"],
+                return_value=["origin/main", "origin/feature-x"],
             ),
             patch.object(
                 phase_rebase_mod,
-                "_resolve_ref_shas",
+                "_resolve_observed_ref_shas",
                 return_value={"origin/main": sha_a, "origin/feature-x": sha_b},
-            ),
+            ) as observe,
+            patch.object(
+                phase_rebase_mod, "_resolve_ref_shas", return_value={}
+            ) as resolve,
             patch.object(
                 phase_rebase_mod,
                 "branch_changed_files",
@@ -460,6 +479,8 @@ class TestCycleFetchAndBatchOptimizations:
             _decide_external_lock_sync({1: ctx.task(1)}, [], run_state, view=ctx)
             _decide_external_lock_sync({1: ctx.task(1)}, [], run_state, view=ctx)
         assert mock_diff_none.call_count == 2
+        assert observe.call_count == 2
+        resolve.assert_not_called()
         assert _BRANCH_CHANGED_FILES_CACHE == {}
 
         # Notice throttling: continuing lock with same digest skips post_notice_if_changed
@@ -491,3 +512,63 @@ class TestCycleFetchAndBatchOptimizations:
             _notify_external_locks(unlock_res, config, run_state)
             assert mock_post.call_count == 2
             assert 1 not in _EXTERNAL_LOCK_NOTICE_CACHE
+
+
+@pytest.mark.parametrize(
+    ("branches", "observed", "missing"),
+    [
+        ([], {}, []),
+        (["origin/x"], {"main": "a" * 40, "x": "b" * 40}, []),
+        (["origin/x"], {"x": "b" * 40}, ["origin/main"]),
+        (
+            ["origin/x", "origin/y", "origin/y"],
+            {"main": "a" * 40, "x": "b" * 40, "y": "bad"},
+            ["origin/y"],
+        ),
+        (["origin/x"], {}, ["origin/main", "origin/x"]),
+    ],
+)
+def test_footprint_missing_refs(branches, observed, missing):
+    from orchestune.dispatch.phase.rebase import (
+        _clear_branch_diff_cache,
+        _collect_remote_branch_footprints,
+    )
+
+    original = observed.copy()
+    _clear_branch_diff_cache()
+    with (
+        patch.object(
+            phase_rebase_mod,
+            "_resolve_ref_shas",
+            return_value={ref: "c" * 40 for ref in missing},
+        ) as resolve,
+        patch.object(
+            phase_rebase_mod, "branch_changed_files", return_value=["file"]
+        ) as diff,
+    ):
+        result = _collect_remote_branch_footprints(branches, observed)
+        assert result == [(ref.removeprefix("origin/"), ("file",)) for ref in branches]
+        assert resolve.call_args_list == ([call(missing)] if missing else [])
+        assert diff.call_args_list == [call(ref) for ref in dict.fromkeys(branches)]
+    assert observed == original
+    _clear_branch_diff_cache()
+
+
+def test_failed_resolution_bypasses_cache():
+    from orchestune.dispatch.phase.rebase import (
+        _BRANCH_CHANGED_FILES_CACHE,
+        _clear_branch_diff_cache,
+        _collect_remote_branch_footprints,
+    )
+
+    _clear_branch_diff_cache()
+    with (
+        patch.object(phase_rebase_mod, "_resolve_ref_shas", return_value={}),
+        patch.object(
+            phase_rebase_mod, "branch_changed_files", return_value=["file"]
+        ) as diff,
+    ):
+        for _ in range(2):
+            _collect_remote_branch_footprints(["origin/x"], {"main": "a" * 40})
+        assert diff.call_count == 2
+        assert not _BRANCH_CHANGED_FILES_CACHE
