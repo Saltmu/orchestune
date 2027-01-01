@@ -125,7 +125,7 @@ _GOLDEN_CASE_ROWS: tuple[str, ...] = (
     "G10|explicit empty R and empty W|C1,C2|python|completeness|verified_empty_continues|tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases",
     "G11|missing or incomplete read evidence|C1,C3,C5a|python|completeness|hold_evidence_incomplete|tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases",
     "G12|W fetch failure or incomplete git output|C2,C3|python|write_collect|fail_closed_no_merge|tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases",
-    "G13|delete/rename/symlink/gitlink/mode change|C2,C3|real_git|git_diff|all_changes_recorded|tests/e2e/test_stale_read_gate.py::test_windows_read_path_and_git_mode_changes_use_portable_index[mode]",
+    "G13|delete/rename/symlink/gitlink/mode change|C2,C3|real_git|git_diff|all_changes_recorded|tests/test_read_dependency_git.py::test_collect_write_set_records_all_kinds_without_filtering",
     "G14|integrated parent and closed child reader|C1,C5a|real_git|branch_deleted|reader_restored|tests/e2e/test_stale_read_gate.py::test_closed_reader_survives_branch_deletion_gc_and_fresh_clone",
     "G15|external main advance after validation|C6a,C6b|fake_forge|pre_merge|stale_permit_rejected|tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
     "G16|evidence generation bump with same base/head|C5a,C6b|fake_forge|pre_merge|old_gen_rejected|tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close",
@@ -328,16 +328,24 @@ def test_golden_case_catalog_complete_and_unique() -> None:
         by_id[case.case_id] = case
         _verify_golden_case_node(case, repo_root, ast_cache)
 
-    # Guard against regression back to duplicate A-first or stale G38 mappings.
+    # Guard against regression back to duplicate A-first, mode-only G13, or stale G38 mappings.
     assert "a_first" in by_id["G04"].test_node
     assert "b_first" in by_id["G05"].test_node
     assert by_id["G04"].test_node != by_id["G05"].test_node
+    assert (
+        by_id["G13"].test_node
+        == "tests/test_read_dependency_git.py::test_collect_write_set_records_all_kinds_without_filtering"
+    )
     assert "test_cross_epic_reservation_race.py::" in by_id["G38"].test_node
 
     audit_doc = repo_root / "docs" / "plans" / "c10-release-2542.md"
     assert audit_doc.is_file(), f"Missing C10 release audit doc: {audit_doc}"
     doc_text = audit_doc.read_text(encoding="utf-8")
     assert "No-Go" in doc_text, "Audit doc must explicitly record Go/No-Go verdict"
+    assert (
+        "tests/e2e/test_stale_read_gate.py::test_windows_read_path_and_git_mode_changes_use_portable_index[mode]"
+        in doc_text
+    ), "G13 E2E mode-only reference must remain documented in audit doc"
     for case in GOLDEN_CASES:
         assert case.case_id in doc_text, f"{case.case_id} missing from {audit_doc.name}"
         assert (

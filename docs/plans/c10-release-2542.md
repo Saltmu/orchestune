@@ -34,7 +34,7 @@
 | G10 | explicit empty R and empty W | C1,C2 | python | `completeness` | verified_empty_continues | `tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases` | `UNVERIFIED`（明示的空R/W集合・本人性確認は未検証） |
 | G11 | missing or incomplete read evidence | C1,C3,C5a | python | `completeness` | hold_evidence_incomplete | `tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases` | PASS |
 | G12 | W fetch failure or incomplete git output | C2,C3 | python | `write_collect` | fail_closed_no_merge | `tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases` | `UNVERIFIED`（Git取得失敗・不完全出力の模擬は未検証） |
-| G13 | delete/rename/symlink/gitlink/mode change | C2,C3 | real_git | `git_diff` | all_changes_recorded | `tests/e2e/test_stale_read_gate.py::test_windows_read_path_and_git_mode_changes_use_portable_index[mode]` | PASS |
+| G13 | delete/rename/symlink/gitlink/mode change | C2,C3 | real_git | `git_diff` | all_changes_recorded | `tests/test_read_dependency_git.py::test_collect_write_set_records_all_kinds_without_filtering` | `UNVERIFIED`（C2 `collect_write_set` は全5種別 PASS。C3/E2E stale-read gate での delete/rename/symlink/gitlink 検証は未カバー） |
 | G14 | integrated parent and closed child reader | C1,C5a | real_git | `branch_deleted` | reader_restored | `tests/e2e/test_stale_read_gate.py::test_closed_reader_survives_branch_deletion_gc_and_fresh_clone` | PASS |
 | G15 | external main advance after validation | C6a,C6b | fake_forge | `pre_merge` | stale_permit_rejected | `tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close` | PASS |
 | G16 | evidence generation bump with same base/head | C5a,C6b | fake_forge | `pre_merge` | old_gen_rejected | `tests/e2e/test_cross_epic_integration.py::test_post_publish_and_final_merge_recovery_prevent_double_merge_and_close` | PASS |
@@ -64,10 +64,45 @@
 ### 本監査で修正した誤対応・未実行リスク
 - `G04` / `G05`: ファイル未修飾の同名参照から、`tests/e2e/test_cross_epic_git_orders.py` の `a_first` / `b_first` 個別 node ID へ分離。
 - `G06` / `G07` / `G27`: ファイル未修飾参照から、`tests/e2e/test_cross_epic_git_orders.py` の `writer_first` / `reader_first` 個別 node ID へ修正。
-- `G13` / `G14`: `test_e2e/test_stale_read_gate.py` のディレクトリ名 typo を `tests/e2e/test_stale_read_gate.py` へ修正し、実在 node ID を指定。
+- `G13`: PR #2711 レビュー指摘（`inline_comment:5098124120` / Issue #2713）を受け、`mode` のみ検証する `tests/e2e/test_stale_read_gate.py::test_windows_read_path_and_git_mode_changes_use_portable_index[mode]` から、全 5 種別（delete/rename/symlink/gitlink/mode）を実 Git で記録検証する `tests/test_read_dependency_git.py::test_collect_write_set_records_all_kinds_without_filtering` へ更新。ただし C3/E2E stale-read gate 経路で delete/rename/symlink/gitlink が未カバーのため `UNVERIFIED` と記録する。
+- `G14`: `test_e2e/test_stale_read_gate.py` のディレクトリ名 typo を `tests/e2e/test_stale_read_gate.py` へ修正し、実在 node ID を指定。
 - `G20`: 単一 Issue の `OWNER_MISMATCH` モック試験ではなく `parent_in_scope=False` の保護ガード試験 `tests/test_global_reservation_gc.py::test_gc_protects_worker_when_any_guard_blocks[parent_in_scope-False]` へ更新した。ただし 2 親（A の GC と B の実行中予約保持）の結合 E2E は未存在のため、過大評価を避け `UNVERIFIED` と記録する。
 - `G22`: ファイル名のみの指定を実在する個別 node ID へ修正。
 - `G38`: 旧テスト（`test_order_plan_invalidation_and_repush_reject_stale_permit`）から、実 Git で参加世代変更と Pull 予約競合を検証する `tests/e2e/test_cross_epic_reservation_race.py::test_g38_stale_pull_request_after_participation_gen_bump_is_rejected` へ更新。
+
+### G13 変更種別ごとの証跡対応表（Issue #2713 フォローアップ）
+
+| 変更種別 | C2 `collect_write_set`（real_git） | C3 `observe`（real_git） | C3/E2E `stale_read_gate`（real_git） | 総合 |
+| --- | --- | --- | --- | --- |
+| delete | `tests/test_read_dependency_git.py::test_collect_write_set_records_all_kinds_without_filtering` (`PASS`) | `tests/test_read_dependency_git.py::test_observes_add_delete_rename_content_mode_symlink_and_unmodified` (`PASS`) | `UNVERIFIED`（E2E 未カバー） | `UNVERIFIED` |
+| rename | `tests/test_read_dependency_git.py::test_collect_write_set_records_all_kinds_without_filtering` (`PASS`) | `tests/test_read_dependency_git.py::test_observes_add_delete_rename_content_mode_symlink_and_unmodified` (`PASS`) | `UNVERIFIED`（E2E 未カバー） | `UNVERIFIED` |
+| symlink | `tests/test_read_dependency_git.py::test_collect_write_set_records_all_kinds_without_filtering` (`PASS`) | `tests/test_read_dependency_git.py::test_observes_add_delete_rename_content_mode_symlink_and_unmodified` (`PASS`) | `UNVERIFIED`（E2E 未カバー） | `UNVERIFIED` |
+| gitlink | `tests/test_read_dependency_git.py::test_collect_write_set_records_all_kinds_without_filtering` (`PASS`) | `UNVERIFIED`（`observe` 側未カバー） | `UNVERIFIED`（E2E 未カバー） | `UNVERIFIED` |
+| mode change | `tests/test_read_dependency_git.py::test_collect_write_set_records_all_kinds_without_filtering` (`PASS`) | `tests/test_read_dependency_git.py::test_observes_add_delete_rename_content_mode_symlink_and_unmodified` (`PASS`) | `tests/e2e/test_stale_read_gate.py::test_windows_read_path_and_git_mode_changes_use_portable_index[mode]` (`PASS`) | `PASS` |
+
+### 未検証 G 行（G01/G03/G08-G10/G12/G13/G20/G23-G26/G28/G32-G35）の証跡補完要否整理
+
+PR #2711 時点で `UNVERIFIED` と記録された全 16 行（および G13）について、既存の補助テスト証跡・未カバー範囲・補完要否を整理する。本整理のみでは E2E/実環境未実証は解消されないため、§10.3 の総合判定は `No-Go` を維持する。
+
+| ID | 既存の補助テスト証跡（実行確認済み） | 未カバー範囲 | 補完要否 |
+| --- | --- | --- | --- |
+| G01 | `tests/e2e/test_cross_epic_integration.py::test_serial_compatibility_and_stale_participation_rejected` | A→B の実行区間非重複・終了コードを通し検証する queue 結合試験 | 要 E2E 追加 |
+| G03 | `tests/test_cross_epic_conflict_graph.py::test_mutual_wr_and_rr_only_distinguished` | R/R のみ構成で再実装ゼロを確認する E2E 試験 | 既存単体あり・E2E 補完推奨 |
+| G08 | `tests/test_cross_epic_merge_order.py::TestCrossEpicOrderPlan::test_mutual_wr_with_one_viable_picks_viable_and_waits_other` | coordinator/queue 経由の通し実行 | 既存単体あり・対応付け見直し可 |
+| G09 | `tests/test_cross_epic_merge_order.py::TestCrossEpicOrderPlan::test_mutual_wr_both_not_viable_holds_both_while_independent_c_continues` | queue 休止後の C 割当まで含む結合 E2E | 既存単体あり・E2E 補完推奨 |
+| G10 | `tests/test_cross_epic_evidence.py::test_empty_vs_unavailable_and_legacy_v1_compatibility` / `tests/test_read_dependency_git.py::test_collect_write_set_confirmed_empty_and_original_base_isolation` | R/W 双方の明示的空集合を通し検証する結合試験 | 既存単体あり・E2E 補完推奨 |
+| G12 | `tests/test_read_dependency_git.py::test_collect_write_set_fails_closed_on_missing_shallow_and_bad_output` | Git 取得失敗からマージ停止までの結合 E2E | 既存単体あり・対応付け見直し可 |
+| G13 | 上表参照（`test_collect_write_set_records_all_kinds_without_filtering` / `test_windows_read_path_and_git_mode_changes_use_portable_index[mode]`） | C3/E2E stale-read gate での delete/rename/symlink/gitlink、`observe` での gitlink | 要 E2E 追加 |
+| G20 | `tests/test_global_reservation_gc.py::test_gc_protects_worker_when_any_guard_blocks[parent_in_scope-False]` | 親 A の GC 実行中に親 B の実行中予約が保持される 2 親結合 E2E | 要 E2E 追加 |
+| G23 | `tests/test_cross_epic_partial_recovery.py::test_integration_fix_followup_collects_new_write_set_and_holds_on_expansion` | 競合修正後の再評価〜保留を通す実 Git E2E | 既存単体あり・E2E 補完推奨 |
+| G24 | `tests/test_epic_queue_multi_parent.py::test_queue_capability_fetch_failure_stops_new_allocation` / `tests/test_c6a_capability_verdict.py::TestFeasibilityDocumentVerdict::test_feasibility_doc_has_complete_c6a3_table_and_stays_conditional` | 対象環境での排他マージ機構実証（CAP-05 / `#2709`） | 要実環境実証 |
+| G25 | `tests/test_cross_epic_partial_recovery.py::test_collect_and_reclassify_rejects_old_generation_and_holds_unknown` | stale 候補再検証成功時の実装 HEAD 保持を通す E2E | 要 E2E 追加 |
+| G26 | `tests/test_cross_epic_partial_recovery.py::test_collect_and_reclassify_rejects_old_generation_and_holds_unknown` | CI 基盤障害（結果不明）時に再実装せず保留する結合 E2E | 要 E2E 追加 |
+| G28 | `tests/test_epic_queue_multi_parent.py::test_queue_stops_on_generation_mismatch_or_capability_loss_on_recheck` | サーバー能力 `UNKNOWN` での並行起動拒否（対象環境 CAP-05 連動） | 要実環境実証 |
+| G32 | `tests/test_parent_completion_c6b.py::TestC6bGuardedFinalPrMerge::test_fail_closed_gates_block_merge` | queue lock 喪失と merge request の両順序同期点 E2E | 要 E2E 追加 |
+| G33 | `tests/test_parent_completion_c6b.py::TestC6bGuardedFinalPrMerge::test_invalidation_budget_exhaustion_holds_without_reset` | 再起動を跨いだ連続失効上限到達 E2E | 既存単体あり・E2E 補完推奨 |
+| G34 | `tests/e2e/test_cross_epic_integration.py::test_c5a_and_c5b_routing_alignment_for_golden_cases` | 横断索引から merged reader が脱落するシナリオの再現 E2E | 要 E2E 追加 |
+| G35 | `tests/test_epic_queue_multi_parent.py::test_queue_stops_on_generation_mismatch_or_capability_loss_on_recheck` | 旧プロトコル／直列端末による迂回拒否（対象環境 CAP-05 連動） | 要実環境実証 |
 
 ---
 
