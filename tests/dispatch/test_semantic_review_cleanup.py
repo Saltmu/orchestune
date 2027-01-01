@@ -238,6 +238,27 @@ class TestCleanupInThePostCycle:
 
         assert cleanup["status"] == "pending" and world.pr_state == "OPEN"
 
+    def test_a_job_without_result_marker_settles_with_confirmed_exit_evidence(
+        self, world: CleanupWorld
+    ) -> None:
+        world.seed(
+            phase=P.INVALIDATED,
+            operation_id=JOB,
+            operation_status=SemanticOperationStatus.DISPATCHING,
+        )
+        world.polls[JOB] = SemanticOperationResult(
+            JOB,
+            SemanticOperationStatus.RUNNING,
+            error_code="exit_confirmed_without_result",
+            confirmed_stopped=True,
+            stop_evidence_reason="exit_confirmed",
+        )
+
+        (cleanup,) = world.advance()["cleanup"]
+
+        assert cleanup["status"] == "cleaned" and world.pr_state == "CLOSED"
+        assert world.remote == {}
+
     def test_an_unreadable_poll_is_not_settled(self, world: CleanupWorld) -> None:
         world.seed(
             phase=P.INVALIDATED,

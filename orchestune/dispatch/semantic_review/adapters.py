@@ -19,6 +19,10 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.local_semantic_fix import (
+    parse_local_fix_launch_id,
+    verify_local_fix_exit,
+)
 from orchestune.dispatch.reviewer import reviewer_for_installed_vendors
 from orchestune.dispatch.targets import LocalLaunchRefusedError
 from orchestune.forge import Forge
@@ -44,6 +48,7 @@ from orchestune.review.semantic_gate import (
     restore_latest_fix_result,
     semantic_fix_output_branch,
 )
+from orchestune.review.semantic_records import is_operation_confirmed_settled
 from orchestune.targets.cloud_routine import ROUTINE_TOKEN_ENV_VAR
 
 _LOCAL_FIX_BINARIES = {
@@ -85,6 +90,22 @@ class SemanticOperationResult:
     progress_kind: str | None = None
     progress_token: str | None = None
     progress_error: str | None = None
+    confirmed_stopped: bool = False
+    stop_evidence_reason: str | None = None
+    stop_evidence_launch_id: str | None = None
+    stop_evidence_exited_at: str | None = None
+
+
+def is_operation_stop_confirmed(result: Any) -> bool:
+    """Return True when a job is confirmed stopped (terminal result or exit evidence).
+
+    Invalid result markers are never treated as confirmed stopped.
+    """
+    if getattr(result, "error_code", None) == "result_marker_invalid":
+        return False
+    if is_operation_confirmed_settled(getattr(result, "status", None)):
+        return True
+    return getattr(result, "confirmed_stopped", False) is True
 
 
 def _redact(value: object) -> str:
@@ -318,7 +339,7 @@ def _provider_handle(handle: object) -> str | None:
     return None
 
 
-def _launch_fix(
+def _launch_fix(  # noqa: PLR0913 - internal target dispatch bridge passing full binding context
     target: Any,
     prompt: str,
     operation_id: str,
@@ -328,6 +349,8 @@ def _launch_fix(
     expected_head_sha: str | None = None,
     worktree_root: Path | None = None,
     repo_root: Path | None = None,
+    parent_issue_number: int | None = None,
+    attempt_id: str | None = None,
 ) -> Any:
     if callable(getattr(target, "fire_text_once", None)):
         return target.fire_text_once(prompt)
@@ -343,6 +366,12 @@ def _launch_fix(
             kwargs["worktree_root"] = worktree_root
         if "repo_root" in params and repo_root is not None:
             kwargs["repo_root"] = repo_root
+        if "parent_issue_number" in params and parent_issue_number is not None:
+            kwargs["parent_issue_number"] = parent_issue_number
+        if "pr_number" in params and pr is not None:
+            kwargs["pr_number"] = pr
+        if "attempt_id" in params and attempt_id is not None:
+            kwargs["attempt_id"] = attempt_id
         return launch_fn(**kwargs)
     return None
 
@@ -384,7 +413,7 @@ def _build_fix_prompt(
     )
 
 
-def _launch_fix_agent(
+def _launch_fix_agent(  # noqa: PLR0913 - internal launch wrapper passing full binding context
     target: Any,
     prompt: str,
     operation_id: str,
@@ -393,6 +422,8 @@ def _launch_fix_agent(
     expected_head_sha: str,
     worktree_root: Path | None,
     repo_root: Path | None,
+    parent_issue_number: int | None = None,
+    attempt_id: str | None = None,
 ) -> SemanticOperationResult:
     try:
         handle = _launch_fix(
@@ -404,6 +435,8 @@ def _launch_fix_agent(
             expected_head_sha=expected_head_sha,
             worktree_root=worktree_root,
             repo_root=repo_root,
+            parent_issue_number=parent_issue_number,
+            attempt_id=attempt_id,
         )
     except LocalLaunchRefusedError:
         return _make_fix_op_result(
@@ -436,10 +469,11 @@ def _launch_fix_agent(
 
 @dataclass(frozen=True)
 class SemanticFixLaunchContext:
-    """Repository paths of a local semantic-fix launch."""
+    """Repository paths and binding metadata of a local semantic-fix launch."""
 
     worktree_root: Path | None = None
     repo_root: Path | None = None
+    parent_issue_number: int | None = None
 
 
 def dispatch_semantic_fix_agent(
@@ -474,6 +508,8 @@ def dispatch_semantic_fix_agent(
         expected_head_sha,
         paths.worktree_root,
         paths.repo_root,
+        parent_issue_number=paths.parent_issue_number,
+        attempt_id=attempt_id,
     )
 
 
@@ -631,6 +667,12 @@ def _running_fix_result(
     repository_root: str | Path,
     operation_id: str,
     progress_context: SemanticFixProgressContext | None,
+    *,
+    provider_handle: str | None = None,
+    input_sha: str | None = None,
+    parent_issue_number: int | None = None,
+    pr_number: int | None = None,
+    attempt_id: str | None = None,
 ) -> SemanticOperationResult:
     ctx = progress_context or SemanticFixProgressContext()
     supported, kind, token, p_err = _probe_local_fix_progress(
@@ -639,13 +681,39 @@ def _running_fix_result(
         worktree_root=ctx.worktree_root,
         log_dir=ctx.log_dir,
     )
+    confirmed_stopped = False
+    stop_reason: str | None = None
+    stop_launch_id: str | None = None
+    stop_exited_at: str | None = None
+    error_code: str | None = None
+    if parse_local_fix_launch_id(provider_handle) is not None:
+        verification = verify_local_fix_exit(
+            Path(repository_root),
+            provider_handle=provider_handle,
+            operation_id=operation_id,
+            input_sha=input_sha,
+            parent_issue_number=parent_issue_number,
+            pr_number=pr_number,
+            attempt_id=attempt_id,
+        )
+        confirmed_stopped = verification.confirmed_stopped
+        stop_reason = verification.reason
+        stop_launch_id = verification.launch_id
+        stop_exited_at = verification.exited_at
+        if confirmed_stopped:
+            error_code = "exit_confirmed_without_result"
     return SemanticOperationResult(
         operation_id,
         SemanticOperationStatus.RUNNING,
+        error_code=error_code,
         progress_supported=supported,
         progress_kind=kind,
         progress_token=token,
         progress_error=p_err,
+        confirmed_stopped=confirmed_stopped,
+        stop_evidence_reason=stop_reason,
+        stop_evidence_launch_id=stop_launch_id,
+        stop_evidence_exited_at=stop_exited_at,
     )
 
 
@@ -687,7 +755,7 @@ def _completed_fix_result(
     )
 
 
-def poll_semantic_operation(
+def poll_semantic_operation(  # noqa: PLR0913 - optional exit-evidence binding kwargs kept backwards compatible
     forge: Forge,
     repository_root: str | Path,
     *,
@@ -698,6 +766,9 @@ def poll_semantic_operation(
     timeout_seconds: int | None = None,
     now: datetime | None = None,
     progress_context: SemanticFixProgressContext | None = None,
+    provider_handle: str | None = None,
+    input_sha: str | None = None,
+    parent_issue_number: int | None = None,
 ) -> SemanticOperationResult:
     expired = _check_poll_deadline(operation_id, started_at, timeout_seconds, now)
     if expired is not None:
@@ -716,7 +787,16 @@ def poll_semantic_operation(
             progress_supported=supported,
         )
     if result is None:
-        return _running_fix_result(repository_root, operation_id, progress_context)
+        return _running_fix_result(
+            repository_root,
+            operation_id,
+            progress_context,
+            provider_handle=provider_handle,
+            input_sha=input_sha,
+            parent_issue_number=parent_issue_number,
+            pr_number=pr_number,
+            attempt_id=attempt_id,
+        )
     return _completed_fix_result(repository_root, operation_id, result, supported)
 
 

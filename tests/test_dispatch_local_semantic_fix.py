@@ -412,3 +412,253 @@ class TestBuiltinPresetSemanticFixLaunch:
                 worktree_root=tmp_path / "worktrees",
             )
         cleanup.assert_called_once_with(worktree, repo_root=tmp_path / "repo")
+
+
+class TestLocalFixRunRecordsAndExitVerification:
+    def test_launch_writes_atomic_record_and_issues_unique_handle(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from orchestune.dispatch.local_semantic_fix import (
+            LOCAL_FIX_HANDLE_PREFIX,
+            local_fix_record_path,
+            parse_local_fix_launch_id,
+            verify_local_fix_exit,
+        )
+
+        repo_root = tmp_path / "repo"
+        repo_root.mkdir()
+        worktree = tmp_path / "worktrees" / "semantic-fix-op-rec"
+        worktree.mkdir(parents=True)
+        calls: list[tuple[list[str], Path]] = []
+        target = LocalProcessDispatchTarget(
+            log_dir=tmp_path / "logs",
+            target_name="codex-cli",
+            start_process=_record_start(calls),
+        )
+        monkeypatch.setattr(
+            local_semantic_fix,
+            "create_semantic_fix_worktree",
+            lambda **kwargs: worktree,
+        )
+
+        handle = launch_local_semantic_fix(
+            target=target,
+            operation_id="op-rec",
+            prompt="fix prompt",
+            expected_head_sha="a" * 40,
+            repo_root=repo_root,
+            worktree_root=tmp_path / "worktrees",
+            parent_issue_number=2542,
+            pr_number=2637,
+            attempt_id="attempt-2637",
+        )
+        assert handle is not None
+        assert handle.external_id is not None
+        assert handle.external_id.startswith(LOCAL_FIX_HANDLE_PREFIX)
+        launch_id = parse_local_fix_launch_id(handle.external_id)
+        assert launch_id is not None
+        rec_path = local_fix_record_path(repo_root, launch_id)
+        assert rec_path.exists()
+        assert not rec_path.is_relative_to(worktree)
+
+        verification = verify_local_fix_exit(
+            repo_root,
+            provider_handle=handle.external_id,
+            operation_id="op-rec",
+            input_sha="a" * 40,
+            parent_issue_number=2542,
+            pr_number=2637,
+            attempt_id="attempt-2637",
+        )
+        assert verification.confirmed_stopped is False
+        assert verification.reason == "still_running"
+
+    def test_supervise_local_fix_records_exit_and_confirms_gone(
+        self, tmp_path: Path
+    ) -> None:
+        import sys
+
+        from orchestune.dispatch.local_semantic_fix import (
+            _supervise_local_fix,
+            make_local_fix_handle,
+            verify_local_fix_exit,
+            write_local_fix_launch_record,
+        )
+
+        repo_root = tmp_path / "repo"
+        repo_root.mkdir()
+        wt = tmp_path / "wt"
+        wt.mkdir()
+        log_path = tmp_path / "fix.log"
+        launch_id = "0123456789abcdef0123456789abcdef"
+        rec_path = write_local_fix_launch_record(
+            repo_root,
+            launch_id=launch_id,
+            operation_id="op-sup",
+            input_sha="b" * 40,
+            parent_issue_number=2542,
+            pr_number=2637,
+            attempt_id="attempt-sup",
+        )
+
+        rc = _supervise_local_fix(
+            rec_path,
+            [sys.executable, "-c", "print('done')"],
+            cwd=wt,
+            log_path=log_path,
+        )
+        assert rc == 0
+
+        verification = verify_local_fix_exit(
+            repo_root,
+            provider_handle=make_local_fix_handle(launch_id),
+            operation_id="op-sup",
+            input_sha="b" * 40,
+            parent_issue_number=2542,
+            pr_number=2637,
+            attempt_id="attempt-sup",
+        )
+        assert verification.confirmed_stopped is True
+        assert verification.reason == "exit_confirmed"
+        assert verification.returncode == 0
+        assert verification.launch_id == launch_id
+        assert verification.exited_at is not None
+
+    @pytest.mark.parametrize(
+        ("mutate", "expected_reason"),
+        [
+            ("missing", "record_missing"),
+            ("host", "host_mismatch"),
+            ("repo_root", "binding_mismatch"),
+            ("parent_issue_number", "binding_mismatch"),
+            ("pr_number", "binding_mismatch"),
+            ("attempt_id", "binding_mismatch"),
+            ("operation_id", "binding_mismatch"),
+            ("input_sha", "binding_mismatch"),
+            ("tamper_no_digest", "record_invalid"),
+            ("still_running", "still_running"),
+            ("descendants_alive", "descendants_unconfirmed"),
+            ("corrupt_json", "record_invalid"),
+            ("bad_handle", "missing_launch_id"),
+        ],
+    )
+    def test_verify_local_fix_exit_rejects_untrusted_records(
+        self, tmp_path: Path, mutate: str, expected_reason: str
+    ) -> None:
+        import json
+
+        from orchestune.dispatch.local_semantic_fix import (
+            _write_signed_record,
+            local_fix_record_path,
+            make_local_fix_handle,
+            verify_local_fix_exit,
+            write_local_fix_launch_record,
+        )
+
+        repo_root = tmp_path / "repo"
+        repo_root.mkdir()
+        launch_id = "abcdef0123456789abcdef0123456789"
+        rec_path = write_local_fix_launch_record(
+            repo_root,
+            launch_id=launch_id,
+            operation_id="op-v",
+            input_sha="c" * 40,
+            parent_issue_number=2542,
+            pr_number=2637,
+            attempt_id="attempt-v",
+        )
+        data = json.loads(rec_path.read_text(encoding="utf-8"))
+        data["status"] = "exited"
+        data["returncode"] = 1
+        data["exited_at"] = "2026-12-23T00:00:00Z"
+        data["descendants_confirmed_gone"] = True
+        _write_signed_record(rec_path, data)
+
+        handle = make_local_fix_handle(launch_id)
+        if mutate == "missing":
+            rec_path.unlink()
+        elif mutate == "host":
+            data["host"] = "other-host"
+            _write_signed_record(rec_path, data)
+        elif mutate == "repo_root":
+            data["repo_root"] = str(tmp_path / "other-repo")
+            _write_signed_record(rec_path, data)
+        elif mutate == "parent_issue_number":
+            data["parent_issue_number"] = 9999
+            _write_signed_record(rec_path, data)
+        elif mutate == "pr_number":
+            data["pr_number"] = 9999
+            _write_signed_record(rec_path, data)
+        elif mutate == "attempt_id":
+            data["attempt_id"] = "other-attempt"
+            _write_signed_record(rec_path, data)
+        elif mutate == "operation_id":
+            data["operation_id"] = "other-op"
+            _write_signed_record(rec_path, data)
+        elif mutate == "input_sha":
+            data["input_sha"] = "d" * 40
+            _write_signed_record(rec_path, data)
+        elif mutate == "tamper_no_digest":
+            data["returncode"] = 0
+            rec_path.write_text(json.dumps(data), encoding="utf-8")
+        elif mutate == "still_running":
+            data["status"] = "running"
+            _write_signed_record(rec_path, data)
+        elif mutate == "descendants_alive":
+            data["descendants_confirmed_gone"] = False
+            _write_signed_record(rec_path, data)
+        elif mutate == "corrupt_json":
+            rec_path.write_text("{not-json", encoding="utf-8")
+        elif mutate == "bad_handle":
+            handle = "12345"
+
+        result = verify_local_fix_exit(
+            repo_root,
+            provider_handle=handle,
+            operation_id="op-v",
+            input_sha="c" * 40,
+            parent_issue_number=2542,
+            pr_number=2637,
+            attempt_id="attempt-v",
+        )
+        assert result.confirmed_stopped is False
+        assert result.reason == expected_reason
+        assert local_fix_record_path(repo_root, launch_id) == rec_path
+
+    def test_verify_rejects_symlink_record(self, tmp_path: Path) -> None:
+        from orchestune.dispatch.local_semantic_fix import (
+            local_fix_record_path,
+            make_local_fix_handle,
+            verify_local_fix_exit,
+            write_local_fix_launch_record,
+        )
+
+        repo_root = tmp_path / "repo"
+        repo_root.mkdir()
+        launch_id = "11111111222222223333333344444444"
+        rec_path = write_local_fix_launch_record(
+            repo_root,
+            launch_id=launch_id,
+            operation_id="op-sym",
+            input_sha="e" * 40,
+            parent_issue_number=2542,
+            pr_number=2637,
+            attempt_id="attempt-sym",
+        )
+        real_copy = tmp_path / "real.json"
+        real_copy.write_text(rec_path.read_text(encoding="utf-8"), encoding="utf-8")
+        rec_path.unlink()
+        rec_path.symlink_to(real_copy)
+
+        result = verify_local_fix_exit(
+            repo_root,
+            provider_handle=make_local_fix_handle(launch_id),
+            operation_id="op-sym",
+            input_sha="e" * 40,
+            parent_issue_number=2542,
+            pr_number=2637,
+            attempt_id="attempt-sym",
+        )
+        assert result.confirmed_stopped is False
+        assert result.reason == "record_invalid"
+        assert local_fix_record_path(repo_root, launch_id) == rec_path

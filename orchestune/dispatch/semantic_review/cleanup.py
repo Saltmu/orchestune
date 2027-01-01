@@ -7,13 +7,17 @@ never changes how an attempt's review is judged.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from orchestune.dispatch.config.model import DispatcherConfig
-from orchestune.dispatch.semantic_review.adapters import poll_semantic_operation
+from orchestune.dispatch.semantic_review.adapters import (
+    is_operation_stop_confirmed,
+    poll_semantic_operation,
+)
 from orchestune.forge import Forge, ForgeAuthError
 from orchestune.integrator.attempt import OpenAttempt
 from orchestune.integrator.attempt_cleanup import (
@@ -24,7 +28,6 @@ from orchestune.integrator.attempt_cleanup import (
     RemoteRefPorts,
 )
 from orchestune.review.semantic_gate import SemanticReviewStateV1
-from orchestune.review.semantic_records import is_operation_confirmed_settled
 
 #: Poll answer for a finished job whose output branch can no longer be fetched.
 _ARTIFACT_GONE = "artifact_pending"
@@ -39,19 +42,28 @@ def _settler(
             state.operation_status not in UNSETTLED_OPERATION_STATUSES
         ):
             return True
+        poll_kwargs: dict[str, Any] = {
+            "pr_number": pr_number,
+            "attempt_id": state.attempt_id,
+            "operation_id": state.operation_id,
+        }
         try:
-            result = poll(
-                forge,
-                repository_root,
-                pr_number=pr_number,
-                attempt_id=state.attempt_id,
-                operation_id=state.operation_id,
-            )
+            params = set(inspect.signature(poll).parameters)
+        except (TypeError, ValueError):
+            params = set()
+        if "provider_handle" in params:
+            poll_kwargs["provider_handle"] = state.provider_handle
+        if "input_sha" in params:
+            poll_kwargs["input_sha"] = state.fix_input_sha or state.head_sha
+        if "parent_issue_number" in params:
+            poll_kwargs["parent_issue_number"] = state.parent_issue_number
+        try:
+            result = poll(forge, repository_root, **poll_kwargs)
         except ForgeAuthError:
             raise
         except Exception:  # noqa: BLE001 - boundary: an unknown poll result is not settled
             return False
-        if is_operation_confirmed_settled(result.status):
+        if is_operation_stop_confirmed(result):
             return True
         # A trusted terminal result marker with its output branch already gone
         # (the runner deletes fix branches when it saves INVALIDATED) polls as

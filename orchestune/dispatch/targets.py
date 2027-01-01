@@ -472,9 +472,20 @@ class LocalProcessDispatchTarget(LocalUsageProvider, DispatchTarget):
         expected_head_sha: str | None = None,
         worktree_root: Path | None = None,
         repo_root: Path | None = None,
+        *,
+        parent_issue_number: int | None = None,
+        pr_number: int | None = None,
+        attempt_id: str | None = None,
     ) -> DispatchHandle | None:
         self._refuse_preview_launch()
         self._refuse_unsafe_opt_in_launch()
+        extra: dict[str, Any] = {}
+        if parent_issue_number is not None:
+            extra["parent_issue_number"] = parent_issue_number
+        if pr_number is not None:
+            extra["pr_number"] = pr_number
+        if attempt_id is not None:
+            extra["attempt_id"] = attempt_id
         return launch_local_semantic_fix(
             target=self,
             operation_id=operation_id,
@@ -482,6 +493,7 @@ class LocalProcessDispatchTarget(LocalUsageProvider, DispatchTarget):
             expected_head_sha=expected_head_sha,
             worktree_root=worktree_root,
             repo_root=repo_root,
+            **extra,
         )
 
 

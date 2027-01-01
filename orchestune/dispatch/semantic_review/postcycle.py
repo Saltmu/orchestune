@@ -26,7 +26,9 @@ from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.semantic_review.ack import AckAction, AckAssessment
 from orchestune.dispatch.semantic_review.adapters import (
     SemanticFixProgressContext,
+    SemanticOperationResult,
     SemanticReviewPreflightResult,
+    is_operation_stop_confirmed,
 )
 from orchestune.dispatch.semantic_review.ci import (
     RemoteHeadFn,
@@ -447,6 +449,7 @@ class SemanticReviewCycleRunner:
             lambda name: remote_branch_sha(repository_root, name)
         )
         self._sub_issue_labels_cache: dict[int, dict[int, tuple[str, ...]]] = {}
+        self._last_poll_results: dict[tuple[str, str], SemanticOperationResult] = {}
         self.last_open_attempts: tuple[OpenAttempt, ...] | None = None
         self._mode = SemanticReviewMode(config.semantic_review_mode)
         builder = self._ops.read_context_builder
@@ -682,16 +685,20 @@ class SemanticReviewCycleRunner:
             poll_kwargs["progress_context"] = _poll_progress_context(
                 self._config, self._root
             )
+        if "provider_handle" in param_names:
+            poll_kwargs["provider_handle"] = state.provider_handle
+        if "input_sha" in param_names:
+            poll_kwargs["input_sha"] = state.fix_input_sha or state.head_sha
+        if "parent_issue_number" in param_names:
+            poll_kwargs["parent_issue_number"] = state.parent_issue_number
         result = self._ops.poll(self._forge, self._root, **poll_kwargs)
+        self._last_poll_results[(state.attempt_id, state.operation_id)] = result
         output = result.output_sha
         if result.status == SemanticOperationStatus.COMPLETED and output is None:
             output = result.input_sha  # a judgment-only result changed nothing
-        if result.status in (
-            SemanticOperationStatus.COMPLETED,
-            SemanticOperationStatus.FAILED,
-        ):
+        if is_operation_stop_confirmed(result):
             self._effects.cleanup_fix_worktree(
-                state.operation_id, state.provider_handle
+                state.operation_id, state.provider_handle, state=state
             )
         return SemanticOperationObservation(
             state.operation_id,
@@ -755,6 +762,10 @@ class SemanticReviewCycleRunner:
             and (op is None or op.status in _UNSETTLED_OPERATIONS)
         )
         if not unsettled:
+            return decision
+        assert state.operation_id is not None
+        polled = self._last_poll_results.get((state.attempt_id, state.operation_id))
+        if polled is not None and is_operation_stop_confirmed(polled):
             return decision
         reason = "invalidation_unconfirmed"
         if state.phase == _P.ESCALATED and state.escalation_reason == reason:
@@ -873,6 +884,19 @@ class SemanticReviewCycleRunner:
     ) -> SemanticTransitionDecision:
         """Promotion and CI run only under the claim; each may yield a new decision."""
         state = ctx.state
+        if decision.next_phase == _P.INVALIDATED and state.operation_id is not None:
+            if state.operation_status in _UNSETTLED_OPERATIONS:
+                rechecked_identity = self._current_identity(state)
+                if ctx.obs is not None and rechecked_identity != ctx.obs.identity:
+                    raise _Stop(
+                        "state_changed", error="inputs changed before invalidation"
+                    )
+                self._poll(ctx)
+                rechecked = self._last_poll_results.get(
+                    (state.attempt_id, state.operation_id)
+                )
+                if rechecked is None or not is_operation_stop_confirmed(rechecked):
+                    return _escalated(state, "invalidation_unconfirmed", self._stamp)
         if decision.requires_fix_promotion:
             return self._promote(ctx, decision)
         needs_skip_ci = needs_ci_after_skip(decision.next_state)
@@ -948,8 +972,28 @@ class SemanticReviewCycleRunner:
             nxt = self._effects.save(ctx, nxt)
         if nxt.phase == _P.INVALIDATED:
             self._lease.revalidate(ctx)
+            last_polls = getattr(self, "_last_poll_results", {})
+            polled = (
+                last_polls.get((nxt.attempt_id, nxt.operation_id))
+                if nxt.operation_id is not None
+                else None
+            )
+            if polled is not None and getattr(polled, "confirmed_stopped", False):
+                self._effects.note_invalidation_stop_evidence(
+                    ctx, nxt, decision.reason, polled
+                )
             self._claims.delete_fix_branches(self._root, nxt.attempt_id)
-            self._effects.cleanup_fix_worktree(nxt.operation_id, nxt.provider_handle)
+            if (
+                "state"
+                in inspect.signature(self._effects.cleanup_fix_worktree).parameters
+            ):
+                self._effects.cleanup_fix_worktree(
+                    nxt.operation_id, nxt.provider_handle, state=nxt
+                )
+            else:
+                self._effects.cleanup_fix_worktree(
+                    nxt.operation_id, nxt.provider_handle
+                )
         if decision.requires_fix_dispatch:
             nxt = self._effects.dispatch_fix(ctx, nxt)
         if nxt.phase == _P.SKIPPED_BY_HUMAN and ctx.state.phase != nxt.phase:

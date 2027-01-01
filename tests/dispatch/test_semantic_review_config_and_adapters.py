@@ -694,3 +694,111 @@ class TestFinalAcceptanceConfiguration:
         )
         assert config.final_acceptance_review == "advisory"
         assert config.semantic_review_mode == "off"
+
+
+class TestPollLocalFixExitEvidence:
+    def _write_exited_record(
+        self, repo_root: Path, launch_id: str, *, op_id: str = OPERATION
+    ) -> str:
+        import json
+
+        from orchestune.dispatch.local_semantic_fix import (
+            _write_signed_record,
+            make_local_fix_handle,
+            write_local_fix_launch_record,
+        )
+
+        rec_path = write_local_fix_launch_record(
+            repo_root,
+            launch_id=launch_id,
+            operation_id=op_id,
+            input_sha=HEAD,
+            parent_issue_number=1033,
+            pr_number=7,
+            attempt_id=ATTEMPT,
+        )
+        data = json.loads(rec_path.read_text(encoding="utf-8"))
+        data["status"] = "exited"
+        data["returncode"] = 1
+        data["exited_at"] = "2026-12-23T00:00:00Z"
+        data["descendants_confirmed_gone"] = True
+        _write_signed_record(rec_path, data)
+        return make_local_fix_handle(launch_id)
+
+    def test_confirmed_exit_without_result_stays_running_with_stop_evidence(
+        self, tmp_path: Path
+    ) -> None:
+        from orchestune.dispatch.semantic_review.adapters import (
+            is_operation_stop_confirmed,
+        )
+
+        handle = self._write_exited_record(tmp_path, "00000000111111112222222233333333")
+        forge = CommentForge([])
+        res = poll_semantic_operation(
+            forge,  # type: ignore[arg-type]
+            tmp_path,
+            pr_number=7,
+            attempt_id=ATTEMPT,
+            operation_id=OPERATION,
+            provider_handle=handle,
+            input_sha=HEAD,
+            parent_issue_number=1033,
+        )
+        assert res.status is SemanticOperationStatus.RUNNING
+        assert res.completed is False
+        assert res.confirmed_stopped is True
+        assert res.error_code == "exit_confirmed_without_result"
+        assert res.stop_evidence_reason == "exit_confirmed"
+        assert is_operation_stop_confirmed(res) is True
+
+    def test_invalid_result_marker_blocks_stop_confirmation(
+        self, tmp_path: Path
+    ) -> None:
+        from orchestune.dispatch.semantic_review.adapters import (
+            is_operation_stop_confirmed,
+        )
+
+        handle = self._write_exited_record(tmp_path, "44444444555555556666666677777777")
+        forge = CommentForge(
+            [
+                {
+                    "author": "orchestune[bot]",
+                    "body": "<!-- orchestune:semantic-fix-result:v1 {bad-json} -->",
+                }
+            ]
+        )
+        res = poll_semantic_operation(
+            forge,  # type: ignore[arg-type]
+            tmp_path,
+            pr_number=7,
+            attempt_id=ATTEMPT,
+            operation_id=OPERATION,
+            provider_handle=handle,
+            input_sha=HEAD,
+            parent_issue_number=1033,
+        )
+        assert res.status is SemanticOperationStatus.INDETERMINATE
+        assert res.error_code == "result_marker_invalid"
+        assert res.confirmed_stopped is False
+        assert is_operation_stop_confirmed(res) is False
+
+    def test_trusted_result_marker_takes_priority_over_exit_record(
+        self, tmp_path: Path
+    ) -> None:
+        handle = self._write_exited_record(tmp_path, "8888888899999999aaaabbbbccccdddd")
+        marker = format_semantic_fix_result_marker(
+            SemanticFixResultV1(ATTEMPT, OPERATION, HEAD, None, 42, "completed")
+        )
+        forge = CommentForge([{"author": "orchestune[bot]", "body": marker}])
+        res = poll_semantic_operation(
+            forge,  # type: ignore[arg-type]
+            tmp_path,
+            pr_number=7,
+            attempt_id=ATTEMPT,
+            operation_id=OPERATION,
+            provider_handle=handle,
+            input_sha=HEAD,
+            parent_issue_number=1033,
+        )
+        assert res.status is SemanticOperationStatus.COMPLETED
+        assert res.completed is True
