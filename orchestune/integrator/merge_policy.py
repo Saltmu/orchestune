@@ -6,9 +6,14 @@ import subprocess
 from collections import defaultdict, deque
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
-from enum import Enum, StrEnum
+from enum import Enum
 
 from orchestune.infra.git_cli import ConditionalBranchDeletionResult
+from orchestune.integrator.candidate_eligibility import (
+    EpicCandidateFacts,
+    StandaloneViability,
+    _candidate_generation_mismatch,
+)
 from orchestune.integrator.order_plan_types import (
     ORDER_PLAN_DIGEST_VERSION,
     ConflictGroupKind,
@@ -153,51 +158,6 @@ def should_notify_denied_child_deletion(
 def should_send_pr_merged_notice(integration_pr_number: int | None) -> bool:
     """Return True when child issue closure should post a PR-merged notice."""
     return integration_pr_number is not None
-
-
-class StandaloneViability(StrEnum):
-    """Whether an EPIC can merge cleanly onto the latest target main on its own."""
-
-    VIABLE = "viable"
-    NOT_VIABLE = "not_viable"
-    UNKNOWN = "unknown"
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class EpicCandidateFacts:
-    """Verified preconditions and viability metadata for one parent EPIC."""
-
-    parent_issue_number: int
-    target_main_sha: str
-    parent_head_sha: str
-    publication_generation: int | None
-    expected_set_digest: str | None
-    evidence_complete: bool
-    plan_dag_ready: bool
-    approved: bool
-    required_review_passed: bool
-    required_ci_passed: bool
-    viability: StandaloneViability
-    is_started: bool
-    priority: int
-    ww_dual_acceptance_verified: bool = False
-    ww_shared_contracts_verified: bool = False
-    ww_successor_rebased_on_predecessor: bool = False
-
-    def preconditions_met(self) -> bool:
-        return (
-            self.evidence_complete
-            and self.plan_dag_ready
-            and self.approved
-            and self.required_review_passed
-            and self.required_ci_passed
-        )
-
-    def effective_viability(self) -> StandaloneViability:
-        """Fail-closed: incomplete evidence always degrades viability to UNKNOWN."""
-        if not self.evidence_complete:
-            return StandaloneViability.UNKNOWN
-        return self.viability
 
 
 def _priority_key(facts: EpicCandidateFacts) -> tuple[bool, int, int]:
@@ -472,18 +432,6 @@ def _single_parent_plan(
         decisions=(dec,),
         reason=reason,
     )
-
-
-def _candidate_generation_mismatch(
-    facts: EpicCandidateFacts, graph: ConflictGraphV1
-) -> str | None:
-    if facts.target_main_sha != graph.comparison_main_sha:
-        return "candidate_main_sha_mismatch"
-    if facts.publication_generation != graph.publication_generation:
-        return "candidate_publication_generation_mismatch"
-    if facts.expected_set_digest != graph.expected_set_digest:
-        return "candidate_expected_set_digest_mismatch"
-    return None
 
 
 def _same_parent_impact_ok(
