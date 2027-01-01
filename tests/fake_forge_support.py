@@ -72,6 +72,11 @@ class FakeForge(EventCommentForgeMixin):
         num = int(issue_number)
         return self.issues.get(num)
 
+    def get_issue_states(self, issue_numbers: Sequence[int]) -> dict[int, str]:
+        return {
+            number: self.issue_states.get(number, "OPEN") for number in issue_numbers
+        }
+
     def get_issue_state(self, issue_number: int | str) -> str:
         num = int(issue_number)
         return self.issue_states.get(num, "OPEN")

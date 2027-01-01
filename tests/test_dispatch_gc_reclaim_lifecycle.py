@@ -435,6 +435,7 @@ class TestDiscardReclaimCountsForClosedIssues:
         assert removed == [280]
         assert set(run_state.task_reclaim_counts) == {281}
         # 一覧で状態が分かった分は追加の問い合わせをしない
+        config.forge.get_issue_states.assert_not_called()
         config.forge.get_issue_state.assert_not_called()
 
     def test_terminal_label_issues_are_resolved_in_bulk(self, tmp_path):
@@ -472,6 +473,7 @@ class TestDiscardReclaimCountsForClosedIssues:
         assert removed == [280, 282, 284]
         assert set(run_state.task_reclaim_counts) == {281, 283}
         # 一括取得で解決できた分は1件ずつ問い合わせない
+        config.forge.get_issue_states.assert_not_called()
         config.forge.get_issue_state.assert_not_called()
         assert config.forge.list_issues_by_label.call_count == 1
 
@@ -485,9 +487,7 @@ class TestDiscardReclaimCountsForClosedIssues:
         )
         config = self._config(tmp_path)
         config.forge.list_issues_by_label.return_value = []
-        config.forge.get_issue_state.side_effect = lambda number: (
-            "CLOSED" if number == 280 else "OPEN"
-        )
+        config.forge.get_issue_states.return_value = {280: "CLOSED"}
 
         removed = discard_reclaim_counts_for_closed_issues(
             run_state, self._issues([]), config
@@ -506,7 +506,9 @@ class TestDiscardReclaimCountsForClosedIssues:
         config.forge.list_issues_by_label.side_effect = RuntimeError(
             "gh: search failed"
         )
-        config.forge.get_issue_state.return_value = "CLOSED"
+        config.forge.get_issue_states.side_effect = lambda numbers: dict.fromkeys(
+            numbers, "CLOSED"
+        )
 
         removed = discard_reclaim_counts_for_closed_issues(
             run_state, self._issues([]), config
@@ -524,7 +526,7 @@ class TestDiscardReclaimCountsForClosedIssues:
         )
         config = self._config(tmp_path)
         config.forge.list_issues_by_label.return_value = []
-        config.forge.get_issue_state.side_effect = RuntimeError("gh: API rate limited")
+        config.forge.get_issue_states.side_effect = RuntimeError("gh: API rate limited")
 
         removed = discard_reclaim_counts_for_closed_issues(
             run_state, self._issues([]), config
@@ -544,13 +546,41 @@ class TestDiscardReclaimCountsForClosedIssues:
         )
         config = self._config(tmp_path)
         config.forge.list_issues_by_label.return_value = []
-        config.forge.get_issue_state.return_value = "OPEN"
+        config.forge.get_issue_states.side_effect = lambda numbers: dict.fromkeys(
+            numbers, "OPEN"
+        )
 
         discard_reclaim_counts_for_closed_issues(run_state, self._issues([]), config)
 
         assert (
             config.forge.list_issues_by_label.call_args_list[0].kwargs["limit"] >= 2_000
         )
+
+    @pytest.mark.parametrize("size", [0, 1, 50, 51])
+    def test_batch_rotation_on_failure(self, tmp_path, size):
+        config = self._config(tmp_path)
+        config.forge.list_issues_by_label.return_value = []
+        batch = config.forge.get_issue_states
+        batch.side_effect = RuntimeError("Forbidden")
+        state = RunState(
+            task_reclaim_counts={
+                n: TaskReclaimRecord(count=1, last_reclaimed_at=_NOW)
+                for n in range(1, size + 2)
+            }
+        )
+        assert discard_reclaim_counts_for_closed_issues(
+            state, self._issues([(1, "CLOSED")]), config
+        ) == [1]
+        assert len(state.task_reclaim_counts) == size
+        if size:
+            batch.assert_called_once_with(list(range(2, min(size, 50) + 2)))
+        else:
+            batch.assert_not_called()
+        if size == 51:
+            discard_reclaim_counts_for_closed_issues(state, self._issues([]), config)
+            assert batch.call_count == 2
+            assert 52 in batch.call_args.args[0]
+        config.forge.get_issue_state.assert_not_called()
 
     def test_direct_lookups_are_bounded_per_cycle(self, tmp_path):
         """個別問い合わせは1サイクルあたりの上限で頭打ちにする。
@@ -567,13 +597,16 @@ class TestDiscardReclaimCountsForClosedIssues:
         )
         config = self._config(tmp_path)
         config.forge.list_issues_by_label.return_value = []
-        config.forge.get_issue_state.return_value = "CLOSED"
+        config.forge.get_issue_states.side_effect = lambda numbers: dict.fromkeys(
+            numbers, "CLOSED"
+        )
 
         removed = discard_reclaim_counts_for_closed_issues(
             run_state, self._issues([]), config
         )
 
-        assert config.forge.get_issue_state.call_count == 50
+        config.forge.get_issue_states.assert_called_once_with(list(range(50)))
+        config.forge.get_issue_state.assert_not_called()
         assert len(removed) == 50
         assert len(run_state.task_reclaim_counts) == 450
 
@@ -587,7 +620,9 @@ class TestDiscardReclaimCountsForClosedIssues:
         """
         config = self._config(tmp_path)
         config.forge.list_issues_by_label.return_value = []
-        config.forge.get_issue_state.return_value = "OPEN"
+        config.forge.get_issue_states.side_effect = lambda numbers: dict.fromkeys(
+            numbers, "OPEN"
+        )
         run_state = RunState(
             task_reclaim_counts={
                 number: TaskReclaimRecord(count=1, last_reclaimed_at=_NOW)
@@ -597,13 +632,11 @@ class TestDiscardReclaimCountsForClosedIssues:
 
         seen: list[set[int]] = []
         for _ in range(10):
-            config.forge.get_issue_state.reset_mock()
+            config.forge.get_issue_states.reset_mock()
             discard_reclaim_counts_for_closed_issues(
                 run_state, self._issues([]), config
             )
-            seen.append(
-                {call.args[0] for call in config.forge.get_issue_state.call_args_list}
-            )
+            seen.append(set(config.forge.get_issue_states.call_args.args[0]))
 
         # 10サイクル（50件 x 10）で全500件を一巡し、重複なく進む
         assert all(len(batch) == 50 for batch in seen)
@@ -618,6 +651,7 @@ class TestDiscardReclaimCountsForClosedIssues:
         )
 
         assert removed == []
+        config.forge.get_issue_states.assert_not_called()
         config.forge.get_issue_state.assert_not_called()
         config.forge.list_issues_by_label.assert_not_called()
 

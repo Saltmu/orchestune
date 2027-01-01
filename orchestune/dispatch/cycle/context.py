@@ -101,7 +101,7 @@ _LEDGER_DIRECT_LOOKUPS_PER_CYCLE = 50
 
 
 def _rotated_lookup_batch(run_state: RunState, unresolved: set[int]) -> list[int]:
-    """個別問い合わせに回す記録を、サイクルをまたいで走査位置を進めながら選ぶ。
+    """一括問い合わせに回す記録を、サイクルをまたいで走査位置を進めながら選ぶ。
 
     PR#520レビュー15巡目対応(Codex P2): 常にIssue番号の若い順で先頭N件を見ると、
     それより後ろの記録は永久に確認されない（若い番号のIssueが開いたままなら、
@@ -160,17 +160,20 @@ def _resolve_direct_lookup_states(
     states: dict[int, str],
     config: DispatcherConfig,
 ) -> None:
-    for issue_number in _rotated_lookup_batch(run_state, unresolved):
-        try:
-            states[issue_number] = config.resolved_forge.get_issue_state(
-                issue_number
-            ).upper()
-        except Exception as e:  # noqa: BLE001 - 確認できない記録は保持する
-            print(
-                f"Warning: could not check whether issue #{issue_number} is "
-                f"closed; keeping its reclaim count: {e}",
-                file=sys.stderr,
-            )
+    batch = _rotated_lookup_batch(run_state, unresolved)
+    if not batch:
+        return
+    try:
+        confirmed = config.resolved_forge.get_issue_states(batch)
+    except Exception as exc:  # noqa: BLE001 - 確認できない記録は保持する
+        print(f"Warning: keeping reclaim counts for {batch}: {exc}", file=sys.stderr)
+        return
+    states.update(confirmed)
+    if missing := sorted(set(batch) - confirmed.keys()):
+        print(
+            f"Warning: unknown issue states for {missing}; keeping reclaim counts",
+            file=sys.stderr,
+        )
 
 
 def _resolve_ledger_issue_states(
