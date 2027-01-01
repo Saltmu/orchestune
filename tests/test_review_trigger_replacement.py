@@ -180,7 +180,6 @@ class TestParameterObjectsScripts:
         assert req.max_retries == 1
         assert req.round_num is None
         assert req.stall_grace_seconds == 600
-        assert req.jev_threshold is None
         assert req.switch_reviewer is False
         assert req.completed_grace_seconds == 30.0
         assert req.repair_trigger_markers is False
@@ -195,7 +194,6 @@ class TestParameterObjectsScripts:
         extract_ctx = ReviewExtractContext(
             latest_trigger_time="2026-01-01T00:00:00Z",
             round_num=2,
-            jev_threshold=0.5,
             pr_number=123,
             trigger_id=456,
             requested_head_sha="a" * 40,
@@ -203,7 +201,6 @@ class TestParameterObjectsScripts:
         )
         assert extract_ctx.latest_trigger_time == "2026-01-01T00:00:00Z"
         assert extract_ctx.round_num == 2
-        assert extract_ctx.jev_threshold == 0.5
         assert extract_ctx.pr_number == 123
         assert extract_ctx.trigger_id == 456
         assert extract_ctx.requested_head_sha == "a" * 40
@@ -218,7 +215,6 @@ class TestParameterObjectsScripts:
             triggered_at="2026-01-01T00:00:00Z",
             requested_head_sha="a" * 40,
             repository="Saltmu/orchestune",
-            jev_threshold=0.5,
         )
         assert rec_ctx.replacement_proven is True
         assert rec_ctx.bot_name == "codex"

@@ -17,7 +17,7 @@ uv run python scripts/wait_for_review.py --pr <PR_NUMBER> --bot-name <bot> --out
 ## Per-finding decision procedure
 
 1. Check `acquisition_status`, `completeness`, and `review_target_sha == current_head_sha` (null/mismatch -> re-review or escalate; never `done`). Read all `review_items`/`inline_comments`.
-2. Write `<session-dir>/review-reply.md` with one `orchestune-review-judgments` block covering every `current` source (`issue_comment:<id>`, `review:<id>`, `inline_comment:<id>`, incl. Jev-`filtered`/`bypassed`):
+2. Write `<session-dir>/review-reply.md` with one `orchestune-review-judgments` block covering every `current` source (`issue_comment:<id>`, `review:<id>`, `inline_comment:<id>`):
    - **Findings**: 1 row per distinct finding; post as PR comment.
    - **Clean summary** (e.g., `Didn't find any major issues.`): *not* empty — record 1 `judgment: already_addressed` row and post as PR comment.
    - **Empty** (0 current sources): record `findings: []`; no PR comment needed.

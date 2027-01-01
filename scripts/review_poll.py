@@ -39,7 +39,6 @@ from orchestune.review.tracker_activity import (
     DEFAULT_COMPLETED_GRACE_SECONDS,
     CompletedGrace,
 )
-from scripts.jev_context import JevReviewContext
 from scripts.review_cli import print_review_result
 from scripts.review_trigger_replacement import RoundTriggerRequest
 from scripts.review_wait_diagnostics import (
@@ -156,8 +155,6 @@ class WaitRound:
     requested_head_sha: str | None
     repository: str | None
     excluded_ids: set[int | str]
-    jev_threshold: float | None
-    context_cache: dict[int, JevReviewContext]
     # Injected by wait_for_review so its patchable module-level helpers stay in use.
     extract_review: Callable[..., dict[str, Any] | None]
     fetch_head_sha: Callable[[int], str | None]
@@ -168,9 +165,7 @@ class WaitRound:
             self.bot_name,
             exclude_ids=self.excluded_ids,
             latest_trigger_time=self.trigger_time,
-            jev_threshold=self.jev_threshold,
             pr_number=self.pr_number,
-            context_cache=self.context_cache,
             round_num=self.round_num,
             trigger_id=self.trigger_id,
             triggered_at=self.trigger_time,
@@ -445,7 +440,6 @@ class ReviewWaitRequest:
     max_retries: int = 1
     round_num: int | None = None
     stall_grace_seconds: int = DEFAULT_STALL_GRACE_SECONDS
-    jev_threshold: float | None = None
     switch_reviewer: bool = False
     completed_grace_seconds: float = DEFAULT_COMPLETED_GRACE_SECONDS
     repair_trigger_markers: bool = False
@@ -457,9 +451,7 @@ class ReviewExtractContext:
 
     latest_trigger_time: str = ""
     round_num: int | None = None
-    jev_threshold: float | None = None
     pr_number: int | None = None
-    context_cache: dict[int, JevReviewContext] | None = None
     trigger_id: int | str | None = None
     triggered_at: str = ""
     requested_head_sha: str | None = None
@@ -478,8 +470,6 @@ class ReviewRecordContext:
     triggered_at: str = ""
     requested_head_sha: str | None = None
     repository: str | None = None
-    jev_threshold: float | None = None
-    context_cache: dict[int, JevReviewContext] | None = None
 
 
 @dataclass(frozen=True)
@@ -649,7 +639,6 @@ def _restore_existing_round(
     initial_data: dict[str, list[dict[str, Any]]],
     excluded_ids: set[int | str],
     current_round: int,
-    context_cache: dict[int, JevReviewContext],
     repository: str | None,
 ) -> dict[str, Any] | tuple[str, int | str | None, str | None]:
     latest_trigger_time, trigger_id, requested_head_sha = bindings.restore_no_post(
@@ -658,9 +647,7 @@ def _restore_existing_round(
     extract_context = ReviewExtractContext(
         latest_trigger_time=latest_trigger_time,
         round_num=current_round,
-        jev_threshold=request.jev_threshold,
         pr_number=request.pr_number,
-        context_cache=context_cache,
         trigger_id=trigger_id,
         triggered_at=latest_trigger_time,
         requested_head_sha=requested_head_sha,
@@ -686,7 +673,6 @@ def _open_or_restore_round(
     initial_snapshot: dict[str, str],
     excluded_ids: set[int | str],
     current_round: int,
-    context_cache: dict[int, JevReviewContext],
     repository: str | None,
 ) -> dict[str, Any] | tuple[str, int | str | None, str | None]:
     if request.post_trigger:
@@ -711,7 +697,6 @@ def _open_or_restore_round(
         initial_data,
         excluded_ids,
         current_round,
-        context_cache,
         repository,
     )
 
@@ -721,7 +706,6 @@ def _poll_opened_round(
     request: ReviewWaitRequest,
     executor: ThreadPoolExecutor,
     repository: str | None,
-    context_cache: dict[int, JevReviewContext],
     initial_snapshot: dict[str, str],
     excluded_ids: set[int | str],
     current_round: int,
@@ -741,8 +725,6 @@ def _poll_opened_round(
         requested_head_sha=requested_head_sha,
         repository=repository,
         excluded_ids=excluded_ids,
-        jev_threshold=request.jev_threshold,
-        context_cache=context_cache,
         extract_review=bindings.extract_review,
         fetch_head_sha=bindings.fetch_head,
     )
@@ -770,7 +752,6 @@ def _finish_round_wait(
     request: ReviewWaitRequest,
     executor: ThreadPoolExecutor,
     repository: str | None,
-    context_cache: dict[int, JevReviewContext],
     loaded: tuple[Any, dict[str, str], set[int | str]],
 ) -> dict[str, Any]:
     initial_data, initial_snapshot, excluded_ids = loaded
@@ -790,7 +771,6 @@ def _finish_round_wait(
         initial_snapshot,
         excluded_ids,
         current_round,
-        context_cache,
         repository,
     )
     if isinstance(opened, dict):
@@ -800,7 +780,6 @@ def _finish_round_wait(
         request,
         executor,
         repository,
-        context_cache,
         initial_snapshot,
         excluded_ids,
         current_round,
@@ -817,15 +796,12 @@ def _execute_review_wait(
         request.repair_trigger_markers,
         request.round_num,
     )
-    context_cache: dict[int, JevReviewContext] = {}
     repository = bindings.fetch_repository()
     with ThreadPoolExecutor(max_workers=3) as executor:
         loaded = _load_round_state(bindings, request, executor, repository)
         if isinstance(loaded, dict):
             return loaded
-        return _finish_round_wait(
-            bindings, request, executor, repository, context_cache, loaded
-        )
+        return _finish_round_wait(bindings, request, executor, repository, loaded)
 
 
 def execute_review_wait(

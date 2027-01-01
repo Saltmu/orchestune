@@ -10,7 +10,6 @@ review-loop.md for the LLM decision procedure.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 import time
@@ -62,8 +61,6 @@ from orchestune.review.rounds import (
     trigger_comment_ids,
 )
 from orchestune.review.snapshot import InsufficientEvidenceError
-from scripts.jev_context import JevReviewContext, collect_review_context
-from scripts.jev_filter import evaluate_review_findings
 from scripts.review_cli import (
     EXIT_INTERNAL_ERROR,
     EXIT_MAX_ROUNDS,
@@ -391,34 +388,6 @@ def _latest_review_trigger_timestamp(
     )
 
 
-def _evaluate_current_inlines(
-    result: dict[str, Any],
-    bot_name: str,
-    jev_threshold: float | None,
-    pr_number: int | None,
-    context_cache: dict[int, JevReviewContext] | None,
-) -> list[dict[str, Any]]:
-    current_inlines = [
-        item for item in result["inline_comments"] if item["provenance"] == "current"
-    ]
-    if not current_inlines:
-        return []
-    review_context = None
-    if os.environ.get("JEV_API_KEY") and pr_number is not None:
-        cache = context_cache if context_cache is not None else {}
-        if pr_number not in cache:
-            cache[pr_number] = collect_review_context(pr_number)
-        review_context = cache[pr_number]
-    jev_report = evaluate_review_findings(
-        current_inlines,
-        bot_name=bot_name,
-        threshold=jev_threshold,
-        pr=pr_number,
-        context=review_context,
-    )
-    return cast(list[dict[str, Any]], jev_report["jev_evaluations"])
-
-
 def _full_review_record(
     result: dict[str, Any],
     context: ReviewRecordContext | None = None,
@@ -437,13 +406,6 @@ def _full_review_record(
         result["review_items"], ctx.requested_head_sha, current_head
     )
     status = ACQUISITION_ACQUIRED if ctx.replacement_proven else ACQUISITION_UNAVAILABLE
-    inlines = _evaluate_current_inlines(
-        result,
-        ctx.bot_name,
-        ctx.jev_threshold,
-        ctx.pr_number,
-        ctx.context_cache,
-    )
     return review_result_record(
         acquisition_status=status,
         reason=result.get("reason", ""),
@@ -461,7 +423,6 @@ def _full_review_record(
         review_items=result["review_items"],
         review_body=result["review_body"],
         inline_comments=result["inline_comments"],
-        jev_evaluations=inlines,
         completeness={sec: "complete" for sec in COMPLETENESS_SECTIONS},
         timestamp=result["timestamp"],
     )
@@ -496,8 +457,6 @@ def _extract_review_result(
         triggered_at=context.triggered_at or context.latest_trigger_time,
         requested_head_sha=context.requested_head_sha,
         repository=context.repository,
-        jev_threshold=context.jev_threshold,
-        context_cache=context.context_cache,
     )
     full_result = _full_review_record(
         result,
@@ -841,8 +800,6 @@ def _run_online(args: Any) -> None:
         "stall_grace_seconds": args.stall_grace,
         "switch_reviewer": args.switch_reviewer,
     }
-    if args.jev_threshold is not None:
-        wait_kwargs["jev_threshold"] = args.jev_threshold
     if getattr(args, "repair_trigger_markers", False):
         wait_kwargs["repair_trigger_markers"] = True
     try:
@@ -890,7 +847,7 @@ def main() -> None:
     args = parse_args(stall_grace_default=DEFAULT_STALL_GRACE_SECONDS)
     try:
         if args.review_state_file:
-            sys.exit(run_offline(args, evaluate=evaluate_review_findings))
+            sys.exit(run_offline(args))
         _run_online(args)
     except MaxRoundsExceededError as e:
         print(f"Error: {e}", file=sys.stderr)
