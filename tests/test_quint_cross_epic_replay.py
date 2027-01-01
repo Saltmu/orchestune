@@ -34,7 +34,9 @@ from orchestune.read_dependencies.validation import (
     classify_cross_epic_staleness,
     verify_collected_verification_result,
 )
+from tests.quint_cross_epic_replay import replay_cross_epic_trace
 from tests.quint_replay import decode, quint_executable
+from tests.verification_contract_test_support import ContractViolation
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_PATH = ROOT / "specs" / "quint" / "cross_epic_integration.qnt"
@@ -71,88 +73,72 @@ def _generate_itf_trace(root: Path, seed: str) -> list[dict[str, Any]]:
     return [decode({k: v for k, v in s.items() if k != "#meta"}) for s in raw["states"]]
 
 
-def _assert_python_invariants(states: list[dict[str, Any]]) -> None:
-    valid_classes = {member.value for member in CrossEpicStaleClassification}
-    for idx, state in enumerate(states):
-        cls_val = state["classification"]
-        assert (
-            cls_val in valid_classes
-        ), f"state[{idx}] classification {cls_val!r} not in CrossEpicStaleClassification"
-        owners: dict[str, str] = state["issueOwner"]
-        active_count = sum(1 for owner in owners.values() if owner != "none")
-        # INV-01
-        assert active_count <= state["maxConcurrentWorkers"], f"state[{idx}] INV-01"
-        # INV-04
-        assert not state["concurrentMergeObserved"], f"state[{idx}] INV-04"
-        assert not (
-            state["mergePermitted"] and state["mergeInFlight"]
-        ), f"state[{idx}] INV-04"
-        # INV-05 & INV-06 & INV-12 when merge is permitted
-        if state["mergePermitted"]:
-            assert state["candidateGen"] > 0, f"state[{idx}] INV-05"
-            assert state["validationPassed"], f"state[{idx}] INV-05"
-            assert state["validatedBaseGen"] == state["mainGen"], f"state[{idx}] INV-05"
-            assert (
-                state["validatedCandidateGen"] == state["candidateGen"]
-            ), f"state[{idx}] INV-05"
-            assert (
-                state["validatedEvidenceGen"] == state["evidencePublishedGen"]
-            ), f"state[{idx}] INV-05"
-            assert not state["wwUnresolved"], f"state[{idx}] INV-06"
-            assert state["expectedSetComplete"], f"state[{idx}] INV-06"
-            assert state["observedSetComplete"], f"state[{idx}] INV-06"
-            assert not state["fixWritePendingEval"], f"state[{idx}] INV-06"
-            assert not state["mergeResultUnknown"], f"state[{idx}] INV-12"
-            assert not state["mergeEvidencePending"], f"state[{idx}] INV-12"
-        # INV-08
-        if state["validationPassed"]:
-            assert state["validatedBaseGen"] == state["mainGen"], f"state[{idx}] INV-08"
-            assert (
-                state["validatedCandidateGen"] == state["candidateGen"]
-            ), f"state[{idx}] INV-08"
-            assert (
-                state["validatedEvidenceGen"] == state["evidencePublishedGen"]
-            ), f"state[{idx}] INV-08"
-        # INV-09
-        assert not (
-            state["fixWritePendingEval"]
-            and state["evidencePublishedGen"] > state["prevEvidencePublishedGen"]
-        ), f"state[{idx}] INV-09"
-        # INV-11
-        if not state["queueLockHeld"]:
-            assert (
-                state["evidencePublishedGen"] == state["prevEvidencePublishedGen"]
-            ), f"state[{idx}] INV-11"
-            assert (
-                state["sharedLaunchCount"] == state["prevSharedLaunchCount"]
-            ), f"state[{idx}] INV-11"
-            assert (
-                state["participationGen"] == state["prevParticipationGen"]
-            ), f"state[{idx}] INV-11"
-            assert not state["mergePermitted"], f"state[{idx}] INV-11"
-        # INV-13
-        assert (
-            state["retryCount"] >= state["prevRetryCount"]
-        ), f"state[{idx}] INV-13 monotonic"
-        assert state["retryCount"] <= MAX_RETRIES, f"state[{idx}] INV-13 cap"
-        # Auxiliary invariants
-        assert state["sharedLaunchCount"] <= MAX_SHARED_LAUNCHES, f"state[{idx}] launch"
-        assert (
-            len(state["participating"]) <= state["maxActiveEpics"]
-        ), f"state[{idx}] participation cap"
-        assert (
-            state["invalidationsUsed"] >= state["prevInvalidationsUsed"]
-        ), f"state[{idx}] invalidation monotonic"
-        assert (
-            state["invalidationsUsed"] <= MAX_INVALIDATIONS
-        ), f"state[{idx}] invalidation cap"
-        parent_state: dict[str, str] = state["parentState"]
-        participating = set(state["participating"])
-        for epic, lifecycle in parent_state.items():
-            if lifecycle in ("done", "quiesced"):
-                assert (
-                    epic not in participating
-                ), f"state[{idx}] {lifecycle} epic {epic} still participating"
+def _base_trace_state(**overrides: Any) -> dict[str, Any]:
+    state: dict[str, Any] = {
+        "sharedMode": "multi_epic",
+        "maxActiveEpics": 2,
+        "maxConcurrentWorkers": 2,
+        "configGen": 1,
+        "participationGen": 1,
+        "prevParticipationGen": 1,
+        "queueOwnerGen": 1,
+        "queueLockHeld": True,
+        "parentState": {"A": "runnable", "B": "runnable", "C": "runnable"},
+        "participating": ["A", "B"],
+        "issueOwner": {"A1": "none", "B1": "none", "C1": "none"},
+        "sharedLaunchCount": 0,
+        "prevSharedLaunchCount": 0,
+        "mainGen": 1,
+        "evidencePublishedGen": 1,
+        "prevEvidencePublishedGen": 1,
+        "expectedSetComplete": True,
+        "observedSetComplete": True,
+        "wwUnresolved": False,
+        "classification": CrossEpicStaleClassification.UNAFFECTED.value,
+        "fixWritePendingEval": False,
+        "candidateGen": 1,
+        "validatedBaseGen": 1,
+        "validatedCandidateGen": 1,
+        "validatedEvidenceGen": 1,
+        "validationPassed": False,
+        "mergePermitted": False,
+        "mergeInFlight": False,
+        "mergeResultUnknown": False,
+        "mergeEvidencePending": False,
+        "concurrentMergeObserved": False,
+        "invalidationsUsed": 0,
+        "prevInvalidationsUsed": 0,
+        "retryCount": 0,
+        "prevRetryCount": 0,
+    }
+    state.update(overrides)
+    return state
+
+
+def _synthetic_runtime_trace() -> list[dict[str, Any]]:
+    return [
+        _base_trace_state(),
+        _base_trace_state(
+            issueOwner={"A1": "A", "B1": "none", "C1": "none"},
+            sharedLaunchCount=1,
+        ),
+        _base_trace_state(
+            issueOwner={"A1": "A", "B1": "B", "C1": "none"},
+            sharedLaunchCount=2,
+            prevSharedLaunchCount=1,
+            validationPassed=True,
+            mergePermitted=True,
+        ),
+        _base_trace_state(
+            issueOwner={"A1": "none", "B1": "B", "C1": "none"},
+            sharedLaunchCount=2,
+            prevSharedLaunchCount=2,
+            queueLockHeld=False,
+            mergePermitted=False,
+            mergeResultUnknown=True,
+            classification=CrossEpicStaleClassification.REVALIDATION_REQUIRED.value,
+        ),
+    ]
 
 
 def _eval_c5a_scenario(
@@ -199,7 +185,7 @@ def _eval_c5a_scenario(
 def test_replay_quint_traces_match_python_invariants(seed: str, tmp_path: Path) -> None:
     states = _generate_itf_trace(tmp_path, seed)
     assert len(states) >= 2
-    _assert_python_invariants(states)
+    replay_cross_epic_trace(states)
 
 
 def test_c1_and_c5a_contracts_align_with_quint_classifications() -> None:
@@ -402,3 +388,74 @@ def test_c5b_c6b_c8b_runtime_contracts_align_with_quint_model() -> None:
     assert budget.can_allocate_worker() == (False, "max_concurrent_reached")
     assert ParentRuntimeState.SAFELY_PAUSED.value == "safely_paused"
     assert ParentRuntimeState.COMPLETED.value == "completed"
+
+
+def test_synthetic_cross_epic_trace_replays_c5b_c6b_c7_c8b() -> None:
+    """Exercise full C5b/C6b/C7/C8b runtime replay without requiring Quint binary."""
+    replay_cross_epic_trace(_synthetic_runtime_trace())
+
+
+def test_fault_control_detects_c6b_lock_loss_bypass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fault injection (INV-11): skipping C6b lock-loss hold must fail replay."""
+    from dataclasses import replace
+
+    import tests.quint_cross_epic_replay as replay_mod
+    from orchestune.integrator.parent_completion import (
+        FinalPrMergeState,
+        advance_final_pr_merge_state,
+    )
+
+    def _bad_advance(rec: Any, ctx: Any, forge: Any) -> Any:
+        if not ctx.queue_lock_held:
+            return replace(rec, state=FinalPrMergeState.MERGED_VERIFIED)
+        return advance_final_pr_merge_state(rec, ctx, forge)
+
+    monkeypatch.setattr(replay_mod, "advance_final_pr_merge_state", _bad_advance)
+    with pytest.raises(ContractViolation, match="INV-11 C6b"):
+        replay_cross_epic_trace(_synthetic_runtime_trace())
+
+
+def test_fault_control_detects_c5b_stale_gen_acceptance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fault injection (INV-08): accepting drifted validation gen must fail replay."""
+    import tests.quint_cross_epic_replay as replay_mod
+
+    monkeypatch.setattr(
+        replay_mod,
+        "check_validation_generation_compat",
+        lambda *args, **kwargs: (True, None),
+    )
+    with pytest.raises(ContractViolation, match="INV-08 C5b"):
+        replay_cross_epic_trace(_synthetic_runtime_trace())
+
+
+def test_fault_control_detects_c7_duplicate_owner_acceptance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fault injection (INV-02): accepting duplicate issue reserve must fail replay."""
+    import tests.quint_cross_epic_replay as replay_mod
+    from orchestune.claim.global_reservation_contracts import (
+        GlobalReservationOpStatus,
+        ReservationTransitionDecision,
+    )
+    from orchestune.claim.global_reservation_rules import evaluate_and_reserve
+
+    calls = {"n": 0}
+
+    def _leaky_reserve(ledger: Any, request: Any) -> Any:
+        calls["n"] += 1
+        if request.reservation_id.startswith("res-dup-"):
+            return ReservationTransitionDecision(
+                ok=True,
+                status=GlobalReservationOpStatus.ACQUIRED,
+                ledger=ledger,
+                reservation=None,
+            )
+        return evaluate_and_reserve(ledger, request)
+
+    monkeypatch.setattr(replay_mod, "evaluate_and_reserve", _leaky_reserve)
+    with pytest.raises(ContractViolation, match="INV-02 duplicate reserve"):
+        replay_cross_epic_trace(_synthetic_runtime_trace())
