@@ -10,11 +10,9 @@ from scripts.wait_for_review import (
     _find_existing_trigger_comment,
     _get_latest_review_round,
     _mark_review_trigger,
-    wait_for_review,
 )
 from tests.wait_for_review_contract_support import (
-    _jev_offline_context,
-    _jev_state,
+    _offline_inline_state,
     stub_no_network_sha_lookups,
 )
 
@@ -24,162 +22,13 @@ def _no_network_sha_lookups(monkeypatch: pytest.MonkeyPatch) -> None:
     stub_no_network_sha_lookups(monkeypatch)
 
 
-def test_context_is_lazy_cached_and_disabled_without_key(monkeypatch):
-    from scripts.jev_context import JevReviewContext
-    from scripts.wait_for_review import _extract_review_result
-
-    state = {
-        "reviews": [{"body": "bug", "user": {"login": "claude"}}],
-        "inline_comments": [
-            {"body": "bug", "path": "a.py", "line": 1, "user": {"login": "claude"}}
-        ],
-    }
-    cache = {}
-    monkeypatch.delenv("JEV_API_KEY", raising=False)
-    with patch("scripts.wait_for_review.collect_review_context") as collect:
-        _extract_review_result(state, "claude", pr_number=3, context_cache=cache)
-        collect.assert_not_called()
-    monkeypatch.setenv("JEV_API_KEY", "test-key")
-    with (
-        patch(
-            "scripts.wait_for_review.collect_review_context",
-            return_value=JevReviewContext(),
-        ) as collect,
-        patch(
-            "scripts.wait_for_review.evaluate_review_findings",
-            side_effect=lambda items, **kwargs: {"kept": items, "jev_evaluations": []},
-        ) as filtering,
-    ):
-        _extract_review_result(state, "claude", pr_number=3, context_cache=cache)
-        _extract_review_result(state, "claude", pr_number=3, context_cache=cache)
-        collect.assert_called_once_with(3)
-        assert filtering.call_args.kwargs["context"] is cache[3]
-
-
-@pytest.mark.parametrize("route", ["immediate", "polling", "offline"])
-def test_three_routes_use_same_context_policy_and_never_drop_the_finding(
-    route, monkeypatch, tmp_path
-):
-    """All three acquisition routes must run the same Jev context policy AND
-    must never remove the finding from the contract just because Jev marked
-    it speculative -- only `jev_evaluations` records that decision."""
-    from scripts.jev_context import JevReviewContext
-    from scripts.jev_filter import JevFindingEvaluation
-    from scripts.wait_for_review import _check_immediate_review_result, main
-
-    monkeypatch.setenv("JEV_API_KEY", "test-key")
-    monkeypatch.setenv("JEV_LOG_PATH", str(tmp_path / "jev.jsonl"))
-    state = _jev_state()
-    review = JevReviewContext(pr={"head_sha": "a" * 40, "base_sha": "b" * 40})
-    evaluation = JevFindingEvaluation(
-        0.99, "HIGH", applicability="SPECULATIVE", applicability_confidence=0.95
-    )
-    with (
-        patch(
-            "scripts.jev_filter.evaluate_finding_with_jev", return_value=evaluation
-        ) as evaluate,
-        patch(
-            "scripts.jev_context._read_blob",
-            return_value='"""Only documented trusted local config inputs are used."""\npass',
-        ),
-        patch(
-            "scripts.wait_for_review.collect_review_context", return_value=review
-        ) as collect,
-    ):
-        if route == "immediate":
-            result = _check_immediate_review_result(
-                state, "claude", "2026-09-27T00:00:00Z", 1, pr_number=5
-            )
-            assert result is not None
-            assert result["acquisition_status"] == "acquired"
-            assert len(result["inline_comments"]) == 1
-            assert result["jev_evaluations"][0]["decision"] == "filtered"
-            assert result["jev_evaluations"][0]["decision_reason"] == "speculative"
-        elif route == "polling":
-            with (
-                patch(
-                    "scripts.wait_for_review._get_initial_pr_data",
-                    return_value={
-                        "issue_comments": [],
-                        "reviews": [],
-                        "inline_comments": [],
-                    },
-                ),
-                patch("scripts.wait_for_review._get_pr_data", return_value=state),
-            ):
-                result = wait_for_review(5, post_trigger=False)
-            assert result["acquisition_status"] == "acquired"
-            assert len(result["inline_comments"]) == 1
-            assert result["jev_evaluations"][0]["decision"] == "filtered"
-        else:
-            state["context"] = _jev_offline_context()
-            path = tmp_path / "state.json"
-            path.write_text(json.dumps(state))
-            with (
-                patch(
-                    "sys.argv",
-                    ["wait", "--bot-name", "claude", "--review-state-file", str(path)],
-                ),
-                pytest.raises(SystemExit) as exc,
-            ):
-                main()
-            # Findings are never dropped, so acquisition is still Exit 0 even
-            # though Jev marked the sole finding filtered.
-            assert exc.value.code == EXIT_ACQUIRED
-            collect.assert_not_called()
-        assert evaluate.call_args.kwargs["context"]["code"]["commit_sha"] == "a" * 40
-        record = json.loads((tmp_path / "jev.jsonl").read_text())
-        assert record["decision_reason"] == "speculative"
-
-
-def test_offline_with_key_never_fetches_missing_context(monkeypatch, tmp_path):
-    from scripts.jev_filter import JevFindingEvaluation
-    from scripts.wait_for_review import main
-
-    monkeypatch.setenv("JEV_API_KEY", "test-key")
-    monkeypatch.setenv("JEV_LOG_PATH", str(tmp_path / "jev.jsonl"))
-    output_path = tmp_path / "review-result.json"
-    path = tmp_path / "state.json"
-    path.write_text(json.dumps(_jev_state()))
-    evaluation = JevFindingEvaluation(
-        0.99, "HIGH", applicability="SPECULATIVE", applicability_confidence=0.95
-    )
-    with (
-        patch("scripts.jev_filter.evaluate_finding_with_jev", return_value=evaluation),
-        patch("scripts.jev_context.subprocess.run") as run,
-        patch(
-            "sys.argv",
-            [
-                "wait",
-                "--bot-name",
-                "claude",
-                "--review-state-file",
-                str(path),
-                "--output-file",
-                str(output_path),
-            ],
-        ),
-        pytest.raises(SystemExit) as exc,
-    ):
-        main()
-    # No context was supplied for this finding, so SPECULATIVE exclusion's
-    # provenance requirements are unmet and Jev falls back to validity/impact
-    # (HIGH, validity 0.99 >= threshold) -> kept. Acquisition is Exit 0 either
-    # way; what must hold is that offline never shells out to git for context.
-    assert exc.value.code == EXIT_ACQUIRED
-    run.assert_not_called()
-    saved = json.loads(output_path.read_text(encoding="utf-8"))
-    assert saved["jev_evaluations"][0]["decision"] == "kept"
-    assert saved["jev_evaluations"][0]["decision_reason"] == "accepted"
-
-
 def test_offline_explicit_incomplete_section_is_not_exit_0(tmp_path):
     """A partial MCP/App snapshot that explicitly declares a section
     missing/error/truncated must not report a trustworthy acquired result,
     even though some content was found (Codex PR #1114 round 1 finding)."""
     from scripts.wait_for_review import EXIT_NO_RESULT, main
 
-    state = _jev_state()
+    state = _offline_inline_state()
     state["completeness"] = {
         "issue_comments": "complete",
         "reviews": "complete",
@@ -206,7 +55,7 @@ def test_offline_unenumerated_incomplete_status_is_also_not_exit_0(tmp_path):
     (Codex PR #1114 round 2 finding)."""
     from scripts.wait_for_review import EXIT_NO_RESULT, main
 
-    state = _jev_state()
+    state = _offline_inline_state()
     state["completeness"] = {
         "issue_comments": "complete",
         "reviews": "complete",
@@ -234,7 +83,7 @@ def test_offline_sparse_completeness_treats_omitted_sections_as_incomplete(tmp_p
     round 3 finding)."""
     from scripts.wait_for_review import EXIT_NO_RESULT, main
 
-    state = _jev_state()
+    state = _offline_inline_state()
     # Only declares `reviews`; `issue_comments`/`inline_comments` are omitted.
     state["completeness"] = {"reviews": "complete"}
     path = tmp_path / "state.json"
@@ -259,7 +108,7 @@ def test_offline_malformed_completeness_value_is_also_not_exit_0(tmp_path):
     (Codex PR #1114 round 4 finding)."""
     from scripts.wait_for_review import EXIT_NO_RESULT, main
 
-    state = _jev_state()
+    state = _offline_inline_state()
     state["completeness"] = None
     path = tmp_path / "state.json"
     path.write_text(json.dumps(state), encoding="utf-8")
@@ -282,7 +131,7 @@ def test_offline_unknown_completeness_still_exits_acquired(tmp_path):
     downgrades the result, per issue #1099's "旧入力形式の読み込みは維持する"."""
     from scripts.wait_for_review import main
 
-    state = _jev_state()
+    state = _offline_inline_state()
     path = tmp_path / "state.json"
     path.write_text(json.dumps(state), encoding="utf-8")
 
@@ -331,7 +180,7 @@ _RESULT_KEYS = (
     "schema_version acquisition_status reason repository pr_number reviewer "
     "round trigger_id triggered_at requested_head_sha reviewed_head_sha "
     "current_head_sha review_target_sha review_target_sha_source review_items "
-    "review_body inline_comments jev_evaluations completeness timestamp"
+    "review_body inline_comments completeness timestamp"
 ).split()
 
 
@@ -397,7 +246,6 @@ def test_wait_for_review_help_text_is_unchanged():
                               [--body BODY] [--body-file BODY_FILE] [--no-post]
                               [--max-rounds MAX_ROUNDS]
                               [--max-retries MAX_RETRIES] [--round ROUND]
-                              [--jev-threshold JEV_THRESHOLD]
                               [--output-file OUTPUT_FILE] [--switch-reviewer]
                               [--repair-trigger-markers]
 
@@ -447,9 +295,6 @@ def test_wait_for_review_help_text_is_unchanged():
       --round ROUND         Explicit review round number (default: auto-detected
                             from PR comments; offline: a posted round to evaluate,
                             or the next round for --validate-request)
-      --jev-threshold JEV_THRESHOLD
-                            Validity threshold for Jev finding filter (default:
-                            0.7 or JEV_THRESHOLD env)
       --output-file OUTPUT_FILE
                             Write the complete machine-readable acquisition result
                             (or the --validate-request receipt) as JSON to this

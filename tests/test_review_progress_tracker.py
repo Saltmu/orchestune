@@ -518,7 +518,6 @@ def _args(tmp_path, **overrides):
         round=None,
         stall_grace=600,
         switch_reviewer=False,
-        jev_threshold=None,
         pr=1274,
         output_file=str(tmp_path / "out.json"),
     )

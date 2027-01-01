@@ -853,7 +853,6 @@ def offline(tmp_path, monkeypatch):
     from scripts.wait_for_review import main
 
     monkeypatch.setattr(review_cli, "_utc_now", lambda: NOW)
-    monkeypatch.delenv("JEV_API_KEY", raising=False)
 
     def run(state, *args, state_name="state.json", **files) -> int:
         path = tmp_path / state_name
@@ -902,7 +901,7 @@ def test_cli_evaluates_the_latest_round_and_writes_the_identified_result(offline
         "owner/repo",
     )
     assert result["review_target_sha_source"] == "review_commit"
-    assert result["jev_evaluations"] == []
+    assert "jev_evaluations" not in result
 
 
 def test_cli_resume_is_idempotent_and_posts_nothing(offline):
@@ -1028,7 +1027,6 @@ def test_cli_offline_accepts_explicit_defaults_that_do_apply(offline):
     state = first_round(comment(30, 15))
     assert offline(state, "--max-rounds", "5", "--no-post") == 0
     assert offline(state, "--max-snapshot-age", "900") == 0
-    assert offline(state, "--jev-threshold", "0.5") == 0
 
 
 def test_cli_stale_snapshot_needs_a_wider_age_or_a_fresh_fetch(offline, monkeypatch):
@@ -1063,23 +1061,13 @@ def test_cli_skip_is_rejected_offline(offline):
     assert exc.value.code == 2
 
 
-@pytest.mark.parametrize("with_key", [False, True])
-def test_cli_never_calls_gh_even_with_findings_and_a_jev_key(
-    offline, monkeypatch, with_key
-):
-    if with_key:
-        monkeypatch.setenv("JEV_API_KEY", "test-key")
-        monkeypatch.setenv("JEV_LOG_PATH", str(offline.tmp / "jev.jsonl"))
+def test_cli_never_calls_gh_with_inline_findings(offline):
     state = first_round(reviews=[review(20, 15)], inlines=[inline(40, 20, 16)])
-    from scripts.jev_filter import JevFindingEvaluation
-
-    evaluation = JevFindingEvaluation(0.99, "HIGH")
-    with patch("scripts.jev_filter.evaluate_finding_with_jev", return_value=evaluation):
-        out = offline.tmp / "result.json"
-        assert offline(state, "--output-file", str(out)) == 0
+    out = offline.tmp / "result.json"
+    assert offline(state, "--output-file", str(out)) == 0
     result = read_json(out)
     assert len(result["inline_comments"]) == 1
-    assert len(result["jev_evaluations"]) == 1
+    assert "jev_evaluations" not in result
 
 
 def test_cli_legacy_input_keeps_its_exit_codes_with_unverified_warnings(offline):

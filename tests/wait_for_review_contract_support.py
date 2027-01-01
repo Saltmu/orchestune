@@ -1,4 +1,4 @@
-"""Shared fixtures and Jev helpers for wait_for_review contract tests."""
+"""Shared fixtures for wait_for_review contract tests."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ def stub_no_network_sha_lookups(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("scripts.wait_for_review._fetch_repository_slug", lambda: None)
 
 
-def _jev_state():
+def _offline_inline_state():
     sha = "a" * 40
     return {
         "issue_comments": [],
@@ -37,34 +37,4 @@ def _jev_state():
                 "created_at": "2026-09-27T00:01:00Z",
             }
         ],
-    }
-
-
-def _jev_offline_context():
-    return {
-        "pr": {"base_sha": "b" * 40},
-        "code": {
-            "source": "git_blob",
-            "commit_sha": "a" * 40,
-            "side": "RIGHT",
-            "start_line": 1,
-            "text": "pass",
-            "status": "available",
-        },
-        "execution": {
-            "input_trust": "unknown",
-            "evidence": [
-                {
-                    "source": "module_description",
-                    "commit_sha": "a" * 40,
-                    "text": "Only documented local trusted config inputs are used.",
-                }
-            ],
-        },
-        "repository_rules": {
-            "source": ".agents/AGENTS.md",
-            "commit_sha": "b" * 40,
-            "text": "Check actual external inputs",
-            "status": "available",
-        },
     }

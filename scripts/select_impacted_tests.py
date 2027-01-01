@@ -175,7 +175,6 @@ SCRIPT_SKILL_TEST_GLOB_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("scripts/detect_bloat.py", ("tests/test_detect_bloat*.py",)),
     ("scripts/ci_baseline.py", ("tests/test_ci_baseline.py",)),
     ("scripts/setup-git-hooks.", ("tests/test_setup_git_hooks.py",)),
-    ("scripts/jev_", ("tests/test_jev_*.py",)),
     ("scripts/review_", ("tests/test_review_*.py",)),
     (
         "scripts/wait_for_review.py",
