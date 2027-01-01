@@ -951,3 +951,69 @@ def test_single_shot_queue_applies_effective_config_from_pre_cycle_recheck(
     )
     assert code == 0, err.getvalue()
     assert seen == [("required", 7200)]
+
+
+def test_select_next_epic_for_allocation_respects_budget_ok_flag() -> None:
+    class _FixedBudget(SharedBudgetSnapshot):
+        def __init__(self, result: tuple[bool, str | None]) -> None:
+            super().__init__(max_active_epics=2, max_concurrent=2)
+            self._result = result
+
+        def can_allocate_worker(self) -> tuple[bool, str | None]:
+            return self._result
+
+    candidates = [_epic(101)]
+
+    denied_none = select_next_epic_for_allocation(
+        candidates,
+        resolve_blocker_state=lambda _n: None,
+        budget=_FixedBudget((False, None)),
+    )
+    assert denied_none.selected_parent is None
+    assert denied_none.reason == "budget_exhausted"
+
+    denied_empty = select_next_epic_for_allocation(
+        candidates,
+        resolve_blocker_state=lambda _n: None,
+        budget=_FixedBudget((False, "")),
+    )
+    assert denied_empty.selected_parent is None
+    assert denied_empty.reason == "budget_exhausted"
+
+    allowed_with_note = select_next_epic_for_allocation(
+        candidates,
+        resolve_blocker_state=lambda _n: None,
+        budget=_FixedBudget((True, "advisory_note")),
+    )
+    assert allowed_with_note.selected_parent == 101
+
+
+def test_recheck_multi_epic_reports_capability_state_unavailable(
+    tmp_path: Path,
+) -> None:
+    shared = _parallel_shared_state(config_generation=1, caps=_all_ready_caps())
+    cfg = replace(
+        _base_config(tmp_path, (101,), {101: "OPEN"}, dispatch_remote_lock="off"),
+        max_active_epics=2,
+        max_concurrent=2,
+        max_launches_per_window=10,
+        window_seconds=7200,
+        stale_read_gate="required",
+        semantic_review_mode="required",
+    )
+    err = io.StringIO()
+    code = run_explicit_epic_queue(
+        cfg,
+        loop_options=None,
+        run_cycle=lambda _c: CycleExecutionOutcome(0),
+        cwd=tmp_path,
+        runtime=QueueRuntime(
+            stderr=err,
+            shared_state=shared,
+            capabilities=shared.capabilities,
+            local_config_generation=1,
+            get_capabilities=lambda: None,
+        ),
+    )
+    assert code == int(DispatchLoopExitCode.CONFIG_OR_LOCK_ERROR)
+    assert "capability state unavailable" in err.getvalue().lower()

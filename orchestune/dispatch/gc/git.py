@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +18,7 @@ from orchestune.infra.git_cli import (
     resolve_local_or_remote_branch,
     run_git,
 )
+from orchestune.infra.process_utils import FileLockContentionError, file_lock
 from orchestune.worktree_ops.claim_marker import read_claim_marker, remove_claim_marker
 
 if TYPE_CHECKING:
@@ -35,6 +37,7 @@ class VerifiedWorktreeRemovalRequest:
 
 WORKTREE_REMOVALS_LOG = "worktree-removals.jsonl"
 WORKTREE_REMOVALS_LOG_MAX_BYTES = 1024 * 1024
+WORKTREE_REMOVALS_LOG_LOCK_TIMEOUT_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -388,10 +391,49 @@ def evaluate_worktree_removal(
     )
 
 
+def _append_worktree_removal_line(
+    log_path: Path, log_size: int | None, line_bytes: bytes
+) -> None:
+    with open(log_path, "a+b") as log_file:
+        prefix = b""
+        if log_size is not None and log_size > 0:
+            log_file.seek(-1, os.SEEK_END)
+            if log_file.read(1) != b"\n":
+                prefix = b"\n"
+            log_file.seek(0, os.SEEK_END)
+        log_file.write(prefix + line_bytes)
+
+
+def _compact_worktree_removal_log(log_path: Path, line_text: str) -> None:
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    kept = lines[len(lines) // 2 :]
+    kept.append(line_text)
+    payload = ("\n".join(kept) + "\n").encode("utf-8")
+    tmp_path: Path | None = None
+    try:
+        fd, raw_tmp_path = tempfile.mkstemp(
+            dir=log_path.parent,
+            prefix=f".{log_path.name}.",
+            suffix=".tmp",
+        )
+        tmp_path = Path(raw_tmp_path)
+        with os.fdopen(fd, "wb") as tmp_file:
+            tmp_file.write(payload)
+        os.replace(tmp_path, log_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def _append_worktree_removal_log(request: VerifiedWorktreeRemovalRequest) -> None:
     """#1655: keep a pre-removal audit line; any failure warns and never blocks removal."""
     path = request.worktree_path
     log_path = path.parent / WORKTREE_REMOVALS_LOG
+    lock_path = log_path.with_name(f"{log_path.name}.lock")
     try:
         ignored_dir = path / ".orchestune" / "tmp"
         record = {
@@ -406,19 +448,18 @@ def _append_worktree_removal_log(request: VerifiedWorktreeRemovalRequest) -> Non
                 len(list(ignored_dir.iterdir())) if ignored_dir.is_dir() else 0
             ),
         }
-        lines = (
-            log_path.read_text(encoding="utf-8").splitlines()
-            if log_path.exists()
-            else []
-        )
-        if (
-            log_path.exists()
-            and log_path.stat().st_size > WORKTREE_REMOVALS_LOG_MAX_BYTES
-        ):
-            lines = lines[len(lines) // 2 :]
-        lines.append(json.dumps(record, ensure_ascii=False, sort_keys=True))
-        log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    except (OSError, ValueError) as exc:
+        line_text = json.dumps(record, ensure_ascii=False, sort_keys=True)
+        line_bytes = f"{line_text}\n".encode()
+        with file_lock(lock_path, timeout=WORKTREE_REMOVALS_LOG_LOCK_TIMEOUT_SECONDS):
+            try:
+                log_size: int | None = log_path.stat().st_size
+            except FileNotFoundError:
+                log_size = None
+            if log_size is not None and log_size > WORKTREE_REMOVALS_LOG_MAX_BYTES:
+                _compact_worktree_removal_log(log_path, line_text)
+            else:
+                _append_worktree_removal_line(log_path, log_size, line_bytes)
+    except (OSError, ValueError, FileLockContentionError) as exc:
         print(
             f"Warning: failed to record worktree removal in {log_path}: {exc}",
             file=sys.stderr,

@@ -19,7 +19,14 @@ from orchestune.validation import (
 from .admin import ForgeGraphQLUnavailableError
 from .graphql_fallback import GhRunner, GraphQLFallbackMixin
 from .graphql_fallback import error_detail as _error_detail
-from .issue_comments import GitHubIssueCommentMixin
+from .issue_comments import (
+    GitHubIssueCommentMixin,
+    _exc_stdout,
+    _failure_classification_text,
+    _is_auth_or_rate_limit,
+    errored_issue_aliases,
+    issue_batch_args,
+)
 from .issue_relationships import GitHubIssueRelationshipMixin
 
 _T = TypeVar("_T")
@@ -40,6 +47,33 @@ class IssueReference:
     number: int
     state: str
     is_pull_request: bool
+
+
+def _parse_issue_states(
+    raw: str, aliases: dict[str, int], *, failed: bool
+) -> dict[int, str]:
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    errors = errored_issue_aliases(payload.get("errors"), set(aliases))
+    if errors is None or (failed and not errors):
+        return {}
+    data = payload.get("data")
+    repository = data.get("repository") if isinstance(data, dict) else None
+    if not isinstance(repository, dict):
+        return {}
+    states: dict[int, str] = {}
+    for alias, number in aliases.items():
+        node = repository.get(alias)
+        if alias in errors or not isinstance(node, dict):
+            continue
+        state = node.get("state")
+        if state in ("OPEN", "CLOSED"):
+            states[number] = state
+    return states
 
 
 def _is_not_found(exc: subprocess.CalledProcessError) -> bool:
@@ -148,6 +182,32 @@ class GitHubIssueMixin(
         if comment is not None:
             args.extend(["--comment", comment])
         self._run(args)
+
+    def get_issue_states(self, issue_numbers: Sequence[int]) -> dict[int, str]:
+        """Return confirmed states for one batch of at most 50 issues."""
+        if not issue_numbers:
+            return {}
+        if len(issue_numbers) > 50:
+            raise ValueError("At most 50 issues per state query")
+        aliases = {
+            f"i{i}": validate_issue_number(n) for i, n in enumerate(issue_numbers)
+        }
+        variables = ", ".join(f"$n{i}: Int!" for i in range(len(aliases)))
+        fields = " ".join(
+            f"{alias}: issue(number: $n{i}) {{ state }}"
+            for i, alias in enumerate(aliases)
+        )
+        query = (
+            f"query($owner: String!, $name: String!, {variables}) {{ "
+            f"repository(owner: $owner, name: $name) {{ {fields} }} }}"
+        )
+        try:
+            raw = self._run(issue_batch_args(list(aliases.values()), query))
+        except subprocess.CalledProcessError as exc:
+            if _is_auth_or_rate_limit(_failure_classification_text(exc)):
+                return {}
+            return _parse_issue_states(_exc_stdout(exc), aliases, failed=True)
+        return _parse_issue_states(raw, aliases, failed=False)
 
     def get_issue_state(self, issue_number: int | str) -> str:
         number = validate_issue_number(issue_number)

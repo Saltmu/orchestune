@@ -148,6 +148,8 @@ def _fetch_multi_epic_probe(
     current: Any,
     require_present: bool,
     on_block: Callable[[str], int],
+    *,
+    missing_message: str | None = None,
 ) -> tuple[Any, int | None]:
     if getter is None:
         return current, None
@@ -156,7 +158,7 @@ def _fetch_multi_epic_probe(
     except Exception as exc:  # noqa: BLE001 - fail closed on state fetch errors
         return None, on_block(f"{label} fetch failed: {exc}")
     if value is None and require_present:
-        return None, on_block(f"{label} unavailable")
+        return None, on_block(missing_message or f"{label} unavailable")
     return value, None
 
 
@@ -211,6 +213,7 @@ def recheck_multi_epic(
         caps,
         was_managed or shared is not None or rt.capabilities is not None,
         on_block,
+        missing_message="capability state unavailable",
     )
     if err is not None:
         return None, None, err
