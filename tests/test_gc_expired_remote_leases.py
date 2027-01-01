@@ -863,3 +863,27 @@ def test_reconcile_pending_drop_before_comment_phase_reload_does_not_resurrect(
     assert 715 not in pending
     assert 716 in pending
     assert pending[716]["phase"] == "comment"
+
+
+@pytest.mark.parametrize("available", [None, True, False])
+def test_standalone_origin_probe(tmp_path, available):
+    from unittest.mock import patch
+
+    from orchestune.ledger.run_state import RunState
+
+    kwargs = {} if available is None else {"origin_available": available}
+    with (
+        patch.object(gc_phase_mod, "has_origin_remote", return_value=True) as probe,
+        patch.object(gc_phase_mod, "list_remote_leases", return_value=[]) as leases,
+        patch.object(gc_phase_mod, "_load_push_leases", return_value={}) as retired,
+    ):
+        gc_phase_mod.collect_expired_remote_leases(
+            tmp_path, None, (), apply=True, **kwargs
+        )
+        assert probe.call_count == int(available is None)
+        probe.reset_mock()
+        gc_phase_mod._release_retired_dispatch_leases(
+            tmp_path, set(), RunState(active_worktrees={}), tmp_path / "state", **kwargs
+        )
+        assert probe.call_count == int(available is None)
+        assert leases.call_count == retired.call_count == int(available is not False)

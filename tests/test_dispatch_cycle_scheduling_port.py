@@ -13,6 +13,7 @@ import pytest
 
 import orchestune.claim.remote_lease as remote_lease_mod
 import orchestune.dispatch.cycle.actions as cycle_actions_mod
+import orchestune.dispatch.phase.gc as gc
 import orchestune.dispatch.phase.scheduling as phase_scheduling_mod
 import orchestune.infra.git_cli as git_cli_mod
 from orchestune.dispatch.cycle.action_contracts import StackBase
@@ -373,11 +374,12 @@ class TestSchedulingAndLeaseBatchOptimizations:
                 "resolve_dispatch_repo_root",
                 return_value=tmp_path,
             ),
-            patch.object(
-                phase_scheduling_mod,
-                "has_origin_remote",
-                return_value=True,
-            ) as mock_origin,
+            patch.object(gc, "resolve_dispatch_repo_root", return_value=tmp_path),
+            patch.object(gc, "has_origin_remote", return_value=True) as mock_origin,
+            patch.object(gc, "list_remote_leases", return_value=[]),
+            patch.object(gc, "_load_push_leases", return_value={}),
+            patch.object(gc, "_run_gc_reclaim_repair"),
+            patch.object(phase_scheduling_mod, "has_origin_remote", mock_origin),
             patch.object(
                 phase_scheduling_mod,
                 "list_remote_leases",
@@ -407,6 +409,9 @@ class TestSchedulingAndLeaseBatchOptimizations:
                 "record_push_leases",
             ),
         ):
+            adapter = CycleActionAdapter(run_state, config, now=1)
+            adapter.bind_context(ctx)
+            adapter.run_gc(())
             res = run_scheduling_phase(ctx, ExternalLockScanResult([], []), [])
         assert [t.issue_number for t in res.selected] == [2, 3], f"skips={res.skips}"
         decisions_by_issue = {d.issue_number: d for d in res.decisions}
@@ -723,3 +728,67 @@ class TestSchedulingAndLeaseBatchOptimizations:
         ):
             res2 = run_scheduling_phase(ctx2, ExternalLockScanResult([], []), [])
         assert [t.issue_number for t in res2.selected] == [2]
+
+
+@pytest.mark.parametrize("failure", ["missing", "error", "exception", "other_root"])
+def test_origin_probe_lifetime(tmp_path, fake_forge, failure):
+    from subprocess import CompletedProcess
+
+    from orchestune.dispatch.cycle.context import IssuesByStatus, _build_cycle_context
+    from orchestune.dispatch.locks import ExternalLockScanResult
+    from tests.dispatch_test_factories import make_dispatcher_config
+
+    (tmp_path / ".git").mkdir()
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    config = make_dispatcher_config(tmp_path, apply=True, forge=fake_forge)
+    state = RunState(active_worktrees={})
+    ok = CompletedProcess([], 0, "configured")
+    for cycle in range(2):
+        adapter = CycleActionAdapter(state, config, now=1)
+        ctx = _build_cycle_context(
+            IssuesByStatus([], [], [], [], [], []),
+            state,
+            config,
+            actions=adapter,
+            preloaded_prs=[],
+        )
+        adapter.bind_context(ctx)
+        root = other if failure == "other_root" and cycle == 0 else tmp_path
+        failed = {
+            "missing": CompletedProcess([], 0, ""),
+            "error": CompletedProcess([], 1, ""),
+            "exception": OSError(),
+            "other_root": CompletedProcess([], 1, ""),
+        }[failure]
+        with (
+            patch.object(gc, "resolve_dispatch_repo_root", return_value=tmp_path),
+            patch.object(
+                phase_scheduling_mod, "resolve_dispatch_repo_root", return_value=root
+            ),
+            patch.object(
+                gc, "run_git", side_effect=[failed, ok, ok] if not cycle else [ok, ok]
+            ) as git,
+            patch.object(gc, "list_remote_leases", return_value=[]) as leases,
+            patch.object(gc, "_load_push_leases", return_value={}) as retired,
+            patch.object(gc, "_run_gc_reclaim_repair"),
+            patch.object(
+                phase_scheduling_mod, "list_remote_leases", return_value=[]
+            ) as remote,
+        ):
+            ctx.run_gc(())
+            phase_scheduling_mod.run_scheduling_phase(
+                ctx, ExternalLockScanResult([], []), []
+            )
+        assert leases.call_count == retired.call_count == cycle
+        if not cycle and root == tmp_path:
+            remote.assert_not_called()
+        expected = [] if cycle else [(tmp_path, ["remote", "get-url", "origin"])]
+        if cycle or root != tmp_path:
+            expected.extend(
+                [
+                    (root, ["remote", "get-url", "origin"]),
+                    (root, ["rev-parse", "--git-common-dir"]),
+                ]
+            )
+        assert [(c.kwargs["cwd"], c.args[0]) for c in git.call_args_list] == expected

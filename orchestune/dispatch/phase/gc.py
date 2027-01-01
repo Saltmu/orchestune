@@ -54,6 +54,7 @@ from orchestune.dispatch.config.model import (
     DispatcherConfig,
 )
 from orchestune.dispatch.cycle.action_contracts import GcPhaseResult
+from orchestune.dispatch.cycle.cache import CycleCache
 from orchestune.dispatch.cycle.events import (
     CompletionEvent,
     ForgeFailureCompletion,
@@ -466,6 +467,18 @@ def has_origin_remote(repo_root: Path) -> bool:
         return False
 
 
+def cycle_origin_available(
+    repo_root: Path, cache: CycleCache | None, probe: Callable[[Path], bool]
+) -> bool:
+    if cache is None:
+        return probe(repo_root)
+    available = cache.get_origin(repo_root)
+    if available is None:
+        available = probe(repo_root)
+        cache.set_origin(repo_root, available)
+    return available
+
+
 def _is_scratch_state_path(rel_path: Path) -> bool:
     parts = rel_path.parts
     if len(parts) >= 2 and parts[:2] == (".orchestune", "tmp"):
@@ -745,9 +758,12 @@ def collect_expired_remote_leases(
     apply: bool,
     ttl_seconds: int = 14400,
     now: float | None = None,
+    origin_available: bool | None = None,
 ) -> list[dict[str, Any]]:
     """Fail-closed collection of expired remote leases."""
-    if not has_origin_remote(repo_root):
+    if origin_available is None:
+        origin_available = has_origin_remote(repo_root)
+    if not origin_available:
         return []
     try:
         entries = list_remote_leases(repo_root)
@@ -817,8 +833,12 @@ def _release_retired_dispatch_leases(
     before_issues: set[int],
     run_state: RunState,
     run_state_path: Path,
+    *,
+    origin_available: bool | None = None,
 ) -> None:
-    if not has_origin_remote(repo_root):
+    if origin_available is None:
+        origin_available = has_origin_remote(repo_root)
+    if not origin_available:
         return
     lease_map = _load_push_leases(run_state_path)
     after_issues = {wt.core.issue_number for wt in run_state.active_worktrees.values()}
@@ -882,42 +902,40 @@ def run_gc_phase(
     *,
     now: float | None = None,
     issues_by_number: Mapping[int, IssueRecord] | None = None,
+    cache: CycleCache | None = None,
 ) -> GcPhaseResult:
-    observed_now = time.time() if now is None else now
+    now = time.time() if now is None else now
     prs = tuple(open_prs or ())
     repo_root = resolve_dispatch_repo_root(config.run_state_path)
     before_issues = {wt.core.issue_number for wt in run_state.active_worktrees.values()}
+    origin_available = cycle_origin_available(repo_root, cache, has_origin_remote)
     collect_expired_remote_leases(
         repo_root,
         config.resolved_forge,
         prs,
         apply=config.apply,
+        origin_available=origin_available,
         ttl_seconds=config.remote_lease_ttl_seconds,
-        now=observed_now,
+        now=now,
     )
-    events: list[CompletionEvent] = list(
-        release_closed_target_claims(
-            run_state,
-            config,
-            now=observed_now,
-            open_prs=prs,
-            issues_by_number=issues_by_number,
-        )
-    )
-    events.extend(
-        diagnose_unattended_interactive_claims(
-            run_state,
-            config,
-            open_prs=prs,
-            issues_by_number=issues_by_number,
-        )
-    )
+    events: list[CompletionEvent] = [
+        *release_closed_target_claims(
+            run_state, config, now=now, open_prs=prs, issues_by_number=issues_by_number
+        ),
+        *diagnose_unattended_interactive_claims(
+            run_state, config, open_prs=prs, issues_by_number=issues_by_number
+        ),
+    ]
     consistency = _run_gc_reclaim_repair(
-        run_state, tasks_by_issue, config, completion_events, prs, events, observed_now
+        run_state, tasks_by_issue, config, completion_events, prs, events, now
     )
     if config.apply:
         _release_retired_dispatch_leases(
-            repo_root, before_issues, run_state, config.run_state_path
+            repo_root,
+            before_issues,
+            run_state,
+            config.run_state_path,
+            origin_available=origin_available,
         )
     return GcPhaseResult(
         completion_events=tuple([*completion_events, *events]),

@@ -66,6 +66,7 @@ from orchestune.dispatch.launch.service import (
 )
 from orchestune.dispatch.locks import ExternalLockScanResult, describe_conflict
 from orchestune.dispatch.phase.gc import (
+    cycle_origin_available,
     has_origin_remote,
     record_push_leases,
     resolve_dispatch_repo_root,
@@ -923,8 +924,10 @@ def run_scheduling_phase(
     candidate_tasks = _filter_deviated_candidates(
         ctx, candidate_tasks, deviation_events, skips
     )
-    origin_available = has_origin_remote(
-        resolve_dispatch_repo_root(ctx.config.run_state_path)
+    origin_available = cycle_origin_available(
+        resolve_dispatch_repo_root(ctx.config.run_state_path),
+        ctx.cache if isinstance(ctx, CycleContext) else None,
+        has_origin_remote,
     )
     candidate_tasks, read_err = _filter_distributed_conflicts(
         ctx, candidate_tasks, skips, origin_available=origin_available

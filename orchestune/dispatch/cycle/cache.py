@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 from orchestune.models import PrRecord
@@ -32,6 +33,14 @@ class CycleCache:
     _branch_resolutions: dict[int | str, Any] = field(default_factory=dict)
     _branch_presence: dict[str, bool] = field(default_factory=dict)
     _sub_issue_labels: Any = None
+
+    _origin_by_root: dict[Path, bool] = field(default_factory=dict)
+
+    def get_origin(self, root: Path) -> bool | None:
+        return self._origin_by_root.get(root)
+
+    def set_origin(self, root: Path, available: bool) -> None:
+        self._origin_by_root[root] = available
 
     def issue_epoch(self, issue_number: int) -> int:
         return self._issue_epochs.get(issue_number, 0)
