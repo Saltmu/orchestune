@@ -1187,6 +1187,16 @@ def test_round5_post_limit_followup_documented_in_skills_and_protocols() -> None
         ), f"{path} must document --post-limit-followup"
         assert "review-round-limit" in text, f"{path} must keep blocked fallback"
 
+    for protocol_path in (
+        REPO_ROOT / "docs" / "en" / "review-protocols.md",
+        REPO_ROOT / "docs" / "ja" / "review-protocols.md",
+    ):
+        protocol_text = protocol_path.read_text(encoding="utf-8")
+        assert "Round 6+" in protocol_text, f"{protocol_path} must document Round 6+"
+        assert (
+            "review_head_mismatch" in protocol_text
+        ), f"{protocol_path} must explain review_head_mismatch on manual Round 6+"
+
 
 def test_orchestune_provision_skill_splits_connector_v2_reference() -> None:
     """orchestune-provision keeps SKILL.md slim and delegates Connector v2 details."""
