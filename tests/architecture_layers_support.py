@@ -500,6 +500,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "lock_contracts",
             "models",
             "remote_ci_checks",
+            "decision_explanation",
             "operator_guidance",
             "outcome_record",
             "not_needed_review_contract",

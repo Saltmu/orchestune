@@ -384,6 +384,7 @@ class TestForgeProtocols:
         expected_comment_methods = {
             "add_comment",
             "list_comments",
+            "list_pr_comments",
             "list_all_issue_comments",
             "list_issue_comments_batch",
             "create_issue_comment",

@@ -197,6 +197,7 @@ def _decide(
     tasks, view, forge, remote_branches=("origin/" + BRANCH,), prs=(), parent=100
 ):
     port = FakeGitBranchPort(
+        ref_shas={"origin/" + BRANCH: SHA, "origin/main": "b" * 40},
         remote_branches=list(remote_branches),
         changed_files={
             (branch, "origin/main"): ["src/foo.py"] for branch in remote_branches

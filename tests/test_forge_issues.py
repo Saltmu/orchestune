@@ -1004,6 +1004,7 @@ class TestListComments:
         ]
 
         comments = forge.list_comments(101)
+        assert len(gh_run.call_args_list) == 2
 
         assert comments == [
             {
@@ -1230,3 +1231,40 @@ class TestGetIssueStateAndLabels:
         with pytest.raises(ValueError):
             forge.get_issue_state_and_labels("181; rm -rf /")
         gh_run.assert_not_called()
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_comment_routes_share_normalization(forge: GitHubForge, gh_run, empty):
+    comments = [
+        {"body": "a\r\nb", "createdAt": "one", "author": {"login": "bot"}},
+        {"created_at": "two", "author": "alice"},
+        {},
+    ]
+    expected = [
+        {"body": "a\nb", "created_at": "one", "author": "bot"},
+        {"body": "", "created_at": "two", "author": "alice"},
+        {"body": "", "created_at": "", "author": ""},
+    ]
+    if empty:
+        comments, expected = [], []
+    gh_run.stdout(json.dumps({"comments": comments}))
+    assert forge.list_pr_comments("42") == expected
+    assert forge.list_comments(42) == expected
+    assert [call.args[0] for call in gh_run.call_args_list] == [
+        ["gh", kind, "view", "42", "--json", "comments"] for kind in ("pr", "issue")
+    ]
+
+
+def test_pr_comments_validate_before_lookup(forge: GitHubForge, gh_run):
+    with pytest.raises(ValueError):
+        forge.list_pr_comments("invalid; injection")
+    gh_run.assert_not_called()
+
+
+def test_invalid_pr_comments_json_propagates(forge: GitHubForge, gh_run):
+    gh_run.stdout("{")
+    with pytest.raises(json.JSONDecodeError):
+        forge.list_pr_comments(42)
+    assert [call.args[0] for call in gh_run.call_args_list] == [
+        ["gh", "pr", "view", "42", "--json", "comments"]
+    ]

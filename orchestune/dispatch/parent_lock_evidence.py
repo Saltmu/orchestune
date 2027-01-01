@@ -471,7 +471,7 @@ def _read_trusted_attempt_bodies(
     trusted_authors: frozenset[str],
 ) -> list[str] | None:
     try:
-        comments = acc.forge.list_comments(pr.number)
+        comments = acc.forge.list_pr_comments(pr.number)
     except Exception as error:  # noqa: BLE001 - boundary: fail closed on lookup error
         logger.warning(
             "parent lock comment lookup failed for PR #%d: %s", pr.number, error

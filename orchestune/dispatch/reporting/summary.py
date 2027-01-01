@@ -282,6 +282,39 @@ def render_forge_warnings_text(
     ]
 
 
+def render_raw_output_ref_line(ref: object) -> str:
+    """Format a compact 1-line summary pointer for preserved raw output (#2671)."""
+    formatter = getattr(ref, "format_pointer", None)
+    pointer = formatter() if callable(formatter) else str(ref)
+    return ascii_safe(f"{SUMMARY_PREFIX} raw_output: {pointer}")
+
+
+def render_wait_aggregation_markdown(entries: Sequence[object]) -> list[str]:
+    """Render aggregated waiting explanations preserving counts and subject IDs (#2671)."""
+    if not entries:
+        return []
+    lines = [
+        "### ⏳ 待機集約（Aggregated Waiting）",
+        "| 理由コード | 待機先 | 件数 | 初回観測 | 最終観測 | 対象 |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for entry in entries:
+        reason_code = getattr(entry, "reason_code", "unknown")
+        waiting_on = getattr(entry, "waiting_on", "unknown")
+        waiting_val = getattr(waiting_on, "value", str(waiting_on))
+        count = getattr(entry, "count", 1)
+        first_seen = getattr(entry, "first_seen", "-")
+        last_seen = getattr(entry, "last_seen", "-")
+        subjects = getattr(entry, "subjects", ())
+        subject_text = ", ".join(str(s) for s in subjects) if subjects else "-"
+        lines.append(
+            f"| `{reason_code}` | `{waiting_val}` | {count} | "
+            f"`{first_seen}` | `{last_seen}` | {subject_text} |"
+        )
+    lines.append("")
+    return lines
+
+
 def render_forge_warnings_markdown(
     warnings: list[ForgeFailureCompletion | WorktreeCompletionHold],
 ) -> list[str]:

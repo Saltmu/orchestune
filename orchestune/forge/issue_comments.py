@@ -283,6 +283,24 @@ def _fetch_comment_batch_chunk(
     return _parse_comment_batch_response(stdout, chunk), False
 
 
+def _parse_view_comments(stdout: str) -> list[dict[str, Any]]:
+    raw = json.loads(stdout)
+    comments = raw.get("comments", [])
+    return [
+        {
+            # #664: 本文と同様、コメントもGitHubからCRLFで返る。読み出しの
+            # 時点でLFへ揃え、マーカー検索を改行コードに依存させない。
+            "body": normalize_newlines(c.get("body", "")),
+            "created_at": c.get("createdAt") or c.get("created_at") or "",
+            "author": c.get("author", {}).get("login", "")
+            if isinstance(c.get("author"), dict)
+            else (c.get("author") or ""),
+        }
+        for c in comments
+        if isinstance(c, dict)
+    ]
+
+
 class GitHubIssueCommentMixin:
     """Issue comment and actor permission operations mixed into :class:`GitHubForge`."""
 
@@ -303,22 +321,14 @@ class GitHubIssueCommentMixin:
                 ["gh", "issue", "view", str(number), "--json", "comments"]
             )
         except subprocess.CalledProcessError:
-            stdout = self._run(["gh", "pr", "view", str(number), "--json", "comments"])
-        raw = json.loads(stdout)
-        comments = raw.get("comments", [])
-        return [
-            {
-                # #664: 本文と同様、コメントもGitHubからCRLFで返る。読み出しの
-                # 時点でLFへ揃え、マーカー検索を改行コードに依存させない。
-                "body": normalize_newlines(c.get("body", "")),
-                "created_at": c.get("createdAt") or c.get("created_at") or "",
-                "author": c.get("author", {}).get("login", "")
-                if isinstance(c.get("author"), dict)
-                else (c.get("author") or ""),
-            }
-            for c in comments
-            if isinstance(c, dict)
-        ]
+            return self.list_pr_comments(number)
+        return _parse_view_comments(stdout)
+
+    def list_pr_comments(self, pr_number: int | str) -> list[dict[str, Any]]:
+        """Fetch comments directly when the target is known to be a PR."""
+        number = validate_issue_number(pr_number)
+        stdout = self._run(["gh", "pr", "view", str(number), "--json", "comments"])
+        return _parse_view_comments(stdout)
 
     def list_all_issue_comments(self, issue_number: int | str) -> list[dict[str, Any]]:
         """Return every native Issue comment, including durable API evidence."""
