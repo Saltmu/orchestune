@@ -765,3 +765,19 @@ class TestLocalFixRunRecordsAndExitVerification:
             attempt_id="attempt-desc",
         )
         assert verified.confirmed_stopped is True
+
+    def test_is_process_group_alive_excludes_zombies_via_posix_group(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from orchestune.dispatch.local_semantic_fix import _is_process_group_alive
+        from orchestune.infra import managed_process_posix
+
+        monkeypatch.setattr(managed_process_posix.os, "killpg", lambda _p, _s: None)
+        monkeypatch.setattr(
+            managed_process_posix, "_linux_live_members", lambda _p: False
+        )
+        assert _is_process_group_alive(4242) is False
+        monkeypatch.setattr(
+            managed_process_posix, "_linux_live_members", lambda _p: True
+        )
+        assert _is_process_group_alive(4242) is True

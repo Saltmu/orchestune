@@ -24,6 +24,7 @@ from orchestune.infra.detached_process import (
     start_detached_process,
 )
 from orchestune.infra.git_cli import run_git
+from orchestune.infra.managed_process_posix import PosixProcessGroup
 from orchestune.infra.process_utils import is_process_alive
 from orchestune.targets.contracts import DispatchHandle
 
@@ -185,14 +186,9 @@ def _is_process_group_alive(pgid: int | None) -> bool | None:
     if os.name != "posix" or pgid is None:
         return None
     try:
-        os.killpg(pgid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+        return PosixProcessGroup(pgid).alive()
     except OSError:
         return None
-    return True
 
 
 def _wait_for_process_group_exit(
