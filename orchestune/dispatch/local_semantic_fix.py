@@ -360,6 +360,16 @@ def verify_local_fix_exit(
     return _verify_exit_fields(data, launch_id)
 
 
+def local_fix_recorded_pid(repo_root: Path, provider_handle: str | None) -> int | None:
+    """Return the recorded process id from a valid local-fix record, if present."""
+    launch_id = parse_local_fix_launch_id(provider_handle)
+    if launch_id is None:
+        return None
+    data, _ = _load_verified_record(repo_root, launch_id)
+    pid = data.get("pid") if data is not None else None
+    return pid if isinstance(pid, int) and not isinstance(pid, bool) else None
+
+
 def build_local_semantic_fix_cmd(
     target_name: str,
     prompt: str,

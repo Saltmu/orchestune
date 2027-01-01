@@ -35,7 +35,10 @@ from orchestune.dispatch.semantic_review.ci import (
     remote_branch_sha,
     verify_semantic_ci,
 )
-from orchestune.dispatch.semantic_review.cleanup import run_attempt_cleanup
+from orchestune.dispatch.semantic_review.cleanup import (
+    cleanup_invalidated_fix_artifacts,
+    run_attempt_cleanup,
+)
 from orchestune.dispatch.semantic_review.diagnostics import (
     ReviewDiagnostics,
     build_review_diagnostics,
@@ -111,6 +114,7 @@ from orchestune.review.semantic_gate import (
     needs_ci_after_skip,
     semantic_fix_output_branch,
 )
+from orchestune.review.semantic_records import is_operation_confirmed_settled
 
 _P = SemanticReviewPhase
 _POLL_REUSE_PHASES = frozenset({_P.REVIEW_PENDING, _P.FIX_IN_PROGRESS, _P.ESCALATED})
@@ -396,29 +400,6 @@ def _is_target(attempt: OpenAttempt) -> bool:
 
 def _has_semantic_marker(body: object) -> bool:
     return isinstance(body, str) and any(m in body for m in _SEMANTIC_MARKERS)
-
-
-def _cleanup_invalidated_fix_artifacts(
-    effects: SemanticReviewEffects,
-    claims: SemanticClaimClient,
-    root: Path,
-    last_polls: dict[tuple[str, str], SemanticOperationResult],
-    ctx: _Attempt,
-    nxt: SemanticReviewStateV1,
-    reason: str,
-) -> None:
-    polled = (
-        last_polls.get((nxt.attempt_id, nxt.operation_id))
-        if nxt.operation_id is not None
-        else None
-    )
-    if polled is not None and getattr(polled, "confirmed_stopped", False):
-        effects.note_invalidation_stop_evidence(ctx, nxt, reason, polled)
-    claims.delete_fix_branches(root, nxt.attempt_id)
-    if "state" in inspect.signature(effects.cleanup_fix_worktree).parameters:
-        effects.cleanup_fix_worktree(nxt.operation_id, nxt.provider_handle, state=nxt)
-    else:
-        effects.cleanup_fix_worktree(nxt.operation_id, nxt.provider_handle)
 
 
 def _hold(state: SemanticReviewStateV1, reason: str) -> SemanticTransitionDecision:
@@ -723,7 +704,10 @@ class SemanticReviewCycleRunner:
             output = result.input_sha  # a judgment-only result changed nothing
         if is_operation_stop_confirmed(result):
             self._effects.cleanup_fix_worktree(
-                state.operation_id, state.provider_handle, state=state
+                state.operation_id,
+                state.provider_handle,
+                state=state,
+                trusted_terminal=is_operation_confirmed_settled(result.status),
             )
         return SemanticOperationObservation(
             state.operation_id,
@@ -999,7 +983,7 @@ class SemanticReviewCycleRunner:
             nxt = self._effects.save(ctx, nxt)
         if nxt.phase == _P.INVALIDATED:
             self._lease.revalidate(ctx)
-            _cleanup_invalidated_fix_artifacts(
+            cleanup_invalidated_fix_artifacts(
                 self._effects,
                 self._claims,
                 self._root,

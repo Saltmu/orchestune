@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -12,6 +13,7 @@ from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.gc.git import evaluate_worktree_removal
 from orchestune.dispatch.local_semantic_fix import (
     cleanup_semantic_fix_worktree,
+    local_fix_recorded_pid,
     parse_local_fix_launch_id,
     verify_local_fix_exit,
 )
@@ -210,12 +212,44 @@ class SemanticReviewEffects:
         )
         return stored
 
+    def _resolve_cleanup_pid(
+        self,
+        op: str,
+        handle: str | None,
+        state: SemanticReviewStateV1 | None,
+        *,
+        trusted_terminal: bool,
+    ) -> tuple[bool, int | None]:
+        if parse_local_fix_launch_id(handle) is None:
+            return True, int(handle) if handle and handle.isdigit() else None
+        if state is None:
+            return False, None
+        verification = verify_local_fix_exit(
+            self._root,
+            provider_handle=handle,
+            operation_id=op,
+            input_sha=state.fix_input_sha or state.head_sha,
+            parent_issue_number=state.parent_issue_number,
+            pr_number=state.pr_number,
+            attempt_id=state.attempt_id,
+        )
+        if verification.confirmed_stopped:
+            return True, None
+        if (
+            trusted_terminal
+            and sys.platform == "win32"
+            and verification.reason == "descendants_unconfirmed"
+        ):
+            return True, local_fix_recorded_pid(self._root, handle)
+        return False, None
+
     def cleanup_fix_worktree(
         self,
         op: str | None,
         handle: str | None = None,
         *,
         state: SemanticReviewStateV1 | None = None,
+        trusted_terminal: bool = False,
     ) -> None:
         if not op:
             return
@@ -224,23 +258,11 @@ class SemanticReviewEffects:
         ).resolve()
         if not wt.exists():
             return
-        if parse_local_fix_launch_id(handle) is not None:
-            if state is None:
-                return
-            verification = verify_local_fix_exit(
-                self._root,
-                provider_handle=handle,
-                operation_id=op,
-                input_sha=state.fix_input_sha or state.head_sha,
-                parent_issue_number=state.parent_issue_number,
-                pr_number=state.pr_number,
-                attempt_id=state.attempt_id,
-            )
-            if not verification.confirmed_stopped:
-                return
-            pid: int | None = None
-        else:
-            pid = int(handle) if handle and handle.isdigit() else None
+        allowed, pid = self._resolve_cleanup_pid(
+            op, handle, state, trusted_terminal=trusted_terminal
+        )
+        if not allowed:
+            return
         self._ops.cleanup_fix_worktree(
             wt, repo_root=self._root, evaluate_fn=evaluate_worktree_removal, pid=pid
         )

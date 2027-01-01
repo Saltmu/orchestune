@@ -29,9 +29,40 @@ from orchestune.integrator.attempt_cleanup import (
     RemoteRefPorts,
 )
 from orchestune.review.semantic_gate import SemanticReviewStateV1
+from orchestune.review.semantic_records import is_operation_confirmed_settled
 
 #: Poll answer for a finished job whose output branch can no longer be fetched.
 _ARTIFACT_GONE = "artifact_pending"
+
+
+def cleanup_invalidated_fix_artifacts(
+    effects: Any,
+    claims: Any,
+    root: Path,
+    last_polls: dict[tuple[str, str], Any],
+    ctx: Any,
+    nxt: SemanticReviewStateV1,
+    reason: str,
+) -> None:
+    """Post stop-evidence notice if applicable, then remove fix branches and worktree."""
+    polled = (
+        last_polls.get((nxt.attempt_id, nxt.operation_id))
+        if nxt.operation_id is not None
+        else None
+    )
+    if polled is not None and getattr(polled, "confirmed_stopped", False):
+        effects.note_invalidation_stop_evidence(ctx, nxt, reason, polled)
+    claims.delete_fix_branches(root, nxt.attempt_id)
+    cleanup_params = inspect.signature(effects.cleanup_fix_worktree).parameters
+    if "state" in cleanup_params:
+        extra: dict[str, Any] = {"state": nxt}
+        if "trusted_terminal" in cleanup_params:
+            extra["trusted_terminal"] = is_operation_confirmed_settled(
+                nxt.operation_status
+            )
+        effects.cleanup_fix_worktree(nxt.operation_id, nxt.provider_handle, **extra)
+    else:
+        effects.cleanup_fix_worktree(nxt.operation_id, nxt.provider_handle)
 
 
 def _settler(
