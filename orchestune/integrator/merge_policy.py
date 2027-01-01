@@ -10,9 +10,11 @@ from enum import Enum
 
 from orchestune.infra.git_cli import ConditionalBranchDeletionResult
 from orchestune.integrator.candidate_eligibility import (
+    CandidateEligibility,
+    Eligibility,
     EpicCandidateFacts,
     StandaloneViability,
-    _candidate_generation_mismatch,
+    evaluate_candidate_eligibility,
 )
 from orchestune.integrator.order_plan_types import (
     ORDER_PLAN_DIGEST_VERSION,
@@ -24,7 +26,7 @@ from orchestune.integrator.order_plan_types import (
     OrderSelectionGeneration,
 )
 from orchestune.integrator.ww_resolution import (
-    group_ww_unresolved as _group_ww_unresolved,
+    evaluated_group_ww_unresolved as _group_ww_unresolved,
 )
 from orchestune.integrator.ww_resolution import (
     is_ww_conflict_resolved,
@@ -483,46 +485,24 @@ def _independent_nodes(
     )
 
 
-def _independent_hold_reason(
-    parent: int,
-    facts: EpicCandidateFacts | None,
-    graph: ConflictGraphV1,
-    projection: _ParentProjection,
-) -> str | None:
-    if facts is None or not facts.evidence_complete:
-        return "candidate_evidence_missing_or_incomplete"
-    if (mismatch := _candidate_generation_mismatch(facts, graph)) is not None:
-        return mismatch
-    if parent not in projection.nodes:
-        return "node_missing_from_graph"
-    if not projection.nodes[parent] <= projection.independent:
-        return "node_not_confirmed_independent"
-    if facts.effective_viability() is StandaloneViability.UNKNOWN:
-        return "standalone_viability_unknown"
-    return None
-
-
 def _resolve_independent_group(
-    parent: int,
-    facts: EpicCandidateFacts | None,
-    *,
-    graph: ConflictGraphV1,
-    projection: _ParentProjection,
+    parent: int, result: CandidateEligibility, projection: _ParentProjection
 ) -> ConflictGroupPlan:
-    hold_reason = _independent_hold_reason(parent, facts, graph, projection)
-    indep, ordered = ConflictGroupKind.INDEPENDENT, tuple[int, ...]()
-    if hold_reason is not None or facts is None:
-        kind, action = ConflictGroupKind.UNKNOWN_SCOPE, ConflictOrderAction.HOLD_UNKNOWN
-        reason = hold_reason or "candidate_evidence_missing_or_incomplete"
-    elif not facts.preconditions_met():
-        kind, action = indep, ConflictOrderAction.HOLD_HUMAN_REVIEW
-        reason = "preconditions_not_met"
-    elif facts.effective_viability() is not StandaloneViability.VIABLE:
-        kind, action = indep, ConflictOrderAction.HOLD_HUMAN_REVIEW
-        reason = "standalone_not_viable"
-    else:
-        kind, action = indep, ConflictOrderAction.CONTINUE_INDEPENDENT
+    # Independence is checked after coverage but before standalone viability.
+    reason = result.reason
+    if (
+        result.evidence_verified
+        and not projection.nodes[parent] <= projection.independent
+    ):
+        reason = "node_not_confirmed_independent"
+    kind, ordered = ConflictGroupKind.INDEPENDENT, tuple[int, ...]()
+    if reason is None:
+        action = ConflictOrderAction.CONTINUE_INDEPENDENT
         reason, ordered = "provably_independent", (parent,)
+    elif result.state is Eligibility.INELIGIBLE and reason == result.reason:
+        action = ConflictOrderAction.HOLD_HUMAN_REVIEW
+    else:
+        kind, action = ConflictGroupKind.UNKNOWN_SCOPE, ConflictOrderAction.HOLD_UNKNOWN
     return _single_parent_plan(
         parent, kind=kind, action=action, reason=reason, ordered_parents=ordered
     )
@@ -688,30 +668,6 @@ def _build_ordered_group_plan(
     )
 
 
-def _viable_group_members(
-    members: tuple[int, ...],
-    unknown_parents: set[int],
-    candidates: Mapping[int, EpicCandidateFacts],
-    graph: ConflictGraphV1,
-) -> list[int] | None:
-    """Return viable precondition-met members, or ``None`` on unknown/stale evidence."""
-    covered_parents = {n.parent_issue_number for n in graph.nodes}
-    if set(members) & unknown_parents or any(p not in covered_parents for p in members):
-        return None
-    for p in members:
-        facts = candidates.get(p)
-        if facts is None or facts.effective_viability() is StandaloneViability.UNKNOWN:
-            return None
-        if _candidate_generation_mismatch(facts, graph) is not None:
-            return None
-    return [
-        p
-        for p in members
-        if candidates[p].preconditions_met()
-        and candidates[p].effective_viability() is StandaloneViability.VIABLE
-    ]
-
-
 def _hold_group_for_reason(
     members: tuple[int, ...],
     *,
@@ -771,7 +727,7 @@ def _hold_or_order_group(
         candidates,
         graph,
         ww_resolutions,
-        viable_value=StandaloneViability.VIABLE,
+        eligible=set(viable),
     )
     return _build_ordered_group_plan(
         members,
@@ -786,14 +742,22 @@ def _hold_or_order_group(
 def _resolve_conflict_group(
     members: tuple[int, ...],
     *,
-    directed: set[tuple[int, int]],
-    ww_pairs: set[tuple[int, int]],
-    unknown_parents: set[int],
+    projection: _ParentProjection,
+    eligibility: Mapping[int, CandidateEligibility],
     candidates: Mapping[int, EpicCandidateFacts],
     graph: ConflictGraphV1,
     ww_resolutions: Collection[WWResolutionEvidence],
 ) -> ConflictGroupPlan:
     member_set = set(members)
+    directed, ww_pairs = projection.directed, projection.ww_pairs
+    unknown = bool(member_set & projection.unknown_parents) or any(
+        eligibility[p].state is Eligibility.UNKNOWN for p in members
+    )
+    viable = (
+        None
+        if unknown
+        else [p for p in members if eligibility[p].state is Eligibility.ELIGIBLE]
+    )
     group_dir = {(a, b) for a, b in directed if a in member_set and b in member_set}
     group_ww = tuple(
         sorted((a, b) for a, b in ww_pairs if a in member_set and b in member_set)
@@ -806,7 +770,7 @@ def _resolve_conflict_group(
         sccs=sccs,
         group_dir=group_dir,
         group_ww=group_ww,
-        viable=_viable_group_members(members, unknown_parents, candidates, graph),
+        viable=viable,
         candidates=candidates,
         graph=graph,
         ww_resolutions=ww_resolutions,
@@ -988,19 +952,23 @@ def plan_cross_epic_integration_order(
         )
         return _seal_order_plan(selection_gen, [group] if all_parents else [])
     projection = _project_parents(graph)
+    eligibility = {
+        p: evaluate_candidate_eligibility(
+            candidates.get(p), graph, covered=p in projection.nodes
+        )
+        for p in all_parents
+    }
     groups = [
         _resolve_independent_group(
             members[0],
-            candidates.get(members[0]),
-            graph=graph,
+            eligibility[members[0]],
             projection=projection,
         )
         if len(members) == 1 and members[0] not in projection.unknown_parents
         else _resolve_conflict_group(
             members,
-            directed=projection.directed,
-            ww_pairs=projection.ww_pairs,
-            unknown_parents=projection.unknown_parents,
+            projection=projection,
+            eligibility=eligibility,
             candidates=candidates,
             graph=graph,
             ww_resolutions=ww_resolutions,

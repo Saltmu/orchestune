@@ -80,3 +80,26 @@ def test_order_matrix(path: str, expected: str) -> None:
         plan = plan_cross_epic_integration_order(graph=graph, candidates=candidates)
         digests.append(plan.selection_digest)
     assert hashlib.sha256("".join(digests).encode()).hexdigest() == expected
+
+
+def test_direct_ww_rejects_stale_candidate() -> None:
+    from test_cross_epic_merge_order_ww_evidence import _ww_ev
+
+    from orchestune.integrator.ww_resolution import group_ww_unresolved
+
+    graph = _graph("ww")
+    for candidate, expected in [
+        (_make_facts(10), False),
+        (replace(_make_facts(10), publication_generation=2), True),
+    ]:
+        assert (
+            group_ww_unresolved(
+                ((10, 20),),
+                (10, 20),
+                {10: candidate, 20: _make_facts(20)},
+                graph,
+                (_ww_ev(10, 20),),
+                viable_value=StandaloneViability.VIABLE,
+            )
+            is expected
+        )
