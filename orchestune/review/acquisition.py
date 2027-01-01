@@ -116,7 +116,6 @@ class ReviewResultRecord(TypedDict, total=False):
     review_items: list[ReviewItem]
     review_body: str
     inline_comments: list[ReviewItem]
-    jev_evaluations: object
     completeness: object
     timestamp: str
     reason_code: str
@@ -947,13 +946,12 @@ _RESULT_KEYS = (
     "review_items",
     "review_body",
     "inline_comments",
-    "jev_evaluations",
     "completeness",
     "timestamp",
 )
 _AFTER_REASON = ("reason_code", "exit_code")
 _TRAILING_RESULT_KEYS = ("wait_diagnostics",)
-_LIST_RESULT_KEYS = ("review_items", "inline_comments", "jev_evaluations")
+_LIST_RESULT_KEYS = ("review_items", "inline_comments")
 
 
 def reviewed_head_sha(review_items: list[ReviewItem]) -> str | None:

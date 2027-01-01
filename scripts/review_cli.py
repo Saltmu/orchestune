@@ -5,7 +5,7 @@ that touch the command line and files: the parser (with explicit-vs-default
 detection), the offline `--review-state-file` adapter, and result/receipt output.
 `--review-state-file` is always one non-posting, non-polling evaluation; it never
 falls back to gh, GitHub authentication or posting a trigger. Runtime
-dependencies (clock, Jev evaluation) are injected so callers can substitute them.
+dependencies (clock) are injected so callers can substitute them.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import json
 import math
 import os
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -46,8 +46,6 @@ DEFAULT_MAX_RETRIES = 1
 # The fixed limit lives in orchestune.review.rounds; `--max-rounds` can only lower it.
 DEFAULT_MAX_ROUNDS = MAX_REVIEW_ROUNDS
 OFFLINE_MAX_ROUNDS = MAX_REVIEW_ROUNDS
-
-EvaluateFindings = Callable[..., dict[str, Any]]
 
 
 def _utc_now() -> datetime:
@@ -195,12 +193,6 @@ def _add_trigger_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_output_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--jev-threshold",
-        type=float,
-        default=None,
-        help="Validity threshold for Jev finding filter (default: 0.7 or JEV_THRESHOLD env)",
-    )
     parser.add_argument(
         "--output-file",
         type=str,
@@ -369,20 +361,6 @@ def _print_header(result: dict[str, Any], bot_name: str) -> None:
         print(f"Evidence warning: {warning}")
 
 
-def _jev_finding_id(item: dict[str, Any], current_position: int | None) -> Any:
-    """Mirror evaluate_review_findings()'s id-or-index fallback: a missing id and
-    an explicit `"id": null` are both id-less, and the fallback index must be
-    positional within the current inlines (the list that was actually evaluated),
-    not within the full inline list, which may interleave historical or
-    unassociated items and shift the index basis (Codex PR #1114 round 5
-    finding). It matches jev_filter._finding_id()'s string-tagged sentinel: a
-    bare int fallback could collide with a coincidentally equal supplied id
-    (Codex PR #1114 round 6 finding)."""
-    if item.get("id") is not None:
-        return item["id"]
-    return f"index:{current_position}" if current_position is not None else None
-
-
 def _print_inline_comments(result: dict[str, Any]) -> None:
     inline_items = result.get("inline_comments", [])
     if not inline_items:
@@ -393,19 +371,10 @@ def _print_inline_comments(result: dict[str, Any]) -> None:
         f"Inline comments: {len(inline_items)} total "
         f"({len(current_inlines)} current round)"
     )
-    jev_by_id = {e["finding_id"]: e for e in result.get("jev_evaluations", [])}
-    position_by_identity = {
-        id(item): index for index, item in enumerate(current_inlines)
-    }
     for index, item in enumerate(inline_items, start=1):
-        finding_id = _jev_finding_id(item, position_by_identity.get(id(item)))
-        jev = jev_by_id.get(finding_id) if finding_id is not None else None
-        jev_note = (
-            f" [jev: {jev['decision']} ({jev['decision_reason']})]" if jev else ""
-        )
         print(
             f"\n--- Inline Comment {index}: {item['path']}:{item['line']} "
-            f"[{item.get('provenance')}]{jev_note} ---"
+            f"[{item.get('provenance')}] ---"
         )
         print(item["body"] or "(No comment body provided)")
     print("--- End Inline Comments ---")
@@ -425,30 +394,6 @@ def print_review_result(result: dict[str, Any], bot_name: str) -> None:
         print()
     print("--- review_body (concatenated current-round bodies) ---")
     print(result.get("review_body", ""))
-
-
-def _add_jev(
-    payload: dict[str, Any],
-    args: argparse.Namespace,
-    state: object,
-    evaluate: EvaluateFindings,
-) -> None:
-    current = [
-        item
-        for item in payload.get("inline_comments", [])
-        if item.get("provenance") == "current"
-    ]
-    evaluations: list[dict[str, Any]] = []
-    if current:
-        report = evaluate(
-            current,
-            bot_name=args.bot_name,
-            threshold=args.jev_threshold,
-            pr=payload.get("pr_number") or args.pr,
-            context=state.get("context") if isinstance(state, dict) else None,
-        )
-        evaluations = report["jev_evaluations"]
-    payload["jev_evaluations"] = evaluations
 
 
 def _offline_outcome(
@@ -542,7 +487,6 @@ def _load_inputs(args: argparse.Namespace) -> tuple[object, str | None]:
 def run_offline(
     args: argparse.Namespace,
     *,
-    evaluate: EvaluateFindings,
     now: datetime | None = None,
 ) -> int:
     """One offline evaluation or pre-post validation; returns the process exit code.
@@ -563,7 +507,6 @@ def run_offline(
     if args.validate_request:
         _print_receipt(payload, to_stdout=not args.output_file)
     else:
-        _add_jev(payload, args, state, evaluate)
         print_review_result(payload, args.bot_name)
     if args.output_file:
         write_output_file(payload, args.output_file)

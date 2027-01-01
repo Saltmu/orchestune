@@ -1,7 +1,7 @@
 """Single-snapshot MCP/offline review evaluation and pre-post validation.
 
 Pure orchestration: no network, subprocess or filesystem access. The CLI adapter
-reads files, injects the clock and adds advisory Jev output. A result states what
+reads files and injects the clock. A result states what
 was acquired and which evidence proves the round and head; it never decides pass or
 fail, and the offline JSON never replaces completion's own fresh verification.
 """
