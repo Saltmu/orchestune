@@ -15,6 +15,7 @@ from typing import Any
 
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.semantic_review.adapters import (
+    SemanticFixProgressContext,
     is_operation_stop_confirmed,
     poll_semantic_operation,
 )
@@ -51,12 +52,12 @@ def _settler(
             params = set(inspect.signature(poll).parameters)
         except (TypeError, ValueError):
             params = set()
-        if "provider_handle" in params:
-            poll_kwargs["provider_handle"] = state.provider_handle
-        if "input_sha" in params:
-            poll_kwargs["input_sha"] = state.fix_input_sha or state.head_sha
-        if "parent_issue_number" in params:
-            poll_kwargs["parent_issue_number"] = state.parent_issue_number
+        if "progress_context" in params and state.provider_handle:
+            poll_kwargs["progress_context"] = SemanticFixProgressContext(
+                provider_handle=state.provider_handle,
+                input_sha=state.fix_input_sha or state.head_sha,
+                parent_issue_number=state.parent_issue_number,
+            )
         try:
             result = poll(forge, repository_root, **poll_kwargs)
         except ForgeAuthError:

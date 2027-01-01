@@ -729,6 +729,7 @@ class TestPollLocalFixExitEvidence:
         self, tmp_path: Path
     ) -> None:
         from orchestune.dispatch.semantic_review.adapters import (
+            SemanticFixProgressContext,
             is_operation_stop_confirmed,
         )
 
@@ -740,9 +741,11 @@ class TestPollLocalFixExitEvidence:
             pr_number=7,
             attempt_id=ATTEMPT,
             operation_id=OPERATION,
-            provider_handle=handle,
-            input_sha=HEAD,
-            parent_issue_number=1033,
+            progress_context=SemanticFixProgressContext(
+                provider_handle=handle,
+                input_sha=HEAD,
+                parent_issue_number=1033,
+            ),
         )
         assert res.status is SemanticOperationStatus.RUNNING
         assert res.completed is False
@@ -755,6 +758,7 @@ class TestPollLocalFixExitEvidence:
         self, tmp_path: Path
     ) -> None:
         from orchestune.dispatch.semantic_review.adapters import (
+            SemanticFixProgressContext,
             is_operation_stop_confirmed,
         )
 
@@ -773,9 +777,11 @@ class TestPollLocalFixExitEvidence:
             pr_number=7,
             attempt_id=ATTEMPT,
             operation_id=OPERATION,
-            provider_handle=handle,
-            input_sha=HEAD,
-            parent_issue_number=1033,
+            progress_context=SemanticFixProgressContext(
+                provider_handle=handle,
+                input_sha=HEAD,
+                parent_issue_number=1033,
+            ),
         )
         assert res.status is SemanticOperationStatus.INDETERMINATE
         assert res.error_code == "result_marker_invalid"
@@ -785,6 +791,10 @@ class TestPollLocalFixExitEvidence:
     def test_trusted_result_marker_takes_priority_over_exit_record(
         self, tmp_path: Path
     ) -> None:
+        from orchestune.dispatch.semantic_review.adapters import (
+            SemanticFixProgressContext,
+        )
+
         handle = self._write_exited_record(tmp_path, "8888888899999999aaaabbbbccccdddd")
         marker = format_semantic_fix_result_marker(
             SemanticFixResultV1(ATTEMPT, OPERATION, HEAD, None, 42, "completed")
@@ -796,9 +806,11 @@ class TestPollLocalFixExitEvidence:
             pr_number=7,
             attempt_id=ATTEMPT,
             operation_id=OPERATION,
-            provider_handle=handle,
-            input_sha=HEAD,
-            parent_issue_number=1033,
+            progress_context=SemanticFixProgressContext(
+                provider_handle=handle,
+                input_sha=HEAD,
+                parent_issue_number=1033,
+            ),
         )
         assert res.status is SemanticOperationStatus.COMPLETED
         assert res.completed is True

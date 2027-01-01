@@ -144,7 +144,7 @@ def _write_signed_record(path: Path, payload: Mapping[str, Any]) -> None:
         raise
 
 
-def write_local_fix_launch_record(  # noqa: PLR0913 - explicit keyword binding fields for record auditability
+def write_local_fix_launch_record(
     repo_root: Path,
     *,
     launch_id: str,
@@ -153,25 +153,22 @@ def write_local_fix_launch_record(  # noqa: PLR0913 - explicit keyword binding f
     parent_issue_number: int | None = None,
     pr_number: int | None = None,
     attempt_id: str | None = None,
-    pid: int | None = None,
-    pgid: int | None = None,
     status: str = "running",
-    host: str | None = None,
 ) -> Path:
     """Create the initial managed launch record outside the worker worktree."""
     rec_path = local_fix_record_path(repo_root, launch_id)
     payload: dict[str, Any] = {
         "schema_version": LOCAL_FIX_RECORD_SCHEMA_VERSION,
         "launch_id": launch_id,
-        "host": host or socket.gethostname(),
+        "host": socket.gethostname(),
         "repo_root": str(Path(repo_root).resolve()),
         "parent_issue_number": parent_issue_number,
         "pr_number": pr_number,
         "attempt_id": attempt_id,
         "operation_id": operation_id,
         "input_sha": input_sha,
-        "pid": pid,
-        "pgid": pgid,
+        "pid": None,
+        "pgid": None,
         "status": status,
         "returncode": None,
         "started_at": _utc_now_iso(),
@@ -309,6 +306,26 @@ def _binding_matches(
     return True
 
 
+def _verify_exit_fields(
+    data: Mapping[str, Any], launch_id: str
+) -> LocalFixExitVerification:
+    if data.get("status") != "exited":
+        return LocalFixExitVerification(False, "still_running", launch_id=launch_id)
+    rc, exited_at = data.get("returncode"), data.get("exited_at")
+    if (
+        not isinstance(rc, int)
+        or isinstance(rc, bool)
+        or not isinstance(exited_at, str)
+        or not exited_at
+    ):
+        return LocalFixExitVerification(False, "record_invalid", launch_id=launch_id)
+    if data.get("descendants_confirmed_gone") is not True:
+        return LocalFixExitVerification(
+            False, "descendants_unconfirmed", launch_id=launch_id
+        )
+    return LocalFixExitVerification(True, "exit_confirmed", launch_id, rc, exited_at)
+
+
 def verify_local_fix_exit(
     repo_root: Path,
     *,
@@ -327,8 +344,7 @@ def verify_local_fix_exit(
     data, err = _load_verified_record(repo_root, launch_id)
     if data is None:
         return LocalFixExitVerification(False, err, launch_id=launch_id)
-    host = current_host or socket.gethostname()
-    if data.get("host") != host:
+    if data.get("host") != (current_host or socket.gethostname()):
         return LocalFixExitVerification(False, "host_mismatch", launch_id=launch_id)
     if not _binding_matches(
         data,
@@ -341,28 +357,7 @@ def verify_local_fix_exit(
         attempt_id=attempt_id,
     ):
         return LocalFixExitVerification(False, "binding_mismatch", launch_id=launch_id)
-    if data.get("status") != "exited":
-        return LocalFixExitVerification(False, "still_running", launch_id=launch_id)
-    returncode = data.get("returncode")
-    exited_at = data.get("exited_at")
-    if (
-        not isinstance(returncode, int)
-        or isinstance(returncode, bool)
-        or not isinstance(exited_at, str)
-        or not exited_at
-    ):
-        return LocalFixExitVerification(False, "record_invalid", launch_id=launch_id)
-    if data.get("descendants_confirmed_gone") is not True:
-        return LocalFixExitVerification(
-            False, "descendants_unconfirmed", launch_id=launch_id
-        )
-    return LocalFixExitVerification(
-        True,
-        "exit_confirmed",
-        launch_id=launch_id,
-        returncode=returncode,
-        exited_at=exited_at,
-    )
+    return _verify_exit_fields(data, launch_id)
 
 
 def build_local_semantic_fix_cmd(
@@ -490,6 +485,32 @@ def _supervisor_argv(
     ]
 
 
+def _spawn_recorded_local_fix(
+    target: LocalSemanticFixTarget,
+    rec_path: Path,
+    cmd: list[str],
+    wt_path: Path,
+    log_path: Path,
+    repo_root: Path,
+) -> Any:
+    starter = target.start_process
+    is_real = starter is start_detached_process
+    spawn_cmd = _supervisor_argv(rec_path, wt_path, log_path, cmd) if is_real else cmd
+    spawn_cwd = repo_root if is_real else wt_path
+    try:
+        proc = starter(spawn_cmd, cwd=spawn_cwd, log_path=log_path)
+    except Exception:
+        rec_path.unlink(missing_ok=True)
+        cleanup_semantic_fix_worktree(wt_path, repo_root=repo_root)
+        raise
+    if not is_real:
+        data = json.loads(rec_path.read_text(encoding="utf-8"))
+        data["pid"] = proc.pid
+        data["status"] = "running"
+        _write_signed_record(rec_path, data)
+    return proc
+
+
 def launch_local_semantic_fix(
     target: LocalSemanticFixTarget,
     operation_id: str,
@@ -503,33 +524,24 @@ def launch_local_semantic_fix(
     attempt_id: str | None = None,
 ) -> DispatchHandle | None:
     """Launch a semantic fix agent on a local CLI target."""
-    target_name = target.target_name or ""
     cmd = build_local_semantic_fix_cmd(
-        target_name,
-        prompt=prompt,
-        custom_local_cmd=target.semantic_fix_custom_local_cmd,
+        target.target_name or "", prompt, target.semantic_fix_custom_local_cmd
     )
     if cmd is None:
         return None
-
-    resolved_repo_root = (repo_root or Path.cwd()).resolve()
-    resolved_worktree_root = worktree_root or (resolved_repo_root / "worktrees")
+    resolved_repo = (repo_root or Path.cwd()).resolve()
     input_sha = expected_head_sha or "HEAD"
-
     wt_path = create_semantic_fix_worktree(
-        repo_root=resolved_repo_root,
-        worktree_root=resolved_worktree_root,
+        repo_root=resolved_repo,
+        worktree_root=worktree_root or (resolved_repo / "worktrees"),
         operation_id=operation_id,
         input_sha=input_sha,
     )
-
-    log_dir = target.log_dir
-    log_dir.mkdir(parents=True, exist_ok=True)
-    slug = f"semantic-fix-{operation_id}"
-    log_path = log_dir / f"{slug}.log"
+    target.log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = target.log_dir / f"semantic-fix-{operation_id}.log"
     launch_id = uuid.uuid4().hex
     rec_path = write_local_fix_launch_record(
-        resolved_repo_root,
+        resolved_repo,
         launch_id=launch_id,
         operation_id=operation_id,
         input_sha=input_sha,
@@ -538,25 +550,9 @@ def launch_local_semantic_fix(
         attempt_id=attempt_id,
         status="starting",
     )
-    starter = target.start_process
-    is_real_starter = starter is start_detached_process
-    spawn_cmd = (
-        _supervisor_argv(rec_path, wt_path, log_path, cmd) if is_real_starter else cmd
+    proc = _spawn_recorded_local_fix(
+        target, rec_path, cmd, wt_path, log_path, resolved_repo
     )
-    spawn_cwd = resolved_repo_root if is_real_starter else wt_path
-    try:
-        proc = starter(spawn_cmd, cwd=spawn_cwd, log_path=log_path)
-    except Exception:
-        rec_path.unlink(missing_ok=True)
-        cleanup_semantic_fix_worktree(wt_path, repo_root=resolved_repo_root)
-        raise
-
-    if starter is not start_detached_process:
-        data = json.loads(rec_path.read_text(encoding="utf-8"))
-        data["pid"] = proc.pid
-        data["status"] = "running"
-        _write_signed_record(rec_path, data)
-
     return DispatchHandle(
         pid=proc.pid,
         external_id=make_local_fix_handle(launch_id),

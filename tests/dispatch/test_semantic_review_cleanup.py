@@ -259,6 +259,124 @@ class TestCleanupInThePostCycle:
         assert cleanup["status"] == "cleaned" and world.pr_state == "CLOSED"
         assert world.remote == {}
 
+    def test_stale_attempt_invalidates_on_confirmed_exit_without_result_marker(
+        self, world: CleanupWorld
+    ) -> None:
+        from orchestune.branch_naming import build_task_branch_name
+        from orchestune.review.semantic_gate import SemanticOperationKind
+
+        op_id = f"{ATTEMPT[:12]}-g0-r1-fix-0"
+        launch_id = "0123456789abcdef0123456789abcdef"
+        world.seed(
+            phase=P.FIX_IN_PROGRESS,
+            round=1,
+            operation_id=op_id,
+            operation_kind=SemanticOperationKind.FIX,
+            operation_status=SemanticOperationStatus.DISPATCHING,
+            provider_handle=f"local-fix:{launch_id}",
+            fix_input_sha=HEAD,
+            attempt_started_at=T0.isoformat(),
+            phase_started_at=T0.isoformat(),
+        )
+        world.refs[build_task_branch_name(1101, "task-a")] = "8" * 40
+
+        world.polls[op_id] = SemanticOperationResult(
+            op_id,
+            SemanticOperationStatus.RUNNING,
+            confirmed_stopped=False,
+            stop_evidence_reason="still_running",
+        )
+        assert world.cycle()["next_phase"] == "escalated"
+        assert world.state.escalation_reason == "invalidation_unconfirmed"
+        assert world.deleted == []
+
+        world.polls[op_id] = SemanticOperationResult(
+            op_id,
+            SemanticOperationStatus.RUNNING,
+            error_code="exit_confirmed_without_result",
+            confirmed_stopped=True,
+            stop_evidence_reason="exit_confirmed",
+            stop_evidence_launch_id=launch_id,
+            stop_evidence_exited_at="2026-12-23T00:00:00Z",
+        )
+        report = world.cycle()
+        assert report["next_phase"] == "invalidated"
+        assert world.deleted == [ATTEMPT]
+        evidence_notices = [
+            c["body"]
+            for c in world.comments[PR]
+            if "semantic-review-invalidation-evidence:" in c["body"]
+        ]
+        assert len(evidence_notices) == 1
+        assert op_id in evidence_notices[0]
+        assert launch_id in evidence_notices[0]
+        assert "8" * 40 in evidence_notices[0]
+
+    def test_stale_attempt_holds_when_result_marker_invalid_even_if_stopped(
+        self, world: CleanupWorld
+    ) -> None:
+        from orchestune.branch_naming import build_task_branch_name
+        from orchestune.review.semantic_gate import SemanticOperationKind
+
+        op_id = f"{ATTEMPT[:12]}-g0-r1-fix-0"
+        world.seed(
+            phase=P.FIX_IN_PROGRESS,
+            round=1,
+            operation_id=op_id,
+            operation_kind=SemanticOperationKind.FIX,
+            operation_status=SemanticOperationStatus.DISPATCHING,
+            fix_input_sha=HEAD,
+            attempt_started_at=T0.isoformat(),
+            phase_started_at=T0.isoformat(),
+        )
+        world.refs[build_task_branch_name(1101, "task-a")] = "8" * 40
+        world.polls[op_id] = SemanticOperationResult(
+            op_id,
+            SemanticOperationStatus.INDETERMINATE,
+            error_code="result_marker_invalid",
+            confirmed_stopped=True,
+        )
+        report = world.cycle()
+        assert report["next_phase"] == "escalated"
+        assert world.state.escalation_reason == "invalidation_unconfirmed"
+        assert world.deleted == []
+
+    def test_invalidation_recheck_under_claim_aborts_if_child_sha_changes(
+        self, world: CleanupWorld
+    ) -> None:
+        from orchestune.branch_naming import build_task_branch_name
+        from orchestune.review.semantic_gate import SemanticOperationKind
+
+        op_id = f"{ATTEMPT[:12]}-g0-r1-fix-0"
+        world.seed(
+            phase=P.FIX_IN_PROGRESS,
+            round=1,
+            operation_id=op_id,
+            operation_kind=SemanticOperationKind.FIX,
+            operation_status=SemanticOperationStatus.DISPATCHING,
+            fix_input_sha=HEAD,
+            attempt_started_at=T0.isoformat(),
+            phase_started_at=T0.isoformat(),
+        )
+        world.refs[build_task_branch_name(1101, "task-a")] = "8" * 40
+        world.polls[op_id] = SemanticOperationResult(
+            op_id,
+            SemanticOperationStatus.RUNNING,
+            error_code="exit_confirmed_without_result",
+            confirmed_stopped=True,
+            stop_evidence_reason="exit_confirmed",
+        )
+        orig_acquire = world.claims().acquire
+
+        def racing_acquire(*args: Any, **kwargs: Any) -> Any:
+            world.refs[build_task_branch_name(1101, "task-a")] = "9" * 40
+            return orig_acquire(*args, **kwargs)
+
+        world.claim_overrides["acquire"] = racing_acquire
+        report = world.cycle()
+        assert report["status"] == "state_changed"
+        assert world.deleted == []
+
     def test_an_unreadable_poll_is_not_settled(self, world: CleanupWorld) -> None:
         world.seed(
             phase=P.INVALIDATED,

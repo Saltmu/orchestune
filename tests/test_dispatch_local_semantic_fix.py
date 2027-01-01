@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -475,6 +476,9 @@ class TestLocalFixRunRecordsAndExitVerification:
         assert verification.confirmed_stopped is False
         assert verification.reason == "still_running"
 
+    @pytest.mark.skipif(
+        os.name != "posix", reason="POSIX process-group exit confirmation only"
+    )
     def test_supervise_local_fix_records_exit_and_confirms_gone(
         self, tmp_path: Path
     ) -> None:
@@ -665,6 +669,9 @@ class TestLocalFixRunRecordsAndExitVerification:
         assert result.reason == "record_invalid"
         assert local_fix_record_path(repo_root, launch_id) == rec_path
 
+    @pytest.mark.skipif(
+        os.name != "posix", reason="POSIX process-group exit confirmation only"
+    )
     def test_supervisor_bootstrap_loads_dispatcher_not_worker_cwd(
         self, tmp_path: Path
     ) -> None:
@@ -718,6 +725,9 @@ class TestLocalFixRunRecordsAndExitVerification:
         )
         assert verified.confirmed_stopped is True
 
+    @pytest.mark.skipif(
+        os.name != "posix", reason="POSIX process-group exit confirmation only"
+    )
     def test_supervise_waits_for_descendant_beyond_fast_grace_period(
         self, tmp_path: Path
     ) -> None:
@@ -766,6 +776,9 @@ class TestLocalFixRunRecordsAndExitVerification:
         )
         assert verified.confirmed_stopped is True
 
+    @pytest.mark.skipif(
+        os.name != "posix", reason="POSIX process-group exit confirmation only"
+    )
     def test_is_process_group_alive_excludes_zombies_via_posix_group(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
