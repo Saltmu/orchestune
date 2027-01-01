@@ -30,8 +30,17 @@ from orchestune.targets.contracts import DispatchHandle
 LOCAL_FIX_HANDLE_PREFIX = "local-fix:"
 LOCAL_FIX_RECORD_SCHEMA_VERSION = 1
 _LAUNCH_ID_RE = re.compile(r"^[0-9a-f]{32}$")
-_GROUP_WAIT_TIMEOUT_SECONDS = 1.0
-_GROUP_WAIT_INTERVAL_SECONDS = 0.05
+_GROUP_WAIT_FAST_SECONDS = 1.0
+_GROUP_WAIT_FAST_INTERVAL_SECONDS = 0.05
+_GROUP_WAIT_SLOW_INTERVAL_SECONDS = 0.25
+_SUPERVISOR_BOOTSTRAP = (
+    "import sys; "
+    "root = sys.argv.pop(1); "
+    "sys.path[:] = [p for p in sys.path if p not in ('', '.')]; "
+    "sys.path.insert(0, root); "
+    "from orchestune.dispatch.local_semantic_fix import _cli_main; "
+    "raise SystemExit(_cli_main(sys.argv[1:]))"
+)
 
 
 @dataclass(frozen=True)
@@ -186,15 +195,27 @@ def _is_process_group_alive(pgid: int | None) -> bool | None:
     return True
 
 
-def _wait_for_process_group_exit(pgid: int | None) -> bool:
-    deadline = time.monotonic() + _GROUP_WAIT_TIMEOUT_SECONDS
+def _wait_for_process_group_exit(
+    pgid: int | None, *, timeout_seconds: float | None = None
+) -> bool:
+    """Wait until the process group is confirmed gone (False if unknown/timed out)."""
+    started = time.monotonic()
+    deadline = None if timeout_seconds is None else started + timeout_seconds
     while True:
         alive = _is_process_group_alive(pgid)
         if alive is False:
             return True
-        if alive is None or time.monotonic() >= deadline:
+        if alive is None:
             return False
-        time.sleep(_GROUP_WAIT_INTERVAL_SECONDS)
+        now = time.monotonic()
+        if deadline is not None and now >= deadline:
+            return False
+        interval = (
+            _GROUP_WAIT_FAST_INTERVAL_SECONDS
+            if now - started < _GROUP_WAIT_FAST_SECONDS
+            else _GROUP_WAIT_SLOW_INTERVAL_SECONDS
+        )
+        time.sleep(interval)
 
 
 def _supervise_local_fix(
@@ -226,12 +247,15 @@ def _supervise_local_fix(
     data["status"] = "running"
     _write_signed_record(record_path, data)
     returncode = child.wait()
-    descendants_gone = _wait_for_process_group_exit(pgid)
     data["status"] = "exited"
     data["returncode"] = returncode
     data["exited_at"] = _utc_now_iso()
-    data["descendants_confirmed_gone"] = descendants_gone
+    data["descendants_confirmed_gone"] = False
     _write_signed_record(record_path, data)
+    descendants_gone = _wait_for_process_group_exit(pgid)
+    if descendants_gone:
+        data["descendants_confirmed_gone"] = True
+        _write_signed_record(record_path, data)
     return returncode
 
 
@@ -446,13 +470,19 @@ def cleanup_semantic_fix_worktree(
     return res.returncode == 0
 
 
+def _dispatcher_import_root() -> str:
+    """Return the package root containing this dispatcher implementation."""
+    return str(Path(__file__).resolve().parents[2])
+
+
 def _supervisor_argv(
     record_path: Path, cwd: Path, log_path: Path, cmd: list[str]
 ) -> list[str]:
     return [
         sys.executable,
-        "-m",
-        "orchestune.dispatch.local_semantic_fix",
+        "-c",
+        _SUPERVISOR_BOOTSTRAP,
+        _dispatcher_import_root(),
         "--supervise",
         str(record_path),
         "--cwd",
@@ -513,13 +543,13 @@ def launch_local_semantic_fix(
         status="starting",
     )
     starter = target.start_process
+    is_real_starter = starter is start_detached_process
     spawn_cmd = (
-        _supervisor_argv(rec_path, wt_path, log_path, cmd)
-        if starter is start_detached_process
-        else cmd
+        _supervisor_argv(rec_path, wt_path, log_path, cmd) if is_real_starter else cmd
     )
+    spawn_cwd = resolved_repo_root if is_real_starter else wt_path
     try:
-        proc = starter(spawn_cmd, cwd=wt_path, log_path=log_path)
+        proc = starter(spawn_cmd, cwd=spawn_cwd, log_path=log_path)
     except Exception:
         rec_path.unlink(missing_ok=True)
         cleanup_semantic_fix_worktree(wt_path, repo_root=resolved_repo_root)

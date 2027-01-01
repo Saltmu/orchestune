@@ -348,6 +348,8 @@ class TestBuiltinPresetSemanticFixLaunch:
             operation_id="op-none-reviewer",
             prompt="fix prompt",
             expected_head_sha="d" * 40,
+            repo_root=tmp_path / "repo",
+            worktree_root=tmp_path / "worktrees",
         )
         expected = build_local_semantic_fix_cmd("claude-cli", prompt="fix prompt")
         assert handle is not None
@@ -662,3 +664,104 @@ class TestLocalFixRunRecordsAndExitVerification:
         assert result.confirmed_stopped is False
         assert result.reason == "record_invalid"
         assert local_fix_record_path(repo_root, launch_id) == rec_path
+
+    def test_supervisor_bootstrap_loads_dispatcher_not_worker_cwd(
+        self, tmp_path: Path
+    ) -> None:
+        import subprocess
+        import sys
+
+        from orchestune.dispatch.local_semantic_fix import (
+            _supervisor_argv,
+            make_local_fix_handle,
+            verify_local_fix_exit,
+            write_local_fix_launch_record,
+        )
+
+        # Put a decoy orchestune package in worker cwd that would fail if imported
+        worker_wt = tmp_path / "worker-wt"
+        decoy_pkg = worker_wt / "orchestune" / "dispatch"
+        decoy_pkg.mkdir(parents=True)
+        (worker_wt / "orchestune" / "__init__.py").write_text("", encoding="utf-8")
+        (decoy_pkg / "__init__.py").write_text("", encoding="utf-8")
+        (decoy_pkg / "local_semantic_fix.py").write_text(
+            "raise RuntimeError('wrong import path')\n", encoding="utf-8"
+        )
+        repo_root = tmp_path / "repo"
+        repo_root.mkdir()
+        launch_id = "99998888777766665555444433332222"
+        rec_path = write_local_fix_launch_record(
+            repo_root,
+            launch_id=launch_id,
+            operation_id="op-iso",
+            input_sha="f" * 40,
+            parent_issue_number=2542,
+            pr_number=2637,
+            attempt_id="attempt-iso",
+        )
+        argv = _supervisor_argv(
+            rec_path,
+            worker_wt,
+            tmp_path / "fix.log",
+            [sys.executable, "-c", "print('ok')"],
+        )
+        proc = subprocess.run(argv, cwd=worker_wt, check=False, capture_output=True)
+        assert proc.returncode == 0, proc.stderr.decode(errors="replace")
+        verified = verify_local_fix_exit(
+            repo_root,
+            provider_handle=make_local_fix_handle(launch_id),
+            operation_id="op-iso",
+            input_sha="f" * 40,
+            parent_issue_number=2542,
+            pr_number=2637,
+            attempt_id="attempt-iso",
+        )
+        assert verified.confirmed_stopped is True
+
+    def test_supervise_waits_for_descendant_beyond_fast_grace_period(
+        self, tmp_path: Path
+    ) -> None:
+        import json
+        import sys
+
+        from orchestune.dispatch.local_semantic_fix import (
+            _supervise_local_fix,
+            make_local_fix_handle,
+            verify_local_fix_exit,
+            write_local_fix_launch_record,
+        )
+
+        repo_root = tmp_path / "repo"
+        repo_root.mkdir()
+        wt = tmp_path / "wt"
+        wt.mkdir()
+        launch_id = "1234567890abcdef1234567890abcdef"
+        rec_path = write_local_fix_launch_record(
+            repo_root,
+            launch_id=launch_id,
+            operation_id="op-desc",
+            input_sha="a" * 40,
+            parent_issue_number=2542,
+            pr_number=2637,
+            attempt_id="attempt-desc",
+        )
+        # Main exits immediately; descendant sleeps 1.3s (> 1.0s fast grace period)
+        cmd = [
+            sys.executable,
+            "-c",
+            "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(1.3)'])",
+        ]
+        rc = _supervise_local_fix(rec_path, cmd, cwd=wt, log_path=tmp_path / "desc.log")
+        assert rc == 0
+        raw = json.loads(rec_path.read_text(encoding="utf-8"))
+        assert raw["descendants_confirmed_gone"] is True
+        verified = verify_local_fix_exit(
+            repo_root,
+            provider_handle=make_local_fix_handle(launch_id),
+            operation_id="op-desc",
+            input_sha="a" * 40,
+            parent_issue_number=2542,
+            pr_number=2637,
+            attempt_id="attempt-desc",
+        )
+        assert verified.confirmed_stopped is True
