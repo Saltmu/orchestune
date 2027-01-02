@@ -238,6 +238,240 @@ class TestCleanupInThePostCycle:
 
         assert cleanup["status"] == "pending" and world.pr_state == "OPEN"
 
+    def test_a_job_without_result_marker_settles_with_confirmed_exit_evidence(
+        self, world: CleanupWorld
+    ) -> None:
+        world.seed(
+            phase=P.INVALIDATED,
+            operation_id=JOB,
+            operation_status=SemanticOperationStatus.DISPATCHING,
+        )
+        world.polls[JOB] = SemanticOperationResult(
+            JOB,
+            SemanticOperationStatus.RUNNING,
+            error_code="exit_confirmed_without_result",
+            confirmed_stopped=True,
+            stop_evidence_reason="exit_confirmed",
+        )
+
+        (cleanup,) = world.advance()["cleanup"]
+
+        assert cleanup["status"] == "cleaned" and world.pr_state == "CLOSED"
+        assert world.remote == {}
+
+    def test_stale_attempt_invalidates_on_confirmed_exit_without_result_marker(
+        self, world: CleanupWorld
+    ) -> None:
+        from orchestune.branch_naming import build_task_branch_name
+        from orchestune.review.semantic_gate import SemanticOperationKind
+
+        op_id = f"{ATTEMPT[:12]}-g0-r1-fix-0"
+        launch_id = "0123456789abcdef0123456789abcdef"
+        world.seed(
+            phase=P.FIX_IN_PROGRESS,
+            round=1,
+            operation_id=op_id,
+            operation_kind=SemanticOperationKind.FIX,
+            operation_status=SemanticOperationStatus.DISPATCHING,
+            provider_handle=f"local-fix:{launch_id}",
+            fix_input_sha=HEAD,
+            attempt_started_at=T0.isoformat(),
+            phase_started_at=T0.isoformat(),
+        )
+        world.refs[build_task_branch_name(1101, "task-a")] = "8" * 40
+
+        world.polls[op_id] = SemanticOperationResult(
+            op_id,
+            SemanticOperationStatus.RUNNING,
+            confirmed_stopped=False,
+            stop_evidence_reason="still_running",
+        )
+        assert world.cycle()["next_phase"] == "escalated"
+        assert world.state.escalation_reason == "invalidation_unconfirmed"
+        assert world.deleted == []
+
+        world.polls[op_id] = SemanticOperationResult(
+            op_id,
+            SemanticOperationStatus.RUNNING,
+            error_code="exit_confirmed_without_result",
+            confirmed_stopped=True,
+            stop_evidence_reason="exit_confirmed",
+            stop_evidence_launch_id=launch_id,
+            stop_evidence_exited_at="2026-12-23T00:00:00Z",
+        )
+        report = world.cycle()
+        assert report["next_phase"] == "invalidated"
+        assert world.deleted == [ATTEMPT]
+        evidence_notices = [
+            c["body"]
+            for c in world.comments[PR]
+            if "semantic-review-invalidation-evidence:" in c["body"]
+        ]
+        assert len(evidence_notices) == 1
+        assert op_id in evidence_notices[0]
+        assert launch_id in evidence_notices[0]
+        assert "8" * 40 in evidence_notices[0]
+
+    def test_stale_attempt_holds_when_result_marker_invalid_even_if_stopped(
+        self, world: CleanupWorld
+    ) -> None:
+        from orchestune.branch_naming import build_task_branch_name
+        from orchestune.review.semantic_gate import SemanticOperationKind
+
+        op_id = f"{ATTEMPT[:12]}-g0-r1-fix-0"
+        world.seed(
+            phase=P.FIX_IN_PROGRESS,
+            round=1,
+            operation_id=op_id,
+            operation_kind=SemanticOperationKind.FIX,
+            operation_status=SemanticOperationStatus.DISPATCHING,
+            fix_input_sha=HEAD,
+            attempt_started_at=T0.isoformat(),
+            phase_started_at=T0.isoformat(),
+        )
+        world.refs[build_task_branch_name(1101, "task-a")] = "8" * 40
+        world.polls[op_id] = SemanticOperationResult(
+            op_id,
+            SemanticOperationStatus.INDETERMINATE,
+            error_code="result_marker_invalid",
+            confirmed_stopped=True,
+        )
+        report = world.cycle()
+        assert report["next_phase"] == "escalated"
+        assert world.state.escalation_reason == "invalidation_unconfirmed"
+        assert world.deleted == []
+
+    def test_invalidation_recheck_under_claim_aborts_if_child_sha_changes(
+        self, world: CleanupWorld
+    ) -> None:
+        from orchestune.branch_naming import build_task_branch_name
+        from orchestune.review.semantic_gate import SemanticOperationKind
+
+        op_id = f"{ATTEMPT[:12]}-g0-r1-fix-0"
+        world.seed(
+            phase=P.FIX_IN_PROGRESS,
+            round=1,
+            operation_id=op_id,
+            operation_kind=SemanticOperationKind.FIX,
+            operation_status=SemanticOperationStatus.DISPATCHING,
+            fix_input_sha=HEAD,
+            attempt_started_at=T0.isoformat(),
+            phase_started_at=T0.isoformat(),
+        )
+        world.refs[build_task_branch_name(1101, "task-a")] = "8" * 40
+        world.polls[op_id] = SemanticOperationResult(
+            op_id,
+            SemanticOperationStatus.RUNNING,
+            error_code="exit_confirmed_without_result",
+            confirmed_stopped=True,
+            stop_evidence_reason="exit_confirmed",
+        )
+        orig_acquire = world.claims().acquire
+
+        def racing_acquire(*args: Any, **kwargs: Any) -> Any:
+            world.refs[build_task_branch_name(1101, "task-a")] = "9" * 40
+            return orig_acquire(*args, **kwargs)
+
+        world.claim_overrides["acquire"] = racing_acquire
+        report = world.cycle()
+        assert report["status"] == "state_changed"
+        assert world.deleted == []
+
+    def test_windows_trusted_terminal_cleanup_uses_recorded_pid_fallback(
+        self, world: CleanupWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import json
+
+        from orchestune.dispatch.local_semantic_fix import (
+            _write_signed_record,
+            make_local_fix_handle,
+            write_local_fix_launch_record,
+        )
+        from orchestune.dispatch.semantic_review import effects as effects_mod
+        from orchestune.dispatch.semantic_review.effects import (
+            SemanticReviewEffects,
+            SemanticReviewOperations,
+        )
+        from orchestune.dispatch.semantic_review.evidence import SemanticReviewEvidence
+        from orchestune.dispatch.semantic_review.lease import SemanticReviewLease
+
+        repo_root = tmp_path / "repo"
+        wt_root = repo_root / world.config.worktree_root
+        wt = wt_root / f"semantic-fix-{JOB}"
+        wt.mkdir(parents=True)
+        launch_id = "aaaa1111bbbb2222cccc3333dddd4444"
+        rec_path = write_local_fix_launch_record(
+            repo_root,
+            launch_id=launch_id,
+            operation_id=JOB,
+            input_sha=HEAD,
+            parent_issue_number=PARENT,
+            pr_number=PR,
+            attempt_id=ATTEMPT,
+        )
+        data = json.loads(rec_path.read_text(encoding="utf-8"))
+        data["status"] = "exited"
+        data["returncode"] = 0
+        data["exited_at"] = "2026-12-23T00:00:00Z"
+        data["descendants_confirmed_gone"] = False
+        data["pid"] = 9876
+        _write_signed_record(rec_path, data)
+
+        world.seed(
+            phase=P.CI_VERIFICATION,
+            operation_id=JOB,
+            operation_status=SemanticOperationStatus.COMPLETED,
+            provider_handle=make_local_fix_handle(launch_id),
+            fix_input_sha=HEAD,
+        )
+        calls: list[int | None] = []
+
+        def _record_cleanup(_wt: Path, **kw: Any) -> bool:
+            calls.append(kw.get("pid"))
+            return True
+
+        ops = SemanticReviewOperations(cleanup_fix_worktree=_record_cleanup)
+        fx = SemanticReviewEffects(
+            world.config.resolved_forge,
+            repo_root,
+            world.config,
+            ops,
+            SemanticReviewEvidence(world.config.resolved_forge),
+            SemanticReviewLease(
+                world.config.resolved_forge, repo_root, world.claims(), "w1", lambda: T0
+            ),
+            lambda: "codex",
+            lambda: T0.isoformat(),
+        )
+
+        # POSIX or non-terminal must still block when descendants are unconfirmed
+        monkeypatch.setattr(effects_mod.sys, "platform", "linux")
+        fx.cleanup_fix_worktree(
+            JOB,
+            make_local_fix_handle(launch_id),
+            state=world.state,
+            trusted_terminal=True,
+        )
+        assert calls == []
+
+        monkeypatch.setattr(effects_mod.sys, "platform", "win32")
+        fx.cleanup_fix_worktree(
+            JOB,
+            make_local_fix_handle(launch_id),
+            state=world.state,
+            trusted_terminal=False,
+        )
+        assert calls == []
+
+        # Windows + trusted terminal falls back to PID-guarded cleanup
+        fx.cleanup_fix_worktree(
+            JOB,
+            make_local_fix_handle(launch_id),
+            state=world.state,
+            trusted_terminal=True,
+        )
+        assert calls == [9876]
+
     def test_an_unreadable_poll_is_not_settled(self, world: CleanupWorld) -> None:
         world.seed(
             phase=P.INVALIDATED,

@@ -7,13 +7,18 @@ never changes how an attempt's review is judged.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from orchestune.dispatch.config.model import DispatcherConfig
-from orchestune.dispatch.semantic_review.adapters import poll_semantic_operation
+from orchestune.dispatch.semantic_review.adapters import (
+    SemanticFixProgressContext,
+    is_operation_stop_confirmed,
+    poll_semantic_operation,
+)
 from orchestune.forge import Forge, ForgeAuthError
 from orchestune.integrator.attempt import OpenAttempt
 from orchestune.integrator.attempt_cleanup import (
@@ -30,6 +35,36 @@ from orchestune.review.semantic_records import is_operation_confirmed_settled
 _ARTIFACT_GONE = "artifact_pending"
 
 
+def cleanup_invalidated_fix_artifacts(
+    effects: Any,
+    claims: Any,
+    root: Path,
+    last_polls: dict[tuple[str, str], Any],
+    ctx: Any,
+    nxt: SemanticReviewStateV1,
+    reason: str,
+) -> None:
+    """Post stop-evidence notice if applicable, then remove fix branches and worktree."""
+    polled = (
+        last_polls.get((nxt.attempt_id, nxt.operation_id))
+        if nxt.operation_id is not None
+        else None
+    )
+    if polled is not None and getattr(polled, "confirmed_stopped", False):
+        effects.note_invalidation_stop_evidence(ctx, nxt, reason, polled)
+    claims.delete_fix_branches(root, nxt.attempt_id)
+    cleanup_params = inspect.signature(effects.cleanup_fix_worktree).parameters
+    if "state" in cleanup_params:
+        extra: dict[str, Any] = {"state": nxt}
+        if "trusted_terminal" in cleanup_params:
+            extra["trusted_terminal"] = is_operation_confirmed_settled(
+                nxt.operation_status
+            )
+        effects.cleanup_fix_worktree(nxt.operation_id, nxt.provider_handle, **extra)
+    else:
+        effects.cleanup_fix_worktree(nxt.operation_id, nxt.provider_handle)
+
+
 def _settler(
     forge: Forge, repository_root: Path, poll: Callable[..., Any]
 ) -> Callable[[SemanticReviewStateV1, int], bool]:
@@ -39,19 +74,28 @@ def _settler(
             state.operation_status not in UNSETTLED_OPERATION_STATUSES
         ):
             return True
+        poll_kwargs: dict[str, Any] = {
+            "pr_number": pr_number,
+            "attempt_id": state.attempt_id,
+            "operation_id": state.operation_id,
+        }
         try:
-            result = poll(
-                forge,
-                repository_root,
-                pr_number=pr_number,
-                attempt_id=state.attempt_id,
-                operation_id=state.operation_id,
+            params = set(inspect.signature(poll).parameters)
+        except (TypeError, ValueError):
+            params = set()
+        if "progress_context" in params and state.provider_handle:
+            poll_kwargs["progress_context"] = SemanticFixProgressContext(
+                provider_handle=state.provider_handle,
+                input_sha=state.fix_input_sha or state.head_sha,
+                parent_issue_number=state.parent_issue_number,
             )
+        try:
+            result = poll(forge, repository_root, **poll_kwargs)
         except ForgeAuthError:
             raise
         except Exception:  # noqa: BLE001 - boundary: an unknown poll result is not settled
             return False
-        if is_operation_confirmed_settled(result.status):
+        if is_operation_stop_confirmed(result):
             return True
         # A trusted terminal result marker with its output branch already gone
         # (the runner deletes fix branches when it saves INVALIDATED) polls as

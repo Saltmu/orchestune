@@ -19,6 +19,10 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from orchestune.dispatch.config.model import DispatcherConfig
+from orchestune.dispatch.local_semantic_fix import (
+    parse_local_fix_launch_id,
+    verify_local_fix_exit,
+)
 from orchestune.dispatch.reviewer import reviewer_for_installed_vendors
 from orchestune.dispatch.targets import LocalLaunchRefusedError
 from orchestune.forge import Forge
@@ -44,6 +48,7 @@ from orchestune.review.semantic_gate import (
     restore_latest_fix_result,
     semantic_fix_output_branch,
 )
+from orchestune.review.semantic_records import is_operation_confirmed_settled
 from orchestune.targets.cloud_routine import ROUTINE_TOKEN_ENV_VAR
 
 _LOCAL_FIX_BINARIES = {
@@ -85,6 +90,22 @@ class SemanticOperationResult:
     progress_kind: str | None = None
     progress_token: str | None = None
     progress_error: str | None = None
+    confirmed_stopped: bool = False
+    stop_evidence_reason: str | None = None
+    stop_evidence_launch_id: str | None = None
+    stop_evidence_exited_at: str | None = None
+
+
+def is_operation_stop_confirmed(result: Any) -> bool:
+    """Return True when a job is confirmed stopped (terminal result or exit evidence).
+
+    Invalid result markers are never treated as confirmed stopped.
+    """
+    if getattr(result, "error_code", None) == "result_marker_invalid":
+        return False
+    if is_operation_confirmed_settled(getattr(result, "status", None)):
+        return True
+    return getattr(result, "confirmed_stopped", False) is True
 
 
 def _redact(value: object) -> str:
@@ -322,29 +343,34 @@ def _launch_fix(
     target: Any,
     prompt: str,
     operation_id: str,
-    branch: str,
     pr: int,
     *,
     expected_head_sha: str | None = None,
-    worktree_root: Path | None = None,
-    repo_root: Path | None = None,
+    paths: SemanticFixLaunchContext | None = None,
+    attempt_id: str | None = None,
 ) -> Any:
     if callable(getattr(target, "fire_text_once", None)):
         return target.fire_text_once(prompt)
     if callable(getattr(target, "fire_text", None)):
         return target.fire_text(prompt)
-    if callable(getattr(target, "launch_semantic_fix", None)):
-        launch_fn = target.launch_semantic_fix
-        params = inspect.signature(launch_fn).parameters
-        kwargs: dict[str, Any] = {"operation_id": operation_id, "prompt": prompt}
-        if "expected_head_sha" in params:
-            kwargs["expected_head_sha"] = expected_head_sha
-        if "worktree_root" in params and worktree_root is not None:
-            kwargs["worktree_root"] = worktree_root
-        if "repo_root" in params and repo_root is not None:
-            kwargs["repo_root"] = repo_root
-        return launch_fn(**kwargs)
-    return None
+    if not callable(getattr(target, "launch_semantic_fix", None)):
+        return None
+    ctx = paths or SemanticFixLaunchContext()
+    launch_fn = target.launch_semantic_fix
+    params = inspect.signature(launch_fn).parameters
+    kwargs: dict[str, Any] = {"operation_id": operation_id, "prompt": prompt}
+    optional = {
+        "expected_head_sha": expected_head_sha,
+        "worktree_root": ctx.worktree_root,
+        "repo_root": ctx.repo_root,
+        "parent_issue_number": ctx.parent_issue_number,
+        "pr_number": pr,
+        "attempt_id": attempt_id,
+    }
+    for key, value in optional.items():
+        if key in params and (key == "expected_head_sha" or value is not None):
+            kwargs[key] = value
+    return launch_fn(**kwargs)
 
 
 def _make_fix_op_result(
@@ -388,22 +414,20 @@ def _launch_fix_agent(
     target: Any,
     prompt: str,
     operation_id: str,
-    output_branch: str,
     pr_number: int,
     expected_head_sha: str,
-    worktree_root: Path | None,
-    repo_root: Path | None,
+    paths: SemanticFixLaunchContext,
+    attempt_id: str | None = None,
 ) -> SemanticOperationResult:
     try:
         handle = _launch_fix(
             target,
             prompt,
             operation_id,
-            output_branch,
             pr_number,
             expected_head_sha=expected_head_sha,
-            worktree_root=worktree_root,
-            repo_root=repo_root,
+            paths=paths,
+            attempt_id=attempt_id,
         )
     except LocalLaunchRefusedError:
         return _make_fix_op_result(
@@ -436,10 +460,11 @@ def _launch_fix_agent(
 
 @dataclass(frozen=True)
 class SemanticFixLaunchContext:
-    """Repository paths of a local semantic-fix launch."""
+    """Repository paths and binding metadata of a local semantic-fix launch."""
 
     worktree_root: Path | None = None
     repo_root: Path | None = None
+    parent_issue_number: int | None = None
 
 
 def dispatch_semantic_fix_agent(
@@ -455,7 +480,6 @@ def dispatch_semantic_fix_agent(
     read_context: str = "",
 ) -> SemanticOperationResult:
     paths = launch_context or SemanticFixLaunchContext()
-    output_branch = semantic_fix_output_branch(operation_id)
     prompt = _build_fix_prompt(
         pr_number,
         attempt_id,
@@ -469,11 +493,10 @@ def dispatch_semantic_fix_agent(
         target,
         prompt,
         operation_id,
-        output_branch,
         pr_number,
         expected_head_sha,
-        paths.worktree_root,
-        paths.repo_root,
+        paths,
+        attempt_id=attempt_id,
     )
 
 
@@ -603,10 +626,13 @@ def _probe_local_fix_progress(
 
 @dataclass(frozen=True)
 class SemanticFixProgressContext:
-    """Optional local paths for probing semantic-fix progress."""
+    """Optional local paths and binding metadata for probing semantic-fix state."""
 
     worktree_root: Path | None = None
     log_dir: Path | None = None
+    provider_handle: str | None = None
+    input_sha: str | None = None
+    parent_issue_number: int | None = None
 
 
 def _check_poll_deadline(
@@ -627,10 +653,43 @@ def _check_poll_deadline(
     return None
 
 
+def _exit_evidence_kwargs(
+    repository_root: str | Path,
+    operation_id: str,
+    progress_context: SemanticFixProgressContext,
+    *,
+    pr_number: int | None,
+    attempt_id: str | None,
+) -> dict[str, Any]:
+    if parse_local_fix_launch_id(progress_context.provider_handle) is None:
+        return {}
+    verified = verify_local_fix_exit(
+        Path(repository_root),
+        provider_handle=progress_context.provider_handle,
+        operation_id=operation_id,
+        input_sha=progress_context.input_sha,
+        parent_issue_number=progress_context.parent_issue_number,
+        pr_number=pr_number,
+        attempt_id=attempt_id,
+    )
+    return {
+        "error_code": "exit_confirmed_without_result"
+        if verified.confirmed_stopped
+        else None,
+        "confirmed_stopped": verified.confirmed_stopped,
+        "stop_evidence_reason": verified.reason,
+        "stop_evidence_launch_id": verified.launch_id,
+        "stop_evidence_exited_at": verified.exited_at,
+    }
+
+
 def _running_fix_result(
     repository_root: str | Path,
     operation_id: str,
     progress_context: SemanticFixProgressContext | None,
+    *,
+    pr_number: int | None = None,
+    attempt_id: str | None = None,
 ) -> SemanticOperationResult:
     ctx = progress_context or SemanticFixProgressContext()
     supported, kind, token, p_err = _probe_local_fix_progress(
@@ -646,6 +705,13 @@ def _running_fix_result(
         progress_kind=kind,
         progress_token=token,
         progress_error=p_err,
+        **_exit_evidence_kwargs(
+            repository_root,
+            operation_id,
+            ctx,
+            pr_number=pr_number,
+            attempt_id=attempt_id,
+        ),
     )
 
 
@@ -716,7 +782,13 @@ def poll_semantic_operation(
             progress_supported=supported,
         )
     if result is None:
-        return _running_fix_result(repository_root, operation_id, progress_context)
+        return _running_fix_result(
+            repository_root,
+            operation_id,
+            progress_context,
+            pr_number=pr_number,
+            attempt_id=attempt_id,
+        )
     return _completed_fix_result(repository_root, operation_id, result, supported)
 
 

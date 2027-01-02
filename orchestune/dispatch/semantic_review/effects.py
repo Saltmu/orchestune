@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -10,7 +11,12 @@ from typing import Any
 
 from orchestune.dispatch.config.model import DispatcherConfig
 from orchestune.dispatch.gc.git import evaluate_worktree_removal
-from orchestune.dispatch.local_semantic_fix import cleanup_semantic_fix_worktree
+from orchestune.dispatch.local_semantic_fix import (
+    cleanup_semantic_fix_worktree,
+    local_fix_recorded_pid,
+    parse_local_fix_launch_id,
+    verify_local_fix_exit,
+)
 from orchestune.dispatch.semantic_review.adapters import (
     SemanticFixLaunchContext,
     SemanticOperationResult,
@@ -175,6 +181,7 @@ class SemanticReviewEffects:
             launch_context=SemanticFixLaunchContext(
                 worktree_root=(self._root / self._config.worktree_root).resolve(),
                 repo_root=self._root,
+                parent_issue_number=reserved.parent_issue_number,
             ),
             read_context=ctx.read_context.fix_instructions(reserved)
             if ctx.read_context
@@ -205,17 +212,60 @@ class SemanticReviewEffects:
         )
         return stored
 
-    def cleanup_fix_worktree(self, op: str | None, handle: str | None = None) -> None:
+    def _resolve_cleanup_pid(
+        self,
+        op: str,
+        handle: str | None,
+        state: SemanticReviewStateV1 | None,
+        *,
+        trusted_terminal: bool,
+    ) -> tuple[bool, int | None]:
+        if parse_local_fix_launch_id(handle) is None:
+            return True, int(handle) if handle and handle.isdigit() else None
+        if state is None:
+            return False, None
+        verification = verify_local_fix_exit(
+            self._root,
+            provider_handle=handle,
+            operation_id=op,
+            input_sha=state.fix_input_sha or state.head_sha,
+            parent_issue_number=state.parent_issue_number,
+            pr_number=state.pr_number,
+            attempt_id=state.attempt_id,
+        )
+        if verification.confirmed_stopped:
+            return True, None
+        if (
+            trusted_terminal
+            and sys.platform == "win32"
+            and verification.reason == "descendants_unconfirmed"
+        ):
+            return True, local_fix_recorded_pid(self._root, handle)
+        return False, None
+
+    def cleanup_fix_worktree(
+        self,
+        op: str | None,
+        handle: str | None = None,
+        *,
+        state: SemanticReviewStateV1 | None = None,
+        trusted_terminal: bool = False,
+    ) -> None:
         if not op:
             return
         wt = (
             Path(self._root) / self._config.worktree_root / f"semantic-fix-{op}"
         ).resolve()
-        if wt.exists():
-            pid = int(handle) if handle and handle.isdigit() else None
-            self._ops.cleanup_fix_worktree(
-                wt, repo_root=self._root, evaluate_fn=evaluate_worktree_removal, pid=pid
-            )
+        if not wt.exists():
+            return
+        allowed, pid = self._resolve_cleanup_pid(
+            op, handle, state, trusted_terminal=trusted_terminal
+        )
+        if not allowed:
+            return
+        self._ops.cleanup_fix_worktree(
+            wt, repo_root=self._root, evaluate_fn=evaluate_worktree_removal, pid=pid
+        )
 
     def escalation_recorded(self, state: SemanticReviewStateV1) -> bool:
         """Notice posted and the parent still blocked, else the (idempotent)
@@ -285,6 +335,49 @@ class SemanticReviewEffects:
             ctx.pr.pr_number,
             f"semantic-review-skip:{state.attempt_id}",
             body,
+        )
+
+    def note_invalidation_stop_evidence(
+        self,
+        ctx: _Attempt,
+        nxt: SemanticReviewStateV1,
+        reason: str,
+        polled: SemanticOperationResult | None,
+    ) -> None:
+        """Record once on the old PR why a stopped local fix allowed invalidation."""
+        if nxt.operation_id is None or polled is None:
+            return
+        if not getattr(polled, "confirmed_stopped", False):
+            return
+        old_children = {c.issue_number: c.source_sha for c in ctx.state.child_sources}
+        new_children = (
+            {c.issue_number: c.source_sha for c in ctx.obs.identity.child_sources}
+            if ctx.obs is not None
+            else {}
+        )
+        changed = [
+            f"- Child #{num}: `{old_sha}` -> `{new_children.get(num, 'removed')}`"
+            for num, old_sha in sorted(old_children.items())
+            if new_children.get(num) != old_sha
+        ]
+        lines = [
+            "## Attempt invalidated after confirmed local fix exit",
+            "",
+            f"- Attempt: `{nxt.attempt_id}`",
+            f"- Reason: `{reason}`",
+            f"- Operation: `{nxt.operation_id}`",
+            f"- Stop evidence: `{polled.stop_evidence_reason or 'exit_confirmed'}`",
+        ]
+        if polled.stop_evidence_launch_id:
+            lines.append(f"- Launch ID: `{polled.stop_evidence_launch_id}`")
+        if polled.stop_evidence_exited_at:
+            lines.append(f"- Exited at: `{polled.stop_evidence_exited_at}`")
+        lines.extend(changed)
+        post_notice_if_changed(
+            self._forge,
+            ctx.pr.pr_number,
+            f"semantic-review-invalidation-evidence:{nxt.attempt_id}",
+            "\n".join(lines),
         )
 
 

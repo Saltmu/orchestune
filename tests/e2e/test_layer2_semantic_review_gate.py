@@ -303,6 +303,136 @@ class TestLayer2SemanticReviewGateE2E:
         assert report["next_phase"] == "escalated"
         assert e2e_world.state.escalation_reason == "invalidation_unconfirmed"
 
+    def test_scenario_06b_local_fix_exit_recovers_stale_attempt_and_cleans_up(
+        self, tmp_path: Path
+    ) -> None:
+        """Issue #2639: Stale attempt with local-fix exit record (no result marker)
+        holds while running, then invalidates, closes old PR, and deletes temp ref."""
+        import json
+        from dataclasses import replace
+
+        from orchestune.dispatch.local_semantic_fix import (
+            _write_signed_record,
+            make_local_fix_handle,
+            write_local_fix_launch_record,
+        )
+        from orchestune.dispatch.semantic_review.adapters import (
+            poll_semantic_operation,
+        )
+        from orchestune.dispatch.semantic_review.postcycle import (
+            advance_pending_semantic_reviews,
+        )
+        from orchestune.infra.git_cli import ConditionalBranchDeletionResult as Deletion
+        from orchestune.integrator.attempt_cleanup import RemoteRefPorts
+        from orchestune.models import PrRecord
+
+        repo_root = tmp_path / "repo"
+        repo_root.mkdir()
+        world = World(tmp_path)
+        op_id = f"{ATTEMPT[:12]}-g0-r1-fix-0"
+        launch_id = "fedcba9876543210fedcba9876543210"
+        rec_path = write_local_fix_launch_record(
+            repo_root,
+            launch_id=launch_id,
+            operation_id=op_id,
+            input_sha=HEAD,
+            parent_issue_number=PARENT,
+            pr_number=PR,
+            attempt_id=ATTEMPT,
+        )
+        pr_state = {"value": "OPEN"}
+        remote = {IDENTITY.temp_branch: HEAD}
+
+        def record() -> PrRecord:
+            return PrRecord(
+                number=PR,
+                head_ref=IDENTITY.temp_branch,
+                changed_files=(),
+                base_ref=f"parent/issue-{PARENT}",
+                is_cross_repository=False,
+                head_sha=world.pr_head,
+                state=pr_state["value"],
+            )
+
+        orig_forge: Any = world.config.resolved_forge
+        orig_forge.list_open_prs.side_effect = lambda *_, **__: (
+            [record()] if pr_state["value"] == "OPEN" else []
+        )
+        orig_forge.list_prs.side_effect = lambda state="open", head=None, **_: (
+            [record()]
+            if (state == "all" or pr_state["value"].casefold() == state)
+            and head in {None, IDENTITY.temp_branch}
+            else []
+        )
+        orig_forge.get_pull_request.side_effect = lambda _n: record()
+        orig_forge.close_pull_request.side_effect = lambda _n: pr_state.__setitem__(
+            "value", "CLOSED"
+        )
+
+        refs_port = RemoteRefPorts(
+            list_refs=lambda _r, _p: dict(remote),
+            parent_tip=lambda _r, _p: "c" * 40,
+            delete_ref=lambda _r, br, _exp: (
+                remote.pop(br, None) and Deletion.DELETED or Deletion.DELETED
+            ),
+        )
+
+        world.seed(
+            phase=P.FIX_IN_PROGRESS,
+            round=1,
+            operation_id=op_id,
+            operation_kind=SemanticOperationKind.FIX,
+            operation_status=SemanticOperationStatus.DISPATCHING,
+            provider_handle=make_local_fix_handle(launch_id),
+            fix_input_sha=HEAD,
+            attempt_started_at=T0.isoformat(),
+            phase_started_at=T0.isoformat(),
+        )
+        # Child branch SHA moves while local fix is still running
+        world.refs[build_task_branch_name(1101, "task-a")] = "7" * 40
+        ops = replace(world.operations(), poll=poll_semantic_operation)
+
+        # Cycle 1: still running -> held as invalidation_unconfirmed, PR stays OPEN
+        r1 = advance_pending_semantic_reviews(
+            world.config,
+            now=T0 + timedelta(minutes=1),
+            repository_root=repo_root,
+            worker_id="w1",
+            verify_ci_fn=world.verify_ci,
+            operations=ops,
+            claims=world.claims(),
+            remote_head_fn=world.refs.get,
+            cleanup_refs=refs_port,
+        )
+        assert r1["attempts"][0]["next_phase"] == "escalated"
+        assert world.state.escalation_reason == "invalidation_unconfirmed"
+        assert pr_state["value"] == "OPEN"
+
+        # Local fix exits without posting a result marker
+        data = json.loads(rec_path.read_text(encoding="utf-8"))
+        data["status"] = "exited"
+        data["returncode"] = 1
+        data["exited_at"] = "2026-12-23T00:05:00Z"
+        data["descendants_confirmed_gone"] = True
+        _write_signed_record(rec_path, data)
+
+        # Cycle 2 (restarted dispatcher): invalidates, closes old PR, deletes ref
+        r2 = advance_pending_semantic_reviews(
+            world.config,
+            now=T0 + timedelta(minutes=5),
+            repository_root=repo_root,
+            worker_id="w2",
+            verify_ci_fn=world.verify_ci,
+            operations=ops,
+            claims=world.claims(),
+            remote_head_fn=world.refs.get,
+            cleanup_refs=refs_port,
+        )
+        assert r2["attempts"][0]["next_phase"] == "invalidated"
+        assert r2["cleanup"][0]["status"] == "cleaned"
+        assert pr_state["value"] == "CLOSED"
+        assert remote == {}
+
     def test_scenario_07_preflight_failure(self, e2e_world: World) -> None:
         """Scenario 7: Preflight failure (e.g. missing provider binary/token) stops and escalates."""
         e2e_world.preflight_ok = False
