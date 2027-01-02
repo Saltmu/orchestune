@@ -916,14 +916,7 @@ def test_execution_profiles_boundary_documented_in_architecture_docs() -> None:
             assert token in doc_text, f"{lang}: {token} reference missing"
 
 
-KNOWN_PACKAGE_CYCLE_EDGES: dict[tuple[str, str], str] = {
-    ("infra", "local"): (
-        "#1743: infra.local_agent adapter imports L0 local.contracts/models DTOs"
-    ),
-    ("local", "infra"): (
-        "#1743: local.state and workspace import infra utilities (process_utils, json_state, git_cli)"
-    ),
-}
+KNOWN_PACKAGE_CYCLE_EDGES: dict[tuple[str, str], str] = {}
 
 
 def test_package_dependency_cycles_match_allowlist() -> None:
