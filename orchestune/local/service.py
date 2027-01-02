@@ -9,7 +9,6 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from orchestune.infra.local_agent import LocalAgentRunner
 from orchestune.infra.local_process_env import build_local_process_env
 from orchestune.infra.managed_process import (
     ManagedProcessSpec,
@@ -17,6 +16,7 @@ from orchestune.infra.managed_process import (
     get_default_runner,
 )
 from orchestune.infra.process_utils import is_process_alive
+from orchestune.local.agent import LocalAgentRunner
 from orchestune.local.contracts import (
     AgentRunner,
     TrialError,

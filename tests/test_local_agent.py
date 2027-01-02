@@ -8,12 +8,12 @@ from typing import Any
 
 import pytest
 
-from orchestune.infra.local_agent import LocalAgentRunner, build_command
 from orchestune.infra.managed_process import (
     ManagedProcessResult,
     ManagedProcessSpec,
     ProcessOutcome,
 )
+from orchestune.local.agent import LocalAgentRunner, build_command
 from orchestune.local.contracts import TrialError
 from orchestune.local.models import (
     MAX_ARTIFACT_BYTES,

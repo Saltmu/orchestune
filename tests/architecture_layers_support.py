@@ -419,7 +419,7 @@ EXPECTED_LAYERS: dict[int, frozenset[str]] = {
             "infra.private_tokens",
             "infra.python_env",
             "infra.repository_config",
-            "infra.local_agent",
+            "local.agent",
             "read_dependencies.git",
             "read_dependencies.storage",
             "read_dependencies.cross_epic_storage",
